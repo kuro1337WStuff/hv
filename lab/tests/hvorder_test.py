@@ -47,6 +47,8 @@ class Board:
         self.out, self.six, self.taken, self.count, self.frames = bytearray(), None, 0, 0, 0
         self.on, self.last, self.done, self.room = False, None, [], 1
         self.down = 0  # why its site is not up
+        self.level = 3  # and its privilege level, as Arm takes it
+        self.watch = (0,) * 21
         self.records = []
 
     def write(self, data):
@@ -96,7 +98,7 @@ class Board:
     def _answer(self, kind, words):
         if kind in (h.HELLO, h.RESUME):
             self.on, self.room = True, self.window
-            return struct.pack('<6Q', 2, self.window, 2, 1000, 5000, 77)
+            return struct.pack('<6Q', 3, self.window, 2, 1000, 5000, 77)
         if kind == h.BYE:
             self.on = False
             return b''
@@ -112,7 +114,11 @@ class Board:
         if kind in (h.ARM, h.DISARM):
             return struct.pack('<2Q', 0, 4)
         if kind == h.SITE:
-            return struct.pack('<11Q', self.down, 4, PROCESS, BASE + 0x1080, 3, not self.down, 70000, 0, 0, 0, 0)
+            return struct.pack('<11Q', self.down, 4, PROCESS, BASE + 0x1080, self.level, not self.down, 70000, 0, 0, 0, 0)
+        if kind in (h.WATCH, h.UNWATCH):
+            return struct.pack('<Q', 5)
+        if kind == h.WATCHING:
+            return struct.pack('<21Q', *self.watch)
         if kind == h.RECORD:
             return struct.pack('<2Q', 6, self.down) + (self.records.pop(0) if self.records else b'')
         return 'ORDER UNKNOWN'
@@ -215,6 +221,36 @@ class HvOrderTest(unittest.TestCase):
         for wrong in ('arm 0x1000', 'arm nothing.exe!target', 'arm "my calls.exe!other"', 'memory 1 2', 'site x', 'jump 1', 'registers 0'):
             with self.assertRaises(h.Refused, msg=wrong):
                 analyst.do(wrong)
+
+    def test_watch(self):
+        """The numbers of the orders are those of ip_order.h, written out."""
+        board = Board()
+        analyst = h.Analyst(self.session(board), self.lines.append)
+        analyst.programs['calls.exe'] = h.Program(program()), PROCESS, BASE
+        for command, order in (('watch calls.exe', (21, PROCESS, 0)), ('watch 0x5000 0x6000', (21, 0x5000, 0x6000)),
+                               ('arm --view calls.exe!target', (16, PROCESS, BASE + 0x1080, 0x103)),
+                               ('arm --view 0x1000 0x5000', (16, 0x5000, 0x1000, 0x103)), ('arm --view 0x1000 0x5000 0', (16, 0x5000, 0x1000, 0x100)),
+                               ('arm 0x1000 0x5000 0', (16, 0x5000, 0x1000, 0)), ('unwatch', (22,)), ('watching', (23,))):
+            analyst.do(command)
+            self.assertEqual(board.done[-1], order, command)
+        self.assertEqual((self.lines[0], self.lines[-2:]), ('watch id=5', ['unwatch id=5', 'watching nothing so far']))
+        for wrong in ('watch', 'watch 1 2 3', 'watch nothing.exe', 'unwatch 1', 'arm --view', 'arm --view 0x1000', 'arm 1 2 3 4', 'arm --view 1 2 3 4'):
+            count = len(board.done)
+            with self.assertRaises(h.Refused, msg=wrong):
+                analyst.do(wrong)
+            self.assertEqual(len(board.done), count, wrong)
+        del self.lines[:]
+        board.watch = (5, 0, PROCESS, 0x6000, 9, 1, 11, 12, 13, 14, 15, 16, 17, 0, 21, 22, 23, 24, 25, 26, 27)
+        analyst.do('watching')
+        self.assertEqual(self.lines, [f'watching on id=5 process={PROCESS:#x} second=0x6000 pages=9 in=32 out=40 outside=38 stray=44',
+                                      '  processor 0 inside=1 in=11 user=12 delivery=13 outside=14 out=15 same=16 stray=17',
+                                      '  processor 1 inside=0 in=21 user=22 delivery=23 outside=24 out=25 same=26 stray=27'])
+        board.watch = (5, 2) + (0,) * 19
+        analyst.do('watching')
+        self.assertTrue(self.lines[3].startswith('watching too many writes from outside id=5 process=0x0 '), self.lines[3])
+        board.level, board.down = 0x103, 5
+        analyst.do('site 0')
+        self.assertEqual(self.lines[-2], f'site watch ended id=4 process={PROCESS:#x} address={BASE + 0x1080:#x} cpl=3 hits=70000 view')
 
     def test_fifo_is_switched_off(self):
         """Behind Hello the port keeps one byte of those that come together, whatever Hello has said."""
@@ -352,7 +388,7 @@ class HvOrderTest(unittest.TestCase):
     def test_replay(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, 'raw')
-            hello = h.frame(h.HELLO | 0x80, 1, struct.pack('<6Q', 2, 15, 2, 1000, 5000, 77))
+            hello = h.frame(h.HELLO | 0x80, 1, struct.pack('<6Q', 3, 15, 2, 1000, 5000, 77))
             hit = h.frame(h.RECORD | 0x80, 2, struct.pack('<2Q', 0, 0) + record())
             for damage, code in ((0, 0), (4, 1)):
                 with open(path, 'wb') as file:
@@ -476,7 +512,8 @@ class HvOrderTest(unittest.TestCase):
             def _answer(self, kind, words):
                 return b'' if kind == self.short else super()._answer(kind, words)
 
-        for short, command in ((h.HELLO, 'state'), (h.STATE, 'state'), (h.ARM, 'arm 1 2'), (h.SITE, 'site 0'), (h.RECORD, 'records')):
+        for short, command in ((h.HELLO, 'state'), (h.STATE, 'state'), (h.ARM, 'arm 1 2'), (h.SITE, 'site 0'), (h.RECORD, 'records'),
+                               (h.WATCH, 'watch 1'), (h.WATCHING, 'watching')):
             board = Short()
             board.short = short
             self.assertEqual(self.main(board, command)[0], 1)

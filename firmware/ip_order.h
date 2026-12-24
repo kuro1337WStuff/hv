@@ -44,6 +44,7 @@
  * unless Bye says IpSerialKeep: then they hit while nobody is there, the ring keeps IpDebugRecords
  * records, and those behind them are counted as lost. Hello begins with nothing, also in the middle of
  * a session: sites go down, and records that nobody has taken are dropped. Resume leaves both alone.
+ * A watch (ip_view.h) ends and stays as the sites do.
  *
  * Silence. With IpSerialSilence Bye ends the listening too. Then there is no exit that the machine
  * would not make anyway, and the port is looked at only at those. They are few: a Windows with nothing
@@ -70,7 +71,7 @@
 
 enum { IpSerialBegin = 0xc0, IpSerialEnd = 0xc1, IpSerialTaken = 0xe0 };
 enum {
-    IpSerialVersion = 2,
+    IpSerialVersion = 3,
     IpSerialWindow = 15,       /**< the 16 bytes of a FIFO, less one: 16 would look like 0 */
     IpSerialWords = 3,         /**< of an order at most */
     IpSerialFrame = 4 + 4,     /**< what a frame has beside its body */
@@ -90,6 +91,8 @@ enum {
     IpSerialKeep = 1,   /**< the sites stay armed */
     IpSerialSilence = 2 /**< the listening ends */
 };
+/** A bit beside the privilege level of a site: it hits only in the root of the watched process. */
+enum { IpSerialView = 0x100 };
 /** The orders, their words, and the body of the answer: words of eight bytes where nothing else is
  * said. Only Hello, Resume and State are taken without a session. A process is its CR3 without bits
  * 11:0. */
@@ -109,15 +112,21 @@ typedef enum {
     IpSerialProcesses,  /**< -: how many have lost their place, then IpSerialProcess. Every processor
                          *   leaves the guest for it, and what runs there at CPL 3 is met */
     IpSerialResume,     /**< -: as Hello, but the sites and records of before stay */
-    IpSerialArm = 16,   /**< process, address, privilege level: site; its ID */
+    IpSerialArm = 16,   /**< process, address, privilege level with IpSerialView or without: site; its
+                         *   ID */
     IpSerialDisarm,     /**< site: site; its ID */
     IpSerialAgain,      /**< a site that is paused: site; its ID */
-    IpSerialSite,       /**< site: IpDebugDown; ID; process; address; privilege level; then for each
-                         *   processor: 1 if it has the site in a register; hits; interrupted; foreign;
-                         *   waits; kicked (IpDebugCount) */
-    IpSerialRecord      /**< -: records lost so far; the IpDebugDown of each site, a byte each, that of
+    IpSerialSite,       /**< site: IpDebugDown; ID; process; address; privilege level as for Arm; then for
+                         *   each processor: 1 if it has the site in a register; hits; interrupted;
+                         *   foreign; waits; kicked (IpDebugCount) */
+    IpSerialRecord,     /**< -: records lost so far; the IpDebugDown of each site, a byte each, that of
                          *   site 0 the lowest: so whoever reads records sees at once that a site is
                          *   paused; then the oldest IpDebugRecord if there is one */
+    IpSerialWatch,      /**< process, its second top table or 0: the ID of the watch */
+    IpSerialUnwatch,    /**< -: the ID of the watch that ends. Its sites go down */
+    IpSerialWatching    /**< -: ID of the last watch, 0 for none; IpViewOver; its two top tables, 0 behind
+                         *   its end; pages that all watches have taken; then for each processor: 1 if it
+                         *   is in the root of the process now, and the first seven of IpViewSeen */
 } IpSerialKind;
 
 /** @return the words of an order; -1: there is no such order. */
@@ -125,9 +134,9 @@ static inline int ip_serial_words(unsigned kind)
 {
     switch (kind) {
     case IpSerialHello: case IpSerialResume: case IpSerialState: case IpSerialProcessors: case IpSerialProcesses:
-    case IpSerialRecord: return 0;
+    case IpSerialRecord: case IpSerialUnwatch: case IpSerialWatching: return 0;
     case IpSerialBye: case IpSerialRegisters: case IpSerialDisarm: case IpSerialAgain: case IpSerialSite: return 1;
-    case IpSerialPhysical: return 2;
+    case IpSerialPhysical: case IpSerialWatch: return 2;
     case IpSerialMemory: case IpSerialArm: return 3;
     default: return -1;
     }

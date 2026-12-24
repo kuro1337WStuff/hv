@@ -15,7 +15,14 @@ standard input, one in a line, and the session is kept until its end.
     physical ADDRESS BYTES | memory PROCESS ADDRESS BYTES
     find FILE [SECONDS]        the process that executes this program; looks again until it is met.
                                Of several it takes the one met last, and names the others
-    arm ADDRESS [PROCESS [CPL]] | disarm SITE | again SITE | site SITE
+    watch PROCESS [SECOND]     gives this process nested tables of its own, one process at a time. SECOND is
+                               its other top page table, if that system has two for a process
+    unwatch | watching         ends that; its state: how often a processor went in and out, writes by
+                               others to the table (outside=), and stray=, exits that show the process
+                               running unwatched, which a page that is global in two processes can cause
+    arm [--view] ADDRESS [PROCESS [CPL]] | disarm SITE | again SITE | site SITE
+                               with --view it hits only in the process that is watched, and the same
+                               address costs nothing in any other. It goes down with the watch
     records [SECONDS]          those that wait, and those that come in that time. Says at once that a site
                                of this session is not up any more, paused for example, and fails at the
                                end for it, which is at once if none is up. Behind that time it takes at
@@ -57,15 +64,18 @@ import zlib
 
 BEGIN, END, TAKEN = 0xC0, 0xC1, 0xE0
 HELLO, BYE, STATE, PROCESSORS, REGISTERS, PHYSICAL, MEMORY, PROCESSES, RESUME = range(1, 10)
-ARM, DISARM, AGAIN, SITE, RECORD = range(16, 21)
+ARM, DISARM, AGAIN, SITE, RECORD, WATCH, UNWATCH, WATCHING = range(16, 24)
 REFUSED = 0xFF
 KEEP, SILENCE = 1, 2  # of Bye
-VERSION, PAGE = 2, 0x1000
+VIEW = 0x100  # beside the privilege level of a site
+VERSION, PAGE = 3, 0x1000
 LONGEST = 8 * (PAGE + 8) // 6  # six-bit values of the longest answer: a page of memory
 NAMES = {HELLO: 'hello', BYE: 'bye', STATE: 'state', PROCESSORS: 'processors', REGISTERS: 'registers', PHYSICAL: 'physical',
-         MEMORY: 'memory', PROCESSES: 'processes', RESUME: 'resume', ARM: 'arm', DISARM: 'disarm', AGAIN: 'again', SITE: 'site', RECORD: 'record'}
+         MEMORY: 'memory', PROCESSES: 'processes', RESUME: 'resume', ARM: 'arm', DISARM: 'disarm', AGAIN: 'again', SITE: 'site', RECORD: 'record',
+         WATCH: 'watch', UNWATCH: 'unwatch', WATCHING: 'watching'}
 STATES = ('foreign', 'inited', 'starting', 'guest', 'leaving', 'ready', 'reset', 'stopped')  # IpSmpState
-DOWN = ('up', 'order', 'paused: breakpoint repeated', 'foreign hits', 'session')             # IpDebugDown
+DOWN = ('up', 'order', 'paused: breakpoint repeated', 'foreign hits', 'session', 'watch ended')  # IpDebugDown
+OVER = ('on', 'order', 'too many writes from outside', 'session')                            # IpViewOver
 COUNTS = 'session orders damaged listened looks busy gone bytes begun'.split()               # of State
 GENERAL = 'rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15'.split()
 OTHERS = 'rip rflags cr0 cr2 cr3 cr4 efer dr6 dr7'.split()
@@ -389,7 +399,8 @@ class Session:
 # ---- answers ----
 # Bytes of a body: so many, and then any number of pieces of the second size.
 FORMS = {HELLO: (48, 0), RESUME: (48, 0), BYE: (0, 0), STATE: (72, 0), PROCESSORS: (0, 24), PROCESSES: (8, 32),
-         REGISTERS: (392, 0), ARM: (16, 0), DISARM: (16, 0), AGAIN: (16, 0), SITE: (40, 48), RECORD: (16, 208)}
+         REGISTERS: (392, 0), ARM: (16, 0), DISARM: (16, 0), AGAIN: (16, 0), SITE: (40, 48), RECORD: (16, 208),
+         WATCH: (8, 0), UNWATCH: (8, 0), WATCHING: (40, 64)}
 
 
 def checked(kind, body):
@@ -422,8 +433,8 @@ def hit(body):
     return Hit(*head[:4], head[4:20], head[20:20 + count], cpu, state, site, cpl, ident)
 
 
-def down_name(down):
-    return DOWN[down] if down < len(DOWN) else str(down)
+def down_name(down, names=DOWN):
+    return names[down] if down < len(names) else str(down)
 
 
 def not_up(body):
@@ -464,7 +475,8 @@ def show(kind, body, address=0, since=None, hz=None):
     elif kind in (ARM, DISARM, AGAIN):
         yield f'{NAMES[kind]} site={w[0]} id={w[1]}'
     elif kind == SITE:
-        yield f'site {down_name(w[0])} id={w[1]} process={w[2]:#x} address={w[3]:#x} cpl={w[4]} hits={sum(w[6::6])}'
+        yield (f'site {down_name(w[0])} id={w[1]} process={w[2]:#x} address={w[3]:#x} cpl={w[4] & ~VIEW} hits={sum(w[6::6])}'
+               + (' view' if w[4] & VIEW else ''))
         for i in range(5, len(w), 6):
             yield (f'  processor {i // 6} held={w[i]} hits={w[i + 1]} interrupted={w[i + 2]} foreign={w[i + 3]} waits={w[i + 4]} '
                    f'kicked={w[i + 5]}')
@@ -478,6 +490,16 @@ def show(kind, body, address=0, since=None, hz=None):
         yield '  stack ' + ' '.join(f'{value:x}' for value in r.stack)
     elif kind == RECORD:
         yield f'record none lost={w[0]}' + ''.join(f', site {site} is not up: {why}' for site, why in not_up(body).items())
+    elif kind in (WATCH, UNWATCH):
+        yield f'{NAMES[kind]} id={w[0]}'
+    elif kind == WATCHING and not w[0]:
+        yield 'watching nothing so far'
+    elif kind == WATCHING:
+        yield (f'watching {down_name(w[1], OVER)} id={w[0]} process={w[2]:#x} second={w[3]:#x} pages={w[4]} in={sum(w[6::8])} '
+               f'out={sum(w[10::8])} outside={sum(w[9::8])} stray={sum(w[12::8])}')
+        for i in range(5, len(w), 8):
+            yield (f'  processor {i // 8} inside={w[i]} in={w[i + 1]} user={w[i + 2]} delivery={w[i + 3]} outside={w[i + 4]} '
+                   f'out={w[i + 5]} same={w[i + 6]} stray={w[i + 7]}')
     else:
         yield NAMES.get(kind, str(kind))
 
@@ -658,12 +680,20 @@ class Analyst:
         if not self.s.bye(LAST, SILENCE):
             self.out('quiet: the answer was lost, but the whole order was taken, and since then nobody has listened')
 
-    def arm(self, address, process=None, cpl='3'):
+    def arm(self, *rest):
+        view = rest[0] == '--view'
+        rest = rest[view:]
+        if not 1 <= len(rest) <= 3:
+            raise Refused('arm: [--view] ADDRESS [PROCESS [CPL]]')
+        address, process, cpl = rest + (None, '3')[len(rest) - 1:]
         if process is None:
             process = address.split('!')[0].split('+')[0]
             if process not in self.programs:
                 raise Refused('arm: which process?')
-        self.show(ARM, self.process(process), self.number(address), int(cpl, 0))
+        self.show(ARM, self.process(process), self.number(address), int(cpl, 0) | (VIEW if view else 0))
+
+    def watch(self, process, second='0'):
+        self.show(WATCH, self.process(process), self.number(second))
 
     def physical(self, address, size):
         self.show(PHYSICAL, self.number(address), int(size, 0), address=self.number(address))
@@ -675,9 +705,9 @@ class Analyst:
         """Carry a command out. A wrong one is Refused."""
         name, *rest = (word.strip('"') for word in shlex.split(line, posix=False))
         plain = {'state': (STATE, 0), 'processors': (PROCESSORS, 0), 'processes': (PROCESSES, 0), 'registers': (REGISTERS, 1),
-                 'disarm': (DISARM, 1), 'again': (AGAIN, 1), 'site': (SITE, 1)}
+                 'disarm': (DISARM, 1), 'again': (AGAIN, 1), 'site': (SITE, 1), 'unwatch': (UNWATCH, 0), 'watching': (WATCHING, 0)}
         more = {'physical': (self.physical, 2, 2), 'memory': (self.memory, 3, 3), 'find': (self.find, 1, 2),
-                'arm': (self.arm, 1, 3), 'records': (self.records, 0, 1),
+                'arm': (self.arm, 1, 4), 'watch': (self.watch, 1, 2), 'records': (self.records, 0, 1),
                 'sleep': (lambda seconds: self.s.sleep(float(seconds)), 1, 1), 'leave': (self.leave, 1, 2), 'quiet': (self.quiet, 0, 0)}
         try:
             if name in plain and len(rest) == plain[name][1]:

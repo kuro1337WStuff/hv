@@ -668,8 +668,8 @@
                    HV_IP_ORDERS)
 #error hv_config.h: HV_IP_VIEW is built with HV_INPLACE = 1 and no other variant
 #endif
-/** The second root is in the image: somebody can begin a watch. */
-#define HV_VIEWS (HV_IP_VIEW != 0)
+/** The second root is in the image: somebody can begin a watch. Each such image has HV_SITES. */
+#define HV_VIEWS (HV_IP_VIEW || HV_IP_ORDERS)
 
 /** 1 in the image of `build.cmd inplace cost`: its loader starts nothing, times instructions and
  * pieces of a kernel's entry before and behind its own entry, and stops (ip_cost_run.h). */
