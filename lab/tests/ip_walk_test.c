@@ -1,6 +1,6 @@
 /** @file Host test of firmware/ip_walk.h: tables of a guest in a small memory, in every paging mode
  * and with leaves of all sizes, and everything that has to end the walk. Offsets and bits are written
- * from AMD APM vol. 2 (24593 Rev. 3.46), physical pp. 509-513, 593-615, 692-693, 988 and 1247-1249, and
+ * from AMD APM vol. 2 (24593 Rev. 3.46), physical pp. 509-513, 593-620, 692-693, 988 and 1247-1249, and
  * not from the header.
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_walk_test.c */
 #include <stdio.h>
@@ -79,6 +79,12 @@ static int check_walk(void)
         CHECK(walk_for(0x1000, Linear) == 0x123456789210);
         vmcb[0x4cb] = 0; CHECK(walk(Linear) == 0x123456789210);
         fresh(); *entry[i] |= 0x7ff0000000000e60; CHECK(walk(Linear) == 0x123456789210); /* A, D, and the software's */
+        fresh(); *entry[i] |= 0x100;                                                     /* must be 0 in the first only */
+        CHECK(i ? walk(Linear) == 0x123456789210 : !walk(Linear) && ended == IpWalkNo);
+        fresh(); memory[4][I1] &= ~(1ull << 63); put(0x4d0, 1 << 12 | 1 << 10 | 1 << 8); /* without EFER.NXE */
+        CHECK(walk(Linear) == 0x123456789210);
+        *entry[i] |= 1ull << 63; CHECK(!walk(Linear) && ended == IpWalkNo);
+        put(0x4d0, 1 << 12 | 1 << 11 | 1 << 10 | 1 << 8); CHECK(walk(Linear) == 0x123456789210);
         for (unsigned bits = 1; bits < 4; ++bits) { fresh(); *entry[i] |= bits << 3; CHECK(!walk(Linear)); }
     }
     /* The PAT bit of a 4 KiB leaf is bit 7; index 4 is WB after a reset. */
@@ -120,6 +126,7 @@ static int check_five(void)
     CHECK(walk(0xffff000000000000 | Linear) == 0x123456789210);
     CHECK(!walk(0x0100000000000000 | Linear) && ended == IpWalkNo);    /* bit 56, and not those above */
     memory[5][0] |= 0x80; CHECK(!walk(Linear) && ended == IpWalkNo);   /* no leaf there, nor below */
+    memory[5][0] = 0x1107; CHECK(!walk(Linear) && ended == IpWalkNo);
     memory[5][0] = 0x1007; memory[1][I4] |= 0x80; CHECK(!walk(Linear) && ended == IpWalkNo);
     return 0;
 }
@@ -161,7 +168,7 @@ static int check_pae(void)
     for (unsigned round = 0; round < 3; ++round) {
         fresh();
         memset(memory, 0, sizeof memory);
-        put(0x4d0, 0x1000); put(0x550, 0x1020);
+        put(0x4d0, 0x1800); put(0x550, 0x1020);
         *entry[0] = 0x2001; *entry[1] = 0x3007; *entry[2] = 0x8000123456789007;
         CHECK(walk(L) == 0x123456789210);
         *entry[round] ^= 1; CHECK(!walk(L) && ended == IpWalkAbsent);

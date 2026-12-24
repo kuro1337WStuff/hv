@@ -104,9 +104,10 @@ static inline uint64_t ip_walk_slot(const IpWalk *w)
 /** @param word the eight bytes at ip_walk_slot() with bits 2:0 clear. An entry of four bytes is one
  *              half of them.
  * @return IpWalkNo: not for CPL 3 where the access is one (bit 2), not WB, or a bit is set that must
- *         be 0: PS (bit 7) in a table above those of 1 GiB leaves (p. 612); in a large leaf the bits
- *         between PAT and its address (pp. 603, 613), without PAE bit 21 (p. 599); in PAE mode bits
- *         62:52, and in its first table also 63, 8:5 and 2:1 (p. 601). */
+ *         be 0: bits 8:7 in a table above those of 1 GiB leaves (pp. 608, 612, 616); in a large leaf
+ *         the bits between PAT and its address (pp. 603, 613), without PAE bit 21 (p. 599); in PAE mode
+ *         bits 62:52, and in its first table also 63, 8:5 and 2:1 (p. 601); NX while EFER.NXE is 0
+ *         (p. 620). */
 static inline IpWalkStep ip_walk_step(const uint8_t *vmcb, IpWalk *w, uint64_t word)
 {
     const int is_short = w->mode == IpWalkShort, first_pae = w->mode == IpWalkPae && w->shift == 30;
@@ -117,7 +118,8 @@ static inline IpWalkStep ip_walk_step(const uint8_t *vmcb, IpWalk *w, uint64_t w
     const unsigned high = leaf ? (unsigned)(entry >> (w->shift == 12 ? 7 : 12)) & 1 : 0;
     if (!(entry & 1)) return IpWalkAbsent;
     if (w->mode == IpWalkPae && (entry & (first_pae ? UINT64_C(0xfff00000000001e6) : UINT64_C(0x7ff0000000000000)))) return IpWalkNo;
-    if ((w->user && !first_pae && !(entry >> 2 & 1)) || (leaf && w->shift > 30)) return IpWalkNo;
+    if ((w->shift > 30 && (entry & 0x180)) || (entry >> 63 && !(ip_vmcb32(vmcb, 0x4d0) >> 11 & 1))) return IpWalkNo;
+    if (w->user && !first_pae && !(entry >> 2 & 1)) return IpWalkNo;
     if (!ip_walk_wb(vmcb, high << 2 | ((unsigned)(entry >> 3) & 3))) return IpWalkNo;
     if (!leaf) {
         w->at = entry & IP_WALK_BASE;
