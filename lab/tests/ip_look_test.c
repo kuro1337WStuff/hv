@@ -102,7 +102,8 @@ static void check_msrs(void)
           ip_look_value_msr[IpLookApicBase] == 0x1b && ip_look_value_msr[IpLookPatch] == 0x8b &&
           ip_look_value_msr[IpLookHwcr] == 0xc0010015u && ip_look_value_msr[IpLookEfer] == 0xc0000080u &&
           ip_look_value_msr[IpLookSyscfg] == 0xc0010010u && ip_look_value_msr[IpLookTom] == 0xc001001au &&
-          ip_look_value_msr[IpLookTom2] == 0xc001001du && ip_look_value_msr[IpLookTscAdjust] == 0x3b);
+          ip_look_value_msr[IpLookTom2] == 0xc001001du && ip_look_value_msr[IpLookTscAdjust] == 0x3b &&
+          ip_look_value_msr[IpLookCfgBase] == 0xc0010058u);
     for (unsigned i = 0; i < IpLookValues; ++i) CHECK(ip_look_value_name[i] != 0);
     CHECK(!ip_look_differs(IpLookApicBase, 0xfee00800u, 0xfee00900u));
     CHECK(ip_look_differs(IpLookApicBase, 0xfee00000u, 0xfee00900u));
@@ -367,7 +368,7 @@ static const struct { const char *word, *what; int asked; } never[] = {
     {"AllocatePages", "takes memory for good"}, {"ConnectController", "starts drivers"},
     {"LoadImage", "starts an image"}, {"StartImage", "starts an image"}, {"EFI_PCI_ROOT_BRIDGE", "configuration writes"},
     {"Pci.Write", "a configuration write"}, {"Io.Write", "a port write"}, {"Mem.Write", "a memory write"},
-    {"Smbios", "serial numbers"}, {"SMBIOS", "serial numbers"}, {"SerialNumber", "serial numbers"},
+    {"SerialNumber", "serial numbers"}, {"EFI_SMBIOS", "changes the SMBIOS table"}, {"SetBarAttributes", "changes a BAR"},
     {"__outbyte", "a port write"}, {"__outword", "a port write"}, {"__outbytestring", "a port write"},
     {"__outwordstring", "a port write"}, {"__outdwordstring", "a port write"}, {"IP_LOG_OUT", "a port write"},
 };
@@ -492,7 +493,8 @@ static void check_never(void)
     /* The headers it takes code from: inline functions there write no register either. */
     static const char *const headers[] = {
         "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_alike.h", "firmware/ip_ask.h", "firmware/ip_clock.h",
-        "firmware/ip_firmware.h", "firmware/ip_log_pci.h", "firmware/ip_map.h", "firmware/ip_msr.h", "firmware/ip_same.h",
+        "firmware/ip_firmware.h", "firmware/ip_log_pci.h", "firmware/ip_look_boot.h", "firmware/ip_look_link.h",
+        "firmware/ip_look_net.h", "firmware/ip_look_smbios.h", "firmware/ip_map.h", "firmware/ip_msr.h", "firmware/ip_same.h",
         "firmware/ip_state.h", "firmware/ip_tables.h", "firmware/ip_volume.h", "firmware/stock_memory_type.h"};
     static const char *const writes[] = {"__writemsr", "__writecr", "__wbinvd", "__invd", "__svm_", "__out"};
     for (unsigned h = 0; h < sizeof headers / sizeof headers[0]; ++h) {
@@ -509,9 +511,18 @@ static void check_never(void)
     CHECK(times(card, "__outdword") == 1 && times(card, "__outdword(0xcf8, 0x80000000u | address);") == 1);
     CHECK(!strstr(source("firmware/ip_look.h", 1), "__out"));
     /* The one change of a PCI function: its I/O decode, switched on and off by the firmware. */
-    CHECK(!strstr(c, "Attributes(") && times(card, "Attributes(") == 2 &&
+    CHECK(times(c, "Attributes(") == 1 && times(c, "io->GetBarAttributes(io, bar, 0, &list)") == 1 && times(card, "Attributes(") == 2 &&
           times(card, "Attributes(io, EfiPciIoAttributeOperationEnable, EFI_PCI_IO_ATTRIBUTE_IO, 0)") == 1 &&
           times(card, "Attributes(switched, EfiPciIoAttributeOperationDisable, EFI_PCI_IO_ATTRIBUTE_IO, 0)") == 1);
+    /* The SMBIOS table goes to the walk and nowhere else, and that hands out four types
+     * (ip_look_smbios_test.c). Of a boot entry the raw bytes go to ip_boot_option() only. */
+    const char *names = strstr(c, "static void look_names(void)"), *entry = strstr(c, "static void see_boot(");
+    CHECK(names && times(c, "ip_smbios_walk(") == 1 && strstr(names, "ip_smbios_walk(table, bytes, see_named, 0, &count)"));
+    CHECK(entry && times(c, "ip_boot_option(") == 1 && strstr(entry, "ip_boot_option(value, (uint32_t)size, &o)"));
+    /* One read of a device's memory, behind the three questions. */
+    CHECK(times(c, "(const volatile uint64_t *)") == 2 && before(c, "if (!u->enabled) return", "(u->base + 0x18)") &&
+          before(c, "stock_memory_pat_index(&view, u->base) < 0) return", "(u->base + 0x18)") &&
+          before(c, "stock_mtrr_type(&memory.mtrr, u->base) & 7) return", "(u->base + 0x18)"));
     /* MSVC's __cpuid and __readmsr read only; nothing else reaches the processor. */
     CHECK(strstr(c, "return EFI_ABORTED;") && !strstr(c, "return EFI_SUCCESS;"));
     /* The build links the access routines and nothing else. ip_pci_hide.h and ip_pci_way.h hold

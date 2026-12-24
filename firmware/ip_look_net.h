@@ -1,8 +1,8 @@
 /** @file What the look program (ip_look.c) says about a network controller: the bridges above
  * it, what else is behind them, and the size of its ranges. It decides nothing.
  *
- * Works on a list of the functions that ip_look_pci() saw, so nothing is read twice. What a
- * function says of itself is not trusted: a way that does not fit ends with a name.
+ * Works on a list of the functions that ip_look_pci() saw. What a function says of itself is not
+ * trusted: a way that does not fit ends with a name.
  *
  * "TI p." is a page of a bridge's data sheet, XIO2001, SCPS212J: header type 1 p. 42, bus
  * numbers p. 49, PCI Express capability p. 65, link status pp. 70-71. That a port of a board has
@@ -105,9 +105,10 @@ static inline uint32_t ip_net_siblings(const IpNetList *l, uint32_t at)
 }
 
 typedef struct {
-    uint8_t there; /**< 0: no PCI Express capability, and the rest is zero */
-    uint8_t type;  /**< device/port type: 0 endpoint, 4 root port, 5 and 6 switch, 7 bridge to PCI */
-    uint8_t speed, width, active; /**< link status bits 3:0, 9:4 and 13 */
+    uint32_t there; /**< 0: no PCI Express capability, and the rest is zero */
+    uint32_t type;  /**< device/port type: 7 is a bridge to PCI (TI p. 65); from memory: 0 endpoint,
+                     *   4 root port, 5 and 6 switch */
+    uint32_t speed, width, active; /**< link status bits 3:0, 9:4 and 13 */
 } IpNetExpress;
 /** @param capability where capability 10h starts, 0 for none (ip_pci_capability()). One so near the
  *                   end that its link status is outside the 256 bytes counts as none. */

@@ -188,16 +188,16 @@ static inline uint64_t ip_look_sum(uint64_t sum, uint64_t value)
 /** What each processor says, to be held against the first one's. */
 enum {
     IpLookVmcr, IpLookPat, IpLookDef, IpLookMtrrs, IpLookSmmAddr, IpLookSmmMask, IpLookApicBase, IpLookPatch, IpLookHwcr,
-    IpLookEfer, IpLookSyscfg, IpLookTom, IpLookTom2, IpLookTscAdjust,
+    IpLookEfer, IpLookSyscfg, IpLookTom, IpLookTom2, IpLookTscAdjust, IpLookCfgBase,
     IpLookValues
 };
 /** The MSR of each value; IpLookMtrrs is a sum over the MTRRs and has none. */
 static const uint32_t ip_look_value_msr[IpLookValues] = {
     0xc0010114u, 0x277u, 0x2ffu, 0, 0xc0010112u, 0xc0010113u, 0x1bu, 0x8bu, 0xc0010015u,
-    0xc0000080u, 0xc0010010u, 0xc001001au, 0xc001001du, 0x3bu};
+    0xc0000080u, 0xc0010010u, 0xc001001au, 0xc001001du, 0x3bu, 0xc0010058u};
 static const char *const ip_look_value_name[IpLookValues] = {
     "VMCR", "PAT", "MTRRDEF", "MTRRSUM", "SMMADDR", "SMMMASK", "APICBASE", "PATCH", "HWCR",
-    "EFER", "SYSCFG", "TOPMEM", "TOM2", "TSCADJUST"};
+    "EFER", "SYSCFG", "TOPMEM", "TOM2", "TSCADJUST", "CFGBASE"};
 
 /** Bit 8 of APIC_BASE marks the boot processor (p. 1149 of APM vol. 2) and differs by
  * design. */
