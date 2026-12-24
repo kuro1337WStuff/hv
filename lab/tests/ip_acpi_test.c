@@ -6,7 +6,7 @@
 #include <string.h>
 #include "../../firmware/ip_acpi.h"
 
-#define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
+#define CHECK(e) do { if (!(e)) { printf("line %d: failed: %s\n",__LINE__,#e); return 1; } } while (0)
 #define BASE UINT64_C(0x7f000000)
 enum { Bytes=0x1000, Rsdp=0, Xsdt=0x100, Decoy=0x200, Fadt=0x300, Madt=0x500 };
 static uint8_t mem[Bytes];

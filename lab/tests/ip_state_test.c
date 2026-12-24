@@ -8,7 +8,7 @@
 #include "../../firmware/ip_state.h"
 #include "../../firmware/ip_gate.h"
 
-#define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
+#define CHECK(e) do { if (!(e)) { printf("line %d: failed: %s\n",__LINE__,#e); return 1; } } while (0)
 
 static __declspec(align(4096)) uint8_t vmcb[4096], want[4096];
 static uint8_t gdt[0x40];
@@ -45,7 +45,7 @@ static int check_state(void)
     w(0x5d8,l.rsp,8); w(0x640,l.cr2,8); w(0x668,l.pat,8);
     /* The null DS: a limit of 0 and attributes 0, as `want` has it. */
     for (unsigned i=0;i<sizeof vmcb;++i)
-        if (vmcb[i]!=want[i]) { fprintf(stderr,"state: byte %03x is %02x, not %02x\n",i,vmcb[i],want[i]); return 1; }
+        if (vmcb[i]!=want[i]) { printf("line %d: failed: state byte %03x is %02x, not %02x\n",__LINE__,i,vmcb[i],want[i]); return 1; }
     return 0;
 }
 
@@ -86,7 +86,7 @@ static int check_controls(void)
         w(0x040,0x10000,8); w(0x048,0x20000,8); w(0x058,UINT64_C(0x100000001),8);
         w(0x090,1,8); w(0x0b0,0x30000,8);
         for (unsigned i=0;i<sizeof vmcb;++i)
-            if (vmcb[i]!=want[i]) { fprintf(stderr,"controls: byte %03x is %02x, not %02x\n",i,vmcb[i],want[i]); return 1; }
+            if (vmcb[i]!=want[i]) { printf("line %d: failed: controls byte %03x is %02x, not %02x\n",__LINE__,i,vmcb[i],want[i]); return 1; }
         CHECK(!ip_state_fill(vmcb,&l,gdt));
         CHECK(!ip_entry_gate(vmcb,1u<<11,several));
     }

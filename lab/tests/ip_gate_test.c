@@ -54,14 +54,14 @@ int main(void)
 {
     good();
     memcpy(kept,vmcb,sizeof vmcb);
-    if (ip_entry_gate(vmcb,Nxe,0) || memcmp(vmcb,kept,sizeof vmcb)) { fprintf(stderr,"line %d: a good VMCB\n",__LINE__); return 1; }
+    if (ip_entry_gate(vmcb,Nxe,0) || memcmp(vmcb,kept,sizeof vmcb)) { printf("line %d: failed: a good VMCB\n",__LINE__); return 1; }
     put(0x060,0x0f); /* V_TPR is the guest's CR8 and may hold anything */
-    if (ip_entry_gate(vmcb,Nxe,0)) { fprintf(stderr,"line %d: V_TPR\n",__LINE__); return 1; }
+    if (ip_entry_gate(vmcb,Nxe,0)) { printf("line %d: failed: V_TPR\n",__LINE__); return 1; }
     for (unsigned i=0;i<sizeof broken/sizeof broken[0];++i) {
         good();
         put(broken[i].at,broken[i].value);
         const char *got=ip_entry_gate(vmcb,broken[i].efer,0);
-        if (!got || strcmp(got,broken[i].name)) { fprintf(stderr,"line %d: %s\n",broken[i].line,got?got:"entered"); return 1; }
+        if (!got || strcmp(got,broken[i].name)) { printf("line %d: failed: %s\n",broken[i].line,got?got:"entered"); return 1; }
     }
     for (unsigned i=0;i<sizeof several/sizeof several[0];++i) {
         good();

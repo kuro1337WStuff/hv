@@ -6,7 +6,7 @@
 #include <string.h>
 #include "../../firmware/ip_admit.h"
 
-#define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
+#define CHECK(e) do { if (!(e)) { printf("line %d: failed: %s\n",__LINE__,#e); return 1; } } while (0)
 
 typedef struct {
     uint32_t vendor_c, extended, x1_c, x1_d, x8_b, xa_b, xa_c, xa_d, x21_a;

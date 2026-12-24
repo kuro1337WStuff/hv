@@ -9,7 +9,7 @@
 #define HV_NPT_HOST_TYPES 1
 #include "../../firmware/ip_tables.h"
 
-#define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
+#define CHECK(e) do { if (!(e)) { printf("line %d: failed: %s\n",__LINE__,#e); return 1; } } while (0)
 
 static int is(const char *got, const char *want) { return got && !strcmp(got,want); }
 
