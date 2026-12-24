@@ -287,7 +287,9 @@ __declspec(noreturn) static void ip_stop_end(const IpCpu *c)
         ip_reset_wait(&ip_hv->clock, 60 * IP_CLOCK_UNITS_PER_SECOND, 0, 0);
         ip_reset();
         ip_reset_say("SHUTDOWN", 0, 0);
-        __svm_stgi(); /* with GIF = 0 nothing but a RESET would end the shutdown (p. 1047) */
+        /* With GIF = 0 only a RESET ends a shutdown (15.27.6, p. 1047, said of the GIF that
+         * SKINIT clears; that CLGI's is no different is assumed). */
+        __svm_stgi();
         __lidt((void *)no_idt);
         __ud2();
     }

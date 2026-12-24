@@ -588,8 +588,8 @@ static void look_would(void)
     field(":BRIDGE=", hide.device[1]); field(":MEMORY=", hide.memory); field(":WAY=", way.bridges);
     field(":BESIDE=", way.others); end();
     if (!go) go = why;
-    would("HV:LOOK:WOULD:STEADY=", before_stop ? before_stop : look_steady());
     would_state();
+    would("HV:LOOK:WOULD:STEADY=", before_stop ? before_stop : look_steady());
 }
 
 static void look_cpuid(void) { ip_look_cpuid(op_cpuid, see_leaf, 0); }
