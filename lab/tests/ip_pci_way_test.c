@@ -224,6 +224,13 @@ int main(void)
     line_=__LINE__; start(); Card[1]&=~2u; keep(); Card[4]=1; Card[1]&=~1u; opened(CARD,2);
     line_=__LINE__; start(); keep(); Bridge[6]=0x20000000; opened(BRIDGE,1);
 
+    /* The way closes and opens between two pieces of one line: its own line starts at the start of
+     * a line, and there is no empty one before it when the last one had its end. */
+    line_=__LINE__; start(); say("ONE:"); Root[1]&=~1u; say("TWO\r\n");
+    CHECK(strstr(out,"ONE:\r\nHV:IP:LOG:WAY=OPEN:AT=" ROOT) && strstr(out,":TRIES=0000000000000001\r\nTWO\r\n"));
+    line_=__LINE__; start(); say("ONE\r\n"); Root[1]&=~1u; say("TWO\r\n");
+    CHECK(strstr(out,"ONE\r\nHV:IP:LOG:WAY=OPEN:AT=" ROOT) && strstr(out,"\r\nTWO\r\n"));
+
     /* What is the guest's own business. */
     line_=__LINE__; start(); Root[19]=3; Root[1]&=~1u; refused("PORT NOT IN D0");
     line_=__LINE__; start(); Root[19]=1; Root[1]&=~1u; refused("PORT NOT IN D0");
