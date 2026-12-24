@@ -554,6 +554,7 @@ static const char *cost(void)
     if (!text[0]) return why;
     if (system_table->ConOut) system_table->ConOut->ClearScreen(system_table->ConOut);
     screen(text);
+    if (!ip_log.ports) screen("No serial line: a picture of this list is the only result.\r\n");
     screen("Take a picture and disconnect the drive. The PC resets itself in a minute.\r\n");
     return why;
 }
