@@ -24,10 +24,12 @@ typedef struct {
 } IpAdmit;
 
 /** Fn8000_000A bits that the manual names (pp. 1986-1988), and EDX[31], which PPR 57896
- * Rev. 3.00 p. 101 names: a report about the shutdown intercept. A bit outside may
+ * Rev. 3.00 p. 101 names: a report about the shutdown intercept. EDX[11]: observed on
+ * family 1Ah model 44h stepping 0, meaning not published (reserved on p. 1988 and on
+ * PPR p. 101), nothing switched on for it. Any other bit outside may
  * promise the guest something that a VMCB field we do not know has to switch on. */
 #define IP_SVM_ECX_KNOWN UINT32_C(0x0000007f)
-#define IP_SVM_EDX_KNOWN UINT32_C(0xffbfb5ff)
+#define IP_SVM_EDX_KNOWN UINT32_C(0xffbfbdff)
 
 /** Read-only check of the processor this runs on.
  * VM_CR is read only after CPUID has shown SVM, as on p. 985.

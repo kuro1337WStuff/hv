@@ -459,6 +459,18 @@
 #error hv_config.h: HV_FAULT_IP is built with HV_INPLACE = 1 only
 #endif
 
+/** 1 in the look program of the same machine (`build.cmd inplace look`, ip_look.c),
+ * which takes nothing: it reads, prints and returns. */
+#ifndef HV_IP_LOOK
+#define HV_IP_LOOK 0
+#endif
+#if HV_IP_LOOK != 0 && HV_IP_LOOK != 1
+#error hv_config.h: HV_IP_LOOK is 0 or 1
+#endif
+#if HV_IP_LOOK && (!HV_INPLACE || HV_FAULT_IP)
+#error hv_config.h: HV_IP_LOOK is built with HV_INPLACE = 1 and without HV_FAULT_IP
+#endif
+
 /** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
  * board that starts at the reset vector, 0 with a guest of our own, a probe or
  * the observation of the processor start. Only the DEF field uses it here. It
@@ -554,7 +566,7 @@ enum {
  * with HV_FAULT_REG, 90h more than without it; A1h the breakpoint guest and A2h
  * its negative (HV_BREAKPOINTS); B1h to B5h the reset fixture
  * (HV_RESET_FIXTURE 1 to 5); D0h the in-place hypervisor and D1h to D8h its
- * negatives (HV_FAULT_IP 1 to 8). */
+ * negatives (HV_FAULT_IP 1 to 8); E1h the look program (HV_IP_LOOK). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -590,6 +602,8 @@ enum {
 #define HV_CFG_FIXTURE (0xb0 + HV_RESET_FIXTURE)
 #elif HV_APSTART_OBSERVE
 #define HV_CFG_FIXTURE 0x70
+#elif HV_IP_LOOK
+#define HV_CFG_FIXTURE 0xe1
 #elif HV_INPLACE
 #define HV_CFG_FIXTURE (0xd0 + HV_FAULT_IP)
 #else
