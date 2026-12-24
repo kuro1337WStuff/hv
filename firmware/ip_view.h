@@ -208,7 +208,8 @@ static inline const char *ip_view_over_name(uint32_t over)
 }
 
 /* ---- one processor ---- */
-/** Load a root. The caller flushes. */
+/** Load a root. The caller flushes. The next VMRUN reads both fields from the VMCB because nobody here
+ * sets a bit of VMCB Clean (0C0h, p. 1011); whoever does has to clear I and NP here (p. 1012). */
 static inline void ip_view_set(uint8_t *vmcb, const IpMap *map, const IpView *view, IpViewCpu *c, int in)
 {
     const uint32_t cr = ip_vmcb32(vmcb, 0x000);
