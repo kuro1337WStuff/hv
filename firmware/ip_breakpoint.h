@@ -1,6 +1,7 @@
 /** @file Hidden breakpoints on the processor: what ip_debug.h decides is carried out here. The
  * registers of each processor, its hits and their records, the guest's MOV DR and its MSRs of
- * debugging, and the end of a site that costs too much. Included by ip_host.h only.
+ * debugging, and the end of a site that costs too much. Included by ip_host.h only, and only with
+ * HV_WIRE = 1: without orders nobody arms a site.
  *
  * Nothing here runs a second time, and no exit is added, until the first site is armed. A
  * processor that holds no site has the intercepts and the MSR map of one that never had any.
@@ -300,7 +301,6 @@ static int ip_exit_debug_msr(IpCpu *c, uint32_t msr, int write, uint64_t value, 
 }
 
 /* ---- orders ---- */
-#if HV_WIRE
 /** Arm and Disarm: the list changes while no processor is in the guest.
  * @param answer the site and its ID on success.
  * @return NULL, or why not. With c->sx the processor leaves for an INIT, and nothing has changed. */
@@ -393,5 +393,4 @@ static int ip_exit_order(IpCpu *c)
     b->r9 = answer[2];
     return 1;
 }
-#endif
 #endif

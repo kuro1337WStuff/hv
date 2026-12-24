@@ -252,7 +252,10 @@
  * wire (stock_hypercall.h). A request is then the CPUID it is written as, and
  * the image holds no code and no string of the wire. A product image is built
  * so: the wire answers every program of the guest and gives the board away.
- * Its MASK bit is HvCfgNoWire, set when the wire is absent; DEF never has it. */
+ * Its MASK bit is HvCfgNoWire, set when the wire is absent; DEF never has it.
+ * An in-place image with 0 takes no orders (ip_orders.h), so nobody can arm a
+ * hidden breakpoint: it has nothing of ip_breakpoint.h either. No word of
+ * build.cmd builds such an image. */
 #ifndef HV_WIRE
 #define HV_WIRE 1
 #endif
