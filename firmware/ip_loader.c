@@ -76,7 +76,8 @@ static IpLogPci card; /* zeros stay where the finder writes nothing */
  * firmware; one whose ports a bridge does not pass on is not taken.
  * After a refusal of the card (ip_look_refused()) the name still goes to a UART at 3F8h.
  * @param found the finder's answer, or why it was not asked: "FIRMWARE IDT", or "CF8 FAULTS"
- *              with HWCR bit 20, IoCfgGpFault (PPR 57896 Rev. 3.00 p. 203).
+ *              with HWCR bit 20, IoCfgGpFault (PPR 57896 Rev. 3.00 p. 203, for Family 1Ah
+ *              Model 44h only; that another model means the same by it is assumed).
  * @return as ip_look_refused(). */
 static const char *log_open(const char **found)
 {

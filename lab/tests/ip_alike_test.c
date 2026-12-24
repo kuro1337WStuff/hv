@@ -11,7 +11,7 @@ static int bad;
 static void want(int line, const char *got, const char *name)
 {
     if (got == name || (got && name && !strcmp(got, name))) return;
-    fprintf(stderr, "line %d: %s instead of %s\n", line, got ? got : "OK", name ? name : "OK");
+    fprintf(stderr, "line %d: failed: %s instead of %s\n", line, got ? got : "OK", name ? name : "OK");
     ++bad;
 }
 #define WANT(got, name) want(__LINE__, got, name)

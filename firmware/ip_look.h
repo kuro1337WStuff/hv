@@ -146,9 +146,10 @@ static inline void ip_look_cpuid(IpLookCpuid cpuid, IpLookLeaf see, void *ctx)
 
 /* ---- MSRs ---- */
 /** What is printed beside the rows of ip_msr.h: SPEC_CTRL, patch level, MTRRcap, MCG_CAP,
- * PAT, HWCR, the I/O traps to SMI (ip_pci_traps()), the base of configuration space in memory,
+ * PAT, HWCR, the I/O traps to SMI (ip_pci_trapped()), the base of configuration space in memory,
  * P-state limit, control and status, the P-state definitions that have no row, SMM_BASE.
- * Numbers: PPR 57896 Rev. 3.00 pp. 122-123, 171, 203, 208, 210-213. */
+ * Numbers: PPR 57896 Rev. 3.00 pp. 122-123, 171, 203, 208, 210-213, for Family 1Ah Model 44h
+ * only. Another model may lack one, which is a FAULT line, or mean something else by it. */
 static const struct { uint32_t first, last; } ip_look_msr_more[] = {
     {0x00000048u, 0x00000048u}, {0x0000008bu, 0x0000008bu}, {0x000000feu, 0x000000feu},
     {0x00000179u, 0x00000179u}, {0x00000277u, 0x00000277u}, {0xc0010015u, 0xc0010015u},

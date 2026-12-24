@@ -409,6 +409,7 @@ static const struct { const char *code, *what; } stays[] = {
      "another processor reads no memory type register that faulted"},
     {"mp->StartupThisAP(mp, ask_record_there, i, 0, 1000000, &ask_other, 0)", "another processor gets one second"},
     {"mp->StartupThisAP(mp, ask_tsc_there, i, 0, 1000000, &there, 0)", "the same for its TSC"},
+    {"    said(head, why);\n    if (!go) go = why;\n", "the first refusal is the answer, not the last"},
     {"    watchdog();\n    wait_for_key(system_table);\n", "the last wait starts the watchdog"},
 };
 /** The questions to the file systems open one file for reading and close it again. */

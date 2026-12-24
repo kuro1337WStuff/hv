@@ -5,7 +5,7 @@
 #include <string.h>
 #include "../../firmware/ip_volume.h"
 
-#define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s (n=%u has=%x own=%u)\n",__LINE__,#e,n,has,own); return 1; } } while (0)
+#define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: failed: %s (n=%u has=%x own=%u)\n",__LINE__,#e,n,has,own); return 1; } } while (0)
 enum { Most=5, Untouched=77 };
 
 static int check(unsigned n, unsigned has, unsigned own) /* own == n: not among them */

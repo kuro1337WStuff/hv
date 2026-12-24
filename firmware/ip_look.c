@@ -134,7 +134,8 @@ static int msr_known(uint32_t msr, uint64_t *value)
 
 /* ---- the log ---- */
 /** NULL, or why CF8h is left alone: with HWCR bit 20, IoCfgGpFault, an access to CF8h
- * raises #GP (PPR 57896 Rev. 3.00 p. 203). */
+ * raises #GP (PPR 57896 Rev. 3.00 p. 203, for Family 1Ah Model 44h only; that another model
+ * means the same by it is assumed). */
 static const char *cf8_stop(void)
 {
     uint64_t hwcr = 0;

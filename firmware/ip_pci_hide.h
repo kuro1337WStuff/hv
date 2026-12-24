@@ -18,7 +18,7 @@
  *
  * That access is made with GIF 0, and firmware can have the processor raise an SMI instead of
  * carrying it out: with GIF 0 such an SMI is lost (p. 1023), and the guest's access with it.
- * Where that is set up nothing is hidden: ip_pci_traps().
+ * Where that is set up nothing is hidden: ip_pci_trapped().
  *
  * Not hidden: the memory ranges of the device, which still answer; the bridges above, whose
  * registers show a link that is up; and the place itself, if the guest gives the buses other
@@ -228,16 +228,6 @@ static inline const char *ip_pci_trapped(const uint64_t trap[5])
             if (!((port ^ (uint32_t)trap[n]) & compared)) return "CF8 TRAPS";
     }
     return 0;
-}
-/** The same for the processor this runs on, at this moment.
- * @param trap receives the five; 0 for one that faults, which counts as no trap. */
-static inline const char *ip_pci_traps(uint64_t trap[5])
-{
-    for (unsigned n = 0; n < 5; ++n) {
-        trap[n] = 0;
-        (void)IP_MSR_READ(0xc0010050u + n, &trap[n]);
-    }
-    return ip_pci_trapped(trap);
 }
 
 /** Let CF8h and CFCh to CFFh exit. The ports of the card are the log's: ip_iopm_build() has
