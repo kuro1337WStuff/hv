@@ -588,7 +588,14 @@ static int positions(void)
 static int guest_wrmsr(Cpu *p, IpMapCpu *c, uint32_t msr, uint64_t value, BOOLEAN *flush)
 {
     IpMapCpu now;
+    /* Asked first, it says whether the write will split, and changes nothing itself. */
+    const IpMapCpu asked=*c;
+    const uint32_t tables=w.map.pool.used;
+    const BOOLEAN suits=ip_map_suits(&w.map,c,msr,value);
+    CHECK(!memcmp(&asked,c,sizeof asked) && w.map.pool.used==tables);
     CHECK(!ip_map_write(&w.map,c,msr,value,flush));
+    CHECK(suits==(w.map.pool.used==tables));
+    CHECK(ip_map_suits(&w.map,c,0,0));                  /* fitted now, as the values are */
     w.cpu=*c;
     /* Fitted, not yet written: the old values still rule on every processor. */
     IpMapSeen seen;
@@ -667,6 +674,7 @@ static int changes(void)
         odd=cpu_a.m; odd.edx1&=~(1u<<26); OK(tell(&c,&odd));
         if (page1g) CHECK(is(ip_map_fit(&w.map,&c,&flush),"MAP PROCESSOR DIFFERS")); else CHECK(!ip_map_fit(&w.map,&c,&flush));
         odd=cpu_a.m; odd.pat=1; OK(tell(&c,&odd)); CHECK(is(ip_map_fit(&w.map,&c,&flush),"MAP HOST PAT"));
+        CHECK(ip_map_suits(&w.map,&c,0,0));             /* refused by name: nobody is held for it */
     }
 
     /* A processor joins whose set cuts at every place there is, each in a gigabyte of its own.
@@ -723,6 +731,7 @@ static int changes(void)
         memcpy(before,w.mem,(size_t)w.map.pool.used<<12);
         const uint64_t mask=(~(MIB-1)&field_of(&cpu_a.m))|0x800;
         const uint32_t used=w.map.pool.used;
+        CHECK(!ip_map_suits(&w.map,&a,0x20b,mask) && !ip_map_cpu_get(&a,0x20b)); /* a split that has no room is one */
         CHECK(is(ip_map_write(&w.map,&a,0x20b,mask,&flush),"MAP PAGES OUT"));
         CHECK(!flush && !ip_map_cpu_get(&a,0x20b) && w.map.pool.used==used && !memcmp(before,w.mem,(size_t)used<<12));
         UINT64 *slot;
