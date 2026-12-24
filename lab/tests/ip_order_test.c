@@ -64,6 +64,10 @@ static int check_orders(void)
     IpSerialReceiver r = {0};
     uint8_t line[256];
     CHECK(crc((const uint8_t *)"123456789", 9) == 0xcbf43926 && ip_serial_sum((const uint8_t *)"123456789", 9) == 0xcbf43926);
+    /* Hello with number 1, as hvorder_test.py has it from the PC's program */
+    static const uint8_t hello[13] = {0xc0, 0x81, 0x84, 0x80, 0x80, 0x80, 0xb8, 0xa4, 0xb4, 0xba, 0xa0, 0x89, 0xc1};
+    uint8_t made[13];
+    CHECK(make(made, IpSerialHello, 1, word, 0) == 13 && !memcmp(made, hello, 13));
     good = refused = 0;
     for (unsigned i = 0; i < sizeof row / sizeof row[0]; ++i) {
         const unsigned n = make(line, row[i].kind, 200 + i, word, row[i].words);
