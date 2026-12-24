@@ -68,8 +68,12 @@ static int ip_apic_idle(const IpCpu *c)
  * low, so high is put back; low cannot be, for a write of it sends. A processor that has just
  * started has APIC_SW_EN = 0 (p. 1125). The manual says what such an APIC accepts, not that
  * it sends, so the bit is set around the message; its LVT entries stay masked.
+ *
+ * An ICR that stays busy is written all the same: "all requested IPIs will be delivered"
+ * without a look at the bit (p. 1137). The caller stops the machine then, and the INIT of a
+ * stop must not be the message that is left out: the others would run on.
  * @param low the message, without a destination or with a shorthand.
- * @return 0 if the ICR was busy for IP_WAIT_ICR. */
+ * @return 0 if the ICR was busy for IP_WAIT_ICR, before the message or behind it. */
 static int ip_apic_try(const IpCpu *c, uint32_t low, uint32_t id)
 {
     const uint32_t spurious = ip_apic_read(c, IpApicSpurious);
@@ -78,13 +82,12 @@ static int ip_apic_try(const IpCpu *c, uint32_t low, uint32_t id)
     if (c->x2) {
         _mm_mfence(); /* the WRMSR may pass older stores (p. 1153) */
         __writemsr(0x830, (uint64_t)id << 32 | low);
-    } else if (!ip_apic_idle(c)) {
-        sent = 0;
     } else {
+        sent = ip_apic_idle(c);
         const uint32_t high = ip_apic_read(c, IpApicIcrHigh);
         ip_apic_write(c, IpApicIcrHigh, id << 24);
         ip_apic_write(c, IpApicIcrLow, low);
-        sent = ip_apic_idle(c);
+        if (!ip_apic_idle(c)) sent = 0;
         ip_apic_write(c, IpApicIcrHigh, high);
     }
     if (!(spurious & IpApicEnable)) ip_apic_write(c, IpApicSpurious, spurious);
