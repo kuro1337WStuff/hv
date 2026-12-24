@@ -1,0 +1,20 @@
+Status       : Error
+Problem      : CM_PROB_FAILED_START
+InstanceId   : ACPI\PNP0501\1
+FriendlyName : Communications Port (COM1)
+Status              Problem InstanceId     FriendlyName              
+------              ------- ----------     ------------              
+Error  CM_PROB_FAILED_START ACPI\PNP0501\1 Communications Port (COM1)
+
+Event[27]:
+  Log Name: System
+  Source: Serial
+  Date: 2026-12-23T15:07:58.7880000Z
+  Event ID: 36
+  Task: N/A
+  Level: Error
+  Opcode: N/A
+  Keyword: Classic
+  Description: 
+While validating that \Device\Serial0 was really a serial port, the contents of the divisor latch register was identical to the interrupt enable and the receive registers. The device is assumed not to be a serial port and will be deleted.
+
