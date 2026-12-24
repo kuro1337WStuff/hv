@@ -52,6 +52,7 @@ typedef struct {
     volatile long sending; /**< senders between ip_smp_send_begin() and ip_smp_send_end() */
     volatile long beat;    /**< counts while the processor waits in IpSmpReady */
     volatile long asked;   /**< somebody waits until it has had GIF = 1: ip_smp_ask() */
+    volatile long extra;   /**< STARTUPs since its start that found it in the guest: ip_smp_extra() */
     /* Its own from here on: no other processor reads or writes these. */
     long seen;             /**< epoch of the map at its last VMRUN */
     uint32_t id;           /**< APIC ID */
@@ -514,8 +515,9 @@ static inline void ip_smp_answer(IpSmpCpu *c, long asked)
     _InterlockedExchange(&c->asked, 0);
 }
 
-/** Asked behind every opening with the lock held, before a step to IpSmpReady, and before a
- * STARTUP goes out.
+/** Asked behind every opening with the lock held, and before a STARTUP goes out. Before its
+ * step to IpSmpReady a processor asks ip_smp_page_open() alone: its own state still allows an
+ * open page there.
  * @return NULL, or "APIC PAGE OPEN": the guest can write the page while a processor is, or is
  *         about to be, where a raw message starts it outside the hypervisor. */
 static inline const char *ip_smp_page_gate(const IpSmpBoard *b, const IpSmpCpu *cpu, uint32_t count)
@@ -614,6 +616,12 @@ static inline const char *ip_smp_event_back(const IpSmpCpu *c, uint8_t *vmcb)
     return 0;
 }
 
+/** A STARTUP is dropped because its target is in the guest. The first one behind a start is
+ * the second of the two that MP p. 77 asks for. Another one can belong to an INIT that the
+ * target has not taken yet, and then the guest waits for a processor that never comes.
+ * @return 1: worth a line. */
+static inline int ip_smp_extra(IpSmpCpu *c) { IP_SMP_STEP(); return _InterlockedIncrement(&c->extra) > 1; }
+
 /** For a new start, by the sender that has made the step to IpSmpStarting and before its
  * STARTUP goes out: of two senders only one gets here, and the target does not run yet.
  * `pending` and `sending` stay: other processors may be at work on them.
@@ -621,11 +629,18 @@ static inline const char *ip_smp_event_back(const IpSmpCpu *c, uint8_t *vmcb)
  * Call it once `sending` has been 0 behind that step. A kicker that got an NMI of the code
  * before the INIT counted as its kick has then left it in `noted`, and it is dropped here.
  * Dropped any earlier, the kicker could still come. A message that was left there behind the
- * INIT is for this start and stays. */
+ * INIT is for this start and stays.
+ *
+ * `asked` can be left over from a closing that found the processor on its way out. The next
+ * one could take a moment before its own question for the answer. Nobody asks now: the page
+ * is closed while a processor starts. */
 static inline void ip_smp_fresh(IpSmpCpu *c)
 {
     IP_SMP_STEP();
     _InterlockedAnd(&c->noted, ~(long)IpSmpNotedKick);
+    IP_SMP_STEP();
+    _InterlockedExchange(&c->asked, 0);
+    c->extra = 0;
     c->waiting = 0;
     c->masked = IpSmpOpen;
     c->iret = 0;

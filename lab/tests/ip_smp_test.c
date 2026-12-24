@@ -52,6 +52,7 @@ typedef struct {
     long leaf;        /* the map lets the guest write the xAPIC page */
     long wtlb[Most];  /* this processor's TLB lets it as well */
     long stale;       /* a translation without the right is used on after the page was opened */
+    long quick;       /* another exit comes right behind each store to the page */
 } World;
 static World w;
 _Static_assert(sizeof(World)%8==0,"hashed in whole words");
@@ -558,9 +559,12 @@ static void page_store(int i, int t, IpSmpKind kind)
         CHECK(w.leaf); /* no old translation outlives the closing */
         w.wtlb[i]=1;
         step(); /* the APIC has it, and it is on its way */
-        if (!w.latch[i]) { raw_arrives(t,kind); return; }
-        if (ip_smp_page_open(&w.b)) { raw_arrives(t,kind); leave(i); } /* waits for the ICR */
-        else { leave(i); step(); raw_arrives(t,kind); }
+        if (!w.latch[i] && !w.quick) { raw_arrives(t,kind); return; }
+        if (ip_smp_page_open(&w.b)) { raw_arrives(t,kind); leave(i); break; } /* waits for the ICR */
+        leave(i);
+        (void)page_window(i);
+        step(); /* nobody has waited: it arrives behind the window that a closer asks for */
+        raw_arrives(t,kind);
         break;
     }
     (void)page_window(i);
@@ -760,6 +764,9 @@ static void orders(void)
     from.stale=1;
     explore("the same with old translations",&from,3,page_leaver0,page_sender,page_opener,page_after);
     from.stale=0;
+    from.quick=1;
+    explore("the same with an exit behind each store",&from,3,page_leaver0,page_sender,page_opener,page_after);
+    from.quick=0;
     from.b.open=from.leaf=1;
     explore("open page: NMI, INIT and STARTUP",&from,2,page_leaver0,page_nmi_sender,0,page_after);
     explore("open page: INIT and STARTUP beside a map change",&from,3,page_leaver0,page_sender,page_maker,page_after);
@@ -961,9 +968,10 @@ static void guest_nmi(void)
     /* A new start forgets the handler and an NMI that was counted as a kick, but no message
      * and nothing else that others write. */
     for (long noted=0;noted<4;++noted) {
-        c.waiting=c.masked=1; c.noted=noted; c.pending=c.sending=1;
+        c.waiting=c.masked=1; c.noted=noted; c.pending=c.sending=c.asked=1;
         ip_smp_fresh(&c);
-        CHECK(!c.waiting && !c.masked && c.noted==(noted&1) && c.pending==1 && c.sending==1);
+        CHECK(!c.waiting && !c.masked && c.noted==(noted&1) && c.pending==1 && c.sending==1 && !c.asked);
+        CHECK(!ip_smp_extra(&c) && ip_smp_extra(&c) && ip_smp_extra(&c)); /* anew behind each start */
     }
     /* A message that is taken back leaves the other one. */
     c.state=IpSmpGuest; c.noted=2;
