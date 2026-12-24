@@ -531,9 +531,9 @@ static int ip_enter(IpCpu *c)
     }
 #if HV_WIRE
     why = ip_breakpoint_enter(c);
-    if (!why) why = ip_entry_gate(c->vmcb, c->start.efer, several, c->debug.resume);
+    if (!why) why = ip_entry_gate(c->vmcb, c->start.efer, several, c->debug.resume, IpListenNo);
 #else
-    why = ip_entry_gate(c->vmcb, c->start.efer, several, 0);
+    why = ip_entry_gate(c->vmcb, c->start.efer, several, 0, IpListenNo);
 #endif
     if (!why && several) why = ip_smp_entry_gate(s, c->vmcb, epoch);
     if (why) ip_stop(why);
