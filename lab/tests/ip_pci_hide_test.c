@@ -206,7 +206,6 @@ static void check_memory(void)
 /* The machine's ports: each processor's CF8h, or one for all; byte n of a register is found by
  * its whole address. Accesses to the pair need the lock. */
 static uint32_t cf8[2], cpu, shared, hwcr_bits, msr_faults;
-static uint64_t traps[5];
 static struct { int in; uint16_t port; unsigned bytes; uint32_t value; } seen[8];
 static unsigned accesses, address_reads;
 static uint32_t *address(void) { return &cf8[shared?0:cpu]; }
@@ -238,9 +237,8 @@ static void port_out(uint16_t port, unsigned bytes, uint32_t value)
 }
 static int msr_in(uint32_t msr, uint64_t *value)
 {
-    CHECK(msr==0xc0010015 || (msr>=0xc0010050 && msr<=0xc0010054));
+    CHECK(msr==0xc0010015);
     if (msr_faults) return 1;
-    if (msr!=0xc0010015) { *value=traps[msr-0xc0010050]; return 0; }
     *value=hwcr_bits;
     return 0;
 }
@@ -378,11 +376,9 @@ static void check_ports(void)
 #define EVERY (UINT64_C(0xffffff)<<32)                      /* no address bit is masked */
 static const char *trapped(unsigned n, uint64_t trap, uint64_t control)
 {
-    uint64_t got[5];
-    memset(traps,0,sizeof traps); traps[n]=trap; traps[4]=control;
-    const char *why=ip_pci_traps(got);
-    CHECK(!memcmp(got,traps,sizeof got));
-    return why;
+    uint64_t five[5]={0};
+    five[n]=trap; five[4]=control;
+    return ip_pci_trapped(five);
 }
 static void check_traps(void)
 {
@@ -398,9 +394,6 @@ static void check_traps(void)
     for (uint32_t p=0xcf0;p<0xd08;++p) CHECK(!trapped(0,READS|EVERY|p,0x8002)==(p<0xcf5 || p>0xcff));
     line_=__LINE__; CHECK(trapped(1,READS|UINT64_C(0xfff000)<<32|0x0b2,0x8008)); /* all of 0 to FFFh */
     CHECK(!trapped(1,READS|UINT64_C(0xfff000)<<32|0x10b2,0x8008) && !trapped(1,READS|0x01000cfc,0x8008));
-    line_=__LINE__; msr_faults=1; memset(traps,0xff,sizeof traps); /* a processor without them */
-    uint64_t got[5]; CHECK(!ip_pci_traps(got) && !got[0] && !got[4]);
-    msr_faults=0;
 }
 
 int main(void)

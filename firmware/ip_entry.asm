@@ -169,7 +169,11 @@ IpTakeOver ENDP
 ;  - LTR marked the TSS busy at the start before this one (vol. 3, p. 1748), and it is #GP
 ;    for a busy one (p. 1749): bit 1 of the type goes back to 0.
 ; A processor that is not in the list has no stack to print on. It halts with GIF = 0, and
-; the one that has sent the STARTUP stops the machine by name.
+; the one that has sent the STARTUP stops the machine by name. An external SMI is held there
+; (p. 1015, Table 15-10; an internal one is lost), so a reset that the firmware's SMM makes
+; (ip_reset.h) can have to wait until the handler gives this processor up. STGI here would not
+; help: the INIT of that stop puts it into the INIT state, where an SMI waits for a STARTUP as
+; well (p. 1137).
 PUBLIC IpJoin
 IpJoin PROC
     mov rbp, rcx
@@ -326,7 +330,8 @@ IpArrive ENDP
 ; Lets in what GIF = 0 has held back (p. 1015): an SMI, an NMI for ip_nmi_gate, and an INIT,
 ; which R_INIT turns into a #SX for ip_sx_gate (p. 1050). IF is 0, so no interrupt is taken.
 ; To its caller it is a function like any other. The only places of the hypervisor with
-; GIF = 1 are this one and the loop above.
+; GIF = 1 are this one, the loop above, and the waits for a reset of the machine (ip_reset.h,
+; ip_halt()).
 PUBLIC ip_window
 ip_window PROC
     stgi
@@ -372,6 +377,19 @@ name ENDP
 ENDM
     returning ip_nmi_gate, IpHostNmi, 0
     returning ip_sx_gate, IpHostInit, 8
+
+; The gates of vector 2, 18 and 30 where the machine only waits for its reset
+; (ip_end_gates()). They do nothing. MCG_STATUS.MCIP stays set behind a machine check, so that
+; a second one is a shutdown (p. 767), which is a way to the reset as well.
+PUBLIC ip_end_sx_gate
+ip_end_sx_gate PROC
+    add rsp, 8                  ; the error code (p. 1050)
+    iretq
+ip_end_sx_gate ENDP
+PUBLIC ip_end_gate
+ip_end_gate PROC
+    iretq
+ip_end_gate ENDP
 
 ; One gate for each vector, 16 bytes apart. The stack is made the same for all:
 ; vector, error code (0 where the processor pushes none), then the frame.

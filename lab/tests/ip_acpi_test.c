@@ -131,9 +131,45 @@ static int check_reset(void)
     return 0;
 }
 
+/* Descriptors as UEFI 2.11 p. 241 lays them out, 48 bytes apart as firmwares give them. */
+enum { Stride=48 };
+static uint8_t ranges[4*Stride];
+static void range(unsigned n, uint32_t type, uint64_t start, uint64_t pages)
+{
+    uint8_t *d=ranges+n*Stride;
+    memset(d,0xee,Stride);                       /* what is not a field must not matter */
+    for (unsigned i=0;i<4;++i) d[i]=(uint8_t)(type>>8*i);
+    for (unsigned i=0;i<8;++i) { d[8+i]=(uint8_t)(start>>8*i); d[24+i]=(uint8_t)(pages>>8*i); }
+}
+static int readable(uint64_t pa, uint64_t len) { return ip_acpi_readable(ranges,sizeof ranges,Stride,pa,len); }
+
+static int check_readable(void)
+{
+    static const uint8_t table_type[]={1,0,0,1,1,1,1,0,0,1,1,0,0,0,0,0};
+    range(0,9,0x5000,2); range(1,7,0x1000,3); range(2,10,0x7000,1); range(3,11,0x8000,1);
+    CHECK(readable(0x5000,0x2000) && readable(0x6fff,1) && readable(0x5000,1));
+    CHECK(readable(0x6ff0,0x20));                /* goes on in the next range */
+    CHECK(!readable(0x7ff0,0x20));               /* and ends in a device's registers */
+    CHECK(!readable(0x4fff,2) && !readable(0x1000,36) && !readable(0x8000,36));
+    CHECK(!readable(0x4000,36) && !readable(0x9000,36)); /* described by nobody */
+    CHECK(!readable(0,36) && !readable(0x5000,0));
+    CHECK(!readable(UINT64_C(1)<<47,36) && !readable((UINT64_C(1)<<47)-8,36) && !readable(0x5000,UINT64_MAX));
+    for (uint32_t type=0;type<sizeof table_type;++type) {
+        range(0,type,0x5000,2);
+        CHECK(readable(0x5010,36)==table_type[type]);
+    }
+    range(0,0x70000009u,0x5000,2); CHECK(!readable(0x5010,36)); /* an OEM's type */
+    range(0,9,0x5000,0);           CHECK(!readable(0x5000,36)); /* a range of no page */
+    range(0,9,0x5000,2);
+    CHECK(!ip_acpi_readable(0,0,Stride,0x5000,36));
+    CHECK(!ip_acpi_readable(ranges,Stride-1,Stride,0x5000,36)); /* the map ends within it */
+    CHECK(!ip_acpi_readable(ranges,sizeof ranges,0,0x5000,36));
+    return 0;
+}
+
 int main(void)
 {
-    if (check_find() || check_refusals() || check_processors() || check_reset()) return 1;
-    puts("ip_acpi: finder, refusals, the processors and the reset port passed");
+    if (check_find() || check_refusals() || check_processors() || check_reset() || check_readable()) return 1;
+    puts("ip_acpi: finder, refusals, the processors, the reset port and the readable ranges passed");
     return 0;
 }

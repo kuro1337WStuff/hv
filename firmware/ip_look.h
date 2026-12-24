@@ -35,6 +35,24 @@ static inline IpLookPort ip_look_choose(const char *found, const IpLogPci *card)
     return named;
 }
 
+/** Does the loader go on with that port? A card that is there and cannot be used is a refusal,
+ * also where a UART answers at 3F8h: the reader waits at the card, and the guest would find it.
+ * @param found as for ip_look_choose(). @param port the answer of ip_log_open().
+ * @return NULL; `found`, but for "NO LOG CARD"; "LOG CARD CLOSED"; `port`. */
+static inline const char *ip_look_refused(const char *found, const IpLookPort *choice, const char *port)
+{
+    if (choice->on_card) return port;
+    return !found ? "LOG CARD CLOSED" : ip_look_same(found, "NO LOG CARD") ? port : found;
+}
+
+/** Room for the loader's block without its nested tables, which the look program cannot know: it
+ * has none of those types. Never less than the block: ip_loader.c asserts all but the image. */
+enum { IpLookImage = 0x30000, IpLookShared = 0x10000, IpLookEach = 0x14000, IpLookTables = 0x40000 };
+static inline uint64_t ip_look_block(uint32_t cpus)
+{
+    return IpLookImage + IpLookShared + IpLookTables + (uint64_t)cpus * IpLookEach;
+}
+
 /* ---- lines ---- */
 enum { IpLookLineMost = 512 /**< characters of a line without its end */ };
 
@@ -128,9 +146,10 @@ static inline void ip_look_cpuid(IpLookCpuid cpuid, IpLookLeaf see, void *ctx)
 
 /* ---- MSRs ---- */
 /** What is printed beside the rows of ip_msr.h: SPEC_CTRL, patch level, MTRRcap, MCG_CAP,
- * PAT, HWCR, the I/O traps to SMI (ip_pci_traps()), the base of configuration space in memory,
+ * PAT, HWCR, the I/O traps to SMI (ip_pci_trapped()), the base of configuration space in memory,
  * P-state limit, control and status, the P-state definitions that have no row, SMM_BASE.
- * Numbers: PPR 57896 Rev. 3.00 pp. 122-123, 171, 203, 208, 210-213. */
+ * Numbers: PPR 57896 Rev. 3.00 pp. 122-123, 171, 203, 208, 210-213, for Family 1Ah Model 44h
+ * only. Another model may lack one, which is a FAULT line, or mean something else by it. */
 static const struct { uint32_t first, last; } ip_look_msr_more[] = {
     {0x00000048u, 0x00000048u}, {0x0000008bu, 0x0000008bu}, {0x000000feu, 0x000000feu},
     {0x00000179u, 0x00000179u}, {0x00000277u, 0x00000277u}, {0xc0010015u, 0xc0010015u},

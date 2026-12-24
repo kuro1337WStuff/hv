@@ -457,12 +457,15 @@
  * a change of the nested map (ENTRY STALE MAP), 14 the real INIT is not sent (INIT LOST),
  * 15 an NMI for the guest does not reach it (SMP NMI LOST).
  * With any number: 16 every stop faults in its own output (HOST FAULT, behind two lines
- * HV:IP:FAULT). */
+ * HV:IP:FAULT). 17 so does every output behind the first fault: the one that has no name to stop
+ * by, for behind HV:IP:STOP= comes no line, and the machine starts again at once. 18 the third
+ * accepted receipt of the wire is a stop (WIRE STOP), to leave the machine alone behind the logon
+ * of an operating system that calls the wire there: the loader alone, without the fixture. */
 #ifndef HV_FAULT_IP
 #define HV_FAULT_IP 0
 #endif
-#if HV_FAULT_IP < 0 || HV_FAULT_IP > 16
-#error hv_config.h: HV_FAULT_IP is 0 to 16
+#if HV_FAULT_IP < 0 || HV_FAULT_IP > 18
+#error hv_config.h: HV_FAULT_IP is 0 to 18
 #endif
 #if HV_FAULT_IP && !HV_INPLACE
 #error hv_config.h: HV_FAULT_IP is built with HV_INPLACE = 1 only
@@ -492,6 +495,25 @@
 #if HV_IP_HIDE_OPEN && !HV_IP_HIDE_CLASS
 #error hv_config.h: HV_IP_HIDE_OPEN is built with HV_IP_HIDE_CLASS only
 #endif
+/** Non-zero only in a negative image of the loader (`build.cmd inplace refuse-<word>`), in which
+ * one answer of the machine is false. It has to refuse by name before it takes anything, and
+ * the firmware then starts the operating system: 1 memory encryption is on (MEMORY ENCRYPTION
+ * ON), 4 a value moves between two looks (VALUE MOVES BY ITSELF), 6 two volumes have a boot
+ * manager and neither is our own (BOOT MANAGER ON TWO VOLUMES), 7 there is a
+ * serial card that cannot be reached (LOG CARD CLOSED), 8 the memory it was given has another
+ * caching (CONTROL MEMORY TYPE): the one that refuses behind the allocation and has to give the
+ * memory back. With two processors or more: 2 the second one has other memory types (PROCESSOR
+ * MEMORY TYPES), 3 its TSC is ahead (PROCESSOR TSC), 5 one of them did not run (PROCESSORS NOT
+ * ALL HERE). */
+#ifndef HV_IP_REFUSE
+#define HV_IP_REFUSE 0
+#endif
+#if HV_IP_REFUSE < 0 || HV_IP_REFUSE > 8
+#error hv_config.h: HV_IP_REFUSE is 0 to 8
+#endif
+#if HV_IP_REFUSE && (!HV_INPLACE || HV_FAULT_IP || HV_IP_HIDE_CLASS)
+#error hv_config.h: HV_IP_REFUSE is built with HV_INPLACE = 1 and no other negative
+#endif
 
 /** Non-zero only in a test image of what becomes of an interrupted delivery (ip_event.h): the
  * fixture ends in the guest of ip_fixture_delivery.h, for two processors or more, and the
@@ -505,8 +527,8 @@
 #if HV_IP_DELIVERY < 0 || HV_IP_DELIVERY > 4
 #error hv_config.h: HV_IP_DELIVERY is 0 to 4
 #endif
-#if HV_IP_DELIVERY && (!HV_INPLACE || HV_FAULT_IP || HV_IP_HIDE_CLASS)
-#error hv_config.h: HV_IP_DELIVERY is built with HV_INPLACE = 1 and without HV_FAULT_IP or HV_IP_HIDE_CLASS
+#if HV_IP_DELIVERY && (!HV_INPLACE || HV_FAULT_IP || HV_IP_HIDE_CLASS || HV_IP_REFUSE)
+#error hv_config.h: HV_IP_DELIVERY is built with HV_INPLACE = 1 and without HV_FAULT_IP, HV_IP_HIDE_CLASS or HV_IP_REFUSE
 #endif
 
 /** 1 in the look program of the same machine (`build.cmd inplace look`, ip_look.c),
@@ -646,7 +668,9 @@ enum {
  * processors alone (HV_GUEST_ALONE), E3h to E7h its negatives (HV_FAULT_GUEST 1 to 5); E8h the
  * in-place hypervisor with a hidden PCI device (HV_IP_HIDE_CLASS), E9h and EAh its negatives
  * (HV_IP_HIDE_OPEN 1 and 2); EBh the in-place hypervisor that interrupts deliveries, ECh to EEh
- * its negatives (HV_IP_DELIVERY 1 to 4). */
+ * its negatives (HV_IP_DELIVERY 1 to 4); F1h to F7h the loader that refuses (HV_IP_REFUSE 1 to
+ * 7); FBh and FCh the in-place hypervisor with HV_FAULT_IP 17 and 18; FDh the loader with
+ * HV_IP_REFUSE 8. */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -682,12 +706,18 @@ enum {
 #define HV_CFG_FIXTURE (0xb0 + HV_RESET_FIXTURE)
 #elif HV_APSTART_OBSERVE
 #define HV_CFG_FIXTURE 0x70
+#elif HV_IP_REFUSE == 8
+#define HV_CFG_FIXTURE 0xfd
+#elif HV_IP_REFUSE
+#define HV_CFG_FIXTURE (0xf0 + HV_IP_REFUSE)
 #elif HV_IP_LOOK
 #define HV_CFG_FIXTURE 0xe1
 #elif HV_GUEST_ALONE
 #define HV_CFG_FIXTURE (0xe2 + HV_FAULT_GUEST)
 #elif HV_IP_HIDE_CLASS
 #define HV_CFG_FIXTURE (0xe8 + HV_IP_HIDE_OPEN)
+#elif HV_FAULT_IP > 16
+#define HV_CFG_FIXTURE (0xea + HV_FAULT_IP)
 #elif HV_IP_DELIVERY
 #define HV_CFG_FIXTURE (0xea + HV_IP_DELIVERY)
 #elif HV_INPLACE
