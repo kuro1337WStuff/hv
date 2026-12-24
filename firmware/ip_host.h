@@ -748,8 +748,10 @@ static const char *ip_resume(IpCpu *c)
 /** A nested page fault. The guest's own ones cannot occur but at the pages of hidden PCI
  * functions, and at the page of the APIC, which is read-only with several processors: carry the
  * store out, or the message in it.
- * @return also "EXIT DURING DELIVERY": the frame of an event goes to one of these pages. The
- *         store is not that of the instruction at RIP, which would be carried out instead. */
+ * @return also "NESTED FAULT": at any other page; and before all of these "EXIT DURING DELIVERY":
+ *         at whatever page, the access was one of the delivery of an event, to its frame, a gate,
+ *         a descriptor or the TSS. It is not that of the instruction at RIP, which would be
+ *         carried out instead. */
 static const char *ip_exit_store(IpCpu *c)
 {
     const IpHv *hv = ip_hv;

@@ -20,7 +20,7 @@
  *   type 3, vector 1,     at a fault the       injects it, without   p. 1004. The error code is
  *   DR6 has a cause       instruction, else    error code            undefined (p. 994)
  *                         the next one
- *   type 3, vector 1,     the INT1 (b)         nothing: runs again   there is no injection of
+ *   type 3, vector 1,     the INT1 (d)         nothing: runs again   there is no injection of
  *   DR6 has none                                                     an INT1 (p. 1016)
  *   type 1, 5, 6, 7       -                    IpEventReserved       "unused and reserved" (p. 994)
  *
@@ -30,8 +30,9 @@
  *     intercept of INT3 and INTO (pp. 1003-1004), and that the saved state is that "as of the
  *     moment the intercept triggers" (p. 992). Its description of INT n writes RFLAGS and RIP
  *     last, behind the pushes: in real mode, in protected and long mode and in virtual-8086 mode
- *     (pp. 1521-1526). Observed on VMware nested SVM for INT n, INT3 and INT1 at exit 400h: RIP
- *     at the instruction. INTO, exit 61h and a processor itself have not been observed.
+ *     (pp. 1521-1526). Observed on VMware nested SVM for INT n, INT3 and INTO at exit 400h, for
+ *     the write of the frame and for the read of the gate: RIP at the instruction (trial 441).
+ *     Exit 61h and a processor itself have not been observed. HV:IP:RERUN shows the RIP.
  *
  * To run again is what the machine itself does with a fault in the delivery: the instruction
  * is restarted (p. 707), and software interrupts that give way to another event "reoccur"
@@ -44,7 +45,9 @@
  *           trap behind them, the second time neither. VMRUN with TF = 1 makes none before the
  *           first instruction of the guest has completed (p. 990).
  *   shadow  saved and loaded (p. 1019): interrupts stay held back until the instruction is over.
- *   CPL, CS, SS, RSP  not yet those of the handler, so the DPL of the gate is checked again.
+ *   CPL, CS, SS, RSP  INT n assigns those of the handler before its pushes (pp. 1522-1524), but
+ *           what a fault has changed is discarded (p. 707). That an exit does the same was
+ *           observed as in (b), from CPL 3 too. So the DPL of the gate is checked again.
  *   DR6     a #DB has written it before its delivery (p. 1004), an INT1 has not (c).
  *   CR2     that of the guest's own #PF is written already and is in the VMCB.
  * Compatibility mode has the gates and the frame of 64-bit mode (p. 746). A processor that
@@ -60,6 +63,11 @@
  *
  * (c) The manual says that DR6 is written when an enabled debug condition is met (p. 857), and
  *     INT1 is none of those it lists. Observed on VMware nested SVM: DR6 stays as it was.
+ * (d) Here the manual rather says the opposite. INT1 is one of its causes of a #DB, and in all
+ *     cases but an instruction breakpoint and general detect the saved pointer is that of the
+ *     next instruction (p. 712); so it is in the VMCB for a #DB of the trap type (p. 1004). The
+ *     row rests on VMware nested SVM alone, where RIP was at the INT1 (trials 229, 230, 441).
+ *     A processor that follows those pages loses the event of the INT1 here.
  *
  * Two things the processor has changed for good before the frame is complete, and neither way
  * is right behind them. Nobody else could repair it either: a fault of the guest at the same
