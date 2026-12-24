@@ -442,6 +442,7 @@ rem it came from: build\hv-inplace-fixture[-<negative>].iso. The loader is the
 rem same file in both. The negatives are the values of HV_FAULT_IP
 rem (hv_config.h), each of which has to end in the stop named there.
 rem x2apic is the same fixture with every processor in x2APIC mode (HV_IP_X2APIC).
+rem page-kept and page-early are the negatives of the xAPIC page (HV_IP_PAGE_FAULT).
 :inplace_config
 if not "%~3"=="" (echo Unexpected inplace firmware build argument: %3 & exit /b 1)
 if /i "%~2"=="look" (
@@ -482,9 +483,13 @@ if /i "%~2"=="no-init" set "IP_FAULT=14"
 if /i "%~2"=="no-nmi" set "IP_FAULT=15"
 if /i "%~2"=="stop-fault" set "IP_FAULT=16"
 if /i "%~2"=="x2apic" set "IP_FAULT=0"
+if /i "%~2"=="page-kept" set "IP_FAULT=0"
+if /i "%~2"=="page-early" set "IP_FAULT=0"
 if not defined IP_FAULT (echo Unexpected inplace firmware build argument: %2 & exit /b 1)
 set "IP_NAME=%IP_FAULT%"
 if /i "%~2"=="x2apic" set "IP_NAME=X"
+if /i "%~2"=="page-kept" set "IP_NAME=P1"
+if /i "%~2"=="page-early" set "IP_NAME=P2"
 set "EFI=IPLOAD%IP_NAME%"
 set "ISO=hv-inplace"
 if not "%~2"=="" set "ISO=hv-inplace-fixture"
@@ -492,6 +497,8 @@ if not "%IP_NAME%"=="0" set "ISO=hv-inplace-fixture-%~2"
 if not "%~2"=="" set "BOOT_MANAGER=build\IPFIX%IP_NAME%.EFI"
 set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=%IP_FAULT% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
 if /i "%~2"=="x2apic" set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_X2APIC=1"
+if /i "%~2"=="page-kept" set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_PAGE_FAULT=1"
+if /i "%~2"=="page-early" set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_PAGE_FAULT=2"
 exit /b 0
 :inplace_fixture
 ml64 /nologo /c /Fo"build\ipx_gates.obj" firmware\ip_fixture_gates.asm || exit /b 1

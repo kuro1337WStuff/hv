@@ -274,7 +274,7 @@ static int ip_page_open(IpCpu *c)
     const char *why = 0;
     int opened = 0;
     if (hv->page_shut || c->x2 || !ip_map_take(c, 1)) return 0;
-    if (!ip_smp_page_open(&hv->board) && ip_smp_all_guest(hv->smp, hv->cpus)) {
+    if (!ip_smp_page_open(&hv->board) && (HV_IP_PAGE_FAULT == 2 || ip_smp_all_guest(hv->smp, hv->cpus))) {
         ip_smp_page(&hv->board, 1);
         why = ip_map_open_write(&hv->map, hv->apic);
         opened = 1;
@@ -459,7 +459,7 @@ static int ip_leave(IpCpu *c)
     IpSmpCpu *s = &hv->smp[c->index], *first = &hv->smp[0];
     if (!c->index) ip_restart();
     (void)ip_smp_init_step(s, IpSmpGuest); /* no sender did: a device or SMM */
-    ip_page_close(c); /* before the line: a STARTUP that comes while the page is open is lost */
+    if (HV_IP_PAGE_FAULT != 1) ip_page_close(c); /* before the line: a STARTUP that comes while the page is open is lost */
     if (c->starts <= IpStartsTold) {
         ip_field("HV:IP:LEAVE:CPU=", c->index); ip_field(":TPR=", ip_apic_read(c, IpApicTpr));
         ip_field(":SPURIOUS=", ip_apic_read(c, IpApicSpurious));

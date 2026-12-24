@@ -478,6 +478,20 @@
 #error hv_config.h: HV_IP_X2APIC is built with HV_INPLACE = 1 and without HV_FAULT_IP
 #endif
 
+/** Non-zero only in a negative image of the xAPIC page that the guest writes itself
+ * (ip_smp_page()). Both have to stop with APIC PAGE OPEN: 1 the page is not closed when a
+ * processor leaves, 2 it is opened without a look at the states, which needs three processors
+ * or more: with two, the one that opens it is the last one to come. */
+#ifndef HV_IP_PAGE_FAULT
+#define HV_IP_PAGE_FAULT 0
+#endif
+#if HV_IP_PAGE_FAULT < 0 || HV_IP_PAGE_FAULT > 2
+#error hv_config.h: HV_IP_PAGE_FAULT is 0 to 2
+#endif
+#if HV_IP_PAGE_FAULT && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC)
+#error hv_config.h: HV_IP_PAGE_FAULT is built with HV_INPLACE = 1 and without HV_FAULT_IP or HV_IP_X2APIC
+#endif
+
 /** 1 in the look program of the same machine (`build.cmd inplace look`, ip_look.c),
  * which takes nothing: it reads, prints and returns. */
 #ifndef HV_IP_LOOK
@@ -613,7 +627,8 @@ enum {
  * (HV_RESET_FIXTURE 1 to 5); D0h the in-place hypervisor and D1h to E0h its
  * negatives (HV_FAULT_IP 1 to 16); E1h the look program (HV_IP_LOOK); E2h the guest for all
  * processors alone (HV_GUEST_ALONE), E3h to E7h its negatives (HV_FAULT_GUEST 1 to 5); F0h the
- * in-place fixture in x2APIC mode (HV_IP_X2APIC). */
+ * in-place fixture in x2APIC mode (HV_IP_X2APIC), F1h and F2h the negatives of the xAPIC page
+ * (HV_IP_PAGE_FAULT 1 and 2). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -655,6 +670,8 @@ enum {
 #define HV_CFG_FIXTURE (0xe2 + HV_FAULT_GUEST)
 #elif HV_IP_X2APIC
 #define HV_CFG_FIXTURE 0xf0
+#elif HV_IP_PAGE_FAULT
+#define HV_CFG_FIXTURE (0xf0 + HV_IP_PAGE_FAULT)
 #elif HV_INPLACE
 #define HV_CFG_FIXTURE (0xd0 + HV_FAULT_IP)
 #else
