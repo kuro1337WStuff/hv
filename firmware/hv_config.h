@@ -466,6 +466,31 @@
 #error hv_config.h: HV_FAULT_IP is built with HV_INPLACE = 1 only
 #endif
 
+/** Non-zero only in a test image of it (`build.cmd inplace [fixture] hide-<class>`), for a
+ * machine without the serial card: class << 8 | subclass of the PCI device that is hidden from
+ * the guest in the card's stead (ip_pci_hide.h). The log is at 3F8h then. */
+#ifndef HV_IP_HIDE_CLASS
+#define HV_IP_HIDE_CLASS 0
+#endif
+#if HV_IP_HIDE_CLASS < 0 || HV_IP_HIDE_CLASS > 0xffff
+#error hv_config.h: HV_IP_HIDE_CLASS is 0 to FFFFh
+#endif
+#if HV_IP_HIDE_CLASS && (!HV_INPLACE || HV_FAULT_IP)
+#error hv_config.h: HV_IP_HIDE_CLASS is built with HV_INPLACE = 1 and without HV_FAULT_IP
+#endif
+/** Non-zero only in a negative image of that, which has to stop by name: 1 the device's pages
+ * are still its own (FIXTURE PCI MEMORY), 2 the ports CF8h and CFCh do not exit (FIXTURE PCI
+ * PORT). */
+#ifndef HV_IP_HIDE_OPEN
+#define HV_IP_HIDE_OPEN 0
+#endif
+#if HV_IP_HIDE_OPEN < 0 || HV_IP_HIDE_OPEN > 2
+#error hv_config.h: HV_IP_HIDE_OPEN is 0 to 2
+#endif
+#if HV_IP_HIDE_OPEN && !HV_IP_HIDE_CLASS
+#error hv_config.h: HV_IP_HIDE_OPEN is built with HV_IP_HIDE_CLASS only
+#endif
+
 /** 1 in the look program of the same machine (`build.cmd inplace look`, ip_look.c),
  * which takes nothing: it reads, prints and returns. */
 #ifndef HV_IP_LOOK
@@ -600,7 +625,9 @@ enum {
  * its negative (HV_BREAKPOINTS); B1h to B5h the reset fixture
  * (HV_RESET_FIXTURE 1 to 5); D0h the in-place hypervisor and D1h to DFh its
  * negatives (HV_FAULT_IP 1 to 15); E1h the look program (HV_IP_LOOK); E2h the guest for all
- * processors alone (HV_GUEST_ALONE), E3h to E7h its negatives (HV_FAULT_GUEST 1 to 5). */
+ * processors alone (HV_GUEST_ALONE), E3h to E7h its negatives (HV_FAULT_GUEST 1 to 5); E8h the
+ * in-place hypervisor with a hidden PCI device (HV_IP_HIDE_CLASS), E9h and EAh its negatives
+ * (HV_IP_HIDE_OPEN 1 and 2). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -640,6 +667,8 @@ enum {
 #define HV_CFG_FIXTURE 0xe1
 #elif HV_GUEST_ALONE
 #define HV_CFG_FIXTURE (0xe2 + HV_FAULT_GUEST)
+#elif HV_IP_HIDE_CLASS
+#define HV_CFG_FIXTURE (0xe8 + HV_IP_HIDE_OPEN)
 #elif HV_INPLACE
 #define HV_CFG_FIXTURE (0xd0 + HV_FAULT_IP)
 #else

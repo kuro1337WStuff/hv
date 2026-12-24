@@ -26,7 +26,8 @@ enum { IpLogPciPath = 8 /**< bridges between a card and its root bus that the re
 /** The card. To hide it, configuration reads of every function of this bus and device
  * have to give all ones; `functions` says which of them exist, so that the caller sees
  * whether the device holds more than serial ports. The registers of the bridges in
- * `path` stay the guest's: a write that closes an I/O window there cuts the log off. */
+ * `path` stay the guest's, but for one that is on the card itself (ip_pci_hide.h): a write
+ * that closes an I/O window there cuts the log off. */
 typedef struct {
     uint32_t id;          /**< device ID << 16 | vendor ID */
     uint32_t class_code;  /**< class << 16 | subclass << 8 | programming interface */

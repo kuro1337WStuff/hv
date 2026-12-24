@@ -37,7 +37,11 @@
 #endif
 
 /** Is there a port? */
-typedef enum { IpLogNowhere, IpLogLegacy /**< a UART answered at the ports the caller of ip_log_open() named */ } IpLogFound;
+typedef enum {
+    IpLogNowhere,
+    IpLogLegacy, /**< a UART answered at the ports the caller of ip_log_open() named */
+    IpLogCard    /**< and they are those of a PCI card: written by the caller afterwards */
+} IpLogFound;
 enum {
     IpLogRing = 16384, /**< a power of two */
     /** Polls for one character. At 115200 baud a character takes 87 us; a poll is a port
