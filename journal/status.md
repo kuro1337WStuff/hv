@@ -54,7 +54,7 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
-**[Trial 423 · Windows does not find the hidden device](trials/423.md).** On the real test PC the log goes over a PCI serial card that the guest must not see. On the bench the sound device stands for it: Windows lists every other device and not this one. The code is not merged yet.
+**[Trial 423 · Windows does not find the hidden device](trials/423.md).** On the real test PC the log goes over a PCI serial card that the guest must not see. On the bench the sound device stands for it: Windows lists every other device and not this one. The merged code was tried again on four processors ([428](trials/428.md)) and without a hidden device ([430](trials/430.md)). The look program for the real PC is that of trial [429](trials/429.md).
 
 **[Trial 419 · Half an hour of load and three restarts on four processors](trials/419.md).** Windows runs on two ([408](trials/408.md)), four ([409](trials/409.md)) and eight ([412](trials/412.md)) processors beneath the in-place form. The fixture with a guest for all processors: [411](trials/411.md), [420](trials/420.md). The repairs that the review of the joined code asked for are in, with a series of their own ([424](trials/424.md)) and Windows on four ([425](trials/425.md)) and one ([426](trials/426.md)) processors. The exits are back with several processors, and nearly all of them are one page.
 

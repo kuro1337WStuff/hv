@@ -8,6 +8,14 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[430 · Windows on four processors with the plain image](trials/430.md) — `feature/inplace-card` at `b2d1f257`.** The state that was merged. Two boots as declared.
+
+**[429 · The look program with the registers of the I/O traps](trials/429.md) — `feature/inplace-card` at `b2d1f257`.** The image for the real test PC.
+
+**[428 · Windows on four processors does not find the hidden device](trials/428.md) — `feature/inplace-card` at `b2d1f257`.** As declared.
+
+**[427 · The hidden device again, with everything joined](trials/427.md) — `feature/inplace-card` at `b2d1f257`.** Four boots as declared.
+
 **[426 · The same image with one processor](trials/426.md) — `feature/inplace-smp` at `76cd682f`.** Windows, as declared.
 
 **[425 · Windows on four processors, on its own disk](trials/425.md) — `feature/inplace-smp` at `76cd682f`.** The state that was merged. Two boots as declared.
