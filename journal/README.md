@@ -8,6 +8,16 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[406 · Windows on one processor, on the changed image](trials/406.md) — `feature/inplace-look` at `e24c80ea`.** Two boots as declared.
+
+**[405 · No boot: the preparation hung](trials/405.md) — `feature/inplace-look` at `e24c80ea`. Not as declared.** A copy over the network took too long; nothing was started.
+
+**[404 · The repaired look program in front of Windows](trials/404.md) — `feature/inplace-look` at `e24c80ea`.** Windows follows by itself and its boot settings are the same.
+
+**[403 · The fixture with a feature bit that a real processor reports](trials/403.md) — `feature/inplace-look` at `e24c80ea`.** The admission knows bit 11 of the SVM feature word now and refuses any other unknown bit. Ten boots as declared.
+
+**[402 · The look program after its review](trials/402.md) — `feature/inplace-look` at `e24c80ea`.** Four faults that the bench had not shown are repaired. This is the image for the real PC.
+
 **[401 · The look program changes no boot setting](trials/401.md) — `feature/inplace-look` at `ea272205`.** Three starts of Windows, without, without and with it: the same entries in the same order.
 
 **[400 · The boot settings differ by an identifier](trials/400.md) — `feature/inplace-look` at `ea272205`. Not as declared.** Windows gives one firmware entry a new identifier at each start; 401 shows that.
