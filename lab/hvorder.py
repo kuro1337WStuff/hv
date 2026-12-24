@@ -17,6 +17,7 @@ standard input, one in a line, and the session is kept until its end.
     arm ADDRESS [PROCESS [CPL]] | disarm SITE | again SITE | site SITE
     records [SECONDS]          those that wait, and those that come in that time
     sleep SECONDS              keeps the session
+    leave SECONDS              ends it, reads only the log for that time, and knocks again
 
 Numbers are hexadecimal with 0x, else decimal; a path with blanks needs double quotes. After `find FILE`
 its name stands for the process, and FILE!export or FILE+offset for an address in it. A file is the
@@ -58,6 +59,7 @@ KNOCK = 0.5   # seconds from one knock to the next
 SILENT = 5.0  # without a byte for an order: send it again. An idle processor may take few interrupts
 TRIES = 4
 ALIVE = 5.0   # the hypervisor ends a session after 20 s without an order (IP_SERIAL_QUIET)
+LAST = 1.0    # behind Bye: the log says that the session is over
 
 
 class Nobody(Exception):
@@ -283,6 +285,8 @@ class Session:
         why = 'no answer'
         for _ in range(TRIES):
             answer = self._try(line, self.number, SILENT)
+            # Bytes were lost. A driver in the guest may have switched the FIFO off since Hello.
+            self.window = self.window if answer and answer[1] else 1
             if answer is None:
                 continue
             got, number, body = answer
@@ -297,6 +301,7 @@ class Session:
 
     def begin(self, wait):
         """Knock until somebody listens, then say Hello."""
+        self.wait, self.window = wait, 1
         end = time.monotonic() + wait
         while True:
             self.number = self.number % 255 + 1
@@ -313,6 +318,14 @@ class Session:
     def keep(self):
         if time.monotonic() - self.last > ALIVE:
             self.ask(STATE)
+
+    def bye(self, seconds):
+        """End the session, then send nothing and read the log for so long."""
+        self.ask(BYE)
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if not self._hear()[0]:
+                time.sleep(0.02)
 
     def sleep(self, seconds):
         end = time.monotonic() + seconds
@@ -516,6 +529,12 @@ class Analyst:
             else:
                 self.s.sleep(0.2)
 
+    def leave(self, seconds):
+        """The machine runs without an exit for us. The sites go down, and the programs stay found."""
+        self.s.bye(float(seconds))
+        self.s.begin(self.s.wait)
+        self.out(f'session again exits={self.s.exits}')
+
     def arm(self, address, process=None, cpl='3'):
         if process is None:
             process = address.split('!')[0].split('+')[0]
@@ -536,7 +555,7 @@ class Analyst:
                  'disarm': (DISARM, 1), 'again': (AGAIN, 1), 'site': (SITE, 1)}
         more = {'physical': (self.physical, 2, 2), 'memory': (self.memory, 3, 3), 'find': (self.find, 1, 2),
                 'arm': (self.arm, 1, 3), 'records': (self.records, 0, 1),
-                'sleep': (lambda seconds: self.s.sleep(float(seconds)), 1, 1)}
+                'sleep': (lambda seconds: self.s.sleep(float(seconds)), 1, 1), 'leave': (self.leave, 1, 1)}
         try:
             if name in plain and len(rest) == plain[name][1]:
                 self.show(plain[name][0], *(int(word, 0) for word in rest))
@@ -617,9 +636,8 @@ def main(argv=None):
         return replay(args.replay)
     if not args.link:
         parser.error('LINK is missing')
-    log = open(args.log, 'wb', buffering=0) if args.log else sys.stderr.buffer
-    raw = open(args.raw, 'wb') if args.raw else None
-    link, code = None, 0
+    link = log = raw = None
+    code = 0
 
     def text(data):
         log.write(data)
@@ -627,6 +645,9 @@ def main(argv=None):
 
     try:
         link = connect(args.link, args.wait)
+        # Not before: whoever starts the machine may first delete the log of the last one.
+        log = open(args.log, 'wb', buffering=0) if args.log else sys.stderr.buffer
+        raw = open(args.raw, 'wb') if args.raw else None
         session = Session(link, text, raw)
         session.begin(args.wait)
         print(f'session version={session.version} window={session.window} processors={session.cpus} hz={session.hz}', flush=True)
@@ -639,7 +660,7 @@ def main(argv=None):
                 code = 1
                 if args.commands:  # the next ones count on this one
                     break
-        session.ask(BYE)
+        session.bye(LAST)
     except (Nobody, Refused) as error:
         print(f'hvorder: {error}', file=sys.stderr)
         code = 2 if isinstance(error, Nobody) else 1
@@ -650,7 +671,7 @@ def main(argv=None):
             link.close()
         if raw:
             raw.close()
-        if args.log:
+        if log and args.log:
             log.close()
     return code
 

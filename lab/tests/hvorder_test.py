@@ -122,7 +122,7 @@ def record():
 
 class HvOrderTest(unittest.TestCase):
     def setUp(self):
-        for name, value in (('SILENT', 0.05), ('KNOCK', 0.03)):
+        for name, value in (('SILENT', 0.05), ('KNOCK', 0.03), ('LAST', 0.05)):
             patch = mock.patch.object(h, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -207,6 +207,41 @@ class HvOrderTest(unittest.TestCase):
             with self.assertRaises(h.Refused, msg=wrong):
                 analyst.do(wrong)
 
+    def test_fifo_is_switched_off(self):
+        """Behind Hello the port keeps one byte of those that come together, whatever Hello has said."""
+        class Shut(Board):
+            def write(self, data):
+                super().write(data[:1] if self.on else data)
+                return len(data)
+
+        board = Shut()
+        session = self.session(board)
+        self.assertEqual(session.window, 15)
+        session.ask(h.STATE)
+        self.assertEqual((session.window, [kind for kind, *_ in board.done]), (1, [h.HELLO, h.STATE]))
+
+    def test_leave(self):
+        """The log is read while there is no session, and nothing is sent."""
+        class Quiet(Board):
+            sent = told = 0
+
+            def write(self, data):
+                self.sent += not self.on and h.BYE in [kind for kind, *_ in self.done] and not self.told
+                return super().write(data)
+
+            def read(self):
+                data = super().read()
+                if data or self.on or not self.done or self.told:
+                    return data
+                self.told = 1
+                return b'HV:IP:SESSION:OFF=BYE\r\n'
+
+        board = Quiet()
+        analyst = h.Analyst(self.session(board), self.lines.append)
+        analyst.do('leave 0.1')
+        self.assertEqual([kind for kind, *_ in board.done], [h.HELLO, h.BYE, h.HELLO])
+        self.assertEqual((board.sent, bytes(self.log), self.lines), (0, b'HV:IP:SESSION:OFF=BYE\r\n', ['session again exits=77']))
+
     def test_replay(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, 'raw')
@@ -249,6 +284,36 @@ class HvOrderTest(unittest.TestCase):
         silent = Board(lose=range(1, 100000))
         with mock.patch.object(h, 'open_link', lambda name: silent), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(h.main(['x', '--wait', '0.1', '--log', os.devnull, 'state']), 2)
+
+    def test_log_file(self):
+        """The log of the last machine can be deleted until this one is there, and the last line is in it."""
+        class Last(Board):
+            def read(self):
+                data = super().read()
+                if data or self.on or not self.done:
+                    return data
+                self.done = []
+                return b'HV:IP:SESSION:OFF=BYE\r\n'
+
+        with tempfile.TemporaryDirectory() as folder:
+            log, raw = os.path.join(folder, 'log'), os.path.join(folder, 'raw')
+            tries = []
+
+            def link(name):
+                self.assertEqual(os.listdir(folder), [])
+                tries.append(name)
+                if len(tries) == 1:
+                    raise FileNotFoundError(name)
+                return Last()
+
+            with mock.patch.object(h, 'open_link', link), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(h.main(['x', '--log', log, '--raw', raw, 'state']), 0)
+            with open(log, 'rb') as file:
+                self.assertEqual(file.read(), b'HV:IP:SESSION:OFF=BYE\r\n')
+            with open(raw, 'rb') as file:
+                self.assertTrue(file.read().endswith(b'HV:IP:SESSION:OFF=BYE\r\n'))
+            with mock.patch.object(h, 'open_link', mock.Mock(side_effect=FileNotFoundError('x'))), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(h.main(['x', '--wait', '0', '--log', log, 'state']), 2)
 
 
 if __name__ == '__main__':
