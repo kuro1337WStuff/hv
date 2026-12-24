@@ -4,6 +4,10 @@
  * interrupts arrive once each, does the hypervisor need anything that the machine's owner
  * may overwrite after ExitBootServices?
  *
+ * With several processors it also starts each of the others, as an operating system does.
+ * They run the same checks one after the other, and then count in the guest while the
+ * first one changes an MTRR.
+ *
  * The log port is hidden, so its lines and its verdict go through the calls of ip_call.h.
  * A failure ends the run with a stop of its name, success with FIXTURE DONE.
  *
@@ -18,6 +22,7 @@
 #include "ip_call.h"
 #include "ip_clock.h"
 #include "ip_entry.h"  /* IpTrap */
+#include "ip_start_page.h"
 #include "ip_tables.h"
 #pragma intrinsic(_disable, _enable)
 
@@ -31,6 +36,7 @@ extern uint64_t fx_bank(const uint64_t in[48], uint64_t out[48]);
 __declspec(noreturn) extern void fx_shutdown(uint64_t mark);
 __declspec(noreturn) extern void fx_switch(uint64_t cr3, const void *gdtr, const void *idtr, uint64_t stack,
                                            void (*then)(void));
+extern void fx_join(void);
 
 enum { FxTimer = 0x40, FxSpurious = 0xff, FxStack = 0x8000 };
 static EFI_BOOT_SERVICES *bs;
@@ -56,6 +62,13 @@ __declspec(noreturn) static void stop(const char *name)
 /* ---- the machine's own APIC ---- */
 static uint64_t apic_base;
 static int apic_x2;
+static void apic_find(void)
+{
+    const uint64_t base = __readmsr(0x1b);
+    if (!(base >> 11 & 1)) stop("FIXTURE APIC OFF");
+    apic_x2 = base >> 10 & 1;
+    apic_base = base & UINT64_C(0x000ffffffffff000);
+}
 static void apic_write(unsigned offset, uint32_t value)
 {
     if (apic_x2) __writemsr(0x800 + (offset >> 4), value);
@@ -180,9 +193,10 @@ static void compare(const char *stop_name, unsigned which, uint64_t before, uint
     stop(stop_name);
 }
 
-/** What VMRUN does not switch, over exits: FS, GS and the system call MSRs, which VMSAVE and
- * VMLOAD carry (p. 990), and CR2, DR0 to DR3, x87 and the vector registers, which the
- * hypervisor has to leave alone or put back. No breakpoint is enabled in DR7. */
+/** State that no other check looks at, over exits: CR2, which VMRUN loads from the VMCB
+ * (p. 986); FS, GS and the system call MSRs, which VMSAVE and VMLOAD carry (p. 990); and
+ * DR0 to DR3, x87 and the vector registers, which neither does and the hypervisor has to
+ * leave alone or put back. No breakpoint is enabled in DR7. */
 static void check_state(void)
 {
     static const uint32_t msr[] = {0xc0000100u, 0xc0000101u, 0xc0000102u, 0xc0000081u, 0xc0000082u, 0xc0000083u,
@@ -242,7 +256,8 @@ static void check_area(void)
             stop("FIXTURE MTRR MEMORY");
         }
 }
-/** With the caches off (p. 691 asks for one CR0.CD everywhere; here there is one processor). */
+/** With the caches off. p. 691 asks for the same on every processor. Here only this one
+ * changes: the others do not touch the page meanwhile, and the pair is put back. */
 static void write_pair(uint32_t pair, uint64_t base, uint64_t mask)
 {
     const uint64_t cr0 = __readcr0();
@@ -376,10 +391,7 @@ static void check_timer(void)
 {
     enum { Rounds = 100 };
     static const char *const name[4] = {"COMPUTE", "EXITS", "HALT", "HELD"};
-    const uint64_t base = __readmsr(0x1b);
-    if (!(base >> 11 & 1)) stop("FIXTURE APIC OFF");
-    apic_x2 = base >> 10 & 1;
-    apic_base = base & UINT64_C(0x000ffffffffff000);
+    apic_find();
     __outbyte(0x21, 0xff); /* the 8259s are quiet */
     __outbyte(0xa1, 0xff);
     apic_write(0xf0, 0x100 | FxSpurious);
@@ -421,6 +433,104 @@ static void check_timer(void)
     ip_say("\r\n");
 }
 
+/* ---- the other processors ---- */
+/** Read by fx_join in this order. Written for one processor at a time. */
+typedef struct {
+    uint64_t cr3;
+    const uint8_t *gdtr, *idtr;
+    uint64_t stack;
+    void (*then)(void);
+} FxOther;
+enum { OtherAway, OtherHere, OtherDone };
+static FxOther other;
+static uint32_t ids[255], cpus; /* of the MADT, this processor's among them */
+static uint64_t start_page, stacks; /* a page below 1 MiB; FxStack bytes for each other one */
+static volatile uint32_t other_index, other_state;
+static volatile uint64_t beats[255];
+
+/** The first processor waits by the hypervisor's clock: pm_now() has one user at a time,
+ * and check_clock() has compared the two by now. */
+static uint64_t units(uint64_t ms) { return ms * (IP_CLOCK_UNITS_PER_SECOND / 1000); }
+static void other_wait(uint32_t state, uint64_t ms, const char *name)
+{
+    const uint64_t begin = ask(IpAskClock);
+    while (other_state < state) {
+        if (ask(IpAskClock) - begin > units(ms)) {
+            field("IP:FIXTURE:OTHER:CPU=", other_index); field(":STATE=", other_state); ip_say("\r\n");
+            stop(name);
+        }
+        _mm_pause();
+    }
+}
+static void apic_send(uint32_t id, uint32_t low)
+{
+    _mm_mfence(); /* what the target reads is written before */
+    if (apic_x2) { __writemsr(0x830, (uint64_t)id << 32 | low); return; }
+    apic_write(0x310, id << 24);
+    apic_write(0x300, low);
+    const uint64_t begin = ask(IpAskClock);
+    while (*(volatile uint32_t *)(apic_base + 0x300) >> 12 & 1)
+        if (ask(IpAskClock) - begin > units(1000)) stop("FIXTURE ICR");
+}
+
+/** What another processor does. Nothing else of the fixture runs until it is done, so the
+ * checks may keep their static variables. */
+static void other_main(void)
+{
+    const uint32_t me = other_index;
+    other_state = OtherHere;
+    check_block_again();
+    check_instructions();
+    check_timer();
+    check_bank();
+    check_clock();
+    check_state();
+    other_state = OtherDone;
+    for (;;) { ++beats[me]; _mm_pause(); }
+}
+/** INIT, 10 ms, STARTUP, 200 us, STARTUP for each. */
+static void start_others(void)
+{
+    int r[4];
+    uint32_t n = 0;
+    if (cpus < 2) return;
+    __cpuid(r, 1);
+    const uint32_t own = (uint32_t)r[1] >> 24;
+    apic_find();
+    const char *why = ip_start_build((uint8_t *)start_page, start_page, tables, (uint64_t)fx_join, (uint64_t)&other);
+    if (why) stop(why);
+    for (uint32_t i = 0; i < cpus; ++i) {
+        if (ids[i] == own) continue;
+        other_index = ++n;
+        other_state = OtherAway;
+        other.stack = stacks + (uint64_t)n * FxStack;
+        field("IP:FIXTURE:OTHER:START:CPU=", n); field(":ID=", ids[i]); ip_say("\r\n");
+        apic_send(ids[i], 0x4500);
+        for (const uint64_t begin = ask(IpAskClock); ask(IpAskClock) - begin < units(10);) _mm_pause();
+        apic_send(ids[i], 0x4600 | ip_start_vector(start_page));
+        for (const uint64_t begin = ask(IpAskClock); ask(IpAskClock) - begin < units(1) / 5;) _mm_pause();
+        apic_send(ids[i], 0x4600 | ip_start_vector(start_page));
+        other_wait(OtherHere, 1000, "FIXTURE OTHER START");
+        other_wait(OtherDone, 20000, "FIXTURE OTHER CHECKS");
+        apic_find(); /* the other one has written what it found for itself */
+    }
+    if (n + 1 != cpus) stop("FIXTURE OTHER COUNT");
+}
+/** Each of the others still runs in the guest. */
+static void check_others(void)
+{
+    if (cpus < 2) return;
+    for (uint32_t n = 1; n < cpus; ++n) {
+        const uint64_t before = beats[n], begin = ask(IpAskClock);
+        while (beats[n] == before)
+            if (ask(IpAskClock) - begin > units(1000)) {
+                field("IP:FIXTURE:OTHER:CPU=", n); field(":BEATS=", before); ip_say("\r\n");
+                stop("FIXTURE OTHER LOST");
+            }
+    }
+    field("IP:FIXTURE:OTHERS:RUN=", cpus - 1); ip_say("\r\n");
+}
+
 /* ---- the machine for itself ---- */
 /** Overwrite what an operating system may take: loader and boot services memory (UEFI pp.
  * 236-237), but for the fixture itself. The loader and the firmware's tables are gone. */
@@ -434,6 +544,7 @@ static void overwrite(void)
         for (UINT64 n = 0; n < d->NumberOfPages; ++n) {
             const uint64_t at = d->PhysicalStart + (n << 12);
             if ((at + 0x1000 > image && at < image_end) || (at >= tables && at < tables_end)) continue;
+            if (start_page && at == start_page) continue;
             __stosq((unsigned long long *)at, UINT64_C(0xcccccccccccccccc), 512);
             ++pages;
         }
@@ -488,7 +599,9 @@ static void alone(void)
     check_bank();
     check_clock();
     check_state();
+    start_others();
     check_mtrr();
+    check_others();
     field("IP:FIXTURE:PASS:EXITS=", ask(IpAskExits)); ip_say("\r\n");
     stop("FIXTURE DONE");
 #endif
@@ -499,10 +612,12 @@ static const uint8_t *acpi_at(void *ctx, uint64_t pa, uint32_t len)
     (void)ctx; (void)len;
     return !pa || pa >> 47 ? 0 : (const uint8_t *)pa;
 }
-static void find_timer(EFI_SYSTEM_TABLE *st)
+/** The PM timer and the processors. */
+static void find_machine(EFI_SYSTEM_TABLE *st)
 {
     static const EFI_GUID want = EFI_ACPI_20_TABLE_GUID;
-    const uint8_t *fadt = 0;
+    const uint8_t *fadt = 0, *madt = 0;
+    StockSmpCensus census;
     uint32_t len = 0;
     uint64_t rsdp = 0;
     for (UINTN i = 0; i < st->NumberOfTableEntries; ++i) {
@@ -511,24 +626,27 @@ static void find_timer(EFI_SYSTEM_TABLE *st)
     }
     const char *why = ip_acpi_find(rsdp, acpi_at, 0, "FACP", &fadt, &len);
     if (!why) why = ip_pm_timer_from_fadt(fadt, len, &timer);
+    if (!why) why = ip_acpi_find(rsdp, acpi_at, 0, "APIC", &madt, &len);
+    if (!why) why = ip_acpi_processors(madt, len, ids, sizeof ids / sizeof ids[0], &census);
     if (why) stop(why);
+    cpus = census.count;
 }
 
 EFI_STATUS EFIAPI EfiMain(EFI_HANDLE handle, EFI_SYSTEM_TABLE *st)
 {
     static EFI_GUID loaded_image = EFI_LOADED_IMAGE_PROTOCOL_GUID;
     EFI_LOADED_IMAGE_PROTOCOL *loaded = 0;
-    EFI_PHYSICAL_ADDRESS pool = 0;
+    EFI_PHYSICAL_ADDRESS pool = 0xffffffffu, low = 0xfffff; /* 32-bit code loads CR3 */
     EFI_STATUS status;
     UINTN key = 0;
     uint64_t top = UINT64_C(1) << 32;
-    uint8_t gdtr[16], idtr[16];
+    static uint8_t gdtr[16], idtr[16];
     bs = st->BootServices;
     if (bs->HandleProtocol(handle, &loaded_image, (void **)&loaded) != EFI_SUCCESS || !loaded) stop("FIXTURE IMAGE");
     image = (uint64_t)loaded->ImageBase;
     image_end = image + loaded->ImageSize;
     field("IP:FIXTURE:START:IMAGE=", image); field(":BYTES=", loaded->ImageSize); ip_say("\r\n");
-    find_timer(st);
+    find_machine(st);
     pm_last = ip_pm_read(&timer) & IP_PM_MASK;
     check_registers("FIRMWARE", 0);
     check_block();
@@ -543,8 +661,13 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE handle, EFI_SYSTEM_TABLE *st)
         if (d->Type >= EfiLoaderCode && d->Type <= EfiConventionalMemory && end > top) top = end;
     }
     if (timer.memory && timer.address >= top) stop("FIXTURE PM TIMER");
-    const UINTN own = (UINTN)(5 + (top >> 39) + (top >> 30)), pages = own + 1024;
-    if (bs->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &pool) != EFI_SUCCESS) stop("FIXTURE MEMORY");
+    const UINTN own = (UINTN)(5 + (top >> 39) + (top >> 30)), pages = own + 1024 + (cpus - 1) * (FxStack >> 12);
+    if (bs->AllocatePages(AllocateMaxAddress, EfiLoaderData, pages, &pool) != EFI_SUCCESS) stop("FIXTURE MEMORY");
+    if (cpus > 1) {
+        if (bs->AllocatePages(AllocateMaxAddress, EfiLoaderData, 1, &low) != EFI_SUCCESS || !low) stop("FIXTURE LOW PAGE");
+        start_page = low;
+        stacks = pool + ((own + 1024) << 12); /* the top of other n, from 1, is n * FxStack above */
+    }
     tables = pool;
     tables_end = pool + (pages << 12);
     area = (pool + (own << 12) + 0x1fffff) & ~UINT64_C(0x1fffff);
@@ -554,6 +677,10 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE handle, EFI_SYSTEM_TABLE *st)
     for (unsigned v = 0; v < 256; ++v) ip_idt_gate(idt, v, (uint64_t)fx_gates + 16 * v, IpSelCode, 0);
     gdtr[0] = sizeof gdt - 1; gdtr[1] = 0; ip_put64(gdtr + 2, (uint64_t)gdt);
     idtr[0] = 0xff; idtr[1] = 0x0f; ip_put64(idtr + 2, (uint64_t)idt);
+    other.cr3 = pool;
+    other.gdtr = gdtr;
+    other.idtr = idtr;
+    other.then = other_main;
 
     if (HV_FAULT_IP != 9) ip_call(IpCallKeep, 0, 0, 0, 0);
     /* A notification may change the map, so a refused call is made again with a new key. */

@@ -277,4 +277,24 @@ on_own_cs:
     call r10
     ud2
 fx_switch ENDP
+
+; Where the start page (ip_start_page.h) leaves another processor: 64-bit mode, interrupts
+; off, no stack, RCX = FxOther of ip_fixture.c. Goes on as fx_switch, on its stack.
+PUBLIC fx_join
+fx_join PROC
+    mov rax, cr0
+    or eax, 10022h              ; WP, NE, MP
+    mov cr0, rax
+    mov rax, cr4
+    or eax, 640h                ; OSXMMEXCPT, OSFXSR, MCE
+    mov cr4, rax
+    mov r9, [rcx+24]
+    lea rsp, [r9-30h]
+    mov rax, [rcx+32]
+    mov [rsp+28h], rax          ; the fifth argument
+    mov rdx, [rcx+8]
+    mov r8, [rcx+16]
+    mov rcx, [rcx]
+    jmp fx_switch
+fx_join ENDP
 END
