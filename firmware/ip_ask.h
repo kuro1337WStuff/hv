@@ -301,11 +301,15 @@ static const char *volumes_ask(EFI_BOOT_SERVICES *bs, EFI_HANDLE own, int before
     for (UINTN i = 0; i < v->count && !why; ++i) {
         volume[i].own = handles[i] == own;
         volume[i].has = (uint8_t)volume_has(bs, handles[i], i, volume[i].own, say);
-#if HV_IP_REFUSE == 6
-        if (before) { volume[i].own = 0; volume[i].has = 1; }
-#endif
         v->with += volume[i].has;
     }
+#if HV_IP_REFUSE == 6
+    if (before) { /* two that nobody chooses between, however many the firmware has connected */
+        volume[0].own = volume[1].own = 0;
+        volume[0].has = volume[1].has = 1;
+        why = ip_volume_before(volume, 2);
+    }
+#endif
     if (!why) why = before ? ip_volume_before(volume, (unsigned)v->count) : ip_volume_pick(volume, (unsigned)v->count, &v->index);
     if (!why && !before) { v->pick = handles[v->index]; v->own = volume[v->index].own; }
     if (why && v->with > 1 && !say)

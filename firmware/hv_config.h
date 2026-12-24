@@ -495,8 +495,8 @@
 /** Non-zero only in a negative image of the loader (`build.cmd inplace refuse-<word>`), in which
  * one answer of the machine is false. It has to refuse by name before it takes anything, and
  * the firmware then starts the operating system: 1 memory encryption is on (MEMORY ENCRYPTION
- * ON), 4 a value moves between two looks (VALUE MOVES BY ITSELF), 6 every volume but our own
- * has a boot manager and there are two or more (BOOT MANAGER ON TWO VOLUMES), 7 there is a
+ * ON), 4 a value moves between two looks (VALUE MOVES BY ITSELF), 6 two volumes have a boot
+ * manager and neither is our own (BOOT MANAGER ON TWO VOLUMES), 7 there is a
  * serial card that cannot be reached (LOG CARD CLOSED). With two processors or more: 2 the
  * second one has other memory types (PROCESSOR MEMORY TYPES), 3 its TSC is ahead (PROCESSOR
  * TSC), 5 one of them did not run (PROCESSORS NOT ALL HERE). */
