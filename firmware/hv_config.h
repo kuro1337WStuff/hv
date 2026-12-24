@@ -607,6 +607,19 @@
 #error hv_config.h: HV_IP_STARVE is built with HV_INPLACE = 1 and no other variant
 #endif
 
+/** 1 in the image of `build.cmd inplace cost`: its loader starts nothing, times instructions and
+ * pieces of a kernel's entry before and behind its own entry, and stops (ip_cost_run.h). */
+#ifndef HV_IP_COST
+#define HV_IP_COST 0
+#endif
+#if HV_IP_COST != 0 && HV_IP_COST != 1
+#error hv_config.h: HV_IP_COST is 0 or 1
+#endif
+#if HV_IP_COST && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
+                   HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE)
+#error hv_config.h: HV_IP_COST is built with HV_INPLACE = 1 and no other variant
+#endif
+
 /** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
  * board that starts at the reset vector, 0 with a guest of our own, a probe or
  * the observation of the processor start. Only the DEF field uses it here. It
@@ -706,7 +719,8 @@ enum {
  * processors alone (HV_GUEST_ALONE), E3h to E7h its negatives (HV_FAULT_GUEST 1 to 5); E8h the
  * in-place hypervisor with a hidden PCI device (HV_IP_HIDE_CLASS), E9h and EAh its negatives
  * (HV_IP_HIDE_OPEN 1 and 2); EBh the in-place hypervisor that interrupts deliveries, ECh to EEh
- * its negatives (HV_IP_DELIVERY 1 to 4); F1h to F7h the loader that refuses (HV_IP_REFUSE 1 to
+ * its negatives (HV_IP_DELIVERY 1 to 4); EFh the image that times instructions (HV_IP_COST);
+ * F1h to F7h the loader that refuses (HV_IP_REFUSE 1 to
  * 7); F8h the in-place fixture in x2APIC mode (HV_IP_X2APIC), F9h and FAh the negatives of the
  * xAPIC page (HV_IP_PAGE_FAULT 1 and 2); FBh and FCh the in-place hypervisor with HV_FAULT_IP 17
  * and 18; FDh the loader with HV_IP_REFUSE 8; FEh the in-place fixture that sends without a
@@ -766,6 +780,8 @@ enum {
 #define HV_CFG_FIXTURE (0xea + HV_FAULT_IP)
 #elif HV_IP_DELIVERY
 #define HV_CFG_FIXTURE (0xea + HV_IP_DELIVERY)
+#elif HV_IP_COST
+#define HV_CFG_FIXTURE 0xef
 #elif HV_INPLACE
 #define HV_CFG_FIXTURE (0xd0 + HV_FAULT_IP)
 #else
