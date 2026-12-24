@@ -11,7 +11,8 @@
 #ifndef HV_IP_FIXTURE_SMP_H
 #define HV_IP_FIXTURE_SMP_H
 #include <stdint.h>
-#include "ip_clock.h" /* IpPmTimer */
+#include "ip_clock.h"       /* IpPmTimer */
+#include "stock_npt_plan.h" /* StockMtrr; needs Uefi.h or HV_NPT_HOST_TYPES before it */
 
 /** What the caller hands over. All memory, the tables in CR3 too, is mapped one to one,
  * writable and executable, by those tables, as are the APIC's registers in xAPIC mode. The
@@ -19,7 +20,8 @@
  * below 4 GiB, because 32-bit code of the start page loads it. */
 typedef struct {
     uint64_t start_page;  /**< a page below 1 MiB, its number is the vector of the STARTUP */
-    uint64_t memory;      /**< whole pages, any address */
+    uint64_t memory;      /**< whole pages of WB memory from 1 MiB to 4 GiB: neither the fixed
+                           *   MTRRs nor TOP_MEM2, which count elsewhere, are looked at */
     uint64_t memory_bytes;/**< at least sg_memory_bytes(cpus) */
     const uint32_t *ids;  /**< the APIC IDs of the MADT, the caller's among them, each 0 to 254 */
     uint32_t cpus;
@@ -41,6 +43,9 @@ typedef struct {
  * "SMP NMI TWICE";
  * shared memory: "SMP COUNTER", "SMP PAGE WRONG" (neither the old nor the new page), "SMP OLD
  * PAGE" (the old one, after everybody has invalidated the entry);
+ * MTRRs: "SMP NO FREE MTRR", "SMP MTRR TYPE" (the memory is not WB), "SMP MTRR VALUE" (OTHER is
+ * the MSR), "SMP MTRR MEMORY" (a wrong value beside or in the range, OTHER is its page), "SMP
+ * MTRR STUCK" (a processor did not go on);
  * end: "SMP NOT RUNNING", "SMP NOT SILENT" (a processor runs on after its INIT). */
 void ip_fixture_smp(const IpFixtureSmp *with);
 
@@ -83,11 +88,44 @@ static inline const char *sg_nmi_verdict(uint32_t got, uint32_t sent)
 /** The block of a processor: its record in the first page, one page for each interrupt
  * stack, and its stack, which begins at the end. */
 enum { SgCpuBytes = 0x8000, SgIstBytes = 0x1000 };
-/** The IDT, the blocks, the shared pages. */
+/** The IDT, the blocks, the shared pages, and then the regions: aligned pieces of 2 MiB, so
+ * that each can be one leaf of a nested map until an MTRR cuts it. */
 static inline uint64_t sg_cpu_at(uint64_t memory, uint32_t index) { return memory + 0x1000 + (uint64_t)index * SgCpuBytes; }
 /** Three tables that lead to the window, and the two pages that it shows in turn. */
 enum { SgSharedPages = 5 };
-static inline uint64_t sg_memory_bytes(uint32_t cpus) { return sg_cpu_at(0, cpus) + SgSharedPages * 0x1000; }
+enum { SgRegionBytes = 0x200000, SgRegions = 1 };
+static inline uint64_t sg_region_at(uint64_t memory, uint32_t cpus, uint32_t region)
+{
+    const uint64_t behind = sg_cpu_at(memory, cpus) + SgSharedPages * 0x1000;
+    return ((behind + SgRegionBytes - 1) & ~(uint64_t)(SgRegionBytes - 1)) + (uint64_t)region * SgRegionBytes;
+}
+/** Enough at any address. */
+static inline uint64_t sg_memory_bytes(uint32_t cpus)
+{
+    return sg_cpu_at(0, cpus) + SgSharedPages * 0x1000 + (uint64_t)(SgRegions + 1) * SgRegionBytes;
+}
+
+/* ---- MTRRs ---- */
+/** The page of a region that gets another type; the pages before and behind it keep theirs. */
+enum { SgBorder = 0x101000 };
+/** The values of a variable pair that make this page WT inside WB memory. WT, because both
+ * types are cached, and the other processors go on using the page as WB, against p. 691:
+ * with UC they could disagree about it. A range is a power of two, at least 4 KiB and
+ * aligned to its size (p. 687).
+ * @param which 0 the first free pair, 1 the second one.
+ * @return NULL or the name of a stop. */
+static inline const char *sg_mtrr_choose(const StockMtrr *m, uint64_t region, uint32_t which, uint32_t *pair,
+                                         uint64_t *base, uint64_t *mask)
+{
+    uint32_t i = 0;
+    for (; i < m->count; ++i) if (!(m->mask[i] & 0x800) && !which--) break;
+    if (i >= m->count) return "SMP NO FREE MTRR";
+    if (stock_mtrr_type(m, region) != StockMtrrWb || !stock_mtrr_uniform(m, region, SgRegionBytes)) return "SMP MTRR TYPE";
+    *pair = i;
+    *base = (region + SgBorder) | StockMtrrWt;
+    *mask = stock_mtrr_field(m) | 0x800;
+    return 0;
+}
 
 /** The index of each processor by its APIC ID, 0 for the caller and then in the order of
  * the MADT; FFh for an ID that is not there.

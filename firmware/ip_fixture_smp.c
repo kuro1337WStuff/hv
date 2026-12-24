@@ -39,7 +39,8 @@ typedef struct SgCpu {
     volatile uint32_t nmis, ticks, foreign;
     volatile uint32_t total;    /**< fixed messages that arrived */
     volatile uint32_t sent[2];  /**< messages it sent, one for each target: fixed, NMI */
-    volatile uint32_t beat;     /**< it runs: raised in the last loop */
+    volatile uint32_t beat;     /**< it runs: raised in the loops that nothing interrupts */
+    volatile uint64_t gap;      /**< the longest time between two of them, in TSC ticks */
     uint32_t wanted;            /**< and that were sent to it */
     uint32_t turn;              /**< its count of turns; the same everywhere */
     volatile uint32_t got[SgWindow];
@@ -72,6 +73,8 @@ typedef struct {
     uint64_t page[2];            /**< what it leads to in turn */
     volatile long answers;       /**< processors that have invalidated it */
     volatile uint32_t changed;   /**< the last round in which all had */
+    volatile uint32_t written;   /**< the first processor has changed an MTRR */
+    volatile uint32_t over;      /**< the loop beside the MTRR can end */
 } SgBoard;
 
 #define SG_AT(type, field, at) _Static_assert(offsetof(type, field) == (at), #type "." #field " moved: ip_fixture_smp.asm")
@@ -500,7 +503,7 @@ static void check_page(SgCpu *me)
     board.with->say(sg_end(&l));
 }
 
-/* ---- the end ---- */
+/* ---- a memory type that changes ---- */
 /** Every processor from `from` on goes on. */
 static void all_beat(SgCpu *me, uint32_t from, const char *name)
 {
@@ -510,6 +513,124 @@ static void all_beat(SgCpu *me, uint32_t from, const char *name)
     }
 }
 
+/** What this processor's MTRRs say, but for the fixed ones and TOP_MEM2: IpFixtureSmp.memory. */
+static void mtrr_read(StockMtrr *m)
+{
+    int r[4];
+    __cpuid(r, (int)0x80000008u);
+    const uint64_t type = __readmsr(0x2ff), pairs = __readmsr(0xfe) & 0xff;
+    m->phys_bits = (UINT8)r[0];
+    m->enabled = (BOOLEAN)(type >> 11 & 1);
+    m->fixed_enabled = 0;
+    m->default_type = (UINT8)type;
+    m->tom2 = 0;
+    m->count = pairs < STOCK_MTRR_MAX_VARIABLE ? (UINT32)pairs : STOCK_MTRR_MAX_VARIABLE;
+    for (UINT32 i = 0; i < m->count; ++i) {
+        m->base[i] = __readmsr(0x200 + 2 * i);
+        m->mask[i] = __readmsr(0x201 + 2 * i);
+    }
+}
+static void msr_write(const SgCpu *me, uint32_t msr, uint64_t value)
+{
+    __writemsr(msr, value);
+    const uint64_t got = __readmsr(msr);
+    if (got != value) fail(me, "SMP MTRR VALUE", msr, value, got);
+}
+/** The caller does not touch the page while the pair is valid, so CR0.CD stays clear: it has
+ * to be the same on all processors (p. 691). The pair is not valid while its base changes. */
+static void mtrr_write(const SgCpu *me, uint32_t pair, uint64_t base, uint64_t mask)
+{
+    __wbinvd();
+    msr_write(me, 0x201 + 2 * pair, 0);
+    msr_write(me, 0x200 + 2 * pair, base);
+    msr_write(me, 0x201 + 2 * pair, mask);
+    __writecr3(__readcr3());
+}
+
+/** A processor's own word in the pages before, in and behind the border. */
+static volatile uint64_t *word_at(uint32_t region, unsigned page, uint32_t index)
+{
+    return (volatile uint64_t *)(sg_region_at(board.with->memory, board.cpus, region) + SgBorder - 0x1000 + page * 0x1000 + 8 * index);
+}
+/** Raise the own words and look at those of the next processor, which only ever rise. The
+ * words share cache lines. No instruction of this loop is one that a hypervisor needs to
+ * intercept, and interrupts are off: only an NMI reaches it.
+ * @param regions they are used in turn, from `first`. */
+static void work_beside(SgCpu *me, uint32_t first, uint32_t regions)
+{
+    uint64_t own[SgRegions], next[SgRegions][3];
+    const uint32_t beside = me->index + 1 < board.cpus ? me->index + 1 : 1;
+    for (uint32_t i = 0; i < regions; ++i) {
+        own[i] = *word_at(first + i, 0, me->index);
+        for (unsigned p = 0; p < 3; ++p) next[i][p] = *word_at(first + i, p, beside);
+    }
+    me->gap = 0;
+    _disable();
+    const uint64_t begin = __rdtsc();
+    uint64_t last = begin;
+    for (uint32_t turn = 0; !board.over; ++turn) {
+        const uint32_t i = turn % regions;
+        if (HV_FAULT_GUEST == 4 && board.written && me->index == board.cpus - 1) for (;;) __halt();
+        for (unsigned p = 0; p < 3; ++p) {
+            volatile uint64_t *word = word_at(first + i, p, me->index);
+            const uint64_t mine = *word, seen = *word_at(first + i, p, beside);
+            if (mine != own[i]) fail(me, "SMP MTRR MEMORY", p, own[i], mine);
+            if (seen < next[i][p]) fail(me, "SMP MTRR MEMORY", p, next[i][p], seen);
+            *word = own[i] + 1;
+            next[i][p] = seen;
+        }
+        ++own[i];
+        ++me->beat;
+        const uint64_t now = __rdtsc();
+        if (now - last > me->gap) me->gap = now - last;
+        last = now;
+        patience(me, begin, 2 * SgBarrierMs, "SMP BARRIER", 0, 1, 0);
+    }
+    _enable();
+}
+
+/** The first processor makes one page WT while all the others work in it and on both sides
+ * of it, for more than 2 s without anything that a hypervisor could wait for. Beneath one
+ * that maps the region by one leaf the leaf has to be split (p. 690), and all the others
+ * have to let go of it first: one that is not made to stops the first processor, whose
+ * writes do not come back then. An old translation of the leaf is not seen here: it leads
+ * to the same memory, with an undefined type. */
+static void check_split(SgCpu *me)
+{
+    enum { Ms = 2500 };
+    barrier(me);
+    if (me->index) {
+        work_beside(me, 0, 1);
+        barrier(me);
+        return;
+    }
+    StockMtrr m;
+    uint32_t pair = 0;
+    uint64_t base = 0, mask = 0, gap = 0;
+    mtrr_read(&m);
+    const char *why = sg_mtrr_choose(&m, sg_region_at(board.with->memory, board.cpus, 0), 0, &pair, &base, &mask);
+    if (why) fail(me, why, 0, 0, m.count);
+    all_beat(me, 1, "SMP MTRR STUCK");
+    const uint64_t begin = __rdtsc();
+    mtrr_write(me, pair, base, mask);
+    const uint64_t took = since(begin);
+    board.written = 1;
+    spin_us(1000);
+    all_beat(me, 1, "SMP MTRR STUCK");
+    while (since(begin) < Ms * board.tsc_ms) patience(me, begin, SgBarrierMs, "SMP BARRIER", 0, 0, 0);
+    mtrr_write(me, pair, m.base[pair], m.mask[pair]);
+    all_beat(me, 1, "SMP MTRR STUCK");
+    board.over = 1;
+    barrier(me);
+    board.over = 0;
+    for (uint32_t i = 1; i < board.cpus; ++i) if (cpu_of(i)->gap > gap) gap = cpu_of(i)->gap;
+    SgLine l;
+    l.used = 0;
+    sg_text(&l, "SMP:MTRR:SPLIT"); sg_field(&l, ":MS=", Ms); sg_field(&l, ":PAIR=", pair); sg_field(&l, ":BASE=", base);
+    sg_field(&l, ":TOOK=", took); sg_field(&l, ":GAP=", gap);
+    board.with->say(sg_end(&l));
+}
+
 /** What every processor does once all of them run. */
 static void run(SgCpu *me)
 {
@@ -517,9 +638,11 @@ static void run(SgCpu *me)
     check_messages(me);
     check_counter(me);
     check_page(me);
+    check_split(me);
     barrier(me);
 }
 
+/* ---- the end ---- */
 /** An INIT to all the others while they compute, and from then on none of them runs. */
 static void check_end(SgCpu *me)
 {
@@ -661,7 +784,8 @@ void ip_fixture_smp(const IpFixtureSmp *with)
     board.cpus = with->cpus;
     __cpuid(r, 1);
     if (!sg_number(with->ids, with->cpus, (uint32_t)r[1] >> 24, board.index, board.id) || with->memory & 0xfff ||
-        with->memory_bytes < sg_memory_bytes(with->cpus) ||
+        with->memory_bytes < sg_memory_bytes(with->cpus) || with->memory < 0x100000 ||
+        (with->memory + with->memory_bytes) >> 32 ||
         ip_start_build((uint8_t *)with->start_page, with->start_page, __readcr3(), (uint64_t)sg_enter, (uint64_t)&board))
         with->stop("SMP PARAMETERS");
     __stosb((unsigned char *)with->memory, 0, sg_memory_bytes(with->cpus));

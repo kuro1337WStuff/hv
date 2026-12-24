@@ -1,10 +1,11 @@
 /** @file Host test of firmware/ip_fixture_smp.h: the message forms against the ICR of AMD
  * APM vol. 2, 24593 Rev. 3.46, physical pp. 1136-1138, and against the hypervisor's own
- * reading of them (ip_smp.h); the numbering of the processors; the verdicts; the memory; a
- * line. What the guest does with them only a machine shows.
+ * reading of them (ip_smp.h); the numbering of the processors; the verdicts; the memory; the
+ * MTRR pair; a line. What the guest does with them only a machine shows.
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_fixture_smp_test.c */
 #include <stdio.h>
 #include <string.h>
+#define HV_NPT_HOST_TYPES 1
 #include "../../firmware/ip_smp.h"
 #include "../../firmware/ip_fixture_smp.h"
 
@@ -91,7 +92,44 @@ static int check_memory(void)
     for (uint32_t cpus = 1; cpus < 256; ++cpus) {
         CHECK(sg_memory_bytes(cpus) >= sg_cpu_at(0, cpus - 1) + SgCpuBytes + SgSharedPages * 0x1000);
         CHECK(!(sg_memory_bytes(cpus) & 0xfff));
+        /* The regions are aligned, behind the shared pages and inside, wherever it begins. */
+        for (uint64_t at = 0x40000000; at < 0x40400000; at += 0x1000) {
+            const uint64_t first = sg_region_at(at, cpus, 0), last = sg_region_at(at, cpus, SgRegions - 1);
+            CHECK(!(first % SgRegionBytes) && first >= sg_cpu_at(at, cpus) + SgSharedPages * 0x1000);
+            CHECK(last == first + (uint64_t)(SgRegions - 1) * SgRegionBytes);
+            CHECK(last + SgRegionBytes <= at + sg_memory_bytes(cpus));
+        }
     }
+    return 0;
+}
+
+/** Pairs 0 and 2 are in use, 1 and 3 free: one page of the region becomes WT and nothing else
+ * changes. */
+static int check_mtrr(void)
+{
+    enum { Region = 0x40000000 };
+    StockMtrr m;
+    uint32_t pair = 9;
+    uint64_t base = 0, mask = 0;
+    memset(&m, 0, sizeof m);
+    m.enabled = 1; m.default_type = StockMtrrWb; m.phys_bits = 45; m.count = 4;
+    m.base[0] = 0x80000000; m.mask[0] = UINT64_C(0x1fff80000800); /* UC from 2 GiB */
+    m.base[2] = 0xc0000000; m.mask[2] = UINT64_C(0x1fffc0000800);
+    CHECK(!sg_mtrr_choose(&m, Region, 0, &pair, &base, &mask) && pair == 1);
+    CHECK(base == Region + 0x101004 && mask == UINT64_C(0x1ffffffff800));
+    StockMtrr with = m;
+    with.base[pair] = base; with.mask[pair] = mask;
+    CHECK(!stock_mtrr_uniform(&with, Region, SgRegionBytes));
+    for (uint64_t at = 0; at < SgRegionBytes; at += 0x1000)
+        CHECK(stock_mtrr_type(&with, Region + at) == (at == SgBorder ? StockMtrrWt : StockMtrrWb));
+    CHECK(!sg_mtrr_choose(&m, Region, 1, &pair, &base, &mask) && pair == 3);
+    CHECK(is(sg_mtrr_choose(&m, Region, 2, &pair, &base, &mask), "SMP NO FREE MTRR"));
+    CHECK(is(sg_mtrr_choose(&m, 0x80000000, 0, &pair, &base, &mask), "SMP MTRR TYPE"));
+    CHECK(is(sg_mtrr_choose(&with, Region, 0, &pair, &base, &mask), "SMP MTRR TYPE")); /* cut already */
+    m.enabled = 0;
+    CHECK(is(sg_mtrr_choose(&m, Region, 0, &pair, &base, &mask), "SMP MTRR TYPE"));
+    m.count = 0;
+    CHECK(is(sg_mtrr_choose(&m, Region, 0, &pair, &base, &mask), "SMP NO FREE MTRR"));
     return 0;
 }
 
@@ -115,7 +153,7 @@ static int check_line(void)
 
 int main(void)
 {
-    if (check_forms() || check_vectors() || check_verdicts() || check_numbers() || check_memory() || check_line()) return 1;
-    puts("guest for all processors: forms, vectors, verdicts, numbers, memory, line: PASS");
+    if (check_forms() || check_vectors() || check_verdicts() || check_numbers() || check_memory() || check_mtrr() || check_line()) return 1;
+    puts("guest for all processors: forms, vectors, verdicts, numbers, memory, MTRR, line: PASS");
     return 0;
 }
