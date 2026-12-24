@@ -66,7 +66,7 @@ typedef struct {
     volatile long lock;   /**< the map lock: 0, or the index of its owner + 1 */
     volatile long closed; /**< the gate: nobody may enter the guest */
     volatile long epoch;  /**< changes of the map so far */
-    volatile long stop;   /**< the machine has stopped */
+    volatile long stop;   /**< 0, or the index of the processor that stopped the machine + 1 */
 } IpSmpBoard;
 
 /** May a processor go from one state to the other? Bit `to` of ip_smp_next[from]. */
@@ -421,6 +421,21 @@ static inline const char *ip_smp_entry_gate(IpSmpCpu *c, const uint8_t *vmcb, lo
 
 /** First after every #VMEXIT, and after an ip_smp_enter() that no VMRUN follows. */
 static inline void ip_smp_left(IpSmpCpu *c) { IP_SMP_STEP(); _InterlockedExchange(&c->inside, 0); }
+
+/* ---- the stop ---- */
+typedef enum {
+    IpSmpStopFirst, /**< this processor stops the machine now */
+    IpSmpStopOwn,   /**< it did so before: a fault in the output of its stop, or the second step */
+    IpSmpStopOther  /**< another one did */
+} IpSmpStop;
+
+/** Claim the stop of the machine. */
+static inline IpSmpStop ip_smp_stop(IpSmpBoard *b, uint32_t me)
+{
+    IP_SMP_STEP();
+    const long owner = _InterlockedCompareExchange(&b->stop, (long)me + 1, 0);
+    return !owner ? IpSmpStopFirst : owner == (long)me + 1 ? IpSmpStopOwn : IpSmpStopOther;
+}
 
 /* ---- the guest's NMI ---- */
 /** An injected NMI does not hold back the next one (p. 1016), while on the machine the next

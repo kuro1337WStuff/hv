@@ -95,21 +95,26 @@ static void ip_apic_send(const IpCpu *c, uint32_t low, uint32_t id)
 }
 
 /* ---- stops ---- */
-/** The first processor that stops the machine goes on and prints; every other one ends
- * here. INIT and not NMI: it also takes a processor that runs outside, into the INIT state.
- * One in the guest exits with 5Eh and finds `stop` set. */
+/** The first processor that stops the machine goes on and prints, also when it comes here
+ * again; every other one ends here. INIT and not NMI: it also takes a processor that runs
+ * outside, into the INIT state. One in the guest exits with 5Eh and finds `stop` set. */
 static void ip_others_stop(IpCpu *c)
 {
     if (ip_hv->cpus == 1) return;
-    if (_InterlockedCompareExchange(&ip_hv->board.stop, 1, 0)) ip_halt(c);
-    (void)ip_apic_try(c, IpIcrOthers | IpIcrInit, 0);
+    const IpSmpStop claim = ip_smp_stop(&ip_hv->board, c->index);
+    if (claim == IpSmpStopOther) ip_halt(c);
+    if (claim == IpSmpStopFirst) (void)ip_apic_try(c, IpIcrOthers | IpIcrInit, 0);
 }
+/** A stop with a line about the processor that did not answer. Its record is read before the
+ * others are stopped, which changes it, and printed by the one processor that owns the stop. */
 __declspec(noreturn) static void ip_stop_for(const char *name, uint32_t which)
 {
     const IpSmpCpu *s = &ip_hv->smp[which];
-    ip_field("HV:IP:NOANSWER:CPU=", which); ip_field(":ID=", s->id); ip_field(":STATE=", (uint64_t)s->state);
-    ip_field(":INSIDE=", (uint64_t)s->inside); ip_field(":PENDING=", (uint64_t)s->pending);
-    ip_field(":SEEN=", (uint64_t)s->seen); ip_field(":EPOCH=", (uint64_t)ip_hv->board.epoch); ip_out("\r\n");
+    const long state = s->state, inside = s->inside, pending = s->pending, seen = s->seen, epoch = ip_hv->board.epoch;
+    ip_others_stop(ip_cpu());
+    ip_field("HV:IP:NOANSWER:CPU=", which); ip_field(":ID=", s->id); ip_field(":STATE=", (uint64_t)state);
+    ip_field(":INSIDE=", (uint64_t)inside); ip_field(":PENDING=", (uint64_t)pending);
+    ip_field(":SEEN=", (uint64_t)seen); ip_field(":EPOCH=", (uint64_t)epoch); ip_out("\r\n");
     ip_stop(name);
 }
 /** Whoever holds the map lock now; the caller itself if it was given back just now. */

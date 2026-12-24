@@ -628,7 +628,9 @@ static void board(void)
     ip_smp_left(&c);
     CHECK(ip_smp_enter(&b,&c,&epoch)==IpSmpEnterFlush);
     ip_smp_left(&c);
-    b.stop=1;
+    /* The stop belongs to the first one, which may come back; nobody enters any more. */
+    CHECK(ip_smp_stop(&b,2)==IpSmpStopFirst && b.stop==3);
+    CHECK(ip_smp_stop(&b,2)==IpSmpStopOwn && ip_smp_stop(&b,0)==IpSmpStopOther && ip_smp_stop(&b,3)==IpSmpStopOther && b.stop==3);
     CHECK(ip_smp_enter(&b,&c,&epoch)==IpSmpEnterHeld && !c.inside);
 
     /* The real INIT is taken once the count stands still for three readings. */

@@ -85,6 +85,7 @@ typedef struct {
     uint8_t x2;            /**< its APIC is in x2APIC mode */
     uint8_t refused;       /**< HV:IP:MSRGP lines so far */
     uint8_t told;          /**< lines so far that ip_tell() counts */
+    uint8_t faults;        /**< of the hypervisor on this processor so far, at most 2 */
     char line[IpLineMost]; /**< goes to the log as a whole, so that no two lines mix */
 } IpCpu;
 _Static_assert(offsetof(IpCpu, gdt) % 0x1000 == 0 && offsetof(IpCpu, bank) % 16 == 0 && offsetof(IpCpu, stack) % 0x1000 == 0,
@@ -189,6 +190,7 @@ static void ip_stop_lines(const char *name)
     const IpCpu *c = ip_cpu();
     ip_out("HV:IP:STOP="); ip_out(name); ip_out("\r\n");
     if (c && ip_hv->cpus > 1) { ip_field("HV:IP:ON:CPU=", c->index); ip_out("\r\n"); }
+    if (HV_FAULT_IP == 16 && c) __ud2();
     if (c && c->exits) {
         const uint8_t *v = c->vmcb;
         const IpBank *b = &c->bank;
@@ -218,6 +220,18 @@ __declspec(noreturn) static void ip_halt(const IpCpu *c)
 }
 static void ip_others_stop(IpCpu *c); /* ip_processors.h */
 
+/** The end of a stop, behind its lines: reset the machine after a minute. */
+__declspec(noreturn) static void ip_stop_end(const IpCpu *c)
+{
+    ip_log_drain(&ip_log);
+    if (ip_hv && ip_hv->reset_port) {
+        const uint64_t deadline = ip_clock_deadline(&ip_hv->clock, 60 * IP_CLOCK_UNITS_PER_SECOND);
+        while (!ip_clock_due(deadline)) _mm_pause();
+        __outbyte(ip_hv->reset_port, ip_hv->reset_value);
+    }
+    ip_halt(c);
+}
+
 /** Stop the machine, and reset it after a minute. In the loader as a guest the hypervisor
  * prints and stops. */
 __declspec(noreturn) static void ip_stop(const char *name)
@@ -226,13 +240,7 @@ __declspec(noreturn) static void ip_stop(const char *name)
     IpCpu *c = ip_cpu();
     if (c) ip_others_stop(c);
     ip_stop_lines(name);
-    ip_log_drain(&ip_log);
-    if (ip_hv && ip_hv->reset_port) {
-        const uint64_t deadline = ip_clock_deadline(&ip_hv->clock, 60 * IP_CLOCK_UNITS_PER_SECOND);
-        while (!ip_clock_due(deadline)) _mm_pause();
-        __outbyte(ip_hv->reset_port, ip_hv->reset_value);
-    }
-    ip_halt(c);
+    ip_stop_end(c);
 }
 
 /* StockSmpCpuOps of the processor this runs on. */
@@ -366,12 +374,26 @@ int IpHostStart(IpStart *start)
     return ip_enter(c);
 }
 
+/** A fault of the hypervisor itself. The output of a stop can fault too, and would do so again
+ * each time: the second fault of a processor gets the stop line alone, a third one halts. */
 void IpFault(const IpTrap *trap)
 {
+    IpCpu *c = ip_cpu();
+    const unsigned before = c ? c->faults : 0;
+    if (before == 2) ip_halt(c);
+    if (c) {
+        ++c->faults;
+        if (c->used) ip_out("\r\n"); /* the line that the fault has cut */
+    }
     ip_field("HV:IP:FAULT:VECTOR=", trap->vector); ip_field(":ERROR=", trap->error);
     ip_field(":RIP=", trap->rip); ip_field(":RSP=", trap->rsp); ip_field(":RFLAGS=", trap->rflags);
     ip_field(":CR2=", __readcr2()); ip_field(":RCX=", trap->rcx); ip_field(":RDX=", trap->rdx);
     ip_out("\r\n");
+    if (before) {
+        ip_others_stop(c);
+        ip_out("HV:STOCK:STOP:HOST FAULT\r\n");
+        ip_stop_end(c);
+    }
     ip_stop("HOST FAULT");
 }
 
