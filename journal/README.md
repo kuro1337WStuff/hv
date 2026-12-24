@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[437 · What a program in Windows sees of the hypervisor](trials/437.md) — `feature/inventory` at `a7bf6668`.** Forty of about 1,600 facts differ, from seven causes, one of them still open.
+
 **[436 · The loader refuses, and Windows starts as if nothing had been](trials/436.md) — `feature/inplace-admission` at `10a80bdc`.** Same boot entries, same view of the machine.
 
 **[435 · Windows on four processors, with a loader that asks more](trials/435.md) — `feature/inplace-admission` at `10a80bdc`.** Two boots as declared.
@@ -17,6 +19,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 **[433 · Nothing changed where nothing had to](trials/433.md) — `feature/inplace-admission` at `10a80bdc`.** Ten boots as declared.
 
 **[432 · The look program says whether the hypervisor would go](trials/432.md) — `feature/inplace-admission` at `10a80bdc`.** On the bench it says yes.
+
+**[431 · A first look at what a program in Windows sees, and a comparison that let too much pass](trials/431.md) — `feature/inventory` at `ac5b2777`.** Repaired and done again in 437.
 
 **[430 · Windows on four processors with the plain image](trials/430.md) — `feature/inplace-card` at `b2d1f257`.** The state that was merged. Two boots as declared.
 
