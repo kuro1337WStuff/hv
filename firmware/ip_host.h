@@ -33,8 +33,11 @@
  *   HV:IP:STOP=<name>, HV:IP:ON with several processors: which one, HV:IP:AT and
  *   HV:IP:REGS, HV:STOCK:STOP:<name>. AT ends in BYTES, the bytes at RIP, if the last exit
  *                was a page fault of a data access
- * The last one is the line on which the bench tools end a run. No stop line is ever
- * left out. A minute later the hypervisor resets the machine, if its firmware says how. */
+ *   HV:IP:RESET=<way>
+ *                the next moment the machine is to be reset: FADT, CF9 (ip_reset.h) or
+ *                SHUTDOWN. A second one says that the way before did not work
+ * HV:STOCK:STOP is the line on which the bench tools end a run. No stop line is ever
+ * left out. A minute later the hypervisor resets the machine. */
 #ifndef HV_IP_HOST_H
 #define HV_IP_HOST_H
 #include "ip_acpi.h"
@@ -50,6 +53,7 @@
 #include "ip_pci_hide.h"
 #include "ip_pci_way.h"
 #include "ip_port.h"
+#include "ip_reset.h"
 #include "ip_smp.h"
 #include "ip_tables.h"
 #include "ip_apic_store.h"
@@ -229,22 +233,60 @@ static void ip_stop_lines(const char *name)
     ip_out("HV:STOCK:STOP:"); ip_out(name); ip_out("\r\n");
 }
 
-/** The end of this processor. In the hypervisor GIF is 0, so nothing wakes the HLT. */
+/** From here on the machine only waits for its reset, and GIF may be 1: an NMI, a machine
+ * check and a redirected INIT return. Any processor may do this while others still run: only
+ * the lower half of a gate changes, and that in one store. Not with an interrupt stack: the
+ * stack in use is good, also behind a #DF, which has its own. */
+static void ip_end_gates(void)
+{
+    ip_idt_gate(ip_hv->idt, 2, (uint64_t)ip_end_gate, IpSelCode, 0);
+    ip_idt_gate(ip_hv->idt, 18, (uint64_t)ip_end_gate, IpSelCode, 0);
+    ip_idt_gate(ip_hv->idt, 30, (uint64_t)ip_end_sx_gate, IpSelCode, 0);
+}
+
+/** The end of this processor. In the hypervisor GIF is 1: the reset may be made by an SMI,
+ * whose handler can wait for all processors. What wakes the HLT finds the next one.
+ *
+ * A processor that nobody has started halts while the others run on, and the IDT is one for
+ * all: their NMIs need the gate that counts them. So the gates change at a stop only. */
 __declspec(noreturn) static void ip_halt(const IpCpu *c)
 {
     if (c) ip_smp_stopped(&ip_hv->smp[c->index]);
+    _disable();
+    if (ip_hv) {
+        if (ip_hv->cpus == 1 || ip_hv->board.stop) ip_end_gates();
+        __svm_stgi();
+    }
     for (;;) { _disable(); __halt(); }
 }
 static void ip_others_stop(IpCpu *c); /* ip_processors.h */
 
-/** The end of a stop, behind its lines: reset the machine after a minute. */
+static void ip_reset_say(const char *way, uint16_t port, uint8_t value)
+{
+    ip_out("HV:IP:RESET="); ip_out(way); ip_field(":PORT=", port); ip_field(":VALUE=", value); ip_out("\r\n");
+    ip_log_drain(&ip_log);
+}
+/** Reset the machine by its ports, now. The other processors are in the guest or in ip_halt().
+ * An NMI and an INIT must be able to return: with a single processor behind ip_end_gates() only.
+ * @return only if the machine is still there, after at most twice IP_RESET_WAIT, with GIF = 0. */
+static void ip_reset(void) { ip_reset_ports(&ip_hv->clock, ip_hv->reset_port, ip_hv->reset_value, ip_reset_say); }
+
+/** The end of a stop, behind its lines: reset the machine after a minute, by its ports and
+ * then by a shutdown of the processor: an exception without an IDT. The chipset answers the
+ * shutdown with a reset (PPR 57883 Rev. 0.51 vol. 6, Family 1Ah Model 11h, physical p. 25;
+ * AM5: not checked). */
 __declspec(noreturn) static void ip_stop_end(const IpCpu *c)
 {
+    static const uint8_t no_idt[16];
     ip_log_drain(&ip_log);
-    if (ip_hv && ip_hv->reset_port) {
-        const uint64_t deadline = ip_clock_deadline(&ip_hv->clock, 60 * IP_CLOCK_UNITS_PER_SECOND);
-        while (!ip_clock_due(deadline)) _mm_pause();
-        __outbyte(ip_hv->reset_port, ip_hv->reset_value);
+    if (ip_hv) {
+        ip_end_gates();
+        ip_reset_wait(&ip_hv->clock, 60 * IP_CLOCK_UNITS_PER_SECOND, 0, 0);
+        ip_reset();
+        ip_reset_say("SHUTDOWN", 0, 0);
+        __svm_stgi();
+        __lidt((void *)no_idt);
+        __ud2();
     }
     ip_halt(c);
 }
