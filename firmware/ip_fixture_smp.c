@@ -74,6 +74,7 @@ typedef struct {
     volatile long answers;       /**< processors that have invalidated it */
     volatile uint32_t changed;   /**< the last round in which all had */
     volatile uint32_t written;   /**< the first processor has changed an MTRR */
+    volatile long readers;       /**< writers that have read the MTRRs */
     volatile uint32_t over;      /**< the loop beside the MTRR can end */
 } SgBoard;
 
@@ -536,11 +537,11 @@ static void msr_write(const SgCpu *me, uint32_t msr, uint64_t value)
     const uint64_t got = __readmsr(msr);
     if (got != value) fail(me, "SMP MTRR VALUE", msr, value, got);
 }
-/** The caller does not touch the page while the pair is valid, so CR0.CD stays clear: it has
- * to be the same on all processors (p. 691). The pair is not valid while its base changes. */
+/** After a WBINVD. The caller does not touch the page while the pair is valid, so CR0.CD stays
+ * clear: it has to be the same on all processors (p. 691). The pair is not valid while its
+ * base changes. */
 static void mtrr_write(const SgCpu *me, uint32_t pair, uint64_t base, uint64_t mask)
 {
-    __wbinvd();
     msr_write(me, 0x201 + 2 * pair, 0);
     msr_write(me, 0x200 + 2 * pair, base);
     msr_write(me, 0x201 + 2 * pair, mask);
@@ -612,12 +613,14 @@ static void check_split(SgCpu *me)
     if (why) fail(me, why, 0, 0, m.count);
     all_beat(me, 1, "SMP MTRR STUCK");
     const uint64_t begin = __rdtsc();
+    __wbinvd();
     mtrr_write(me, pair, base, mask);
     const uint64_t took = since(begin);
     board.written = 1;
     spin_us(1000);
     all_beat(me, 1, "SMP MTRR STUCK");
     while (since(begin) < Ms * board.tsc_ms) patience(me, begin, SgBarrierMs, "SMP BARRIER", 0, 0, 0);
+    __wbinvd();
     mtrr_write(me, pair, m.base[pair], m.mask[pair]);
     all_beat(me, 1, "SMP MTRR STUCK");
     board.over = 1;
@@ -631,6 +634,64 @@ static void check_split(SgCpu *me)
     board.with->say(sg_end(&l));
 }
 
+/** The first two processors meet; the rest does not come here, so it is no barrier(). The
+ * other one can be one turn ahead when this one looks. */
+static void meet(SgCpu *me)
+{
+    const SgCpu *twin = cpu_of(me->index ^ 1);
+    const uint32_t turn = ++me->turn;
+    for (const uint64_t begin = __rdtsc(); twin->turn != turn && twin->turn != turn + 1;)
+        patience(me, begin, SgMessageMs, "SMP MTRR STUCK", twin->index, turn, twin->turn);
+}
+/** The first two processors write a pair each at the same time, for a page in a region of
+ * their own, while the rest works in all these regions. The pairs are different ones, because
+ * the two can be threads of a core, which can share the registers. Two that make each other
+ * wait for ever are seen only from outside: neither can print. */
+static void check_two_writers(SgCpu *me)
+{
+    enum { Rounds = 100 };
+    barrier(me);
+    if (me->index > 1) {
+        work_beside(me, 1, 2 * SgFresh);
+        barrier(me);
+        return;
+    }
+    StockMtrr m;
+    mtrr_read(&m);
+    _InterlockedIncrement(&board.readers); /* neither writes before both have read */
+    for (const uint64_t begin = __rdtsc(); board.readers != 2;)
+        patience(me, begin, SgBarrierMs, "SMP BARRIER", me->index ^ 1, 2, (uint64_t)board.readers);
+    for (uint32_t r = 0; r < Rounds; ++r) {
+        const uint32_t region = 1 + 2 * (r % SgFresh) + me->index;
+        uint32_t pair = 0;
+        uint64_t base = 0, mask = 0;
+        const char *why = sg_mtrr_choose(&m, sg_region_at(board.with->memory, board.cpus, region), me->index, &pair, &base, &mask);
+        if (why) fail(me, why, region, 0, m.count);
+        if (HV_FAULT_GUEST == 5 && me->index && r == Rounds / 2) for (;;) { _disable(); __halt(); }
+        for (unsigned back = 0; back < 2; ++back) {
+            __wbinvd(); /* before they meet: it takes long, and the writes are to coincide */
+            meet(me);
+            mtrr_write(me, pair, back ? m.base[pair] : base, back ? m.mask[pair] : mask);
+        }
+    }
+    meet(me);
+    if (me->index) {
+        barrier(me);
+        return;
+    }
+    all_beat(me, 2, "SMP MTRR STUCK");
+    board.over = 1;
+    barrier(me);
+    board.over = 0;
+    uint64_t gap = 0;
+    for (uint32_t i = 2; i < board.cpus; ++i) if (cpu_of(i)->gap > gap) gap = cpu_of(i)->gap;
+    SgLine l;
+    l.used = 0;
+    sg_text(&l, "SMP:MTRR:TWO WRITERS"); sg_field(&l, ":ROUNDS=", Rounds); sg_field(&l, ":BESIDE=", board.cpus - 2);
+    sg_field(&l, ":GAP=", gap);
+    board.with->say(sg_end(&l));
+}
+
 /** What every processor does once all of them run. */
 static void run(SgCpu *me)
 {
@@ -639,6 +700,7 @@ static void run(SgCpu *me)
     check_counter(me);
     check_page(me);
     check_split(me);
+    check_two_writers(me);
     barrier(me);
 }
 

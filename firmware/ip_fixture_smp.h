@@ -43,9 +43,9 @@ typedef struct {
  * "SMP NMI TWICE";
  * shared memory: "SMP COUNTER", "SMP PAGE WRONG" (neither the old nor the new page), "SMP OLD
  * PAGE" (the old one, after everybody has invalidated the entry);
- * MTRRs: "SMP NO FREE MTRR", "SMP MTRR TYPE" (the memory is not WB), "SMP MTRR VALUE" (OTHER is
- * the MSR), "SMP MTRR MEMORY" (a wrong value beside or in the range, OTHER is its page), "SMP
- * MTRR STUCK" (a processor did not go on);
+ * MTRRs: "SMP NO FREE MTRR" (two are needed), "SMP MTRR TYPE" (the memory is not WB), "SMP MTRR
+ * VALUE" (OTHER is the MSR), "SMP MTRR MEMORY" (a wrong value beside or in the range, OTHER is
+ * its page), "SMP MTRR STUCK" (a processor did not go on);
  * end: "SMP NOT RUNNING", "SMP NOT SILENT" (a processor runs on after its INIT). */
 void ip_fixture_smp(const IpFixtureSmp *with);
 
@@ -93,7 +93,9 @@ enum { SgCpuBytes = 0x8000, SgIstBytes = 0x1000 };
 static inline uint64_t sg_cpu_at(uint64_t memory, uint32_t index) { return memory + 0x1000 + (uint64_t)index * SgCpuBytes; }
 /** Three tables that lead to the window, and the two pages that it shows in turn. */
 enum { SgSharedPages = 5 };
-enum { SgRegionBytes = 0x200000, SgRegions = 1 };
+/** Region 0 is for the split with one writer. Of the others the first SgFresh rounds with two
+ * writers take a new pair each, because a leaf can be split only once. */
+enum { SgRegionBytes = 0x200000, SgFresh = 4, SgRegions = 1 + 2 * SgFresh };
 static inline uint64_t sg_region_at(uint64_t memory, uint32_t cpus, uint32_t region)
 {
     const uint64_t behind = sg_cpu_at(memory, cpus) + SgSharedPages * 0x1000;

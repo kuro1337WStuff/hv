@@ -491,12 +491,13 @@
 /** Non-zero only in a negative image of it, whose fault is in the guest and has to stop it by
  * name: 1 the last processor gets no STARTUP (SMP NOT STARTED), 2 one message is not sent
  * (SMP MESSAGE LOST), 3 the last processor answers without INVLPG (SMP OLD PAGE), 4 the last
- * processor halts when the memory type has changed (SMP MTRR STUCK). */
+ * processor halts when the memory type has changed (SMP MTRR STUCK), 5 the second of two that
+ * write an MTRR at the same time halts half-way (SMP MTRR STUCK too). */
 #ifndef HV_FAULT_GUEST
 #define HV_FAULT_GUEST 0
 #endif
-#if HV_FAULT_GUEST < 0 || HV_FAULT_GUEST > 4
-#error hv_config.h: HV_FAULT_GUEST is 0 to 4
+#if HV_FAULT_GUEST < 0 || HV_FAULT_GUEST > 5
+#error hv_config.h: HV_FAULT_GUEST is 0 to 5
 #endif
 #if HV_FAULT_GUEST && !HV_GUEST_ALONE
 #error hv_config.h: HV_FAULT_GUEST is built with HV_GUEST_ALONE = 1 only
@@ -598,7 +599,7 @@ enum {
  * its negative (HV_BREAKPOINTS); B1h to B5h the reset fixture
  * (HV_RESET_FIXTURE 1 to 5); D0h the in-place hypervisor and D1h to DEh its
  * negatives (HV_FAULT_IP 1 to 14); E1h the look program (HV_IP_LOOK); E2h the guest for all
- * processors alone (HV_GUEST_ALONE), E3h to E6h its negatives (HV_FAULT_GUEST 1 to 4). */
+ * processors alone (HV_GUEST_ALONE), E3h to E7h its negatives (HV_FAULT_GUEST 1 to 5). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
