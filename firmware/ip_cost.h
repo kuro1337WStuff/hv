@@ -19,7 +19,13 @@ enum {
     IpCostVector = 0xf1,  /**< of the interrupts we send ourselves: in the highest class, so that CR8 = 14
                            *   holds back every other one that the local APIC delivers (p. 1145) */
     IpCostTimerCount = 100, /**< initial count of the APIC timer, with its divider at 1 */
-    IpCostLimit = 110     /**< hundredths: a row above this ratio is named on the screen */
+    IpCostLimit = 110,    /**< hundredths: a row above this ratio is named on the screen */
+    /** Counts for one instruction: a row that is not slower by more is not named, whatever its ratio.
+     * The same instruction differs by some counts from pass to pass: in trial 459 (VMware nested
+     * SVM) a read of CR0, without an exit, took 4 before and 8 behind the entry in one start, and
+     * 8 and 4 in the next. 10 is more than twice that. The price: a step of up to 100 counts that
+     * is slower by 10 or less is only on the serial line. */
+    IpCostFloor = 10
 };
 
 /** The loop of a row (ip_cost.asm). */
@@ -247,15 +253,23 @@ static inline uint64_t ip_cost_ratio(const IpCostResult *r)
     return r->after.median ? UINT64_MAX : 100;
 }
 
-/** Is it slower as a guest, so that the screen names it? Above IpCostLimit, and by more than
- * one count for each instruction: the counter's steps are that coarse for a cheap one, and its
- * ratio says nothing then. */
+/** The rows that wait for the APIC timer. Most of their time is the wait, and how long that is
+ * need not have to do with us: in trial 459 (VMware nested SVM) the ratio of APIC-TIMER was 0.82
+ * and 2.72 in two starts, with no exit. The screen has them on a line of their own. */
+static inline int ip_cost_noisy(uint8_t kind) { return kind == IpCostTimer || kind == IpCostHalt; }
+
+/** Is it slower as a guest, so that the screen names it? Above IpCostLimit, by more than
+ * IpCostFloor for each instruction, and not a noisy one. */
 static inline int ip_cost_slower(uint8_t kind, const IpCostResult *r)
 {
-    return r->state == IpCostRan && r->after.median > r->before.median &&
-           r->after.median - r->before.median > ip_cost_instructions(kind) &&
+    return r->state == IpCostRan && !ip_cost_noisy(kind) && r->after.median > r->before.median &&
+           r->after.median - r->before.median > IpCostFloor * ip_cost_instructions(kind) &&
            r->after.median * 100 > r->before.median * IpCostLimit;
 }
+
+/** Can exits of ours be in the medians? An exit lengthens one sample, and in fewer than half of
+ * them a stray one does not move the median. */
+static inline int ip_cost_ours(const IpCostResult *r) { return r->exits > IpCostSamples / 2; }
 
 /** The slower rows by falling ratio; equal ones in the order of the table.
  * @return how many there are in order[]. */
@@ -306,7 +320,7 @@ static inline void ip_cost_counts(IpCostText *t, uint64_t value, unsigned width)
     else ip_cost_number(t, value / 1000000, "M", width);
 }
 /** One row in IpCostColumn characters: name, medians before and as a guest for one instruction,
- * ratio, and a star if the hypervisor had exits in it. */
+ * ratio, and a star for ip_cost_ours(). */
 static inline void ip_cost_entry_text(IpCostText *t, unsigned row, const IpCostResult *r)
 {
     const uint32_t each = ip_cost_instructions(ip_cost_rows[row].kind);
@@ -319,19 +333,20 @@ static inline void ip_cost_entry_text(IpCostText *t, unsigned row, const IpCostR
         const char part[4] = {'.', (char)('0' + ratio / 10 % 10), (char)('0' + ratio % 10), 0};
         ip_cost_number(t, ratio / 100, part, 7);
     }
-    ip_cost_put(t, r->exits ? '*' : ' ');
+    ip_cost_put(t, ip_cost_ours(r) ? '*' : ' ');
 }
 
 /** Write the answer: a title, the slower rows by falling ratio, at most 2 x IpCostLines of them,
- * and one line about all others.
- * @param out IpCostScreen characters, ended by a zero. At most 21 lines. */
+ * the noisy ones with their medians, and one line about all others. It has to do without the
+ * serial line, which a PC may not have.
+ * @param out IpCostScreen characters, ended by a zero. At most 20 lines of at most 79. */
 static inline void ip_cost_screen(const IpCostResult result[IpCostRowCount], char out[IpCostScreen])
 {
     IpCostText t = {out, out + IpCostScreen - 1};
     uint8_t order[IpCostRowCount];
     const unsigned slow = ip_cost_order(result, order);
     const unsigned shown = slow < 2 * IpCostLines ? slow : 2 * IpCostLines;
-    unsigned ran = 0, silent = 0;
+    unsigned ran = 0, silent = 0, noisy = 0;
     for (unsigned i = 0; i < IpCostRowCount; ++i) {
         ran += result[i].state == IpCostRan;
         silent += result[i].state == IpCostSilent;
@@ -348,8 +363,19 @@ static inline void ip_cost_screen(const IpCostResult result[IpCostRowCount], cha
     if (slow > shown) {
         ip_cost_number(&t, slow - shown, " more above 1.10, on the serial line only\r\n", 0);
     }
+    for (unsigned i = 0; i < IpCostRowCount; ++i) {
+        const IpCostResult *r = &result[i];
+        const uint32_t each = ip_cost_instructions(ip_cost_rows[i].kind);
+        if (r->state != IpCostRan || !ip_cost_noisy(ip_cost_rows[i].kind)) continue;
+        ip_cost_word(&t, noisy++ ? ", " : "NOISY, not compared: ", 0);
+        ip_cost_word(&t, ip_cost_rows[i].name, 0);
+        ip_cost_put(&t, ' '); ip_cost_counts(&t, r->before.median / each, 0);
+        ip_cost_put(&t, ' '); ip_cost_counts(&t, r->after.median / each, 0);
+        if (ip_cost_ours(r)) ip_cost_put(&t, '*');
+    }
+    if (noisy) ip_cost_word(&t, "\r\n", 0);
     ip_cost_word(&t, "REST: ", 0);
-    ip_cost_number(&t, ran - slow, " rows up to 1.10 or one count slower, ", 0);
+    ip_cost_number(&t, ran - slow - noisy, " up to 1.10 or 10 counts more, ", 0);
     ip_cost_number(&t, IpCostRowCount - ran - silent, " not offered, ", 0);
     ip_cost_number(&t, silent, " without an answer\r\n", 0);
     *t.at = 0;

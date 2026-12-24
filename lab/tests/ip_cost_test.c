@@ -166,16 +166,18 @@ static int check_choice(void)
     uint8_t order[IpCostRowCount];
     char text[IpCostScreen], got[512]="";
     memset(r,0,sizeof r);
-    set(r,"RDTSC",100,110,0,0);                /* exactly 1.10 is not above it */
-    set(r,"CPUID0",100,110,1,0);               /* one count of the sample above */
-    set(r,"WRMSR-SPECCTRL",200,3400,0,0);
-    set(r,"MOV-FROM-CR0",1,2,0,0);             /* twice, but one count */
-    set(r,"MOV-FROM-CR4",1,2,1,0);
+    set(r,"RDTSC",1000,1100,0,0);              /* exactly 1.10 is not above it */
+    set(r,"CPUID0",1000,1100,1,0);             /* one count of the sample above */
+    set(r,"WRMSR-SPECCTRL",200,3400,0,50);     /* stray exits, in fewer than half of 101 samples */
+    set(r,"MOV-FROM-CR0",10,20,0,0);           /* twice, but ten counts */
+    set(r,"MOV-FROM-CR4",10,20,1,0);
+    set(r,"MOV-FROM-CR8",4,8,0,0);             /* as a read of CR0 in trial 459 */
     set(r,"WRMSR-EFER",130,2600,0,25856);
     set(r,"INVLPG",300,150,0,0);
-    set(r,"WBINVD",1000000,2000000,0,0);
+    set(r,"WBINVD",1000000,2000000,0,51);
     set(r,"SWAPGS",50,100,0,0);                /* as WBINVD: in the order of the table */
-    set(r,"PAUSE",0,2,0,0);                    /* nothing before: in front of all */
+    set(r,"PAUSE",0,11,0,0);                   /* nothing before: in front of all */
+    set(r,"APIC-TIMER",2024641,5513094,0,0);   /* noisy, however much slower */
     r[row_of("HLT-TIMER")].state=IpCostSilent; /* no numbers count without an answer */
     r[row_of("HLT-TIMER")].after.median=1000000;
     r[row_of("WBNOINVD")].after.median=1000000; /* absent */
@@ -187,15 +189,51 @@ static int check_choice(void)
     ip_cost_screen(r,text);
     static const char want[]=
         "SLOWER AS A GUEST: median TSC counts, before and as a guest. * = our own exits\r\n"
-        "PAUSE                  0      2   >999 \r\n"
+        "PAUSE                  0     11   >999 \r\n"
         "WRMSR-EFER           130   2600  20.00*\r\n"
         "WRMSR-SPECCTRL       200   3400  17.00 \r\n"
-        "MOV-FROM-CR4           1      2   2.00 \r\n"
-        "WBINVD             1000K  2000K   2.00 \r\n"
+        "MOV-FROM-CR4          10     20   2.00 \r\n"
+        "WBINVD             1000K  2000K   2.00*\r\n"
         "SWAPGS                50    100   2.00 \r\n"
-        "CPUID0               100    110   1.10 \r\n"
-        "REST: 3 rows up to 1.10 or one count slower, 35 not offered, 1 without an answer\r\n";
+        "CPUID0              1000   1100   1.10 \r\n"
+        "NOISY, not compared: APIC-TIMER 2024K 5513K\r\n"
+        "REST: 4 up to 1.10 or 10 counts more, 33 not offered, 1 without an answer\r\n";
     if (strcmp(text,want)) { printf("FAIL text of the screen, got\n%s",text); return 1; }
+    return 0;
+}
+
+static int counts_are(uint64_t value, const char *want)
+{
+    char got[32]="";
+    IpCostText t={got,got+sizeof got-1};
+    ip_cost_counts(&t,value,6);
+    *t.at=0;
+    if (!strcmp(got,want)) return 1;
+    printf("%llu is '%s'\n",value,got);
+    return 0;
+}
+
+/* Five characters of digits, then thousands, then millions. */
+static int check_counts(void)
+{
+    CHECK(counts_are(0,"     0"));
+    CHECK(counts_are(99999," 99999"));
+    CHECK(counts_are(100000,"  100K"));
+    CHECK(counts_are(9999999," 9999K"));
+    CHECK(counts_are(10000000,"   10M"));
+    return 0;
+}
+
+/* Is every line ended, none wider than 79 characters, and are there `want` of them? */
+static int shape_is(const char *text, unsigned want)
+{
+    unsigned lines=0, width=0, widest=0;
+    for (const char *c=text;*c;++c) {
+        if (*c=='\n') { ++lines; if (width>widest) widest=width; width=0; }
+        else if (*c!='\r') ++width;
+    }
+    if (!width && widest<=79 && lines==want) return 1;
+    printf("FAIL lines %u widest %u\n%s",lines,widest,text);
     return 0;
 }
 
@@ -204,31 +242,37 @@ static int check_screen(void)
 {
     static IpCostResult r[IpCostRowCount];
     char text[IpCostScreen+1];
-    unsigned lines=0, width=0, widest=0;
-    for (unsigned i=0;i<IpCostRowCount;++i) set(r,ip_cost_rows[i].name,99999,UINT64_C(9999000000)-i*1000000,0,1);
+    for (unsigned i=0;i<IpCostRowCount;++i) set(r,ip_cost_rows[i].name,99999,UINT64_C(9999000000)-i*1000000,0,51);
     text[IpCostScreen]='#';
     ip_cost_screen(r,text);
     CHECK(text[IpCostScreen]=='#');
-    for (const char *c=text;*c;++c) {
-        if (*c=='\n') { ++lines; if (width>widest) widest=width; width=0; }
-        else if (*c!='\r') ++width;
-    }
-    if (width || widest>79 || lines!=1+16+1+1) { printf("FAIL lines %u widest %u\n%s",lines,widest,text); return 1; }
+    if (!shape_is(text,1+16+1+1+1)) return 1;
     char more[32];
-    sprintf_s(more,sizeof more,"\n%u more above 1.10",(unsigned)IpCostRowCount-32);
+    sprintf_s(more,sizeof more,"\n%u more above 1.10",(unsigned)IpCostRowCount-2-32); /* two are noisy */
     CHECK(strstr(text,more));
-    CHECK(strstr(text,"\nREST: 0 rows up to 1.10 or one count slower, 0 not offered, 0 without an answer\r\n"));
+    CHECK(strstr(text,"\nNOISY, not compared: APIC-TIMER 99999 9956M*, HLT-TIMER 99999 9955M*\r\n"));
+    CHECK(strstr(text,"\nREST: 0 up to 1.10 or 10 counts more, 0 not offered, 0 without an answer\r\n"));
     /* The first and the 17th share the first line; the 32nd is the last one shown. */
     const char *second=strchr(text,'\n')+1;
     CHECK(!strncmp(second,"EMPTY ",6) && !strncmp(second+40,ip_cost_rows[16].name,strlen(ip_cost_rows[16].name)));
     CHECK(strstr(text,ip_cost_rows[31].name) && !strstr(text,ip_cost_rows[33].name));
     CHECK(second[38]=='*' && second[39]==' ' && second[78]=='*');
+
+    /* The line about the rest at its widest: two digits in each of its numbers. */
+    for (unsigned i=0;i<IpCostRowCount;++i) {
+        r[i].after=r[i].before;
+        r[i].state=(uint8_t)(i<12?IpCostSilent:i<24?IpCostAbsent:IpCostRan);
+    }
+    ip_cost_screen(r,text);
+    if (!shape_is(text,3)) return 1;
+    CHECK(strstr(text,"\nREST: 20 up to 1.10 or 10 counts more, 12 not offered, 12 without an answer\r\n"));
     return 0;
 }
 
 int main(void)
 {
-    if (check_statistics() || check_arithmetic() || check_selection() || check_choice() || check_screen()) return 1;
+    if (check_statistics() || check_arithmetic() || check_selection() || check_choice() || check_counts() ||
+        check_screen()) return 1;
     puts("ip_cost_test: PASS");
     return 0;
 }

@@ -1,6 +1,8 @@
 /** @file The run of the table of ip_cost.h in the loader of `build.cmd inplace cost`
- * (HV_IP_COST): once before the entry, once behind it, then one line per row, and the answer
- * on the screen:
+ * (HV_IP_COST): twice before the entry, twice behind it, then one line per row, and the answer
+ * on the screen. The second run of each two is kept: the first finds cold caches, and a clock
+ * of the core that may still rise, which would change every ratio, since the time-stamp counter
+ * does not follow it.
  *
  *   HV:IP:COST:<row>:BEFORE=<min>/<median>/<p99>:AFTER=<min>/<median>/<p99>:EXITS=<n>
  *   HV:IP:COST:<row>:ABSENT    the processor or machine does not offer it: not run
@@ -11,7 +13,9 @@
  * least, the median and the 99th percentile of 101 samples. Row EMPTY is one turn of the empty
  * loop, its share of the two readings included; from every other row the empty loop with as many
  * turns, timed just before it, is taken off. EXITS are the hypervisor's exits during all samples
- * of the row behind the entry: 101 x 256 (6500h) where every instruction of it exits once.
+ * of the row behind the entry: 101 x 256 (6500h) where every instruction of it exits once. The
+ * hypervisor's own lines HV:IP:EXITS fall into samples of the rows that exit, and make their
+ * 99th percentile longer.
  *
  * It runs on the first processor. The others stay with the firmware, and with more than one the
  * local APIC's page is read-only in the nested map until all are guests: each store to it exits
@@ -22,12 +26,14 @@
  * Interrupts are off while a row is timed, but for the rows that wait for one of their own. They
  * take vector IpCostVector; that the firmware does not use it is assumed. Every register that a
  * row changes has its old value behind it, with these exceptions: PRED_CMD and EOI are commands
- * and keep nothing, CR2 has the address of the last page fault, and the local APIC's timer starts
- * its period, or what was left of a single one, anew. What the image does not do is say why a
- * number is what it is.
+ * and keep nothing, CR2 has the address of the last page fault, the low half of the local APIC's
+ * interrupt command register has our last message, and the local APIC's timer starts its period,
+ * or what was left of a single one, anew. What the image does not do is say why a number is what
+ * it is.
  *
  * Included by ip_loader.c behind ip_host.h and ip_firmware.h; the lines are printed behind the
- * last sample, since a line of a guest is several exits. "p." as in ip_cost.h. */
+ * last sample, since a line of a guest is several exits. Host test, on a machine made of
+ * variables: lab/tests/ip_cost_run_test.c. "p." as in ip_cost.h. */
 #ifndef HV_IP_COST_RUN_H
 #define HV_IP_COST_RUN_H
 #include <intrin.h>
@@ -59,7 +65,9 @@ static IpCostLoop *const ip_cost_loops[IpCostKinds] = {
     [IpCostSend] = ip_cost_interrupt, [IpCostTimer] = ip_cost_interrupt, [IpCostHalt] = ip_cost_halt,
 };
 
-/* Numbers only: the loader's image is copied with its variables (ip_image.h). */
+/* Against the rule of ip_image.h, ip_cost_pages and ip_cost_roots hold addresses of this image
+ * when it is copied. The hypervisor, which runs in the copy, uses neither; the loader stays
+ * where it is, and ip_cost_map() writes them again in front of every run. */
 static IpCostFacts ip_cost_facts;
 static IpCostResult ip_cost_result[IpCostRowCount];
 
@@ -287,11 +295,23 @@ static const char *ip_cost_pass(int behind)
     return 0;
 }
 
-/** The pass before the entry. `pm_port`: the PM timer's I/O port, or 0. @return as ip_cost_pass(). */
-static const char *ip_cost_before(uint16_t pm_port)
+/** Two runs of the table; the second one's numbers replace the first one's.
+ * @param turn called in front of each. @return as ip_cost_pass(). */
+static const char *ip_cost_twice(int behind, void (*turn)(void))
+{
+    turn();
+    const char *why = ip_cost_pass(behind);
+    if (why) return why;
+    turn();
+    return ip_cost_pass(behind);
+}
+
+/** The runs before the entry. `pm_port`: the PM timer's I/O port, or 0. `turn` and @return as for
+ * ip_cost_twice(). */
+static const char *ip_cost_before(uint16_t pm_port, void (*turn)(void))
 {
     ip_cost_look(pm_port);
-    return ip_cost_pass(0);
+    return ip_cost_twice(0, turn);
 }
 
 static void ip_cost_field(const char *name, const IpCostStat *stat, uint32_t each)
@@ -299,12 +319,13 @@ static void ip_cost_field(const char *name, const IpCostStat *stat, uint32_t eac
     ip_field(name, stat->min / each); ip_field("/", stat->median / each); ip_field("/", stat->high / each);
 }
 
-/** The pass behind the entry, the lines, and the answer for the screen in `text`.
+/** The runs behind the entry, the lines, and the answer for the screen in `text`.
+ * @param turn as for ip_cost_twice().
  * @return the name of the stop: "COST DONE", or one of probe_begin(), without lines and text. */
-static const char *ip_cost_behind(char text[IpCostScreen])
+static const char *ip_cost_behind(char text[IpCostScreen], void (*turn)(void))
 {
     text[0] = 0;
-    const char *why = ip_cost_pass(1);
+    const char *why = ip_cost_twice(1, turn);
     if (why) return why;
     for (unsigned i = 0; i < IpCostRowCount; ++i) {
         const IpCostResult *r = &ip_cost_result[i];
