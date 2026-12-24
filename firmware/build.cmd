@@ -10,6 +10,7 @@ set "ASM_SRC="
 set "CPUID_OBJ="
 set "CROSS_PROFILE="
 set "EXTRA_ASM="
+set "EXTRA_C="
 set "EXTRA_OBJS="
 set "EXTRA_ASM_FLAGS="
 set "LINUX_MEDIA="
@@ -23,6 +24,7 @@ set "OPT=/O1"
 set "EXTRA_OBJ_PREFIX=build\pkg_"
 set "IP_FAULT="
 set "IP_LOOK="
+set "GUEST_FAULT="
 set "BOOT_MANAGER="
 rem inplace: the in-place hypervisor and its fixture (:inplace_config below).
 if /i "%~1"=="inplace" (call :inplace_config %* || exit /b 1)
@@ -207,6 +209,11 @@ if /i "%~1"=="l2" (
   set "SRC=ip_look"
   set "EXTRA_ASM=ip_msr_access ip_selectors"
   set "EXTRA_OBJ_PREFIX=build\ipk_"
+) else if defined GUEST_FAULT (
+  set "SRC=ip_guest_alone"
+  set "EXTRA_C=ip_fixture_smp"
+  set "EXTRA_ASM=ip_fixture_smp"
+  set "EXTRA_OBJ_PREFIX=build\ipg_"
 ) else if defined IP_FAULT (
   set "SRC=ip_loader"
   set "EXTRA_ASM=ip_entry ip_msr_access ip_call ip_selectors"
@@ -379,6 +386,7 @@ if defined CPUID_OBJ (
   ml64 /nologo /c /Fo"%CPUID_OBJ%" firmware\cpuid_resume.asm || exit /b 1
 )
 for %%s in (%EXTRA_ASM%) do call :extra_asm %%s || exit /b 1
+for %%s in (%EXTRA_C%) do call :extra_c %%s || exit /b 1
 cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\%EFI%.obj firmware\%SRC%.c || exit /b 1
 link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\%EFI%.map /out:build\%EFI%.EFI build\%EFI%.obj %ASM_OBJ% %CPUID_OBJ% %EXTRA_OBJS% || exit /b 1
 if defined BOOT_MANAGER (call :inplace_fixture || exit /b 1)
@@ -412,9 +420,20 @@ exit /b 0
 ml64 /nologo /c %EXTRA_ASM_FLAGS% /I"%~dp0." /Fo"%EXTRA_OBJ_PREFIX%%1.obj" "firmware\%1.asm" || exit /b 1
 set "EXTRA_OBJS=%EXTRA_OBJS% %EXTRA_OBJ_PREFIX%%1.obj"
 exit /b 0
+
+rem A second C file of the image; its object is beside that of an ASM file of the same name.
+:extra_c
+cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fo"%EXTRA_OBJ_PREFIX%c_%1.obj" "firmware\%1.c" || exit /b 1
+set "EXTRA_OBJS=%EXTRA_OBJS% %EXTRA_OBJ_PREFIX%c_%1.obj"
+exit /b 0
 rem ---- inplace [fixture | <negative> | look] (firmware\ip_loader.c, HV_INPLACE=1) ----
 rem With the word look it is another program, ip_look.c, which only reads the
 rem machine, prints and returns: build\hv-inplace-look.iso (HV_IP_LOOK=1).
+rem With guest-alone it is the guest for all processors (ip_fixture_smp.c) without
+rem a hypervisor, started by ip_guest_alone.c: build\hv-inplace-guest-alone.iso.
+rem guest-alone-no-start, guest-alone-no-message, guest-alone-old-page,
+rem guest-alone-stuck and guest-alone-one-writer are its negatives
+rem (HV_FAULT_GUEST).
 rem Without a second word the medium holds the loader alone, which starts the
 rem boot manager of the disk: build\hv-inplace.iso. With one it also holds
 rem ip_fixture.c in the boot manager's place, and the loader prefers the volume
@@ -430,6 +449,18 @@ if /i "%~2"=="look" (
   set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_IP_LOOK=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
   exit /b 0
 )
+if /i "%~2"=="guest-alone" set "GUEST_FAULT=0"
+if /i "%~2"=="guest-alone-no-start" set "GUEST_FAULT=1"
+if /i "%~2"=="guest-alone-no-message" set "GUEST_FAULT=2"
+if /i "%~2"=="guest-alone-old-page" set "GUEST_FAULT=3"
+if /i "%~2"=="guest-alone-stuck" set "GUEST_FAULT=4"
+if /i "%~2"=="guest-alone-one-writer" set "GUEST_FAULT=5"
+if defined GUEST_FAULT (
+  set "EFI=IPGUEST%GUEST_FAULT%"
+  set "ISO=hv-inplace-%~2"
+  set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_GUEST_ALONE=1 /DHV_FAULT_GUEST=%GUEST_FAULT% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+  exit /b 0
+)
 if "%~2"=="" set "IP_FAULT=0"
 if /i "%~2"=="fixture" set "IP_FAULT=0"
 if /i "%~2"=="loader-data" set "IP_FAULT=1"
@@ -440,6 +471,14 @@ if /i "%~2"=="masking" set "IP_FAULT=5"
 if /i "%~2"=="gdt" set "IP_FAULT=6"
 if /i "%~2"=="shutdown" set "IP_FAULT=7"
 if /i "%~2"=="port-ones" set "IP_FAULT=8"
+if /i "%~2"=="closed" set "IP_FAULT=9"
+if /i "%~2"=="mtrr" set "IP_FAULT=10"
+if /i "%~2"=="outside" set "IP_FAULT=11"
+if /i "%~2"=="no-kick" set "IP_FAULT=12"
+if /i "%~2"=="stale-map" set "IP_FAULT=13"
+if /i "%~2"=="no-init" set "IP_FAULT=14"
+if /i "%~2"=="no-nmi" set "IP_FAULT=15"
+if /i "%~2"=="stop-fault" set "IP_FAULT=16"
 if not defined IP_FAULT (echo Unexpected inplace firmware build argument: %2 & exit /b 1)
 set "EFI=IPLOAD%IP_FAULT%"
 set "ISO=hv-inplace"
@@ -450,8 +489,10 @@ set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=%IP_FAULT% /DHV_BUILD_DEBUG=0 /DHV_
 exit /b 0
 :inplace_fixture
 ml64 /nologo /c /Fo"build\ipx_gates.obj" firmware\ip_fixture_gates.asm || exit /b 1
+ml64 /nologo /c /Fo"build\ipx_smp.obj" firmware\ip_fixture_smp.asm || exit /b 1
+cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\ipx_c_smp.obj firmware\ip_fixture_smp.c || exit /b 1
 cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\IPFIX%IP_FAULT%.obj firmware\ip_fixture.c || exit /b 1
-link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\IPFIX%IP_FAULT%.map /out:%BOOT_MANAGER% build\IPFIX%IP_FAULT%.obj build\ipx_gates.obj build\ipl_ip_call.obj build\ipl_ip_selectors.obj || exit /b 1
+link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\IPFIX%IP_FAULT%.map /out:%BOOT_MANAGER% build\IPFIX%IP_FAULT%.obj build\ipx_gates.obj build\ipx_c_smp.obj build\ipx_smp.obj build\ipl_ip_call.obj build\ipl_ip_selectors.obj || exit /b 1
 exit /b 0
 rem ---- l1-stock-uefi configuration (firmware\hv_config.h) ----
 rem   build.cmd l1-stock-uefi debug|release|bench [word]...

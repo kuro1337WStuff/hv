@@ -448,12 +448,21 @@
  * (HV MEMORY VISIBLE), 3 EFER reads with SVME (SAME), 4 the clock's rate is wrong by an
  * eighth (CLOCK), 5 V_INTR_MASKING is set (ENTRY INTR MASKING), 6 the firmware's GDT is
  * kept (HOST GDT), 7 the fixture shuts its processor down (GUEST SHUTDOWN), 8 the hidden
- * ports answer IN with ones (FIXTURE LOG PORT). */
+ * ports answer IN with ones (FIXTURE LOG PORT), 9 the fixture does not send IpCallKeep and
+ * shuts its processor down when its request is #UD after boot services (GUEST SHUTDOWN with
+ * RCX = 6; FIXTURE CALLS OPEN if it is answered), 10 the fixture makes the hypervisor's own
+ * block UC by an MTRR (MTRR OVER BLOCK).
+ * With two processors or more: 11 the STARTUP with the hypervisor's page is not sent
+ * (PROCESSOR NOT OURS), 12 no kick is sent (KICK LOST), 13 a processor does not flush after
+ * a change of the nested map (ENTRY STALE MAP), 14 the real INIT is not sent (INIT LOST),
+ * 15 an NMI for the guest does not reach it (SMP NMI LOST).
+ * With any number: 16 every stop faults in its own output (HOST FAULT, behind two lines
+ * HV:IP:FAULT). */
 #ifndef HV_FAULT_IP
 #define HV_FAULT_IP 0
 #endif
-#if HV_FAULT_IP < 0 || HV_FAULT_IP > 8
-#error hv_config.h: HV_FAULT_IP is 0 to 8
+#if HV_FAULT_IP < 0 || HV_FAULT_IP > 16
+#error hv_config.h: HV_FAULT_IP is 0 to 16
 #endif
 #if HV_FAULT_IP && !HV_INPLACE
 #error hv_config.h: HV_FAULT_IP is built with HV_INPLACE = 1 only
@@ -469,6 +478,32 @@
 #endif
 #if HV_IP_LOOK && (!HV_INPLACE || HV_FAULT_IP)
 #error hv_config.h: HV_IP_LOOK is built with HV_INPLACE = 1 and without HV_FAULT_IP
+#endif
+
+/** 1 in the guest for all processors without a hypervisor (`build.cmd inplace guest-alone`,
+ * ip_guest_alone.c). */
+#ifndef HV_GUEST_ALONE
+#define HV_GUEST_ALONE 0
+#endif
+#if HV_GUEST_ALONE != 0 && HV_GUEST_ALONE != 1
+#error hv_config.h: HV_GUEST_ALONE is 0 or 1
+#endif
+#if HV_GUEST_ALONE && (!HV_INPLACE || HV_FAULT_IP || HV_IP_LOOK)
+#error hv_config.h: HV_GUEST_ALONE is built with HV_INPLACE = 1 and without HV_FAULT_IP or HV_IP_LOOK
+#endif
+/** Non-zero only in a negative image of it, whose fault is in the guest and has to stop it by
+ * name: 1 the last processor gets no STARTUP (SMP NOT STARTED), 2 one message is not sent
+ * (SMP MESSAGE LOST), 3 the last processor answers without INVLPG (SMP OLD PAGE), 4 the last
+ * processor halts when the memory type has changed (SMP MTRR STUCK), 5 the second of two that
+ * write an MTRR at the same time halts half-way (SMP MTRR STUCK too). */
+#ifndef HV_FAULT_GUEST
+#define HV_FAULT_GUEST 0
+#endif
+#if HV_FAULT_GUEST < 0 || HV_FAULT_GUEST > 5
+#error hv_config.h: HV_FAULT_GUEST is 0 to 5
+#endif
+#if HV_FAULT_GUEST && !HV_GUEST_ALONE
+#error hv_config.h: HV_FAULT_GUEST is built with HV_GUEST_ALONE = 1 only
 #endif
 
 /** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
@@ -565,8 +600,9 @@ enum {
  * (HV_SMP_FIXTURE 7); 91h the event fixture and 94h the multiprocessor fixture
  * with HV_FAULT_REG, 90h more than without it; A1h the breakpoint guest and A2h
  * its negative (HV_BREAKPOINTS); B1h to B5h the reset fixture
- * (HV_RESET_FIXTURE 1 to 5); D0h the in-place hypervisor and D1h to D8h its
- * negatives (HV_FAULT_IP 1 to 8); E1h the look program (HV_IP_LOOK). */
+ * (HV_RESET_FIXTURE 1 to 5); D0h the in-place hypervisor and D1h to E0h its
+ * negatives (HV_FAULT_IP 1 to 16); E1h the look program (HV_IP_LOOK); E2h the guest for all
+ * processors alone (HV_GUEST_ALONE), E3h to E7h its negatives (HV_FAULT_GUEST 1 to 5). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -604,6 +640,8 @@ enum {
 #define HV_CFG_FIXTURE 0x70
 #elif HV_IP_LOOK
 #define HV_CFG_FIXTURE 0xe1
+#elif HV_GUEST_ALONE
+#define HV_CFG_FIXTURE (0xe2 + HV_FAULT_GUEST)
 #elif HV_INPLACE
 #define HV_CFG_FIXTURE (0xd0 + HV_FAULT_IP)
 #else

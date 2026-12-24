@@ -7,12 +7,13 @@
  * again, and needs them "present and writable"; an exception there is a shutdown
  * (AMD APM vol. 2, 24593 Rev. 3.46, physical pp. 986 and 991).
  *
- * The page tables map the hypervisor's own memory and nothing else, one to one,
- * in 4 KiB pages, for the supervisor only. A wrong pointer then ends in a fault
+ * The page tables map the hypervisor's own memory, with several processors the
+ * registers of the APIC too, and nothing else, one to one, in 4 KiB pages, for
+ * the supervisor only. A wrong pointer then ends in a fault
  * with a name and not in a device or in the guest. No page is writable and
  * executable. This needs EFER.NXE = 1 before CR3 is loaded, and CR0.WP = 1. PCD,
- * PWT and PAT are clear in every entry, which selects PA0 of the PAT; the caller
- * checks that PA0 is WB.
+ * PWT and PAT are clear, which selects PA0 of the PAT (p. 693); the caller checks
+ * that PA0 is WB. The exception is a page mapped with IpMapUncached.
  *
  * Pure: builds in memory, loads nothing. NULL is success, everything else the
  * name of the refusal. Host test: lab/tests/ip_tables_test.c. */
@@ -101,14 +102,17 @@ static inline const char *ip_host_gate(uint64_t block, uint64_t bytes, const uin
  *               the root. After a refusal the tables are incomplete and must not
  *               be loaded.
  * @param root   address of the root page.
- * @param rights IpMapWrite or IpMapExec or neither, never both.
+ * @param rights IpMapWrite or IpMapExec or neither, never both; or IpMapWrite with
+ *               IpMapUncached: PCD and PWT are set, which selects PA3 of the PAT. That is UC
+ *               after a reset (p. 693), and the caller checks that it still is. For the APIC,
+ *               whose base "must point to an uncacheable memory region" (p. 1124).
  * @return NULL; "HOST MAP RANGE": empty, not whole pages, or not below 2^47, the end
  *         of the lower canonical half; "HOST MAP RIGHTS"; "HOST MAP TWICE": a page that
  *         is mapped already; "HOST MAP POOL": no page left. */
 static inline const char *ip_host_map(StockNptPool *pool, uint64_t root, uint64_t at, uint64_t bytes, unsigned rights)
 {
     if (!bytes || ((at | bytes) & 0xfff) || at >> 47 || bytes > (UINT64_C(1) << 47) - at) return "HOST MAP RANGE";
-    if (rights > IpMapExec) return "HOST MAP RIGHTS";
+    if (rights > IpMapExec && rights != (IpMapWrite | IpMapUncached)) return "HOST MAP RIGHTS";
     for (const uint64_t end = at + bytes; at < end; at += 0x1000) {
         UINT64 *table = stock_npt_pool_at(pool, root);
         for (unsigned shift = 39; table && shift > 12; shift -= 9) {
@@ -122,7 +126,8 @@ static inline const char *ip_host_map(StockNptPool *pool, uint64_t root, uint64_
         if (!table) return "HOST MAP POOL";
         UINT64 *leaf = &table[at >> 12 & 511];
         if (*leaf) return "HOST MAP TWICE";
-        *leaf = at | 0x21 | (rights & IpMapWrite ? 0x42 : 0) | (rights & IpMapExec ? 0 : STOCK_NPT_NX);
+        *leaf = at | 0x21 | (rights & IpMapWrite ? 0x42 : 0) | (rights & IpMapUncached ? 0x18 : 0) |
+                (rights & IpMapExec ? 0 : STOCK_NPT_NX);
     }
     return 0;
 }

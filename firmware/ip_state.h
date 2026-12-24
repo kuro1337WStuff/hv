@@ -88,17 +88,20 @@ static inline const char *ip_state_fill(uint8_t *vmcb, const IpLive *live, const
 
 /** Fill the control area. Everything that is not named here belongs to the guest:
  * no intercept for CPUID, RDTSC, HLT, WBINVD, MONITOR, XSETBV, CR and DR accesses,
- * INTR, NMI, SMI, INIT or #MC. Interrupt control (060h) stays 0, so V_INTR_MASKING is 0.
- * An NMI is the guest's own as long as no other processor kicks this one. At CPL 3 the
- * SVM instructions are #GP here and #UD on a machine without SVM (p. 999): the
+ * INTR, SMI, INIT or #MC. Interrupt control (060h) stays 0, so V_INTR_MASKING is 0.
+ * An NMI is the guest's own on a single processor. With several it exits, for it may be
+ * the kick of another one, and so does #SX, an INIT that was redirected (ip_smp.h). At
+ * CPL 3 the SVM instructions are #GP here and #UD on a machine without SVM (p. 999): the
  * hypervisor does not hide that yet.
  * @param vmcb   zeroed.
  * @param iopm, msrpm, ncr3 physical addresses, 4 KiB aligned.
- * @param wire   1: VMMCALL exits. 0: it is #UD, as on a machine without SVM (p. 999). */
-static inline void ip_state_controls(uint8_t *vmcb, uint64_t iopm, uint64_t msrpm, uint64_t ncr3, int wire)
+ * @param wire   1: VMMCALL exits. 0: it is #UD, as on a machine without SVM (p. 999).
+ * @param several the machine has more than one processor. */
+static inline void ip_state_controls(uint8_t *vmcb, uint64_t iopm, uint64_t msrpm, uint64_t ncr3, int wire, int several)
 {
-    /* INVD, INVLPGA, ports by the map, MSRs by the map, shutdown (p. 1242) */
-    ip_vmcb_put32(vmcb, 0x00c, 1u << 22 | 1u << 26 | 1u << 27 | 1u << 28 | 1u << 31);
+    ip_vmcb_put32(vmcb, 0x008, several ? 1u << 30 : 0); /* #SX (p. 1241) */
+    /* NMI; INVD, INVLPGA, ports by the map, MSRs by the map, shutdown (pp. 1241-1242) */
+    ip_vmcb_put32(vmcb, 0x00c, (several ? 1u << 1 : 0) | 1u << 22 | 1u << 26 | 1u << 27 | 1u << 28 | 1u << 31);
     /* VMRUN, VMLOAD, VMSAVE, STGI, CLGI, SKINIT, and VMMCALL with the wire (p. 1243) */
     ip_vmcb_put32(vmcb, 0x010, 0x7d | (wire ? 2u : 0u));
     ip_vmcb_put64(vmcb, 0x040, iopm);

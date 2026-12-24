@@ -31,6 +31,7 @@ typedef enum {
     IpAskCr0, IpAskCr3, IpAskCr4, IpAskEfer, IpAskPat, IpAskDr7,
     IpAskGdtBase, IpAskGdtLimit, IpAskIdtBase, IpAskIdtLimit,
     IpAskEs, IpAskCs, IpAskSs, IpAskDs,
+    IpAskMapTables, /**< table pages of the nested map in use: more after a split */
     IpAskCount
 } IpAsk;
 

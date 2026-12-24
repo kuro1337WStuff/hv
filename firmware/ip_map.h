@@ -6,7 +6,7 @@
  * register, allocates, or keeps state of its own. Every refusal is a returned
  * name, NULL is success, and a refused call has changed no table.
  * Page numbers are physical pages of the APM volumes 1-5 PDF (24593 Rev. 3.46,
- * 24594 Rev. 3.39); "PPR" is 57896 Rev. 3.00, Family 1Ah Model 44h.
+ * 24594 Rev. 3.39); "PPR" is 57896 Rev. 3.00, which covers Family 1Ah Model 44h B0 only.
  *
  * Reach. The guest-physical size is GuestPhysAddrSize, or PhysAddrSize where
  * that is zero (p. 1984); memory encryption, once enabled, takes PhysAddrReduction
@@ -498,6 +498,19 @@ static inline UINT64 ip_map_suit(IpMap *map, const IpMapCpu *c, UINT64 *table, U
     return pages;
 }
 
+/** Would the map stay as it is for these values, with `value` in `msr`? Then no processor
+ * has to be held for it. Also TRUE for values that ip_map_fit() refuses.
+ * @param msr 0: the values as they are. */
+static inline BOOLEAN ip_map_suits(IpMap *map, IpMapCpu *c, UINT32 msr, UINT64 value)
+{
+    const UINT64 old=ip_map_cpu_get(c,msr);
+    ip_map_cpu_set(c,msr,value);
+    const BOOLEAN suits=ip_map_cpu_refused(c) ||
+                        !ip_map_suit(map,c,stock_npt_pool_at(&map->pool,map->root),0,39,FALSE);
+    ip_map_cpu_set(c,msr,old);
+    return suits;
+}
+
 /** Make the map suit these values as well: for a processor that joins, and for
  * one whose MTRRs are about to change. Splits only. */
 static inline const char *ip_map_fit(IpMap *map, const IpMapCpu *c, BOOLEAN *flush)
@@ -529,6 +542,60 @@ static inline const char *ip_map_write(IpMap *map, IpMapCpu *c, UINT32 msr, UINT
     const char *why=ip_map_fit(map,c,flush);
     if (why) ip_map_cpu_set(c,msr,old);
     return why;
+}
+
+/** Is every hidden range still WB memory with these values? The VMCB "should be mapped as
+ * writeback (WB) memory" (p. 985), and it lies in one. The loader has asked the same
+ * before the first entry; this is for a guest that writes a register afterwards.
+ * @param c the record with the new value, before the WRMSR. E is set in it: ip_msr.h
+ *          holds a write back that clears it.
+ * @return NULL; "MTRR OVER BLOCK" if a range or the default type gives a hidden page
+ *         another type. */
+static inline const char *ip_map_own_type(const IpMap *map, const IpMapCpu *c)
+{
+    for (UINT32 i=0;i<map->hiddens;++i)
+        for (UINT64 at=0;at<map->hidden[i].bytes;at+=0x1000)
+            /* bits 4:3 of a fixed range are RdMem and WrMem (p. 696) */
+            if ((stock_mtrr_type(&c->mtrr,map->hidden[i].start+at)&7)!=StockMtrrWb) return "MTRR OVER BLOCK";
+    return NULL;
+}
+
+/** One write on the way from one set of MTRRs to another. */
+typedef struct { UINT32 msr; UINT64 value; } IpMapStep;
+
+/** The next WRMSR on the way from `now` to `want`, with E set all the time. After each of
+ * them the hidden ranges are WB. A pair of which both registers change is off while its base
+ * is written (V, p. 686); MTRRdefType comes last if it can. The sets in between suit no map:
+ * no processor that shares the registers may be in guest mode.
+ * @param now  what the registers hold; the same again on return.
+ * @param step msr is 0 when there is nothing left to write.
+ * @return NULL; "MTRR NO ORDER": each write that is left would take WB from a hidden range. */
+static inline const char *ip_map_step(const IpMap *map, IpMapCpu *now, IpMapCpu *want, IpMapStep *step)
+{
+    BOOLEAN left=FALSE;
+    UINT32 msr;
+    step->msr=0; step->value=0;
+    for (int last=0;last<2;++last)
+        for (unsigned i=0;(msr=ip_map_cpu_msr(now,i))!=0;++i) {
+            const UINT64 old=ip_map_cpu_get(now,msr);
+            UINT64 value=ip_map_cpu_get(want,msr);
+            if (value==old || (msr==0x2ff)!=last) continue;
+            left=TRUE;
+            if (msr>=0x200 && msr<0x200+2*STOCK_MTRR_MAX_VARIABLE) {
+                const UINT32 other=msr^1;
+                const BOOLEAN both=ip_map_cpu_get(now,other)!=ip_map_cpu_get(want,other);
+                const UINT32 on=(UINT32)(ip_map_cpu_get(now,msr|1)>>11)&1;
+                if (both && (msr&1)!=on) continue; /* the other one first */
+                if (both && on) value&=~0x800ull;
+            }
+            ip_map_cpu_set(now,msr,value);
+            const BOOLEAN kept=!ip_map_own_type(map,now);
+            ip_map_cpu_set(now,msr,old);
+            if (!kept) continue;
+            step->msr=msr; step->value=value;
+            return NULL;
+        }
+    return left ? "MTRR NO ORDER" : NULL;
 }
 
 /** The entry of the 4 KiB leaf at gpa. Larger leaves on the way are split. */

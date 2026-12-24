@@ -60,7 +60,8 @@ from stock_image_strings_test import HOST_CASES, INVALID_CASES, refused_cases  #
 
 # cl /std:c11 /O2 /W4 /WX, one program, run without arguments.
 C_O2 = """amd_vi_dte amd_vi_enable amd_vi_ivrs amd_vi_pt com_pm1_scalar_io exit_budget fexit_fixture fp_cold
-ip_acpi ip_admit ip_clock ip_exit ip_gate ip_image ip_log ip_log_pci ip_look ip_port ip_state ip_tables ip_uart ip_volume
+ip_acpi ip_admit ip_apic_store ip_clock ip_exit ip_fixture_smp ip_gate ip_image ip_log ip_log_pci ip_look ip_port ip_smp ip_start_page
+ip_state ip_tables ip_uart ip_volume
 linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_discovery optical_read10
 optical_select page_fixture_entry pit_channel2 pit_quick pit_shared pit_uart_pic platform_clock platform_s5 platform_s5_tx
 power_event power_request power_sci power_tables q35_rtc shared_sci_pic stock_apstart stock_board_lock stock_clock
@@ -167,6 +168,7 @@ AFTER = {
     'event_fixture_sti_replay.py': 'stock_lazy_shadow_test.c',
     'stock_smp_tramp_disasm_test.py': 'stock_smp_tramp_test.c',
     'stock_smp_tramp_emu_test.py': 'stock_smp_tramp_test.c',
+    'ip_start_page_emu_test.py': 'ip_start_page_test.c',
 }
 # The longest test: started first, so that the others run beside it.
 LONGEST = 'smp_fixture_replay.py'
@@ -536,6 +538,7 @@ SPECIAL = [
     ('check_optical_replay.py', test_check_optical_replay),
     ('stock_smp_tramp_disasm_test.py', test_py_script),
     ('stock_smp_tramp_emu_test.py', test_py_script),
+    ('ip_start_page_emu_test.py', test_py_script),
     ('stock_tsc_probe_guest_test.py', test_py_script),
     ('fexit_guest_test.py', test_py_script),
     ('reset_guest_test.py', test_py_script),
@@ -560,6 +563,7 @@ def main():
         return 2
     BUILD.mkdir(parents=True, exist_ok=True)
     (BUILD / 'stock_smp_tramp.bin').unlink(missing_ok=True)
+    (BUILD / 'ip_start_page.bin').unlink(missing_ok=True)
 
     listed = ({t + '_test.c' for t in C_O2 + C_PLAIN}
               | {t + '.py' for t in PY_SCRIPTS + PY_MODULES}

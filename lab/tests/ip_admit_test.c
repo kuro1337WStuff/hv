@@ -6,7 +6,7 @@
 #include <string.h>
 #include "../../firmware/ip_admit.h"
 
-#define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
+#define CHECK(e) do { if (!(e)) { printf("line %d: failed: %s\n",__LINE__,#e); return 1; } } while (0)
 
 typedef struct {
     uint32_t vendor_c, extended, x1_c, x1_d, x8_b, xa_b, xa_c, xa_d, x21_a;
@@ -104,6 +104,14 @@ static int check_findings(void)
     m.extended=0x80000021;              CHECK(!admit(&m,&a) && a.larger_rap==1);
     m=plain(); m.x1_c|=1u<<12;          CHECK(!admit(&m,&a) && a.unlocked==1);
     m=plain(); m.xa_d|=1u<<2;           CHECK(!admit(&m,&a) && a.unlocked==1);
+    /* Several processors: the APIC off, in xAPIC and in x2APIC mode, without and with EDX[7]. */
+    m=plain();                          CHECK(!admit(&m,&a));
+    const char *why=ip_admit_several(&a,0xfee00100);
+    CHECK(why && !strcmp(why,"ADMIT APIC OFF"));
+    why=ip_admit_several(&a,0xfee00900);
+    CHECK(why && !strcmp(why,"ADMIT NO DECODE ASSISTS"));
+    CHECK(!ip_admit_several(&a,0xfee00d00));
+    m=plain(); m.xa_d|=1u<<7;           CHECK(!admit(&m,&a) && !ip_admit_several(&a,0xfee00900));
     return 0;
 }
 
@@ -115,7 +123,7 @@ static int check_vmcb(void)
         a.invlpgb=set&1; a.larger_rap=set>>1&1; a.guest_spec_ctrl=set>>2&1;
         a.spec_ctrl=UINT64_C(0x1122334455667785);
         memset(vmcb,0,sizeof vmcb);
-        ip_state_controls(vmcb,0x1000,0x2000,0x3000,0);
+        ip_state_controls(vmcb,0x1000,0x2000,0x3000,0,0);
         memcpy(want,vmcb,sizeof want);
         if (set&1) want[0x90]=0x81;             /* nested paging stays */
         if (set&2) want[0x5d]=0x01;             /* the ASID and the first flush stay */

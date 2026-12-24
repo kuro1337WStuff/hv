@@ -7,7 +7,8 @@
  * page, look() cuts the address space where that can change, and walk() reads the
  * finished tables as the processor would and holds every entry against it. scan()
  * holds look() itself against label() for every page of a machine.
- * Pages: APM volumes 1-5 PDF, 24593 Rev. 3.46; PPR 57896 Rev. 3.00.
+ * Pages: APM volumes 1-5 PDF, 24593 Rev. 3.46; PPR 57896 Rev. 3.00, Family 1Ah Model
+ * 44h B0 only.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_map_test.c
  * One machine (48 bits without 1 GiB leaves) takes 1 GiB of memory. */
@@ -587,7 +588,14 @@ static int positions(void)
 static int guest_wrmsr(Cpu *p, IpMapCpu *c, uint32_t msr, uint64_t value, BOOLEAN *flush)
 {
     IpMapCpu now;
+    /* Asked first, it says whether the write will split, and changes nothing itself. */
+    const IpMapCpu asked=*c;
+    const uint32_t tables=w.map.pool.used;
+    const BOOLEAN suits=ip_map_suits(&w.map,c,msr,value);
+    CHECK(!memcmp(&asked,c,sizeof asked) && w.map.pool.used==tables);
     CHECK(!ip_map_write(&w.map,c,msr,value,flush));
+    CHECK(suits==(w.map.pool.used==tables));
+    CHECK(ip_map_suits(&w.map,c,0,0));                  /* fitted now, as the values are */
     w.cpu=*c;
     /* Fitted, not yet written: the old values still rule on every processor. */
     IpMapSeen seen;
@@ -666,6 +674,7 @@ static int changes(void)
         odd=cpu_a.m; odd.edx1&=~(1u<<26); OK(tell(&c,&odd));
         if (page1g) CHECK(is(ip_map_fit(&w.map,&c,&flush),"MAP PROCESSOR DIFFERS")); else CHECK(!ip_map_fit(&w.map,&c,&flush));
         odd=cpu_a.m; odd.pat=1; OK(tell(&c,&odd)); CHECK(is(ip_map_fit(&w.map,&c,&flush),"MAP HOST PAT"));
+        CHECK(ip_map_suits(&w.map,&c,0,0));             /* refused by name: nobody is held for it */
     }
 
     /* A processor joins whose set cuts at every place there is, each in a gigabyte of its own.
@@ -722,6 +731,7 @@ static int changes(void)
         memcpy(before,w.mem,(size_t)w.map.pool.used<<12);
         const uint64_t mask=(~(MIB-1)&field_of(&cpu_a.m))|0x800;
         const uint32_t used=w.map.pool.used;
+        CHECK(!ip_map_suits(&w.map,&a,0x20b,mask) && !ip_map_cpu_get(&a,0x20b)); /* a split that has no room is one */
         CHECK(is(ip_map_write(&w.map,&a,0x20b,mask,&flush),"MAP PAGES OUT"));
         CHECK(!flush && !ip_map_cpu_get(&a,0x20b) && w.map.pool.used==used && !memcmp(before,w.mem,(size_t)used<<12));
         UINT64 *slot;
@@ -745,6 +755,41 @@ static int changes(void)
     UINT64 *slot;
     CHECK(is(ip_map_fit(&w.map,&w.cpu,&flush),"MAP PROCESSOR DIFFERS") && is(ip_map_leaf(&w.map,0,&slot,&flush),"MAP ADDRESS"));
     CHECK(is(ip_map_check(&w.map,&w.cpu,&seen),"MAP BROKEN"));
+    return 0;
+}
+
+/* A write that takes WB from the hidden ranges is refused, one beside them is not. */
+static int own_type(void)
+{
+    IpMapCpu a, c;
+    registers(&cpu_a.m,Desk,40,1);
+    OK(build(&cpu_a,plain,0));
+    OK(tell(&a,&cpu_a.m));
+    const IpMapHidden low=w.hidden[0], block=w.hidden[1];
+    const uint64_t page=field_of(&cpu_a.m)|0x800; /* a mask for 4 KiB */
+    const struct { uint32_t msr; uint64_t base, mask; const char *why; } row[]={
+        {0x20a,block.start|UC,page,"MTRR OVER BLOCK"},
+        {0x20a,(block.start+block.bytes-4*KIB)|UC,page,"MTRR OVER BLOCK"},
+        {0x20a,(block.start+4*KIB)|WT,page,"MTRR OVER BLOCK"},
+        {0x20a,(block.start+4*KIB)|WC,page,"MTRR OVER BLOCK"}, /* over WB: undefined */
+        {0x20a,(block.start+4*KIB)|WB,page,NULL},
+        {0x20a,(block.start+4*KIB)|UC,page&~0x800ull,NULL},    /* not valid */
+        {0x20a,(block.start-4*KIB)|UC,page,NULL},
+        {0x20a,(block.start+block.bytes)|UC,page,NULL},
+    };
+    CHECK(low.start==0x9000 && !ip_map_own_type(&w.map,&a));
+    for (unsigned i=0;i<sizeof row/sizeof row[0];++i) {
+        c=a;
+        ip_map_cpu_set(&c,row[i].msr,row[i].base); ip_map_cpu_set(&c,row[i].msr+1,row[i].mask);
+        const char *why=ip_map_own_type(&w.map,&c);
+        CHECK(row[i].why ? is(why,row[i].why) : !why);
+    }
+    c=a; ip_map_cpu_set(&c,0x2ff,0x406); CHECK(is(ip_map_own_type(&w.map,&c),"MTRR OVER BLOCK")); /* E clear: all UC */
+    c=a; ip_map_cpu_set(&c,0x2ff,0xc00); CHECK(!ip_map_own_type(&w.map,&c)); /* the default has no say in a range */
+    /* The low page lies in the first field of the first fixed range. */
+    c=a; ip_map_cpu_set(&c,0x250,0x1e1e1e1e1e1e1e18ull); CHECK(is(ip_map_own_type(&w.map,&c),"MTRR OVER BLOCK"));
+    ip_map_cpu_set(&c,0x2ff,0x800); CHECK(!ip_map_own_type(&w.map,&c)); /* FE clear: the variable range counts */
+    c=a; ip_map_cpu_set(&c,0x250,0x1e1e1e1e1e1e181eull); CHECK(!ip_map_own_type(&w.map,&c));
     return 0;
 }
 
@@ -1112,10 +1157,77 @@ static int random_machines(void)
     return 0;
 }
 
+/* Do the hidden ranges have the type WB, by the tables of the manual? */
+static int hidden_wb(const Machine *m)
+{
+    for (unsigned i=0;i<w.hiddens;++i)
+        for (uint64_t at=0;at<w.hidden[i].bytes;at+=4*KIB)
+            if ((label(m,w.hidden[i].start+at).seen&15)!=WB) return 0;
+    return 1;
+}
+/* Write the registers of `from` in the order of ip_map_step() until they are those of `to`.
+ * `end`: NULL, or the name it has to end with. */
+static int go(Machine *from, Machine *to, const char *end)
+{
+    IpMapCpu now, want;
+    IpMapStep step;
+    uint32_t msr;
+    OK(tell(&now,from)); OK(tell(&want,to));
+    for (unsigned n=0;;++n) {
+        CHECK(n<=3*8+11+1); /* a pair takes three writes at most */
+        const IpMapCpu kept=now;
+        const char *why=ip_map_step(&w.map,&now,&want,&step);
+        CHECK(!memcmp(&kept,&now,sizeof now));
+        if (why) { CHECK(end && is(why,end) && !step.msr); return 0; }
+        if (!step.msr) break;
+        if (step.msr<0x200+2*(from->cap&0xff)) { /* no valid pair of an old and a new register */
+            const uint32_t pair=(step.msr-0x200)&~1u;
+            if (step.msr&1) CHECK(!(step.value>>11&1) || from->var[pair]==to->var[pair]);
+            else CHECK(!(from->var[pair+1]>>11&1) || from->var[pair+1]==to->var[pair+1]);
+        }
+        wrmsr(from,step.msr,step.value);
+        ip_map_cpu_set(&now,step.msr,step.value);
+        CHECK(hidden_wb(from));
+    }
+    CHECK(!end);
+    for (unsigned i=0;(msr=ip_map_cpu_msr(&now,i))!=0;++i) CHECK(rdmsr(from,msr)==rdmsr(to,msr));
+    return 0;
+}
+/* From one set of MTRRs to another with E set: the block and the low page stay WB. */
+static int steps(void)
+{
+    Machine desk, from, to;
+    registers(&cpu_a.m,Desk,40,1);
+    OK(build(&cpu_a,plain,0));
+    desk=cpu_a.m;
+    CHECK(hidden_wb(&desk));
+    from=to=desk; OK(go(&from,&to,NULL));                                  /* nothing to write */
+    from=to=desk; range(&to,5,20*GIB,GIB,UC); OK(go(&from,&to,NULL));      /* a new pair */
+    range(&to,5,12*GIB,MIB,WT); OK(go(&from,&to,NULL));                    /* moved and made smaller */
+    from=to=desk; range(&to,0,2*GIB,GIB,WB); range(&to,1,0,2*GIB,WB); OK(go(&from,&to,NULL)); /* the block changes its pair */
+    from=to=desk; to.def=0xc06; to.var[1]=0; OK(go(&from,&to,NULL));       /* the default first */
+    from=to; to=desk; OK(go(&from,&to,NULL));                              /* and last on the way back */
+    from=to=desk; to.fix[0]=0x1e1e1e1e1e1e181eull; OK(go(&from,&to,NULL)); /* a fixed range beside the low page */
+    from=to=desk; range(&to,0,GIB,GIB,WB); OK(go(&from,&to,"MTRR NO ORDER")); /* its only pair, both registers */
+    from=to=desk; to.var[1]=0; OK(go(&from,&to,"MTRR NO ORDER"));          /* a set that must not come */
+    for (unsigned round=0;round<200;++round) {                             /* the pairs in any order */
+        from=to=desk;
+        for (unsigned i=7;i;--i) {
+            const unsigned k=(unsigned)any(i+1);
+            for (unsigned r=0;r<2;++r) {
+                const uint64_t kept=to.var[2*i+r];
+                to.var[2*i+r]=to.var[2*k+r]; to.var[2*k+r]=kept;
+            }
+        }
+        if (go(&from,&to,NULL)) { fprintf(stderr,"round %u\n",round); return 1; }
+    }
+    return 0;
+}
+
 int main(void)
 {
     static const struct { const char *name; int (*run)(void); } part[]={
-        {"sizes",sizes},{"machines",machines},{"positions",positions},{"changes",changes},{"threads",threads},{"traps",traps},
+        {"sizes",sizes},{"machines",machines},{"positions",positions},{"changes",changes},{"own type",own_type},{"steps",steps},{"threads",threads},{"traps",traps},
         {"checked",checked},{"hidden ranges",hidden_ranges},{"holes",holes},{"cost",cost},
         {"memory types",memory_types},{"random machines",random_machines}};
     for (unsigned i=0;i<sizeof part/sizeof part[0];++i)

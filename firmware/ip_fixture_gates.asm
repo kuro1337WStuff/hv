@@ -117,7 +117,58 @@ fx_halt PROC
     ret
 fx_halt ENDP
 
-; __declspec(noreturn) void fx_shutdown(void): an exception without an IDT.
+; void fx_ask(void): a request of ip_call.h, for fx_try().
+PUBLIC fx_ask
+fx_ask PROC
+    mov rax, 4C4C414350495648h  ; IP_CALL_KEY
+    mov ecx, 2                  ; IpCallAsk
+    xor edx, edx                ; IpAskBlock
+    vmmcall
+    ret
+fx_ask ENDP
+
+; void fx_vector(const uint8_t in[768], uint8_t out[768], uint64_t avx);
+; Loads x87, MXCSR and XMM0 to XMM15 from the FXSAVE image at `in`, and with `avx` the
+; upper halves of YMM0 to YMM15 from the 256 bytes behind it; asks the hypervisor; stores
+; the same at `out`. Both are multiples of 16. The caller's own state comes back, but with
+; `avx` the upper halves are zero.
+PUBLIC fx_vector
+fx_vector PROC
+    push rsi
+    push rdi
+    sub rsp, 208h
+    mov rsi, rdx
+    mov rdi, r8
+    fxsave [rsp]
+    fxrstor [rcx]
+    test edi, edi
+    jz vector_loaded
+    n = 512
+    IRP x, <0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15>
+    vinsertf128 ymm&x&, ymm&x&, xmmword ptr [rcx+n], 1
+    n = n + 16
+    ENDM
+vector_loaded:
+    call fx_ask
+    fxsave [rsi]
+    test edi, edi
+    jz vector_stored
+    n = 512
+    IRP x, <0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15>
+    vextractf128 xmmword ptr [rsi+n], ymm&x&, 1
+    n = n + 16
+    ENDM
+    vzeroupper
+vector_stored:
+    fxrstor [rsp]
+    add rsp, 208h
+    pop rdi
+    pop rsi
+    ret
+fx_vector ENDP
+
+; __declspec(noreturn) void fx_shutdown(uint64_t mark): an exception without an IDT. `mark`
+; is in RCX then, where the hypervisor's stop line shows it.
 PUBLIC fx_shutdown
 fx_shutdown PROC
     push 0
@@ -226,4 +277,24 @@ on_own_cs:
     call r10
     ud2
 fx_switch ENDP
+
+; Where the start page (ip_start_page.h) leaves another processor: 64-bit mode, interrupts
+; off, no stack, RCX = FxOther of ip_fixture.c. Goes on as fx_switch, on its stack.
+PUBLIC fx_join
+fx_join PROC
+    mov rax, cr0
+    or eax, 10022h              ; WP, NE, MP
+    mov cr0, rax
+    mov rax, cr4
+    or eax, 640h                ; OSXMMEXCPT, OSFXSR, MCE
+    mov cr4, rax
+    mov r9, [rcx+24]
+    lea rsp, [r9-30h]
+    mov rax, [rcx+32]
+    mov [rsp+28h], rax          ; the fifth argument
+    mov rdx, [rcx+8]
+    mov r8, [rcx+16]
+    mov rcx, [rcx]
+    jmp fx_switch
+fx_join ENDP
 END

@@ -29,8 +29,19 @@ typedef struct {
     uint64_t arrive;        /**< IpArrive of the copy */
     uint8_t gdtr[16];       /**< limit in bytes 0-1, base in 2-9 */
     uint8_t idtr[16];
-    IpLive live;            /**< written by IpTakeOver */
+    IpLive live;            /**< written by IpTakeOver; by IpJoin only cr0, as INIT left it */
+    uint32_t id;            /**< APIC ID, by which IpJoin finds its record */
+    uint32_t signature;     /**< EDX as INIT left it, written by IpJoin */
+    uint8_t begun;          /**< not the first start: the VMCB has the guest's VMSAVE state */
+    volatile long *beat;    /**< counted up while the processor waits for a real INIT */
 } IpStart;
+
+/** What IpJoin gets as its argument: the records of all processors. */
+typedef struct {
+    IpStart *first;
+    uint64_t stride; /**< bytes from one to the next */
+    uint64_t count;
+} IpOthers;
 
 /** The stack of a gate, from RSP up. */
 typedef struct {
@@ -58,6 +69,13 @@ IP_AT(IpStart, arrive, 64);
 IP_AT(IpStart, gdtr, 72);
 IP_AT(IpStart, idtr, 88);
 IP_AT(IpStart, live, 104);
+IP_AT(IpStart, id, 224);
+IP_AT(IpStart, signature, 228);
+IP_AT(IpStart, begun, 232);
+IP_AT(IpStart, beat, 240);
+IP_AT(IpOthers, first, 0);
+IP_AT(IpOthers, stride, 8);
+IP_AT(IpOthers, count, 16);
 IP_AT(IpLive, cr0, 0);
 IP_AT(IpLive, cr2, 8);
 IP_AT(IpLive, cr3, 16);
@@ -84,18 +102,27 @@ IP_AT(IpTrap, rip, 72);
 /* ---- ip_entry.asm; the contracts stand beside the labels ---- */
 const char *IpTakeOver(IpStart *start);
 void IpArrive(void);  /**< an address for IpStart.arrive, never called from C */
+void IpJoin(void);    /**< an address for ip_start_build(), never called from C */
 void IpGates(void);   /**< first of 256 gates, IP_GATE_BYTES apart; an address too */
 void IpVmrunAt(void); /**< the address of the one VMRUN */
+void ip_window(void); /**< GIF = 1 for a moment */
+void ip_nmi_gate(void);
+void ip_sx_gate(void); /**< both only for the IDT, with more than one processor */
 enum { IP_GATE_BYTES = 16 };
 
 /* ---- what the entry calls ---- */
 /** In the original image, on the firmware's tables, interrupts off. Fills the VMCB
  * from start->live. @return NULL, or a name: then nothing of the machine changed. */
 const char *IpPrepare(IpStart *start);
-/** In the copy, on the hypervisor's own tables, once, before the first VMRUN. */
-void IpHostStart(IpStart *start);
-/** After each #VMEXIT, GIF = 0. Returns to enter the guest again. */
-void IpExit(IpStart *start);
+/** In the copy, on the hypervisor's own tables, before the first VMRUN of each start of a
+ * processor. @return as IpExit(). */
+int IpHostStart(IpStart *start);
+/** After each #VMEXIT, GIF = 0.
+ * @return 0: enter the guest. 1: the processor waits for a real INIT. */
+int IpExit(IpStart *start);
+/** An NMI, and a redirected INIT, that came in ip_window() or while waiting for the INIT. */
+void IpHostNmi(void);
+void IpHostInit(void);
 /** An exception in the hypervisor itself. Prints and does not return. */
 void IpFault(const IpTrap *trap);
 #endif

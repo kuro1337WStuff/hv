@@ -572,13 +572,13 @@ static void look_would(void)
     static IpMsrGuest guest;
     static IpMapCpu memory;
     const StockSmpCpuOps ops = {op_cpuid, op_rdmsr, op_wrmsr, 0};
-    StockSmpCensus census;
+    static StockSmpCensus census; /* stays zero without a MADT */
     const uint8_t *table = 0;
     uint32_t len = 0, nested = 0, r1[4], r8[4], r1f[4] = {0, 0, 0, 0}, extended[4];
     Probe probe;
 
     const char *why = ip_acpi_find(rsdp, acpi_at, 0, "APIC", &table, &len);
-    if (!why) why = ip_acpi_one_processor(table, len, &census);
+    if (!why) why = ip_acpi_processors(table, len, 0, 0, &census);
     said("HV:LOOK:WOULD:PROCESSORS=", why);
     said("HV:LOOK:WOULD:CLOCK=", clock_stop);
     would_state();
@@ -591,6 +591,7 @@ static void look_would(void)
     why = probe_begin(&probe);
     if (why) { said("HV:LOOK:WOULD:MSRS=", why); return; }
     const char *admitted = ip_admit(&ops, &admit);
+    if (!admitted && census.count > 1) admitted = ip_admit_several(&admit, op_rdmsr(0, 0x1b));
     ip_msr_cpu_read(&cpu);
     ip_msr_guest_init(&cpu, &guest);
     ip_map_cpu_init(&memory, r1[3], r8[0], r1f[1], op_rdmsr(0, 0x277));

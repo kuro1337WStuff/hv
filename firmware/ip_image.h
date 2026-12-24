@@ -32,8 +32,9 @@ typedef struct {
     uint32_t section_count;
 } IpImage;
 
-/** What a page of the hypervisor may be used for. Reading is always allowed. */
-enum { IpMapRead = 0, IpMapWrite = 1, IpMapExec = 2 };
+/** What a page of the hypervisor may be used for. Reading is always allowed.
+ * IpMapUncached goes with IpMapWrite only and is for a device, see ip_host_map(). */
+enum { IpMapRead = 0, IpMapWrite = 1, IpMapExec = 2, IpMapUncached = 4 };
 
 static inline uint16_t ip_le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static inline uint32_t ip_le32(const uint8_t *p) { return (uint32_t)ip_le16(p) | (uint32_t)ip_le16(p + 2) << 16; }
