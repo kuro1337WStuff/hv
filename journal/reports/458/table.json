@@ -1,0 +1,1015 @@
+{
+ "runs": {
+  "1-A": {
+   "exits": 0,
+   "pass": true
+  },
+  "2-B": {
+   "exits": 51304,
+   "pass": true
+  },
+  "3-C": {
+   "exits": 18844,
+   "pass": true
+  },
+  "4-B": {
+   "exits": 64608,
+   "pass": true
+  },
+  "5-C": {
+   "exits": 78,
+   "pass": true
+  },
+  "6-A": {
+   "exits": 0,
+   "pass": true
+  },
+  "7-C": {
+   "exits": 205,
+   "pass": true
+  },
+  "8-A": {
+   "exits": 0,
+   "pass": true
+  },
+  "9-B": {
+   "exits": 58911,
+   "pass": true
+  }
+ },
+ "table": [
+  {
+   "name": "compute_splitmix",
+   "A": {
+    "median": 0.592,
+    "low": 0.592,
+    "high": 0.595,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 0.6,
+    "low": 0.595,
+    "high": 0.601,
+    "ratio": 1.0135135135135136,
+    "apart": false
+   },
+   "C": {
+    "median": 0.594,
+    "low": 0.594,
+    "high": 0.596,
+    "ratio": 1.0033783783783783,
+    "apart": false
+   },
+   "C/B": {
+    "ratio": 0.99,
+    "apart": false
+   }
+  },
+  {
+   "name": "cpuid_leaf0",
+   "A": {
+    "median": 228.981,
+    "low": 227.927,
+    "high": 231.06,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 236.788,
+    "low": 235.917,
+    "high": 238.17,
+    "ratio": 1.0340945318607222,
+    "apart": true
+   },
+   "C": {
+    "median": 235.97,
+    "low": 235.495,
+    "high": 241.062,
+    "ratio": 1.0305221830632236,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 0.9965454330455935,
+    "apart": false
+   }
+  },
+  {
+   "name": "cpuid_leaf1",
+   "A": {
+    "median": 238.427,
+    "low": 238.089,
+    "high": 238.48,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 244.065,
+    "low": 243.393,
+    "high": 244.298,
+    "ratio": 1.0236466507568354,
+    "apart": true
+   },
+   "C": {
+    "median": 243.439,
+    "low": 241.951,
+    "high": 247.181,
+    "ratio": 1.0210211091864596,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 0.9974351094995185,
+    "apart": false
+   }
+  },
+  {
+   "name": "mem_first_touch_4k",
+   "A": {
+    "median": 257.379,
+    "low": 248.761,
+    "high": 263.428,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 1103.65,
+    "low": 1082.8,
+    "high": 1104.858,
+    "ratio": 4.288034377319051,
+    "apart": true
+   },
+   "C": {
+    "median": 1074.481,
+    "low": 1025.171,
+    "high": 1083.643,
+    "ratio": 4.174703452884656,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 0.9735704254066053,
+    "apart": false
+   }
+  },
+  {
+   "name": "syscall_nt_query_process",
+   "A": {
+    "median": 166.935,
+    "low": 166.901,
+    "high": 168.161,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 2287.952,
+    "low": 2260.992,
+    "high": 2367.157,
+    "ratio": 13.705645910084765,
+    "apart": true
+   },
+   "C": {
+    "median": 2262.646,
+    "low": 2246.768,
+    "high": 2273.279,
+    "ratio": 13.554053973103304,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 0.9889394532752436,
+    "apart": false
+   }
+  },
+  {
+   "name": "qpc_read",
+   "A": {
+    "median": 14.785,
+    "low": 14.773,
+    "high": 14.804,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 14.833,
+    "low": 14.785,
+    "high": 16.661,
+    "ratio": 1.0032465336489687,
+    "apart": false
+   },
+   "C": {
+    "median": 14.791,
+    "low": 14.785,
+    "high": 15.017,
+    "ratio": 1.0004058167061212,
+    "apart": false
+   },
+   "C/B": {
+    "ratio": 0.997168475696083,
+    "apart": false
+   }
+  },
+  {
+   "name": "rdtsc_lfence",
+   "A": {
+    "median": 11.076,
+    "low": 11.072,
+    "high": 11.082,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 11.116,
+    "low": 11.088,
+    "high": 11.356,
+    "ratio": 1.0036114120621162,
+    "apart": true
+   },
+   "C": {
+    "median": 11.104,
+    "low": 11.093,
+    "high": 11.253,
+    "ratio": 1.0025279884434812,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 0.9989204749910039,
+    "apart": false
+   }
+  },
+  {
+   "name": "rdtscp",
+   "A": {
+    "median": 12.679,
+    "low": 12.673,
+    "high": 12.679,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 12.689,
+    "low": 12.685,
+    "high": 12.904,
+    "ratio": 1.0007887057338907,
+    "apart": true
+   },
+   "C": {
+    "median": 12.708,
+    "low": 12.672,
+    "high": 12.777,
+    "ratio": 1.002287246628283,
+    "apart": false
+   },
+   "C/B": {
+    "ratio": 1.0014973599180392,
+    "apart": false
+   }
+  },
+  {
+   "name": "syscall_process_id",
+   "A": {
+    "median": 172.224,
+    "low": 172.072,
+    "high": 172.502,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 2352.585,
+    "low": 2343.488,
+    "high": 2643.781,
+    "ratio": 13.66002996098105,
+    "apart": true
+   },
+   "C": {
+    "median": 2345.697,
+    "low": 2323.013,
+    "high": 2368.286,
+    "ratio": 13.620035535117058,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 0.9970721567977353,
+    "apart": false
+   }
+  },
+  {
+   "name": "current_processor_number",
+   "A": {
+    "median": 1.245,
+    "low": 1.243,
+    "high": 1.245,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 1.25,
+    "low": 1.245,
+    "high": 1.261,
+    "ratio": 1.004016064257028,
+    "apart": false
+   },
+   "C": {
+    "median": 1.248,
+    "low": 1.242,
+    "high": 1.259,
+    "ratio": 1.0024096385542167,
+    "apart": false
+   },
+   "C/B": {
+    "ratio": 0.9984,
+    "apart": false
+   }
+  },
+  {
+   "name": "yield_sleep0",
+   "A": {
+    "median": 112.715,
+    "low": 112.107,
+    "high": 113.126,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 115.235,
+    "low": 113.51,
+    "high": 116.833,
+    "ratio": 1.0223572727675996,
+    "apart": true
+   },
+   "C": {
+    "median": 113.46,
+    "low": 112.453,
+    "high": 114.163,
+    "ratio": 1.0066095905602626,
+    "apart": false
+   },
+   "C/B": {
+    "ratio": 0.9845966937128476,
+    "apart": false
+   }
+  },
+  {
+   "name": "yield_switch_thread",
+   "A": {
+    "median": 111.738,
+    "low": 111.41,
+    "high": 112.554,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 114.074,
+    "low": 113.025,
+    "high": 114.559,
+    "ratio": 1.020906048076751,
+    "apart": true
+   },
+   "C": {
+    "median": 112.692,
+    "low": 111.8,
+    "high": 115.295,
+    "ratio": 1.008537829565591,
+    "apart": false
+   },
+   "C/B": {
+    "ratio": 0.9878850570682188,
+    "apart": false
+   }
+  },
+  {
+   "name": "context_switch_same_vp",
+   "A": {
+    "median": 843.51,
+    "low": 840.437,
+    "high": 855.452,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 5771.448,
+    "low": 5729.553,
+    "high": 6611.829,
+    "ratio": 6.842180887007861,
+    "apart": true
+   },
+   "C": {
+    "median": 5735.486,
+    "low": 5716.76,
+    "high": 5737.402,
+    "ratio": 6.799547130443029,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 0.9937689813717459,
+    "apart": false
+   }
+  },
+  {
+   "name": "timer_arm_cancel",
+   "A": {
+    "median": 350.331,
+    "low": 349.972,
+    "high": 351.037,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 4993.335,
+    "low": 4979.028,
+    "high": 5005.334,
+    "ratio": 14.253191981297686,
+    "apart": true
+   },
+   "C": {
+    "median": 4977.295,
+    "low": 4964.319,
+    "high": 5089.661,
+    "ratio": 14.207406709654583,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 0.9967877180281315,
+    "apart": false
+   }
+  },
+  {
+   "name": "timer_wake_500us",
+   "A": {
+    "median": 1047804.688,
+    "low": 1026506.25,
+    "high": 1061257.812,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 1034551.562,
+    "low": 958314.062,
+    "high": 1045506.25,
+    "ratio": 0.9873515301546352,
+    "apart": false
+   },
+   "C": {
+    "median": 1023385.938,
+    "low": 1021198.438,
+    "high": 1033060.938,
+    "ratio": 0.9766953228214608,
+    "apart": false
+   },
+   "C/B": {
+    "ratio": 0.9892072812896685,
+    "apart": false
+   }
+  },
+  {
+   "name": "timer_wake_5ms",
+   "A": {
+    "median": 5450175,
+    "low": 5424437.5,
+    "high": 5534362.5,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 5531762.5,
+    "low": 5427375,
+    "high": 5546387.5,
+    "ratio": 1.014969702807708,
+    "apart": false
+   },
+   "C": {
+    "median": 5508400,
+    "low": 5505512.5,
+    "high": 5511062.5,
+    "ratio": 1.0106831432018237,
+    "apart": false
+   },
+   "C/B": {
+    "ratio": 0.9957766625013276,
+    "apart": false
+   }
+  },
+  {
+   "name": "tlb_shootdown_protect",
+   "A": {
+    "median": 242.368,
+    "low": 241.874,
+    "high": 242.62,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 2626.837,
+    "low": 2551.941,
+    "high": 2725.281,
+    "ratio": 10.838217091365197,
+    "apart": true
+   },
+   "C": {
+    "median": 2588.08,
+    "low": 2562.415,
+    "high": 2606.812,
+    "ratio": 10.678307367309216,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 0.9852457537334824,
+    "apart": false
+   }
+  },
+  {
+   "name": "mem_page_touch",
+   "A": {
+    "median": 6.395,
+    "low": 6.387,
+    "high": 6.441,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 6.686,
+    "low": 6.4,
+    "high": 6.723,
+    "ratio": 1.0455043002345583,
+    "apart": false
+   },
+   "C": {
+    "median": 6.574,
+    "low": 6.502,
+    "high": 6.616,
+    "ratio": 1.0279906176700548,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 0.9832485791205504,
+    "apart": false
+   }
+  },
+  {
+   "name": "mem_bandwidth_read_64mib",
+   "A": {
+    "median": 25606.25,
+    "low": 25429.102,
+    "high": 25814.551,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 25766.309,
+    "low": 25747.363,
+    "high": 25810.156,
+    "ratio": 1.0062507786185013,
+    "apart": false
+   },
+   "C": {
+    "median": 25729.541,
+    "low": 25689.062,
+    "high": 25865.332,
+    "ratio": 1.0048148791798877,
+    "apart": false
+   },
+   "C/B": {
+    "ratio": 0.9985730202956116,
+    "apart": false
+   }
+  },
+  {
+   "name": "mem_bandwidth_read_256mib",
+   "A": {
+    "median": 24774.17,
+    "low": 24763.77,
+    "high": 24965.723,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 25047.461,
+    "low": 24815.381,
+    "high": 25150.928,
+    "ratio": 1.011031287829219,
+    "apart": false
+   },
+   "C": {
+    "median": 25095.117,
+    "low": 24773.633,
+    "high": 25154.688,
+    "ratio": 1.0129549042409898,
+    "apart": false
+   },
+   "C/B": {
+    "ratio": 1.0019026279749472,
+    "apart": false
+   }
+  },
+  {
+   "name": "mem_dense_chase_64mib",
+   "A": {
+    "median": 78.268,
+    "low": 77.887,
+    "high": 80.978,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 79.973,
+    "low": 77.546,
+    "high": 80.266,
+    "ratio": 1.0217841263351561,
+    "apart": false
+   },
+   "C": {
+    "median": 79.334,
+    "low": 77.176,
+    "high": 81.079,
+    "ratio": 1.013619870189605,
+    "apart": false
+   },
+   "C/B": {
+    "ratio": 0.9920098033086167,
+    "apart": false
+   }
+  },
+  {
+   "name": "mem_dense_chase_256mib",
+   "A": {
+    "median": 97.295,
+    "low": 96.219,
+    "high": 99.633,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 100.177,
+    "low": 95.957,
+    "high": 132.859,
+    "ratio": 1.0296212549462973,
+    "apart": false
+   },
+   "C": {
+    "median": 97.431,
+    "low": 97.096,
+    "high": 97.956,
+    "ratio": 1.0013978107816435,
+    "apart": false
+   },
+   "C/B": {
+    "ratio": 0.972588518322569,
+    "apart": false
+   }
+  },
+  {
+   "name": "process_spawn",
+   "A": {
+    "median": 12868425,
+    "low": 12847700,
+    "high": 13136975,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 53426300,
+    "low": 52985200,
+    "high": 53632600,
+    "ratio": 4.151735740776358,
+    "apart": true
+   },
+   "C": {
+    "median": 52166300,
+    "low": 51740700,
+    "high": 53199300,
+    "ratio": 4.053821660381904,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 0.9764161096688335,
+    "apart": false
+   }
+  },
+  {
+   "name": "file_write_unbuffered",
+   "A": {
+    "median": 337517.188,
+    "low": 330893.75,
+    "high": 340892.188,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 391954.688,
+    "low": 368034.375,
+    "high": 482581.25,
+    "ratio": 1.1612880823124183,
+    "apart": true
+   },
+   "C": {
+    "median": 394171.875,
+    "low": 382642.188,
+    "high": 396462.5,
+    "ratio": 1.1678571907277207,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 1.005656743159046,
+    "apart": false
+   }
+  },
+  {
+   "name": "file_read_unbuffered",
+   "A": {
+    "median": 299696.875,
+    "low": 298956.25,
+    "high": 306975,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 342139.062,
+    "low": 332709.375,
+    "high": 425025,
+    "ratio": 1.1416170488931523,
+    "apart": true
+   },
+   "C": {
+    "median": 354445.312,
+    "low": 351746.875,
+    "high": 371215.625,
+    "ratio": 1.1826793722824103,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 1.0359685618124481,
+    "apart": false
+   }
+  },
+  {
+   "name": "idle_sleep",
+   "A": {
+    "median": 1012625,
+    "low": 1002066.7,
+    "high": 1013647.5,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 1014551.2,
+    "low": 1007787.5,
+    "high": 1015523.2,
+    "ratio": 1.0019021849154426,
+    "apart": false
+   },
+   "C": {
+    "median": 1013474.2,
+    "low": 1013183.8,
+    "high": 1015903.1,
+    "ratio": 1.0008386125169733,
+    "apart": false
+   },
+   "C/B": {
+    "ratio": 0.9989384468718779,
+    "apart": false
+   }
+  },
+  {
+   "name": "tsc_cross_lp_monotonic",
+   "A": {
+    "median": 14063.306,
+    "low": 13800.732,
+    "high": 14070.093,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 31249.463,
+    "low": 30746.533,
+    "high": 37055.664,
+    "ratio": 2.222056677142629,
+    "apart": true
+   },
+   "C": {
+    "median": 28820.459,
+    "low": 28606.348,
+    "high": 28993.604,
+    "ratio": 2.0493374033104303,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 0.9222705362968957,
+    "apart": true
+   }
+  },
+  {
+   "name": "mem_random_chase",
+   "A": {
+    "median": 24.246,
+    "low": 24.119,
+    "high": 24.769,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 24.028,
+    "low": 23.974,
+    "high": 24.359,
+    "ratio": 0.9910088261981358,
+    "apart": false
+   },
+   "C": {
+    "median": 24.176,
+    "low": 24.112,
+    "high": 24.299,
+    "ratio": 0.9971129258434381,
+    "apart": false
+   },
+   "C/B": {
+    "ratio": 1.0061594806059597,
+    "apart": false
+   }
+  },
+  {
+   "name": "timer_wait_500us",
+   "A": {
+    "median": 1092550,
+    "low": 1059400,
+    "high": 1098146.875,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 1086593.75,
+    "low": 1065496.875,
+    "high": 1091321.875,
+    "ratio": 0.9945483044254267,
+    "apart": false
+   },
+   "C": {
+    "median": 1077745.312,
+    "low": 1035512.5,
+    "high": 1085431.25,
+    "ratio": 0.9864494183332569,
+    "apart": false
+   },
+   "C/B": {
+    "ratio": 0.9918567192200396,
+    "apart": false
+   }
+  },
+  {
+   "name": "ipi_wake_pingpong",
+   "A": {
+    "median": 26610.645,
+    "low": 25630.615,
+    "high": 26831.006,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 53841.797,
+    "low": 49188.086,
+    "high": 67408.496,
+    "ratio": 2.0233179992442873,
+    "apart": true
+   },
+   "C": {
+    "median": 49520.02,
+    "low": 46399.121,
+    "high": 50701.66,
+    "ratio": 1.8609101733535582,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 0.9197319324241722,
+    "apart": false
+   }
+  },
+  {
+   "name": "ipi_broadcast_flush",
+   "A": {
+    "median": 12094.653,
+    "low": 11958.789,
+    "high": 12363.428,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 21070.801,
+    "low": 20888.037,
+    "high": 26154.346,
+    "ratio": 1.7421583736217978,
+    "apart": true
+   },
+   "C": {
+    "median": 19776.562,
+    "low": 19746.436,
+    "high": 19787.451,
+    "ratio": 1.6351491853466156,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 0.938576658761098,
+    "apart": true
+   }
+  },
+  {
+   "name": "tlb_remote_protect",
+   "A": {
+    "median": 7749.988,
+    "low": 7591.541,
+    "high": 7866.907,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 19434.375,
+    "low": 19318.848,
+    "high": 23644.482,
+    "ratio": 2.5076651731589776,
+    "apart": true
+   },
+   "C": {
+    "median": 18376.392,
+    "low": 17945.044,
+    "high": 18401.025,
+    "ratio": 2.3711510262983633,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 0.9455612542209358,
+    "apart": true
+   }
+  },
+  {
+   "name": "tlb_remote_decommit",
+   "A": {
+    "median": 14316.235,
+    "low": 14033.203,
+    "high": 14572.021,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 36680.371,
+    "low": 36371.924,
+    "high": 37342.188,
+    "ratio": 2.5621520602309196,
+    "apart": true
+   },
+   "C": {
+    "median": 35559.766,
+    "low": 34425.244,
+    "high": 36525.146,
+    "ratio": 2.4838769411091675,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 0.9694494638562954,
+    "apart": false
+   }
+  },
+  {
+   "name": "vcpu_state_isolation",
+   "A": {
+    "median": 1005294.933,
+    "low": 1001522.867,
+    "high": 1006415.5,
+    "ratio": 1,
+    "apart": null
+   },
+   "B": {
+    "median": 995726.6,
+    "low": 991180.833,
+    "high": 1008406.667,
+    "ratio": 0.9904820638342957,
+    "apart": false
+   },
+   "C": {
+    "median": 999881.167,
+    "low": 997820.567,
+    "high": 1000028.4,
+    "ratio": 0.994614748545639,
+    "apart": true
+   },
+   "C/B": {
+    "ratio": 1.004172397322719,
+    "apart": false
+   }
+  },
+  {
+   "name": "hypercall_ping",
+   "B": {
+    "median": 1690025,
+    "low": 1688996.875,
+    "high": 1693415.625,
+    "ratio": null,
+    "apart": false
+   },
+   "C": {
+    "median": 1793071.875,
+    "low": 1784368.75,
+    "high": 1795550,
+    "ratio": null,
+    "apart": false
+   },
+   "C/B": {
+    "ratio": 1.0609735802724811,
+    "apart": true
+   }
+  }
+ ]
+}
