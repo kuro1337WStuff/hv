@@ -490,6 +490,7 @@ if /i "%~2"=="no-kick" set "IP_FAULT=12"
 if /i "%~2"=="stale-map" set "IP_FAULT=13"
 if /i "%~2"=="no-init" set "IP_FAULT=14"
 if /i "%~2"=="no-nmi" set "IP_FAULT=15"
+if /i "%~2"=="stop-fault" set "IP_FAULT=16"
 if not defined IP_FAULT (echo Unexpected inplace firmware build argument: %2 & exit /b 1)
 set "IP_TAG=%IP_FAULT%"
 set "EFI=IPLOAD%IP_TAG%"

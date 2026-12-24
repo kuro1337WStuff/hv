@@ -10,8 +10,9 @@
  *
  * Order of memory. A store and a later load of another word can pass each other, so where
  * two processors each write one word and then read the other's, the write is a locked one
- * (p. 654). There are five such pairs, named at the functions: `inside` and the gate,
- * `inside` and `pending`, `inside` and `sending`, `state` and `noted`, `state` and `sending`.
+ * (p. 654). There are seven such pairs, named at the functions: `inside` and the gate,
+ * `inside` and `pending`, `inside` and `sending`, `inside` and `noted`, `inside` and `ready`,
+ * `state` and `noted`, `state` and `sending`.
  *
  * Pure: no message is sent and nothing waits here. Host test: lab/tests/ip_smp_test.c, which
  * runs the functions against each other in every order of their shared accesses. It takes
@@ -54,9 +55,11 @@ typedef struct {
     long seen;             /**< epoch of the map at its last VMRUN */
     uint32_t id;           /**< APIC ID */
     uint64_t iret;         /**< RIP of the IRET that ends the guest's NMI handler */
+    uint64_t debug_rip;    /**< RIP of the last entry, if `debug` */
     uint8_t waiting;       /**< an NMI for the guest that is not injected yet */
     uint8_t masked;        /**< IpSmpMask */
-    uint8_t fill[86];
+    uint8_t debug;         /**< the last entry injected a #DB */
+    uint8_t fill[77];
 } IpSmpCpu;
 _Static_assert(sizeof(IpSmpCpu) == 128, "whole lines");
 
@@ -65,7 +68,8 @@ typedef struct {
     volatile long lock;   /**< the map lock: 0, or the index of its owner + 1 */
     volatile long closed; /**< the gate: nobody may enter the guest */
     volatile long epoch;  /**< changes of the map so far */
-    volatile long stop;   /**< the machine has stopped */
+    volatile long stop;   /**< 0, or the index of the processor that stopped the machine + 1 */
+    volatile long ready;  /**< processors in IpSmpReady; for a moment one more, never one less */
 } IpSmpBoard;
 
 /** May a processor go from one state to the other? Bit `to` of ip_smp_next[from]. */
@@ -88,6 +92,30 @@ static inline int ip_smp_move(IpSmpCpu *c, IpSmpState from, IpSmpState to)
 }
 /** From any state, by the processor itself. */
 static inline void ip_smp_stopped(IpSmpCpu *c) { IP_SMP_STEP(); _InterlockedExchange(&c->state, IpSmpStopped); }
+
+/** The step to IpSmpReady, by the processor itself; then it kicks processor 0. That one reads
+ * `ready` at every entry, behind the locked write of its `inside`, and looks at the state of
+ * each processor only if it is not 0. Counted before the step, so the count is never too small.
+ * Is it ahead of the state, processor 0 finds nobody and enters: the kick is still to come.
+ * @return 1 if this call made the step. */
+static inline int ip_smp_get_ready(IpSmpBoard *b, IpSmpCpu *c)
+{
+    IP_SMP_STEP();
+    _InterlockedIncrement(&b->ready);
+    if (ip_smp_move(c, IpSmpLeaving, IpSmpReady)) return 1;
+    IP_SMP_STEP();
+    _InterlockedDecrement(&b->ready);
+    return 0;
+}
+/** The step from there, by processor 0 before it sends the real INIT.
+ * @return 1 if this call made the step. */
+static inline int ip_smp_begin_reset(IpSmpBoard *b, IpSmpCpu *c)
+{
+    if (!ip_smp_move(c, IpSmpReady, IpSmpReset)) return 0;
+    IP_SMP_STEP();
+    _InterlockedDecrement(&b->ready);
+    return 1;
+}
 
 /* ---- messages ---- */
 typedef enum {
@@ -159,7 +187,8 @@ typedef enum {
     IpSmpStart,  /**< ip_smp_move() to IpSmpStarting, then a STARTUP with the hypervisor's page */
     IpSmpNote,   /**< ip_smp_note() instead of a message */
     IpSmpWait,   /**< wait until the state is another one, then ask again */
-    IpSmpRestart /**< an INIT for processor 0: execution at the reset vector (p. 1020) */
+    IpSmpRestart, /**< an INIT for processor 0: execution at the reset vector (p. 1020) */
+    IpSmpGive    /**< ip_smp_give(), then kicks until ip_smp_given() */
 } IpSmpAct;
 
 /** What becomes of a message, by the state of its target.
@@ -172,7 +201,12 @@ typedef enum {
  *
  * NMI. In the INIT state it would be "held pending until the STARTUP IPI has been accepted"
  * (p. 1137), and then run the guest's vector on the hypervisor's start page. So none goes
- * out to a processor on its way there, and it is injected at the first entry.
+ * out to a processor on its way there, and it is injected at the first entry. To one in the
+ * guest none goes out either: x2APIC mode has no delivery status (p. 1155), so nobody could
+ * say that it has arrived before a later INIT does. It is left in `noted`, and a kick, whose
+ * arrival `pending` shows, takes the processor out for it. One for a foreign processor goes
+ * out: nothing of the hypervisor runs there. In x2APIC mode nobody knows then whether it has
+ * arrived before an INIT that follows.
  *
  * INIT. One that is sent to a processor in the INIT state may be held by the same sentence
  * and would then reset the start code. The state is the same without it: not sent. */
@@ -180,7 +214,7 @@ static const uint8_t ip_smp_table[3][IpSmpStates] = {
     /*  foreign    inited      starting   guest      leaving    ready      reset      stopped */
     {IpSmpSend, IpSmpDrop,  IpSmpWait, IpSmpSend, IpSmpDrop, IpSmpDrop, IpSmpDrop, IpSmpDrop},
     {IpSmpTell, IpSmpStart, IpSmpDrop, IpSmpDrop, IpSmpWait, IpSmpWait, IpSmpWait, IpSmpDrop},
-    {IpSmpSend, IpSmpNote,  IpSmpNote, IpSmpSend, IpSmpNote, IpSmpNote, IpSmpNote, IpSmpDrop}};
+    {IpSmpSend, IpSmpNote,  IpSmpNote, IpSmpGive, IpSmpNote, IpSmpNote, IpSmpNote, IpSmpDrop}};
 
 /** @param kind  not IpSmpOther.
  * @param first the target is processor 0. */
@@ -194,6 +228,20 @@ static inline IpSmpAct ip_smp_judge(IpSmpKind kind, IpSmpState state, int first)
  * until `sending` is 0, and only then sends. */
 static inline IpSmpState ip_smp_after_init(IpSmpState state) { return state == IpSmpGuest ? IpSmpLeaving : IpSmpInited; }
 
+/** That step, by the sender of the INIT or by the processor itself after its #SX. An NMI that
+ * is still in `noted` was for the code that ends here. It must not run in the next start, so
+ * it counts as taken just before the INIT. A foreign processor has none there: what is noted
+ * behind its step is for its first start and stays.
+ * @return 1 if this call made the step. */
+static inline int ip_smp_init_step(IpSmpCpu *c, IpSmpState from)
+{
+    if (!ip_smp_move(c, from, ip_smp_after_init(from))) return 0;
+    if (from != IpSmpGuest) return 1;
+    IP_SMP_STEP();
+    _InterlockedExchange(&c->noted, 0);
+    return 1;
+}
+
 /** Around every message to this target that depends on its state, and around a kick: begin,
  * read the state, send, wait for an idle ICR, end. Before an INIT that will be taken for real
  * somebody waits for 0, behind the step of the state: the sender of the INIT for a foreign
@@ -201,6 +249,16 @@ static inline IpSmpState ip_smp_after_init(IpSmpState state) { return state == I
  * state is then at the target before the INIT is, and not in the INIT state. */
 static inline void ip_smp_send_begin(IpSmpCpu *c) { IP_SMP_STEP(); _InterlockedIncrement(&c->sending); }
 static inline void ip_smp_send_end(IpSmpCpu *c) { IP_SMP_STEP(); _InterlockedDecrement(&c->sending); }
+
+/** May an NMI with a logical destination go out as the guest wrote it, as far as this processor
+ * is concerned? Nobody knows whether it is a target, so it cannot be left in `noted`. Asked
+ * between ip_smp_send_begin() and ip_smp_send_end(), with the message in between as well. */
+static inline int ip_smp_raw_nmi(const IpSmpCpu *c)
+{
+    IP_SMP_STEP();
+    const long state = c->state;
+    return state == IpSmpGuest || state == IpSmpForeign;
+}
 
 /** Leave an NMI for the first entry.
  * @return 1: the target will find it. 0: it has entered its first guest code or was never
@@ -214,6 +272,19 @@ static inline int ip_smp_note(IpSmpCpu *c)
     if (state != IpSmpGuest && state != IpSmpForeign) return 1;
     IP_SMP_STEP();
     return !_InterlockedExchange(&c->noted, 0);
+}
+
+/** Leave an NMI for a processor in the guest. Then ip_smp_kick() until a kick is out or
+ * ip_smp_given() says that none is needed. */
+static inline void ip_smp_give(IpSmpCpu *c) { IP_SMP_STEP(); _InterlockedExchange(&c->noted, 1); }
+/** @return 1: the processor has the NMI, or is outside and looks at `noted` behind the locked
+ *         write of `inside` with which it enters. */
+static inline int ip_smp_given(const IpSmpCpu *c)
+{
+    IP_SMP_STEP();
+    if (!c->inside) return 1;
+    IP_SMP_STEP();
+    return !c->noted;
 }
 
 /** Has the processor that was `ready` taken the real INIT? It counts `beat` up while it
@@ -231,8 +302,7 @@ static inline int ip_smp_taken(const IpSmpCpu *c, long *last, uint32_t *still, u
     return *still >= polls;
 }
 
-/** The first processor in this state, or `count`. Processor 0 looks for a ready one after
- * its `inside` is set: the ready one has made its step before it kicks. */
+/** The first processor in this state, or `count`. */
 static inline uint32_t ip_smp_find(const IpSmpCpu *cpu, uint32_t count, IpSmpState state)
 {
     uint32_t i = 0;
@@ -245,14 +315,19 @@ static inline uint32_t ip_smp_find(const IpSmpCpu *cpu, uint32_t count, IpSmpSta
 
 /* ---- the kick ---- */
 /** Must an NMI be sent, to get this processor out of the guest? Whoever waits for it asks
- * again at every poll: the answer is 1 only for the one that turns `pending` from 0 to 1,
- * so two are never on their way. Asking once is not enough. Another sender can hold the bit,
- * find the processor outside and take the bit back, while the processor has entered in
- * between; nobody would have sent.
+ * again at every poll: the answer is 1 only for the one that turns `pending` from 0 to 1.
+ * So two are on their way only if an NMI of the guest was counted as the first before that
+ * one was sent. If those two merge in the target, the guest's is lost (ip_smp_nmi_ours()).
+ * Asking once is not enough. Another sender can hold the bit, find the processor outside and
+ * take the bit back, while the processor has entered in between; nobody would have sent.
  *
  * `pending` does not say that the kick has arrived: an NMI of the guest can be taken for it
  * before it is sent. So the kicker counts in `sending` as well. While one is on its way
  * another poll writes nothing: two that wait would keep the line from the target.
+ *
+ * A kicker that takes the bit back and finds it 0 has sent nothing, so the NMI that was
+ * counted as its kick was the guest's. It is left in `noted`. The target finds it there at
+ * its next entry; if it has entered already, the next poll of the kicker gets it out.
  * @return 1: send one, now, and then ip_smp_send_end(). 0: it is outside, or one is on its
  *         way. */
 static inline int ip_smp_kick(IpSmpCpu *c)
@@ -267,7 +342,10 @@ static inline int ip_smp_kick(IpSmpCpu *c)
         IP_SMP_STEP();
         if (c->inside) return 1;
         IP_SMP_STEP();
-        _InterlockedExchange(&c->pending, 0);
+        if (!_InterlockedExchange(&c->pending, 0)) {
+            IP_SMP_STEP();
+            _InterlockedExchange(&c->noted, 1);
+        }
     }
     ip_smp_send_end(c);
     return 0;
@@ -370,6 +448,21 @@ static inline const char *ip_smp_entry_gate(IpSmpCpu *c, const uint8_t *vmcb, lo
 /** First after every #VMEXIT, and after an ip_smp_enter() that no VMRUN follows. */
 static inline void ip_smp_left(IpSmpCpu *c) { IP_SMP_STEP(); _InterlockedExchange(&c->inside, 0); }
 
+/* ---- the stop ---- */
+typedef enum {
+    IpSmpStopFirst, /**< this processor stops the machine now */
+    IpSmpStopOwn,   /**< it did so before: a fault in the output of its stop, or the second step */
+    IpSmpStopOther  /**< another one did */
+} IpSmpStop;
+
+/** Claim the stop of the machine. */
+static inline IpSmpStop ip_smp_stop(IpSmpBoard *b, uint32_t me)
+{
+    IP_SMP_STEP();
+    const long owner = _InterlockedCompareExchange(&b->stop, (long)me + 1, 0);
+    return !owner ? IpSmpStopFirst : owner == (long)me + 1 ? IpSmpStopOwn : IpSmpStopOther;
+}
+
 /* ---- the guest's NMI ---- */
 /** An injected NMI does not hold back the next one (p. 1016), while on the machine the next
  * one waits "until an IRET instruction is executed to completion" (p. 708). */
@@ -381,9 +474,12 @@ typedef enum {
 enum { IpSmpV3Iret = 1u << 20 };                       /**< intercept at 00Ch (p. 1242) */
 #define IP_EVENT_NMI UINT64_C(0x80000200)              /* type 2, the vector is ignored (p. 1017) */
 
-/** Before every entry. Something else that is to be injected goes first. */
+/** Before every entry. Something else that is to be injected goes first. A #DB is noted for
+ * ip_smp_event_back(), for the exit clears EVENTINJ (p. 1835). */
 static inline void ip_smp_nmi_entry(IpSmpCpu *c, uint8_t *vmcb)
 {
+    c->debug = ip_vmcb64(vmcb, 0x0a8) == IP_EVENT_DB;
+    c->debug_rip = ip_vmcb64(vmcb, 0x578);
     IP_SMP_STEP();
     if (c->noted && _InterlockedExchange(&c->noted, 0)) c->waiting = 1;
     if (!c->waiting || c->masked || (ip_vmcb32(vmcb, 0x0a8) >> 31)) return;
@@ -410,17 +506,26 @@ static inline void ip_smp_nmi_exit(IpSmpCpu *c, uint8_t *vmcb)
 /** An exit for an event from outside (61h, 5Eh) interrupted the delivery of another one: that
  * one is no longer pending anywhere and goes back into EVENTINJ (pp. 993-994, 1016). After
  * ip_exit_begin().
+ *
+ * A #DB that the last entry injected is taken "before executing the first guest instruction"
+ * (p. 1016), so while it is delivered RIP is still that of the entry, and it can be injected
+ * again. Not told apart from it: an INT1 at this same RIP, once the handler of the injected
+ * one has returned there without any exit. That guest gets one #DB more.
  * @return NULL; "EXIT IN SOFTWARE INTERRUPT": INTn, INT3 or INTO, which need the RIP behind
  *         the instruction, and nRIP is zero after these exits (p. 993); "EXIT IN DEBUG
- *         EXCEPTION": vector 1 can come from INT1, which cannot be injected (p. 1016), and
- *         EXITINTINFO calls that one an exception like the others (p. 994). */
-static inline const char *ip_smp_event_back(uint8_t *vmcb)
+ *         EXCEPTION": any other vector 1 can come from INT1, which cannot be injected
+ *         (p. 1016), and EXITINTINFO calls that one an exception like the others (p. 994). */
+static inline const char *ip_smp_event_back(const IpSmpCpu *c, uint8_t *vmcb)
 {
     const uint64_t event = ip_vmcb64(vmcb, 0x088);
     const unsigned type = event >> 8 & 7, vector = event & 0xff;
     if (!(event >> 31 & 1)) return 0;
     if (type == 4 || (type == 3 && (vector == 3 || vector == 4))) return "EXIT IN SOFTWARE INTERRUPT";
-    if (type == 3 && vector == 1) return "EXIT IN DEBUG EXCEPTION";
+    if (type == 3 && vector == 1) {
+        if (!c->debug || ip_vmcb64(vmcb, 0x578) != c->debug_rip) return "EXIT IN DEBUG EXCEPTION";
+        ip_vmcb_put64(vmcb, 0x0a8, IP_EVENT_DB); /* the error code is undefined without EV (p. 994) */
+        return 0;
+    }
     ip_vmcb_put64(vmcb, 0x0a8, event & UINT64_C(0xffffffff80000fff));
     return 0;
 }
