@@ -1,0 +1,51 @@
+Firmware Boot Manager
+---------------------
+identifier              {fwbootmgr}
+displayorder            {bootmgr}
+                        {8729c3a0-8b92-11f1-9d65-dc5100fea7fe}
+                        {8729c39d-8b92-11f1-9d65-dc5100fea7fe}
+                        {8729c39e-8b92-11f1-9d65-dc5100fea7fe}
+                        {8729c39f-8b92-11f1-9d65-dc5100fea7fe}
+                        {4cb538e3-ff44-11f1-8be1-806e6f6e6963}
+
+Windows Boot Manager
+--------------------
+identifier              {bootmgr}
+device                  partition=\Device\HarddiskVolume1
+path                    \EFI\Microsoft\Boot\bootmgfw.efi
+description             Windows Boot Manager
+locale                  en-US
+inherit                 {globalsettings}
+default                 {current}
+resumeobject            {8729c3a1-8b92-11f1-9d65-dc5100fea7fe}
+displayorder            {current}
+toolsdisplayorder       {memdiag}
+timeout                 30
+displaybootmenu         No
+
+Firmware Application (101fffff)
+-------------------------------
+identifier              {4cb538e3-ff44-11f1-8be1-806e6f6e6963}
+description             EFI VMware Virtual NVME Namespace (NSID 1)
+
+Firmware Application (101fffff)
+-------------------------------
+identifier              {8729c39d-8b92-11f1-9d65-dc5100fea7fe}
+description             EFI VMware Virtual SATA CDROM Drive (0.0)
+
+Firmware Application (101fffff)
+-------------------------------
+identifier              {8729c39e-8b92-11f1-9d65-dc5100fea7fe}
+description             EFI Network
+
+Firmware Application (101fffff)
+-------------------------------
+identifier              {8729c39f-8b92-11f1-9d65-dc5100fea7fe}
+description             EFI Internal Shell (Unsupported option)
+
+Firmware Application (101fffff)
+-------------------------------
+identifier              {8729c3a0-8b92-11f1-9d65-dc5100fea7fe}
+device                  partition=\Device\HarddiskVolume1
+path                    \EFI\Microsoft\Boot\bootmgfw.efi
+description             Windows Boot Manager

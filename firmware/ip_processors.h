@@ -135,8 +135,9 @@ static uint32_t ip_map_owner(const IpCpu *c)
     const long owner = ip_hv->board.lock;
     return owner ? (uint32_t)owner - 1 : c->index;
 }
-/** An INIT for processor 0: "execution at the reset vector" is a restart of the machine
- * (p. 1020). A stop if the machine is still there behind both ports of ip_reset(). */
+/** An INIT for processor 0 is a restart of the machine: it "transfers control to the same
+ * instruction address as RESET" (p. 1020). A stop if the machine is still there behind both
+ * ports of ip_reset(). */
 __declspec(noreturn) static void ip_restart(void)
 {
     ip_cpu()->ends = 1;

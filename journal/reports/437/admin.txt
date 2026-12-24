@@ -1,0 +1,229 @@
+KNOWN break-behind.vmmcall
+    without: traps:1:3/FFFF0FF1
+    with:    traps:0:exc:C000001D:at:0
+    reason:  as step.vmmcall
+    to do:   as insn*.vmmcall.zero
+KNOWN description.cpu.FeatureSet
+    without: FF3D3B3C
+    with:    FF3D3B34
+    reason:  bit 27 of the feature bits of the kernel, from which feature.21 is made
+    to do:   as feature.21
+KNOWN efi.8BE4DF61.BootCurrent
+    without: 0400
+    with:    0000
+    reason:  the firmware started our loader, and that starts Windows
+    to do:   show the entry of Windows
+KNOWN event.Microsoft-Windows-Kernel-Boot.208.00
+    without: <EventData><Data Name='InitState'>1</Data><Data Name='StatusCode'>3221225473</Data><Data Name='FailureAddress'>10984927</Data><Data Name='ReferenceAddress'>12306304</Data><Data Name='ReasonCode'>1</Data></EventData></Event>
+    with:    <EventData><Data Name='InitState'>1</Data><Data Name='StatusCode'>3221225473</Data><Data Name='FailureAddress'>10993119</Data><Data Name='ReferenceAddress'>12314496</Data><Data Name='ReasonCode'>1</Data></EventData></Event>
+    reason:  a machine without a TPM has this event in both arms. Both addresses lie in a program of the Windows boot, which is loaded at another place when the machine starts from our medium
+    to do:   start the same medium with a loader that only starts the boot manager: that separates the medium from the hypervisor
+KNOWN feature.21
+    without: 1
+    with:    0
+    reason:  VM_CR reads as if the firmware had switched SVM off
+    to do:   switch SVM off in the setup for the arm without the hypervisor, or accept it: many machines are like that
+KNOWN insn.vmgexit
+    without: ran:rax:FFFFFFFF
+    with:    exc:C000001D:at:0:rf:1
+    reason:  F3 0F 01 D9 is VMMCALL outside of an SEV-ES guest, so as insn*.vmmcall.zero
+    to do:   as insn*.vmmcall.zero
+KNOWN insn.vmmcall.15-bytes
+    without: ran:rax:FFFFFFFF
+    with:    exc:C000001D:at:0:rf:1
+    reason:  as insn*.vmmcall.zero
+    to do:   as insn*.vmmcall.zero
+KNOWN insn.vmmcall.call-key
+    without: ran:rax:4C4C4143FFFFFFFF
+    with:    exc:C000001D:at:0:rf:1
+    reason:  as insn*.vmmcall.zero
+    to do:   as insn*.vmmcall.zero
+KNOWN insn.vmmcall.ones
+    without: ran
+    with:    exc:C000001D:at:0:rf:1
+    reason:  as insn*.vmmcall.zero
+    to do:   as insn*.vmmcall.zero
+KNOWN insn.vmmcall.vmware
+    without: ran:rax:6:rbx:564D5868:rcx:4
+    with:    exc:C000001D:at:0:rf:1
+    reason:  as insn*.vmmcall.zero
+    to do:   as insn*.vmmcall.zero
+KNOWN insn.vmmcall.wire
+    without: ran:rax:FFFFFFFF
+    with:    ran:rax:FFFFFFFFFFFFFE00:r10:4856523352454A54
+    reason:  an image with HV_WIRE answers the diagnostic question of any program
+    to do:   build the image for analysis without the wire
+KNOWN insn.vmmcall.wire-no-tag
+    without: ran:rax:FFFFFFFF
+    with:    exc:C000001D:at:0:rf:1
+    reason:  as insn*.vmmcall.zero
+    to do:   as insn*.vmmcall.zero
+KNOWN insn.vmmcall.zero
+    without: ran:rax:FFFFFFFF
+    with:    exc:C000001D:at:0:rf:1
+    reason:  only where the machine is itself a virtual machine whose hypervisor answers VMMCALL: ours raises #UD as a processor does
+    to do:   nothing on bare metal, where both arms raise #UD
+KNOWN insn32.vmgexit
+    without: ran:rax:FFFFFFFF
+    with:    exc:C000001D:at:0:rf:1
+    reason:  F3 0F 01 D9 is VMMCALL outside of an SEV-ES guest, so as insn*.vmmcall.zero
+    to do:   as insn*.vmmcall.zero
+KNOWN insn32.vmmcall.15-bytes
+    without: ran:rax:FFFFFFFF
+    with:    exc:C000001D:at:0:rf:1
+    reason:  as insn*.vmmcall.zero
+    to do:   as insn*.vmmcall.zero
+KNOWN insn32.vmmcall.ones
+    without: ran
+    with:    exc:C000001D:at:0:rf:1
+    reason:  as insn*.vmmcall.zero
+    to do:   as insn*.vmmcall.zero
+KNOWN insn32.vmmcall.vmware
+    without: ran:rax:6:rbx:564D5868:rcx:4
+    with:    exc:C000001D:at:0:rf:1
+    reason:  as insn*.vmmcall.zero
+    to do:   as insn*.vmmcall.zero
+KNOWN insn32.vmmcall.zero
+    without: ran:rax:FFFFFFFF
+    with:    exc:C000001D:at:0:rf:1
+    reason:  only where the machine is itself a virtual machine whose hypervisor answers VMMCALL: ours raises #UD as a processor does
+    to do:   nothing on bare metal, where both arms raise #UD
+KNOWN map.loader-reserved
+    without: ranges:6:bytes:22F000
+    with:    ranges:7:bytes:50E000
+    reason:  sum of the ranges, as map.loader-reserved.*
+    to do:   as map.loader-reserved.*
+KNOWN map.loader-reserved.00000D811000
+    without: absent
+    with:    00000DAF0000:type:3:flags:0000
+    reason:  the block of the hypervisor and its page below 1 MiB are runtime services data in the memory map of the firmware
+    to do:   decide what the map says about the block
+KNOWN map.physical
+    without: ranges:5:bytes:1FFF0D000
+    with:    ranges:6:bytes:1FFC2D000
+    reason:  sum of the ranges, as map.physical.*
+    to do:   as map.loader-reserved.*
+KNOWN map.physical.000000002000
+    without: 0000000A0000:type:3:flags:0000
+    with:    00000009F000:type:3:flags:0000
+    reason:  the block is cut out of the memory Windows may use
+    to do:   as map.loader-reserved.*
+KNOWN map.physical.000000100000
+    without: 00000DAF1000:type:3:flags:0000
+    with:    00000D811000:type:3:flags:0000
+    reason:  the block is cut out of the memory Windows may use
+    to do:   as map.loader-reserved.*
+KNOWN map.physical.00000DAF0000
+    without: absent
+    with:    00000DAF1000:type:3:flags:0000
+    reason:  the block is cut out of the memory Windows may use
+    to do:   as map.loader-reserved.*
+KNOWN map.reserved
+    without: ranges:2:bytes:132000
+    with:    ranges:2:bytes:131000
+    reason:  sum of the ranges, as map.reserved.*
+    to do:   as map.loader-reserved.*
+KNOWN map.reserved.000000002000
+    without: 0000000A0000:type:3:flags:0000
+    with:    00000009F000:type:3:flags:0000
+    reason:  the page of the hypervisor below 1 MiB is cut out of this range too
+    to do:   as map.loader-reserved.*
+KNOWN memory.usable
+    without: 1FFF0D000
+    with:    1FFC2D000
+    reason:  the block is missing in the usable memory
+    to do:   as map.loader-reserved.*
+KNOWN nt.basic
+    without: 000000005A620200001000000DFF1F0002000000FFFF230000000100000000000000010000000000
+    with:    000000005A620200001000002DFC1F0002000000FFFF230000000100000000000000010000000000
+    reason:  holds the number of physical pages
+    to do:   as map.loader-reserved.*
+KNOWN nt.physical-memory
+    without: 00D0F0FF010000000020000000000000FFFFFF3F02000000
+    with:    00D0C2FF010000000020000000000000FFFFFF3F02000000
+    reason:  holds the number of physical bytes
+    to do:   as map.loader-reserved.*
+KNOWN nt.processor
+    without: 09001A0000440400FFBDBBBC
+    with:    09001A0000440400FFBDBBB4
+    reason:  as description.cpu.FeatureSet
+    to do:   as feature.21
+KNOWN nt.processor-features
+    without: FFBDBBBC67E01F00000000000000000000000000000000000000000000000000
+    with:    FFBDBBB467E01F00000000000000000000000000000000000000000000000000
+    reason:  as description.cpu.FeatureSet
+    to do:   as feature.21
+KNOWN shared.physical-pages
+    without: 1FFF0D
+    with:    1FFC2D
+    reason:  the block is missing in the usable memory
+    to do:   as map.loader-reserved.*
+KNOWN shared.virtualization-flags
+    without: 1
+    with:    0
+    reason:  the kernel sets bit 0 where it sets feature.21
+    to do:   as feature.21
+KNOWN step.vmmcall
+    without: traps:4:3/0:6/0:7/0:8/0
+    with:    traps:0:exc:C000001D:at:0
+    reason:  the instruction raises #UD and does not end, so nothing traps behind it: as insn*.vmmcall.zero
+    to do:   as insn*.vmmcall.zero
+KNOWN volume.D
+    without: type:5:error:21
+    with:    type:5:file-system:CDFS:label:HVUEFIPROBE:serial:05CEA729:flags:01080001
+    reason:  the medium of the loader is in the drive, and pack_iso.py gives it this label
+    to do:   give the medium of an analysis image a label that says nothing, and take it out behind the start
+KNOWN volume.D.root
+    without: error:21
+    with:    BOOT.CAT/ESP.IMG
+    reason:  the files of the medium of the loader
+    to do:   as volume.?
+KNOWN watch-behind.vmmcall
+    without: traps:1:6/FFFF0FF1
+    with:    traps:0:exc:C000001D:at:0
+    reason:  as step.vmmcall
+    to do:   as insn*.vmmcall.zero
+KNOWN wmi.Win32_ComputerSystem.00.TotalPhysicalMemory
+    without: 8588939264
+    with:    8585924608
+    reason:  the block is missing in the usable memory
+    to do:   as map.loader-reserved.*
+KNOWN wmi.Win32_DeviceGuard.00.AvailableSecurityProperties
+    without: 1:4:5:6:7
+    with:    4:5:6:7
+    reason:  the provider lists property 1, hypervisor support, by feature.20 and feature.21
+    to do:   as feature.21
+KNOWN wmi.Win32_Processor.00.VirtualizationFirmwareEnabled
+    without: True
+    with:    False
+    reason:  as feature.21
+    to do:   as feature.21
+VARIES SEPARATE efi.EB704011.MTC
+    without: 79040000 / 7B040000
+    with:    7A040000 / 7C040000
+VARIES SEPARATE event.EventLog.6005.00
+    without: <EventData><Binary>EA070C000400180009002300190074020000000000000000</Binary></EventData></Event> / <EventData><Binary>EA070C0004001800090027002600AA010000000000000000</Binary></EventData></Event>
+    with:    <EventData><Binary>EA070C0004001800090025001A0087010000000000000000</Binary></EventData></Event> / <EventData><Binary>EA070C00040018000900290028003F000000000000000000</Binary></EventData></Event>
+VARIES SEPARATE event.Microsoft-Windows-Kernel-General.12.00
+    without: <EventData><Data Name='MajorVersion'>10</Data><Data Name='MinorVersion'>0</Data><Data Name='BuildVersion'>19041</Data><Data Name='QfeVersion'>3324</Data><Data Name='ServiceVersion'>0</Data><Data Name='BootMode'>0</Data><Data Name='StartTime'>2026-12-24T09:35:20.5000000Z</Data></EventData></Event> / <EventData><Data Name='MajorVersion'>10</Data><Data Name='MinorVersion'>0</Data><Data Name='BuildVersion'>19041</Data><Data Name='QfeVersion'>3324</Data><Data Name='ServiceVersion'>0</Data><Data Name='BootMode'>0</Data><Data Name='StartTime'>2026-12-24T09:39:32.5000000Z</Data></EventData></Event>
+    with:    <EventData><Data Name='MajorVersion'>10</Data><Data Name='MinorVersion'>0</Data><Data Name='BuildVersion'>19041</Data><Data Name='QfeVersion'>3324</Data><Data Name='ServiceVersion'>0</Data><Data Name='BootMode'>0</Data><Data Name='StartTime'>2026-12-24T09:37:15.5000000Z</Data></EventData></Event> / <EventData><Data Name='MajorVersion'>10</Data><Data Name='MinorVersion'>0</Data><Data Name='BuildVersion'>19041</Data><Data Name='QfeVersion'>3324</Data><Data Name='ServiceVersion'>0</Data><Data Name='BootMode'>0</Data><Data Name='StartTime'>2026-12-24T09:41:28.5000000Z</Data></EventData></Event>
+NOT ASKED description.cpu.Platform_Specific_Field_1: error:2
+NOT ASKED firmware.FIRM: error:1
+NOT ASKED nt.hypervisor: error:C0000022
+NOT ASKED nt.hypervisor-boot-pages: error:C0000003
+NOT ASKED nt.hypervisor-minroot: error:C0000003
+NOT ASKED nt.hypervisor-processors: error:C00000BB
+NOT ASKED nt.iommu: error:C0000003
+NOT ASKED nt.processor-feature-bits: error:C0000003
+NOT ASKED nt.secure-boot-policy: error:80430006
+NOT ASKED nt.tpm: error:C0000022
+NOT ASKED tpm: error:8028400F
+NOT ASKED wmi.MSAcpi_ThermalZoneTemperature: error:8004100C
+UNSEEN insn*.vmrun: the processor has EFER.SVME on while the guest runs, so the privilege level is checked first and gives #GP; a machine with SVM off gives #UD. Not to be seen where the machine is itself a virtual machine: there both arms give #GP
+UNSEEN insn*.vmload: as insn*.vmrun
+UNSEEN insn*.vmsave: as insn*.vmrun
+UNSEEN insn*.clgi: as insn*.vmrun
+UNSEEN insn*.invlpga: as insn*.vmrun
+UNSEEN tcg.pcr04.*: the firmware measures our loader before that of Windows; only on a machine with a TPM
+UNSEEN tpm.pcr04: as tcg.pcr04.*
+inventory_compare: 0 new, 40 known, 0 varying only with the hypervisor, 3 varying, 12 not asked, 4 files without and 4 with the hypervisor, rights admin

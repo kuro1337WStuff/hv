@@ -8,9 +8,147 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[437 · What a program in Windows sees of the hypervisor](trials/437.md) — `feature/inventory` at `a7bf6668`.** Forty of about 1,600 facts differ, from seven causes, one of them still open.
+
+**[436 · The loader refuses, and Windows starts as if nothing had been](trials/436.md) — `feature/inplace-admission` at `10a80bdc`.** Same boot entries, same view of the machine.
+
+**[435 · Windows on four processors, with a loader that asks more](trials/435.md) — `feature/inplace-admission` at `10a80bdc`.** Two boots as declared.
+
+**[434 · Nine refusals before the machine is taken](trials/434.md) — `feature/inplace-admission` at `10a80bdc`.** Each by its own name, none in guest mode.
+
+**[433 · Nothing changed where nothing had to](trials/433.md) — `feature/inplace-admission` at `10a80bdc`.** Ten boots as declared.
+
+**[432 · The look program says whether the hypervisor would go](trials/432.md) — `feature/inplace-admission` at `10a80bdc`.** On the bench it says yes.
+
+**[431 · A first look at what a program in Windows sees, and a comparison that let too much pass](trials/431.md) — `feature/inventory` at `ac5b2777`.** Repaired and done again in 437.
+
+**[430 · Windows on four processors with the plain image](trials/430.md) — `feature/inplace-card` at `b2d1f257`.** The state that was merged. Two boots as declared.
+
+**[429 · The look program with the registers of the I/O traps](trials/429.md) — `feature/inplace-card` at `b2d1f257`.** The image for the real test PC.
+
+**[428 · Windows on four processors does not find the hidden device](trials/428.md) — `feature/inplace-card` at `b2d1f257`.** As declared.
+
+**[427 · The hidden device again, with everything joined](trials/427.md) — `feature/inplace-card` at `b2d1f257`.** Four boots as declared.
+
+**[426 · The same image with one processor](trials/426.md) — `feature/inplace-smp` at `76cd682f`.** Windows, as declared.
+
+**[425 · Windows on four processors, on its own disk](trials/425.md) — `feature/inplace-smp` at `76cd682f`.** The state that was merged. Two boots as declared.
+
+**[424 · The repaired code for all processors](trials/424.md) — `feature/inplace-smp` at `76cd682f`.** One to eight processors, and fourteen faults that stop by name.
+
+**[423 · Windows does not find the hidden device](trials/423.md) — `feature/inplace-card` at `c36243d9`.** Its device list lacks the sound device and nothing else.
+
+**[422 · A device that the guest cannot find](trials/422.md) — `feature/inplace-card` at `c36243d9`.** Preparation for the serial card of the real test PC.
+
+**[421 · Ten starts of Windows on four processors](trials/421.md) — `feature/inplace-smp` at `e623c378`.** Ten of ten as declared.
+
+**[420 · The guest for all processors beneath the hypervisor](trials/420.md) — `feature/inplace-smp` at `e623c378`.** Two, four and eight processors, and two faults that stop by name.
+
+**[419 · Half an hour of load and three restarts on four processors](trials/419.md) — `feature/inplace-smp` at `778666ac`.** Windows, as declared. The exits of the interrupt controller's page are the next step.
+
+**[418 · The page check bites now](trials/418.md) — `feature/inplace-fixture-smp` at `538a3096`.** Asked through memory, the old page is there; the image without INVLPG is caught.
+
+**[417 · Two processors write memory types at the same time](trials/417.md) — `feature/inplace-fixture-smp` at `b0b72901`.** Three boots as declared.
+
+**[416 · One page of another memory type, under load](trials/416.md) — `feature/inplace-fixture-smp` at `d25e1e41`.** Three boots as declared.
+
+**[415 · Shared memory and a silent end, and a check that did not bite](trials/415.md) — `feature/inplace-fixture-smp` at `20a1bc75`. Not as declared.** The missing INVLPG was not noticed.
+
+**[414 · A guest that starts all processors and lets them talk, alone first](trials/414.md) — `feature/inplace-fixture-smp` at `dfe0a6a3`.** The test guest passes without the hypervisor, so that a failure beneath it is the hypervisor's.
+
+**[413 · 27 rounds of load on four processors, and a bench that asked at the wrong door](trials/413.md) — `feature/inplace-smp` at `778666ac`. Not as declared.** Windows was fine; the bench took an old address.
+
+**[412 · Windows on eight processors](trials/412.md) — `feature/inplace-smp` at `778666ac`.** Eight cores of one package. With eight packages Windows uses four, also without the hypervisor.
+
+**[411 · Eight processors, a second start of each, and four faults that stop by name](trials/411.md) — `feature/inplace-smp` at `89231ac9`.** Eight boots as declared.
+
+**[410 · Windows uses four of eight processors](trials/410.md) — `feature/inplace-smp` at `778666ac`. Not as declared.** Each virtual processor was a package of its own; nothing stopped.
+
+**[409 · Windows on four processors](trials/409.md) — `feature/inplace-smp` at `778666ac`.** As declared.
+
+**[408 · Windows on two processors beneath the in-place form](trials/408.md) — `feature/inplace-smp` at `778666ac`.** At the first boot. Windows clears the enable bit of the MTRRs on the way, as foreseen.
+
+**[407 · A second processor beneath the in-place form](trials/407.md) — `feature/inplace-smp` at `778666ac`.** At the first boot.
+
+**[406 · Windows on one processor, on the changed image](trials/406.md) — `feature/inplace-look` at `e24c80ea`.** Two boots as declared.
+
+**[405 · No boot: the preparation hung](trials/405.md) — `feature/inplace-look` at `e24c80ea`. Not as declared.** A copy over the network took too long; nothing was started.
+
+**[404 · The repaired look program in front of Windows](trials/404.md) — `feature/inplace-look` at `e24c80ea`.** Windows follows by itself and its boot settings are the same.
+
+**[403 · The fixture with a feature bit that a real processor reports](trials/403.md) — `feature/inplace-look` at `e24c80ea`.** The admission knows bit 11 of the SVM feature word now and refuses any other unknown bit. Ten boots as declared.
+
+**[402 · The look program after its review](trials/402.md) — `feature/inplace-look` at `e24c80ea`.** Four faults that the bench had not shown are repaired. This is the image for the real PC.
+
+**[401 · The look program changes no boot setting](trials/401.md) — `feature/inplace-look` at `ea272205`.** Three starts of Windows, without, without and with it: the same entries in the same order.
+
+**[400 · The boot settings differ by an identifier](trials/400.md) — `feature/inplace-look` at `ea272205`. Not as declared.** Windows gives one firmware entry a new identifier at each start; 401 shows that.
+
+**[399 · The look program in front of Windows: seen, but not answered](trials/399.md) — `feature/inplace-look` at `ea272205`. Not as declared.** The pictures show the program and then the desktop. The bench asked at an old address.
+
+**[398 · The fixture on a log that keeps its divisor](trials/398.md) — `feature/inplace-look` at `ea272205`.** Ten boots as declared.
+
+**[397 · A program that only looks, for a real PC](trials/397.md) — `feature/inplace-look` at `ea272205`.** It prints what a machine is and which of the hypervisor's conditions it meets, takes nothing over, and returns.
+
+**[396 · An INIT that the hypervisor caught can be given back](trials/396.md) — `probe/inplace-init` at `0b1243db`.** Eight cases, ten rounds each, for the start of further processors. A STARTUP that comes before the INIT is taken is lost.
+
+**[395 · Windows restarts itself, works for half an hour and switches off](trials/395.md) — `feature/inplace` at `77f07423`.** Three restarts, 61 rounds of load and a shutdown, one processor. Every exit over the load was one of our own requests.
+
+**[394 · Windows on the in-place form, twice as declared](trials/394.md) — `feature/inplace-uart` at `77f07423`.** Windows 10 on one processor, the log complete, no exit from the logon on but our own requests.
+
+**[393 · Single instructions before and behind the entry: the write of SPEC_CTRL is what costs](trials/393.md) — `feature/inplace-cost` at `f7285a5c`. Not as declared by one line.** 213 cycles before, 3,391 behind, with no exit to the hypervisor: the layer below takes the time. The clock, CR3 and INVLPG cost the same.
+
+**[392 · The first setting for the closed port does nothing, the second one works](trials/392.md) — `feature/inplace-uart` at `77f07423`. Not as declared.** Windows was asked for the power state of the port.
+
+**[391 · Windows accepts the port and powers it down](trials/391.md) — `feature/inplace-uart` at `77f07423`. Not as declared.** COM1 works in Windows, and closed it is switched off together with the hypervisor's log. The log counts what it lost and comes back by itself.
+
+**[390 · The hidden log port answers as a serial port](trials/390.md) — `feature/inplace-uart` at `77f07423`.** Ten boots as declared, with a new negative image.
+
+**[389 · Where the in-place form is slower: every entry of the Windows kernel, without an exit](trials/389.md) — `feature/inplace` at `ccddfcb0`.** CPUID, the clock and memory cost the same in both arms. 28 workloads ran without one exit but the program's own requests.
+
+**[388 · The matched arm: the slower start belongs to the hypervisor arm](trials/388.md) — no image.** The VM of trials 386 and 387 without the hypervisor. Its start is quicker, and exits do not explain the difference.
+
+**[387 · Windows reaches its desktop on the in-place form](trials/387.md) — `feature/inplace` at `ccddfcb0`.** Windows 10 starts from its own boot manager on one processor and names no hypervisor. No exit from the logon on but those of our own requests. The hidden log port made Windows give the port up, so the log went silent.
+
+**[386 · Windows starts on the in-place form, and the log goes silent](trials/386.md) — `feature/inplace` at `ccddfcb0`. Not as declared.** The first operating system on the in-place form. Nothing stops, but the wire lines do not come.
+
+**[385 · The fixture again, on the loader that starts Windows](trials/385.md) — `feature/inplace` at `ccddfcb0`.** One boot, as declared.
+
+**[384 · The in-place form passes its fixture](trials/384.md) — `feature/inplace` at `d727042c`.** Nine boots as declared: the fixture finds nothing changed but virtualization switched off, and eight faulty images stop by name.
+
+**[383 · A running machine is taken in place for the first time](trials/383.md) — `feature/inplace` at `824b403c`. Five of nine as declared.** The entry works. One register that the processor does not offer answered differently.
+
+**[382 · Three looks before a running machine is taken in place](trials/382.md) — `probe/inplace-looks` at `cddc7cd0`. Two of four boots as declared; the rule for the log was too narrow for the other two.** A guest gets the machine's own interrupts without a loss, and VMware offers an AMD IOMMU.
+
+**[381 · The benchmark on four virtual processors before the change of form](trials/381.md) — round 4 at `0ab760a0`. All boots as declared.** The pair that stopped in 378 is valid, and the image with a late clock is refused. The starting value for the work on exits.
+
+**[380 · A guest may change the mode of a running APIC timer](trials/380.md) — `fix/apic-timer-mode` at `e3af61b8`. All three boots as declared.** Without the repair the fixture stops as Windows did in 378.
+
+**[379 · Five questions to VMware before the hidden breakpoints](trials/379.md) — `probe/analysis-looks` at `b7dad489`. All three boots as declared.** A breakpoint resumed with `RF` hits once, and the board needs a flush when it changes a translation. VMware offers no address masks.
+
+**[378 · Windows changes the mode of a running timer, and the board stops](trials/378.md) — round 4 at `765d1ebb`. Not as declared, ended after one boot on the board.** The model of the APIC refused a store that the manual allows. 380 has the repair.
+
+**[377 · Several processors by default: the closing series](trials/377.md) — round 4 at `765d1ebb`. All 21 boots as declared.** Ten of ten Windows boots on one, two and four processors.
+
+**[376 · Round 4 on one tree](trials/376.md) — the joint tree at `d9d7af9a`. All twelve boots as declared.** Windows on four virtual processors restarts, switches off, and gets the exceptions of a processor without virtualization.
+
+**[375 · A program without rights at VMware's two ports](trials/375.md) — `main` at `6723b1b1` and round 5's first part at `af111740`. All three boots as declared.** No such access reaches our code, and the program gets `#GP`.
+
+**[374 · Three small repairs in the event fixture](trials/374.md) — round 5's first part at `af111740`. Both boots as declared.** Page-table walks on executed pages, INVPCID and the permission for a port.
+
+**[373 · More of the machine's instructions for Windows](trials/373.md) — `feature/cpu-identity-4` at `611212eb`. All six boots as declared.** AES, SHA, GFNI, BMI1, BMI2, ADX, RDRAND and others give the right results on one virtual processor and on four.
+
+**[372 · Eight and sixteen virtual processors](trials/372.md) — the joint tree of round 3 at `96f9dcd`. A look, no claim.** Windows runs on eight in one boot. On sixteen it does not reach its logon, because the board drops the interrupt of its disk.
+
+**[371 · Restart and SVM instructions on the first joint tree of round 4](trials/371.md) — at `7f2e7de3`. All seven fixture boots as declared.** Restart and power-off beside several processors by default.
+
 **[370 · A page-table walk on a page that the guest has executed](trials/370.md) — `fix/walk-on-exec-page` at `5f7a10de`. All three boots as declared.** Without the repair the board stops, with it the walk is served.
 
+**[369 · Why Windows did not restart in trial 363](trials/369.md) — draft #531 at `eafb7ea`. As declared.** The same image and disk, but `shutdown` with `/f`: Windows restarts.
+
 **[368 · Round 3 in Windows](trials/368.md) — the joint tree at `96f9dcd`. All twelve boots as declared, two of them judged by hand.** #536, #530, #548, #549 and #539 together, on one virtual processor and on four.
+
+**[367 · Windows restarts and switches off on the board](trials/367.md) — draft #531 at `eafb7ea`. All four boots as declared.** With one virtual processor and with four.
 
 **[366 · How often the stress fixture sees its rare case](trials/366.md) — the joint tree of round 3 at `96f9dcd`. All twelve boots as declared.** A boot of trial 365 did not show the case. It was chance: with the forced exit and without, each of the twelve shows it.
 

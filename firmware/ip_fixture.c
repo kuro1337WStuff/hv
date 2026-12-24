@@ -8,7 +8,7 @@
  * They run the same checks one after the other, and then count in the guest while the
  * first one changes an MTRR. Then each is started once more, out of the running guest. Last
  * comes the guest of ip_fixture_smp.h, which starts them all again and lets them send each
- * other messages at the same time.
+ * other messages at the same time. With HV_IP_DELIVERY it is that of ip_fixture_delivery.h.
  *
  * With HV_IP_X2APIC each processor switches its APIC to x2APIC mode first, and everything
  * behind that is the same.
@@ -32,6 +32,9 @@
 #include "ip_tables.h"
 #if HV_IP_HIDE_CLASS
 #include "ip_pci_hide.h" /* ip_pci_mcfg */
+#endif
+#if HV_IP_DELIVERY
+#include "ip_fixture_delivery.h"
 #endif
 #pragma intrinsic(_disable, _enable)
 
@@ -764,7 +767,12 @@ static void alone(void)
     start_others(); /* each leaves and joins again: the page is closed and opened behind it */
     check_others();
     count_apic_stores();
+#if HV_IP_DELIVERY
+    if (cpus < 2) stop("DELIVERY ONE PROCESSOR");
+    ip_fixture_delivery(&together, apic_send);
+#else
     if (cpus > 1) ip_fixture_smp(&together);
+#endif
     field("IP:FIXTURE:PASS:EXITS=", ask(IpAskExits)); ip_say("\r\n");
     stop("FIXTURE DONE");
 #endif

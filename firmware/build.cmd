@@ -29,6 +29,7 @@ set "HIDE_OPEN="
 set "IP_LOOK="
 set "GUEST_FAULT="
 set "IP_REFUSE="
+set "DELIVERY="
 set "BOOT_MANAGER="
 rem inplace: the in-place hypervisor and its fixture (:inplace_config below).
 if /i "%~1"=="inplace" (call :inplace_config %* || exit /b 1)
@@ -447,6 +448,9 @@ rem (hv_config.h), each of which has to end in the stop named there.
 rem x2apic is the same fixture with every processor in x2APIC mode (HV_IP_X2APIC).
 rem page-kept and page-early are the negatives of the xAPIC page (HV_IP_PAGE_FAULT).
 rem starve is the fixture whose processors send without a pause (HV_IP_STARVE).
+rem delivery is a fixture on its own medium, which interrupts the delivery of
+rem events: ip_fixture_delivery.c, HV_IP_DELIVERY. delivery-stop, delivery-twice
+rem and delivery-lost are its negatives.
 rem The word hide-<class> is for a test on a machine without the serial card: the
 rem first PCI device of this class and subclass, four hexadecimal digits, is
 rem hidden from the guest (HV_IP_HIDE_CLASS). Alone it is build\hv-inplace-hide-
@@ -528,6 +532,19 @@ if /i "%~2"=="x2apic" set "IP_FAULT=0"
 if /i "%~2"=="page-kept" set "IP_FAULT=0"
 if /i "%~2"=="page-early" set "IP_FAULT=0"
 if /i "%~2"=="starve" set "IP_FAULT=0"
+if /i "%~2"=="delivery" set "DELIVERY=1"
+if /i "%~2"=="delivery-stop" set "DELIVERY=2"
+if /i "%~2"=="delivery-twice" set "DELIVERY=3"
+if /i "%~2"=="delivery-lost" set "DELIVERY=4"
+if defined DELIVERY (
+  set "IP_FAULT=0"
+  set "IP_TAG=D%DELIVERY%"
+  set "EFI=IPLOADD%DELIVERY%"
+  set "ISO=hv-inplace-fixture-%~2"
+  set "BOOT_MANAGER=build\IPFIXD%DELIVERY%.EFI"
+  set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_DELIVERY=%DELIVERY% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+  exit /b 0
+)
 if not defined IP_FAULT (echo Unexpected inplace firmware build argument: %2 & exit /b 1)
 set "IP_TAG=%IP_FAULT%"
 if /i "%~2"=="x2apic" set "IP_TAG=X"
@@ -573,7 +590,13 @@ cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64"
 cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\IPFIX%IP_TAG%.obj firmware\ip_fixture.c || exit /b 1
 set "IPX_PCI="
 if defined HIDE_OPEN set "IPX_PCI=build\ipl_ip_pci_access.obj build\ipl_ip_msr_access.obj"
-link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\IPFIX%IP_TAG%.map /out:%BOOT_MANAGER% build\IPFIX%IP_TAG%.obj build\ipx_gates.obj build\ipx_c_smp.obj build\ipx_smp.obj build\ipl_ip_call.obj build\ipl_ip_selectors.obj %IPX_PCI% || exit /b 1
+set "IPX_DELIVERY="
+if defined DELIVERY (
+  ml64 /nologo /c /Fo"build\ipx_delivery.obj" firmware\ip_fixture_delivery.asm || exit /b 1
+  cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\ipx_c_delivery.obj firmware\ip_fixture_delivery.c || exit /b 1
+  set "IPX_DELIVERY=build\ipx_c_delivery.obj build\ipx_delivery.obj"
+)
+link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\IPFIX%IP_TAG%.map /out:%BOOT_MANAGER% build\IPFIX%IP_TAG%.obj build\ipx_gates.obj build\ipx_c_smp.obj build\ipx_smp.obj build\ipl_ip_call.obj build\ipl_ip_selectors.obj %IPX_PCI% %IPX_DELIVERY% || exit /b 1
 exit /b 0
 rem ---- l1-stock-uefi configuration (firmware\hv_config.h) ----
 rem   build.cmd l1-stock-uefi debug|release|bench [word]...
