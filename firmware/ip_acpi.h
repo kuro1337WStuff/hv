@@ -1,6 +1,5 @@
 /** @file What the in-place hypervisor reads from the machine's ACPI tables before it
- * enters: a table by its signature, whether the machine has one processor, and how it
- * is reset.
+ * enters: a table by its signature, the processors of the machine, and how it is reset.
  *
  * Page numbers are physical pages of ACPI 6.6: RSDP pp. 175-176, table header p. 176,
  * XSDT p. 181, MADT pp. 204-207, Multiprocessor Wakeup Structure pp. 221-222.
@@ -55,22 +54,29 @@ static inline const char *ip_acpi_find(uint64_t rsdp_pa, StockSmpAcpiMap map, vo
     return "NO ACPI TABLE";
 }
 
-/** Is this a machine that the image `inplace` may take? It holds one processor. With
- * more, the operating system would start the others outside the hypervisor.
+/** The processors that the hypervisor has to take along, by their APIC IDs. The operating
+ * system would start one that is missing here outside the hypervisor, so none is left out
+ * without a name. Called twice: for the count, then with room for all of them.
  * @param madt   from ip_acpi_find(..., "APIC", ...).
- * @param census always written; zero when the table is refused. `disabled` entries do
- *               not refuse: they are for the log.
+ * @param ids    receives the first `room` IDs in the order of the table; NULL when `room`
+ *               is 0. That the boot processor comes first is a guideline (p. 206), and
+ *               nothing here relies on it.
+ * @param census always written; zero when the table is refused. `disabled` entries do not
+ *               refuse and are not among the IDs. The system may enable one later (Online
+ *               Capable, p. 207): whoever sees a message to an unknown ID judges it.
  * @return NULL; the name of stock_smp_madt_name() for a damaged table; "PROCESSOR
  *         MAILBOX": a wakeup structure (type 10h), through which a processor is started
- *         without a message that could be trapped; "MORE THAN ONE PROCESSOR". */
-static inline const char *ip_acpi_one_processor(const uint8_t *madt, uint32_t len, StockSmpCensus *census)
+ *         without a message that could be trapped; "PROCESSOR ID": an enabled one with an
+ *         ID above 254, which no message in xAPIC mode can name. */
+static inline const char *ip_acpi_processors(const uint8_t *madt, uint32_t len, uint32_t *ids, uint32_t room,
+                                             StockSmpCensus *census)
 {
-    const StockMadtVerdict v = stock_smp_roster_scan(madt, len, 0, 0, census);
+    const StockMadtVerdict v = stock_smp_roster_scan(madt, len, ids, room, census);
     if (v != StockMadtOk) return stock_smp_madt_name(v);
     /* The scan has checked that every entry has a length and lies in the table. */
     for (uint32_t off = 44; off < len; off += madt[off + 1])
         if (madt[off] == 0x10) return "PROCESSOR MAILBOX";
-    return census->count + census->unaddressable > 1 ? "MORE THAN ONE PROCESSOR" : 0;
+    return census->unaddressable ? "PROCESSOR ID" : 0;
 }
 
 /** The port whose write resets the machine: RESET_REG, a Generic Address Structure at

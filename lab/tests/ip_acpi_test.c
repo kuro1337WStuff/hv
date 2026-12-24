@@ -85,20 +85,29 @@ static uint32_t end;
 static void lapic(uint8_t id, uint32_t flags) { mem[Madt+end]=0; mem[Madt+end+1]=8; mem[Madt+end+3]=id; put32(Madt+end+4,flags); end+=8; }
 static void x2apic(uint32_t id) { mem[Madt+end]=9; mem[Madt+end+1]=16; put32(Madt+end+4,id); put32(Madt+end+8,1); end+=16; }
 static void other(uint8_t type, uint8_t bytes) { mem[Madt+end]=type; mem[Madt+end+1]=bytes; end+=bytes; }
-static const char *verdict(StockSmpCensus *c) { table(Madt,"APIC",end); return ip_acpi_one_processor(mem+Madt,end,c); }
+static uint32_t ids[4];
+static const char *verdict(StockSmpCensus *c) { table(Madt,"APIC",end); return ip_acpi_processors(mem+Madt,end,ids,4,c); }
 static int is(const char *got, const char *want) { return got && !strcmp(got,want); }
 
 static int check_processors(void)
 {
     StockSmpCensus c;
     make(); end=44; other(1,12); lapic(0,1); lapic(1,0); lapic(2,2);
-    CHECK(!verdict(&c) && c.count==1 && c.disabled==2);
-    make(); end=44; lapic(0,1); lapic(1,1);  CHECK(is(verdict(&c),"MORE THAN ONE PROCESSOR") && c.count==2);
-    make(); end=44; lapic(0,1); x2apic(300); CHECK(is(verdict(&c),"MORE THAN ONE PROCESSOR") && c.unaddressable==1);
+    CHECK(!verdict(&c) && c.count==1 && c.disabled==2 && ids[0]==0);
+    /* All enabled ones in the order of the table, whichever entry names them. */
+    make(); end=44; lapic(4,1); lapic(9,0); x2apic(7); lapic(0,1);
+    CHECK(!verdict(&c) && c.count==3 && c.disabled==1 && ids[0]==4 && ids[1]==7 && ids[2]==0);
+    /* The first call only counts; too little room is filled and not overrun. */
+    CHECK(!ip_acpi_processors(mem+Madt,end,0,0,&c) && c.count==3);
+    memset(ids,0xff,sizeof ids);
+    CHECK(!ip_acpi_processors(mem+Madt,end,ids,2,&c) && c.count==3 && ids[0]==4 && ids[1]==7 && ids[2]==UINT32_MAX);
+    make(); end=44; lapic(0,1); lapic(254,1); CHECK(!verdict(&c) && c.count==2 && ids[1]==254);
+    make(); end=44; lapic(0,1); x2apic(255); CHECK(is(verdict(&c),"PROCESSOR ID") && c.unaddressable==1);
+    make(); end=44; lapic(0,1); x2apic(300); CHECK(is(verdict(&c),"PROCESSOR ID") && c.unaddressable==1);
     make(); end=44; lapic(0,1); other(0x10,24); CHECK(is(verdict(&c),"PROCESSOR MAILBOX"));
     make(); end=44; lapic(0,1); other(0x11,15); CHECK(!verdict(&c));
     make(); end=44; lapic(0,1); (void)verdict(&c); mem[Madt+end-1]^=1;
-    CHECK(is(ip_acpi_one_processor(mem+Madt,end,&c),"MADT CHECKSUM") && !c.count);
+    CHECK(is(ip_acpi_processors(mem+Madt,end,ids,4,&c),"MADT CHECKSUM") && !c.count);
     return 0;
 }
 
@@ -125,6 +134,6 @@ static int check_reset(void)
 int main(void)
 {
     if (check_find() || check_refusals() || check_processors() || check_reset()) return 1;
-    puts("ip_acpi: finder, refusals, the one-processor rule and the reset port passed");
+    puts("ip_acpi: finder, refusals, the processors and the reset port passed");
     return 0;
 }

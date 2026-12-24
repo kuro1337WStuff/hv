@@ -142,6 +142,10 @@ static int check_map(void)
     CHECK(!ip_host_unmap(&pool,POOL_AT,0x00403000) && !ip_host_unmap(&pool,POOL_AT,UINT64_C(0x8000000000)));
     CHECK(!ip_host_unmap(&pool,POOL_AT,UINT64_C(0x1000000402000))); /* the walk reads bits 47:12 only */
     CHECK(leaf_of(0x00402000)!=0);
+    /* The registers of the APIC: writable, no execution, PWT (bit 3) and PCD (bit 4). The
+     * entries above it keep both clear, which leaf_of() checks. */
+    CHECK(!ip_host_map(&pool,POOL_AT,0xfee00000,0x1000,IpMapWrite|IpMapUncached));
+    CHECK(leaf_of(0xfee00000)==UINT64_C(0x80000000fee0007b) && leaf_of(0xfee01000)==0);
     return 0;
 }
 
@@ -155,6 +159,8 @@ static int check_map_refusals(void)
     CHECK(is(ip_host_map(&pool,POOL_AT,UINT64_C(0x7ffffffff000),0x2000,IpMapRead),"HOST MAP RANGE"));
     CHECK(is(ip_host_map(&pool,POOL_AT,0x1000,UINT64_C(0xfffffffffffff000),IpMapRead),"HOST MAP RANGE"));
     CHECK(is(ip_host_map(&pool,POOL_AT,0x1000,0x1000,IpMapWrite|IpMapExec),"HOST MAP RIGHTS"));
+    CHECK(is(ip_host_map(&pool,POOL_AT,0x1000,0x1000,IpMapUncached),"HOST MAP RIGHTS"));
+    CHECK(is(ip_host_map(&pool,POOL_AT,0x1000,0x1000,IpMapExec|IpMapUncached),"HOST MAP RIGHTS"));
     CHECK(pool.used==1); /* none of these took a page */
     CHECK(!ip_host_map(&pool,POOL_AT,0x1000,0x2000,IpMapWrite));
     CHECK(is(ip_host_map(&pool,POOL_AT,0x2000,0x1000,IpMapExec),"HOST MAP TWICE"));

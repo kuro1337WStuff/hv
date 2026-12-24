@@ -9,6 +9,10 @@
  * (pp. 1017-1018). With 1 the host's IF at VMRUN would decide, which is 0 here: no
  * timer interrupt would ever arrive.
  *
+ * With several processors two events exit all the same: an NMI, by which one processor
+ * takes another out of the guest, and #SX, which an INIT turns into (p. 1050). Without
+ * either a processor would stay in the guest, or leave the hypervisor.
+ *
  * Pure. Host test: lab/tests/ip_gate_test.c. */
 #ifndef HV_IP_GATE_H
 #define HV_IP_GATE_H
@@ -16,11 +20,13 @@
 
 /** Offsets in the VMCB (Tables B-1 and B-2, pp. 1241-1249). */
 enum {
-    IpVmcbVector3 = 0x00c, IpVmcbVector4 = 0x010, IpVmcbAsid = 0x058, IpVmcbInterrupt = 0x060,
+    IpVmcbExceptions = 0x008, IpVmcbVector3 = 0x00c, IpVmcbVector4 = 0x010, IpVmcbAsid = 0x058, IpVmcbInterrupt = 0x060,
     IpVmcbNested = 0x090, IpVmcbGuestEfer = 0x4d0
 };
 enum {
+    IpV2Sx = 1u << 30,    /* exception vector 30 */
     IpV3Interrupts = 0xf, /* INTR, NMI, SMI, INIT (p. 1241) */
+    IpV3Nmi = 1u << 1,
     IpV3Msr = 1u << 28,   /* shutdown is bit 31 */
     IpV4Vmrun = 1u << 0,
     IpIntVirq = 1u << 8, IpIntMasking = 1u << 24,
@@ -34,20 +40,23 @@ static inline uint32_t ip_vmcb32(const uint8_t *vmcb, unsigned at) { return *(co
  * @param host_efer EFER of the processor that will execute VMRUN. NXE has to be set
  *                  there: the host's own page tables and the nested ones, which are
  *                  walked in the host's paging mode (p. 1035), carry NX bits.
+ * @param several   the machine has more than one processor.
  * @return NULL, or the name of the first rule that is broken:
  *   "ENTRY INTR MASKING", "ENTRY VIRTUAL INTERRUPT", "ENTRY INTERRUPT CONTROL" (any
  *   other bit of 060h above V_TPR: virtual GIF, virtual NMI, AVIC; p. 1244),
- *   "ENTRY INTERRUPT INTERCEPT" (an INTR, NMI, SMI or INIT would exit, and nobody here
- *   takes it), "ENTRY MSR INTERCEPT", "ENTRY SHUTDOWN INTERCEPT",
+ *   "ENTRY INTERRUPT INTERCEPT" (an INTR, SMI or INIT would exit, or an NMI on a single
+ *   processor, and nobody here takes it; or an NMI would not, with several), "ENTRY SX
+ *   INTERCEPT" (with several), "ENTRY MSR INTERCEPT", "ENTRY SHUTDOWN INTERCEPT",
  *   "ENTRY VMRUN INTERCEPT", "ENTRY ASID", "ENTRY SVME" (p. 989), "ENTRY NESTED
  *   PAGING", "ENTRY HOST NXE". */
-static inline const char *ip_entry_gate(const uint8_t *vmcb, uint64_t host_efer)
+static inline const char *ip_entry_gate(const uint8_t *vmcb, uint64_t host_efer, int several)
 {
     const uint32_t interrupt = ip_vmcb32(vmcb, IpVmcbInterrupt), vector3 = ip_vmcb32(vmcb, IpVmcbVector3);
     if (interrupt & IpIntMasking) return "ENTRY INTR MASKING";
     if (interrupt & IpIntVirq) return "ENTRY VIRTUAL INTERRUPT";
     if ((interrupt & ~0xffu) || ip_vmcb32(vmcb, IpVmcbInterrupt + 4)) return "ENTRY INTERRUPT CONTROL";
-    if (vector3 & IpV3Interrupts) return "ENTRY INTERRUPT INTERCEPT";
+    if ((vector3 & IpV3Interrupts) != (several ? (uint32_t)IpV3Nmi : 0)) return "ENTRY INTERRUPT INTERCEPT";
+    if (several && !(ip_vmcb32(vmcb, IpVmcbExceptions) & IpV2Sx)) return "ENTRY SX INTERCEPT";
     if (!(vector3 & IpV3Msr)) return "ENTRY MSR INTERCEPT";
     if (!(vector3 >> 31)) return "ENTRY SHUTDOWN INTERCEPT";
     if (!(ip_vmcb32(vmcb, IpVmcbVector4) & IpV4Vmrun)) return "ENTRY VMRUN INTERCEPT";

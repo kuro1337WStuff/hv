@@ -75,6 +75,7 @@ typedef struct {
     uint8_t keep;                  /**< the requests of ip_call.h stay open after that */
     uint8_t refused;               /**< HV:IP:MSRGP lines so far */
     uint8_t told;                  /**< lines so far of the five that ip_tell() counts */
+    uint32_t cpus;                 /**< processors that the MADT enables */
     StockHvSession session;
     StockHvStats stats;
 } IpHv;
@@ -155,7 +156,7 @@ const char *IpPrepare(IpStart *start)
     IpHv *hv = ip_hv;
     const char *why = ip_state_fill(hv->vmcb, &start->live, (const uint8_t *)start->live.gdt_base);
     if (why) return why;
-    ip_state_controls(hv->vmcb, (uint64_t)hv->iopm, (uint64_t)hv->msrpm, hv->map.root, 1);
+    ip_state_controls(hv->vmcb, (uint64_t)hv->iopm, (uint64_t)hv->msrpm, hv->map.root, 1, hv->cpus > 1);
     ip_admit_vmcb(hv->vmcb, &hv->admit);
     /* WP so that a read-only page is one for us too; no TS or EM, no CD or NW. */
     start->cr0 = (start->live.cr0 | 0x80010001u) & ~UINT64_C(0x6000000c);
@@ -167,7 +168,7 @@ const char *IpPrepare(IpStart *start)
     _sgdt(start->gdtr);
 #endif
     why = ip_host_gate(hv->block, hv->bytes, start->gdtr, start->idtr, start->cr3, start->stack);
-    return why ? why : ip_entry_gate(hv->vmcb, start->efer);
+    return why ? why : ip_entry_gate(hv->vmcb, start->efer, hv->cpus > 1);
 }
 
 void IpHostStart(IpStart *start)
@@ -451,7 +452,7 @@ void IpExit(IpStart *start)
         ip_field(":RIP=", ip_vmcb64(hv->vmcb, 0x578)); ip_field(":CR3=", ip_vmcb64(hv->vmcb, 0x550)); ip_out("\r\n");
     }
     const char *why = ip_exit_one(hv);
-    if (!why) why = ip_entry_gate(hv->vmcb, start->efer);
+    if (!why) why = ip_entry_gate(hv->vmcb, start->efer, hv->cpus > 1);
     if (why) ip_stop(why);
 }
 #endif

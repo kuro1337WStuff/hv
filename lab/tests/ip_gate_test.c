@@ -1,6 +1,6 @@
 /* Host test of firmware/ip_gate.h: one good VMCB, and each rule broken alone. The
  * offsets and bits are written here from AMD APM vol. 2 (24593 Rev. 3.46), physical
- * pp. 1242-1245 and 1249, not taken from the header.
+ * pp. 1241-1245 and 1249, not taken from the header.
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_gate_test.c */
 #include <stdio.h>
 #include <string.h>
@@ -40,18 +40,38 @@ static const struct { int line; unsigned at; uint32_t value; uint64_t efer; cons
     {__LINE__,0x058,1,~(uint64_t)Nxe,"ENTRY HOST NXE"},
 };
 
+/* Several processors: NMI and #SX exit, and still nothing else from outside. */
+static const struct { int line; uint32_t at8, atc; const char *name; } several[]={
+    {__LINE__,1u<<30,1u<<1|1u<<28|1u<<31,0},
+    {__LINE__,1u<<30,1u<<28|1u<<31,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,1u<<30,1u<<0|1u<<1|1u<<28|1u<<31,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,1u<<30,1u<<2|1u<<1|1u<<28|1u<<31,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,1u<<30,1u<<3|1u<<1|1u<<28|1u<<31,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,~(1u<<30),1u<<1|1u<<28|1u<<31,"ENTRY SX INTERCEPT"},
+};
+
 int main(void)
 {
     good();
     memcpy(kept,vmcb,sizeof vmcb);
-    if (ip_entry_gate(vmcb,Nxe) || memcmp(vmcb,kept,sizeof vmcb)) { fprintf(stderr,"line %d: a good VMCB\n",__LINE__); return 1; }
+    if (ip_entry_gate(vmcb,Nxe,0) || memcmp(vmcb,kept,sizeof vmcb)) { fprintf(stderr,"line %d: a good VMCB\n",__LINE__); return 1; }
     put(0x060,0x0f); /* V_TPR is the guest's CR8 and may hold anything */
-    if (ip_entry_gate(vmcb,Nxe)) { fprintf(stderr,"line %d: V_TPR\n",__LINE__); return 1; }
+    if (ip_entry_gate(vmcb,Nxe,0)) { fprintf(stderr,"line %d: V_TPR\n",__LINE__); return 1; }
     for (unsigned i=0;i<sizeof broken/sizeof broken[0];++i) {
         good();
         put(broken[i].at,broken[i].value);
-        const char *got=ip_entry_gate(vmcb,broken[i].efer);
+        const char *got=ip_entry_gate(vmcb,broken[i].efer,0);
         if (!got || strcmp(got,broken[i].name)) { fprintf(stderr,"line %d: %s\n",broken[i].line,got?got:"entered"); return 1; }
+    }
+    for (unsigned i=0;i<sizeof several/sizeof several[0];++i) {
+        good();
+        put(0x008,several[i].at8);
+        put(0x00c,several[i].atc);
+        const char *got=ip_entry_gate(vmcb,Nxe,1), *want=several[i].name;
+        if (got && want ? strcmp(got,want)!=0 : got!=want) {
+            printf("line %d: failed: several processors: %s\n",several[i].line,got?got:"entered");
+            return 1;
+        }
     }
     puts("ip_gate: the good VMCB passes, each broken rule is named");
     return 0;

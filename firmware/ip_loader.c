@@ -298,7 +298,8 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
             rsdp = (uint64_t)system_table->ConfigurationTable[i].VendorTable;
     why = ip_acpi_find(rsdp, acpi_at, 0, "APIC", &table, &len);
     if (why) return why;
-    why = ip_acpi_one_processor(table, len, &census);
+    why = ip_acpi_processors(table, len, 0, 0, &census);
+    if (!why && census.count > 1) why = "MORE THAN ONE PROCESSOR";
 
     op_cpuid(0, 1, 0, r1);
     op_cpuid(0, 0x80000000u, 0, extended);
@@ -373,6 +374,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     hv->clock = clock;
     hv->reset_port = reset_port;
     hv->reset_value = reset_value;
+    hv->cpus = census.count;
     const IpMapHidden hidden[2] = {{block, bytes, block + bytes}, {low, 0x1000, block + 2 * bytes}};
     const StockNptPool pool = {(UINT64 *)nested_at, nested_at, nested, 0};
     IpMapSeen seen;

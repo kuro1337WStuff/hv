@@ -358,7 +358,7 @@ typedef enum {
     IpSmpHandler,  /**< injected; the IRET is intercepted */
     IpSmpReturning /**< exit 74h was at the IRET, which has not executed yet */
 } IpSmpMask;
-enum { IpSmpV3Nmi = 1u << 1, IpSmpV3Iret = 1u << 20 }; /**< intercepts at 00Ch (pp. 1241-1242) */
+enum { IpSmpV3Iret = 1u << 20 };                       /**< intercept at 00Ch (p. 1242) */
 #define IP_EVENT_NMI UINT64_C(0x80000200)              /* type 2, the vector is ignored (p. 1017) */
 
 /** Before every entry. Something else that is to be injected goes first. */

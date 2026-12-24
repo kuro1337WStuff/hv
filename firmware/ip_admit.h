@@ -70,6 +70,19 @@ static inline const char *ip_admit(const StockSmpCpuOps *ops, IpAdmit *out)
     return 0;
 }
 
+/** What it takes besides when the machine has several processors: the messages between them
+ * have to be seen. In xAPIC mode one is a store to the APIC's page, which is read-only in
+ * the nested map then, and its value is only in the instruction bytes that the decode
+ * assists save (EDX[7], p. 1988; ip_apic_store.h). In x2APIC mode it is a WRMSR.
+ * @param apic_base MSR 1Bh: AE is bit 11, EXTD bit 10 (p. 1124).
+ * @return NULL; "ADMIT APIC OFF": the hypervisor could not send a message either;
+ *         "ADMIT NO DECODE ASSISTS". */
+static inline const char *ip_admit_several(const IpAdmit *a, uint64_t apic_base)
+{
+    if (!(apic_base >> 11 & 1)) return "ADMIT APIC OFF";
+    return (apic_base >> 10 & 1) || (a->svm_edx >> 7 & 1) ? 0 : "ADMIT NO DECODE ASSISTS";
+}
+
 /** The table from CPUID bit to VMCB field. Call after ip_state_controls(), which writes
  * the quadwords at 058h and 090h whole.
  *
@@ -80,7 +93,7 @@ static inline const char *ip_admit(const StockSmpCpuOps *ops, IpAdmit *out)
  * | SPEC_CTRL, with EDX[20]       | 6E0h, the firmware's value   | 1116, 1250 |
  *
  * INVLPGB without EDX[24] needs nothing. It wants the same ASID for this guest on every
- * processor (p. 1725); there is one processor and one ASID.
+ * processor (p. 1725), and ip_state_controls() gives all of them the same.
  *
  * With `guest_spec_ctrl` the processor works with the OR of the host's and the guest's
  * SPEC_CTRL (p. 1116): the caller writes 0 to the host's before the first VMRUN, or the
