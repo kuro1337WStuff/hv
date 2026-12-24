@@ -453,6 +453,13 @@ static void carrier(void)
 }
 
 /* ---- ready processors against the entry of processor 0 ---- */
+/** At no moment are fewer counted than are in IpSmpReady. */
+static void ready_counted(int count)
+{
+    long in=0;
+    for (int i=0;i<count;++i) in+=w.c[i].state==IpSmpReady;
+    CHECK(w.b.ready>=in);
+}
 /** As ip_enter() and ip_serve(), until `count` - 1 processors have had their step. One that
  * it misses leaves it in the guest with nobody to take it out, and the driver fails. */
 static void ready_first(int count)
@@ -460,6 +467,7 @@ static void ready_first(int count)
     for (int served=0;served<count-1;) {
         enter_wait(0);
         step();
+        ready_counted(count);
         if (!w.b.ready || ip_smp_find(w.c,(uint32_t)count,IpSmpReady)==(uint32_t)count) {
             stay(0,count);
             leave(0);
