@@ -15,7 +15,10 @@
  *                through its own #GP gate and back, with GIF = 0
  *   HV:STOCK:RUN the run loop begins: once in a boot, before any receipt of the wire. The
  *                bench tools count boots by it
- *   HV:IP:MSRGP  an MSR access of the guest ended in #GP; the first 32 of them
+ *   HV:IP:MSRNEW the guest is about to write an MSR that ip_msr.h does not list and the
+ *                permission map does not cover. The processor answers it, with #GP or not
+ *   HV:IP:MSRGP  an MSR access of the guest ended in #GP. Of both kinds the first 32 on each
+ *                processor, then each whose number N is a power of two
  *   HV:IP:EXITS  the number of exits is a power of two, from 4096 on: where the guest is
  *   HV:IP:EXIT, HV:IP:KERNEL
  *   HV:IP:APICBASE, HV:IP:MICROCODE, HV:IP:P0, HV:IP:SKINIT, HV:IP:MTRROFF,
@@ -90,7 +93,7 @@ typedef struct {
     volatile uint32_t nmis; /**< taken by ip_nmi_gate */
     volatile uint8_t sx;   /**< a redirected INIT was taken: the processor has to leave */
     uint8_t x2;            /**< its APIC is in x2APIC mode */
-    uint8_t refused;       /**< HV:IP:MSRGP lines so far */
+    uint32_t refused, unlisted; /**< HV:IP:MSRGP and HV:IP:MSRNEW, with those without a line */
     uint8_t told;          /**< lines so far that ip_tell() counts */
     uint8_t faults;        /**< of the hypervisor on this processor so far, at most 2 */
     char line[IpLineMost]; /**< goes to the log as a whole, so that no two lines mix */
@@ -341,6 +344,13 @@ static void ip_tell(IpCpu *c, const char *name, uint64_t value)
     ip_field(name, value); ip_out("\r\n");
 }
 
+/** Count one more; does it get a line? The first 32 do, then each power of two. */
+static int ip_counted(uint32_t *n)
+{
+    ++*n;
+    return *n <= 32 || !(*n & (*n - 1));
+}
+
 #include "ip_processors.h"
 
 /* ---- before the first VMRUN ---- */
@@ -564,10 +574,10 @@ static int ip_exit_wire(IpCpu *c)
  * @param value of a write; a read has none. */
 static const char *ip_refuse_msr(IpCpu *c, uint32_t msr, int write, uint64_t value)
 {
-    if (c->refused < 32) {
-        ++c->refused;
+    if (ip_counted(&c->refused)) {
         ip_field("HV:IP:MSRGP:MSR=", msr); ip_field(":WRITE=", (uint64_t)write);
-        ip_field(":VALUE=", write ? value : 0); ip_field(":RIP=", ip_vmcb64(c->vmcb, 0x578)); ip_out("\r\n");
+        ip_field(":VALUE=", write ? value : 0); ip_field(":RIP=", ip_vmcb64(c->vmcb, 0x578));
+        ip_field(":N=", c->refused); ip_out("\r\n");
     }
     return ip_exit_fault(c->vmcb, IP_EVENT_GP0);
 }
@@ -743,6 +753,11 @@ static const char *ip_exit_msr(IpCpu *c, uint64_t next)
     const int write = ip_vmcb64(v, 0x078) & 1;
     const uint32_t msr = (uint32_t)b->rcx;
     uint64_t value = (uint64_t)(uint32_t)b->rdx << 32 | (uint32_t)ip_vmcb64(v, 0x5f8);
+    /* Before it is carried out: the machine may not come back from it. */
+    if (write && !ip_msr_find(msr) && ip_counted(&c->unlisted)) {
+        ip_field("HV:IP:MSRNEW:MSR=", msr); ip_field(":VALUE=", value); ip_field(":RIP=", ip_vmcb64(v, 0x578));
+        ip_field(":N=", c->unlisted); ip_out("\r\n");
+    }
     switch (ip_msr_exit(&hv->cpu, &c->guest, v, msr, write, &value)) {
     case IpMsrNext:
         if (!write) {
