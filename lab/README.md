@@ -882,6 +882,22 @@ An `OK` says that the guest survived the case and that the program saw what the 
 
 The cases are described in [`userprobe.c`](guest/userprobe.c); `lab/tests/userprobe_log_test.py` holds the parser of the log.
 
+### What a program in Windows can ask about its machine (`inventory.exe`)
+
+`lab\guest\build_inventory.cmd` builds `build\inventory.exe`, a console program for 64-bit Windows 10 and later without a driver and without installation. `inventory.exe [--out FILE] [--as-user] [--com COMn] [--no-time]` writes one line for each answer: `CPUID` on every processor, which instructions fault and how, single steps and hardware breakpoints, Windows' own information classes, WMI, the memory map in the registry, firmware tables and variables, the boot log of a TPM, events of the start, and the PCI devices with their resources. At the end come measured costs. The head of [`inventory.c`](guest/inventory/inventory.c) describes the lines.
+
+Run it several times without and with the hypervisor, over at least two starts of the machine for each, once from an elevated prompt and once with `--as-user`. The outputs hold serial numbers of the machine and do not belong into the repository. Then, for each of the two rights:
+
+```
+python lab/inventory_compare.py --without A1.txt A2.txt --with B1.txt B2.txt
+```
+
+It prints the facts that are the same within an arm and differ between the arms, and apart from them those that change by themselves. Exit code 1 means a difference that [`inventory_known.json`](inventory_known.json) does not list with a reason. That list is what is left to hide.
+
+- No difference means only that this program saw none. It has no kernel mode, so it cannot read MSRs, physical memory or the configuration space of a device.
+- `--com COMn` opens that serial port and reads its modem lines. It is off by default, because opening a port can change its outputs.
+- Costs are printed side by side without a verdict. In a virtual machine they say nothing about bare metal.
+
 ### W01: pinned guest firmware reset to SEC (bench A)
 
 `l1-w01` is an opt-in standalone AMD SVM/NPT profile, not a Windows installer. Build the split OVMF image with `bash lab/w01/build.sh` in the pinned CI container, or download `w01-split-flash` from the corresponding successful project workflow into `build/w01`. Use the CODE and VARS SHA-256 values **from that build’s log**, not values first calculated from the download.
