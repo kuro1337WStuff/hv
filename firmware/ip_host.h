@@ -1062,8 +1062,9 @@ static const char *ip_exit_one(IpCpu *c, uint32_t nmis)
     case 0x61: return ip_exit_nmi(c, nmis);
     case 0x74: return 0; /* the IRET of the guest's NMI handler: ip_smp_nmi_exit() has seen it */
     }
+    /* Also while a site only waits for a register: ip_debug_intercepts() watches DR7 then. */
+    if (c->debug.watch && code >= 0x20 && code <= 0x3f) return ip_exit_dr(c, code, info1, next);
     if (c->debug.held) {
-        if (code >= 0x20 && code <= 0x3f) return ip_exit_dr(c, code, info1, next);
         if (code == 0x41) return ip_exit_breakpoint(c);
         if (code == 0x60) return ip_resume(c); /* from the entry behind a hit: the interrupt is let in now */
     }
