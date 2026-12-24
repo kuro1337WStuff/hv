@@ -277,14 +277,14 @@ static void ip_reset(void) { ip_reset_ports(&ip_hv->clock, ip_hv->reset_port, ip
  * AM5: not checked). */
 __declspec(noreturn) static void ip_stop_end(const IpCpu *c)
 {
-    static const uint8_t no_idt[16];
+    static const uint8_t no_idt[16] = {0}; /* limit 0: no vector has a gate */
     ip_log_drain(&ip_log);
     if (ip_hv) {
         ip_end_gates();
         ip_reset_wait(&ip_hv->clock, 60 * IP_CLOCK_UNITS_PER_SECOND, 0, 0);
         ip_reset();
         ip_reset_say("SHUTDOWN", 0, 0);
-        __svm_stgi();
+        __svm_stgi(); /* with GIF = 0 nothing but a RESET would end the shutdown (p. 1047) */
         __lidt((void *)no_idt);
         __ud2();
     }

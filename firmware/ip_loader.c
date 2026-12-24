@@ -2,8 +2,9 @@
  * reserves memory, builds everything the hypervisor needs, takes the processor into guest
  * mode where it stands, and then starts the boot manager as if nothing had happened.
  *
- * Until IpTakeOver() every refusal leaves the machine as it was: a line with the name,
- * and the firmware's boot watchdog, which stays on, resets the machine.
+ * Until IpTakeOver() every refusal leaves the machine as it was: the name on the screen and in
+ * the log, the memory back, and the program returns, so that the firmware starts the operating
+ * system without a hypervisor (refuse()).
  *
  * Page numbers are physical pages of UEFI 2.11 where they say so, else of AMD APM vol. 2,
  * 24593 Rev. 3.46.
@@ -24,6 +25,7 @@
 #include <Protocol/SimpleFileSystem.h>
 #include <intrin.h>
 #include "hv_config.h"
+#include "ip_firmware.h"
 #include "ip_host.h"
 #include "ip_image.h"
 #include "ip_log_card.h"
@@ -43,42 +45,20 @@ static int same_guid(const EFI_GUID *a, const EFI_GUID *b)
 }
 static void copy_bytes(void *to, const void *from, uint64_t bytes) { __movsb(to, from, (size_t)bytes); }
 
-/* ---- the machine ---- */
-static const uint8_t *acpi_at(void *ctx, uint64_t pa, uint32_t len)
+/** Text on the firmware's console, which may be all there is. Not after boot services. */
+static void screen(const char *text)
 {
-    (void)ctx;
-    return !pa || pa >> 47 || len > (UINT64_C(1) << 47) - pa ? 0 : (const uint8_t *)pa;
+    CHAR16 one[2] = {0, 0};
+    if (!system_table->ConOut) return;
+    for (; *text; ++text) {
+        one[0] = (CHAR16)(uint8_t)*text;
+        system_table->ConOut->OutputString(system_table->ConOut, one);
+    }
 }
 
-/** An IDT for a short time, with interrupts off: the firmware's, but for the #GP gate
- * that ip_msr_read() needs. The firmware's own is not written. */
-typedef struct { uint8_t firmware[16]; uint64_t flags; } Probe;
-static uint64_t probe_idt[512];
-static const char *probe_begin(Probe *p)
-{
-    uint8_t own[16];
-    uint16_t selector[8];
-    p->flags = __readeflags();
-    _disable();
-    __sidt(p->firmware);
-    const uint16_t limit = ip_le16(p->firmware);
-    if (limit < 14 * 16 - 1 || limit >= sizeof probe_idt) {
-        __writeeflags(p->flags);
-        return "FIRMWARE IDT";
-    }
-    copy_bytes(probe_idt, (const void *)ip_le64(p->firmware + 2), limit + 1u);
-    ip_selectors(selector);
-    ip_idt_gate(probe_idt, 13, (uint64_t)ip_msr_gp_gate, selector[1], 0);
-    copy_bytes(own, p->firmware, 2);
-    ip_put64(own + 2, (uint64_t)probe_idt);
-    __lidt(own);
-    return 0;
-}
-static void probe_end(const Probe *p)
-{
-    __lidt((void *)p->firmware);
-    __writeeflags(p->flags);
-}
+static FirmwareMap memory_map;
+/* What refuse() gives back; 0 pages: not allocated. */
+static struct { EFI_PHYSICAL_ADDRESS at; UINTN pages; } own_block, own_low;
 
 /* ---- the log's port ---- */
 static IpLogPci card; /* zeros stay where the finder writes nothing */
@@ -214,36 +194,24 @@ static const char *look_compare(void)
 }
 
 /* ---- memory ---- */
-/** What the firmware's own map says about [at, at + bytes) after the allocation.
+/** What `memory_map`, read after the allocation, says about [at, at + bytes).
  * @return NULL, or "MEMORY TYPE": some of it is not runtime services data, and the
- *         operating system would use it (UEFI p. 237); "MEMORY MAP" when there is none. */
+ *         operating system would use it (UEFI p. 237). */
 static const char *memory_checked(uint64_t at, uint64_t bytes, uint32_t *type)
 {
-    UINTN size = 0, key = 0, stride = 0;
-    UINT32 version = 0;
-    uint8_t *map = 0;
-    const uint64_t end = at + bytes;
-    const char *why = "MEMORY MAP";
-    (void)bs->GetMemoryMap(&size, 0, &key, &stride, &version);
-    size += 8 * (stride ? stride : sizeof(EFI_MEMORY_DESCRIPTOR));
-    if (bs->AllocatePool(EfiLoaderData, size, (void **)&map) != EFI_SUCCESS) return why;
-    if (bs->GetMemoryMap(&size, (EFI_MEMORY_DESCRIPTOR *)map, &key, &stride, &version) == EFI_SUCCESS && stride) {
-        why = 0;
-        while (at < end && !why) {
-            uint64_t next = 0;
-            for (UINTN i = 0; i + stride <= size; i += stride) {
-                const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(map + i);
-                if (at < d->PhysicalStart || (at - d->PhysicalStart) >> 12 >= d->NumberOfPages) continue;
-                *type = d->Type;
-                if (d->Type == EfiRuntimeServicesData) next = d->PhysicalStart + (d->NumberOfPages << 12);
-                break;
-            }
-            if (!next) why = "MEMORY TYPE";
-            at = next;
+    for (const uint64_t end = at + bytes; at < end;) {
+        uint64_t next = 0;
+        for (UINTN i = 0; i + memory_map.stride <= memory_map.bytes; i += memory_map.stride) {
+            const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(memory_map.at + i);
+            if (at < d->PhysicalStart || (at - d->PhysicalStart) >> 12 >= d->NumberOfPages) continue;
+            *type = d->Type;
+            if (d->Type == EfiRuntimeServicesData) next = d->PhysicalStart + (d->NumberOfPages << 12);
+            break;
         }
+        if (!next) return "MEMORY TYPE";
+        at = next;
     }
-    bs->FreePool(map);
-    return why;
+    return 0;
 }
 
 static uint64_t table_entry(void *ctx, uint64_t table_pa, unsigned index)
@@ -292,7 +260,7 @@ static const char *hide_build(IpHv *hv, const IpMapCpu *memory, const StockMemor
     if (!ip_pat_uncached(memory->pat)) return "HOST PAT";
     why = hide_traps();
     if (why) return why;
-    if (ip_acpi_find(rsdp, acpi_at, 0, "MCFG", &table, &len)) return "PCI NO MCFG";
+    if (ip_acpi_find(rsdp, acpi_at, &memory_map, "MCFG", &table, &len)) return "PCI NO MCFG";
     why = ip_pci_mcfg(table, len, h);
     if (why) return why;
     for (uint32_t i = 0; i < h->devices; ++i) {
@@ -445,7 +413,8 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     for (UINTN i = 0; i < system_table->NumberOfTableEntries; ++i)
         if (same_guid(&system_table->ConfigurationTable[i].VendorGuid, &acpi20))
             rsdp = (uint64_t)system_table->ConfigurationTable[i].VendorTable;
-    why = ip_acpi_find(rsdp, acpi_at, 0, "APIC", &table, &len);
+    why = map_read(bs, &memory_map);
+    if (!why) why = ip_acpi_find(rsdp, acpi_at, &memory_map, "APIC", &table, &len);
     if (why) return why;
     why = ip_acpi_processors(table, len, ids, sizeof ids / sizeof ids[0], &census);
     const uint32_t cpus = census.count;
@@ -473,7 +442,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     if (!why && cpus > 1 && !ip_pat_uncached(memory.pat)) why = "HOST PAT";
     if (why) return why;
 
-    why = ip_acpi_find(rsdp, acpi_at, 0, "FACP", &table, &len);
+    why = ip_acpi_find(rsdp, acpi_at, &memory_map, "FACP", &table, &len);
     if (!why) why = ip_pm_timer_from_fadt(table, len, &timer);
     if (!why) why = ip_clock_measure(&timer, &clock);
     if (why) return why;
@@ -493,11 +462,16 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     const uint64_t bytes = fixed + ((uint64_t)nested << 12);
     EFI_PHYSICAL_ADDRESS block = 0xffffffffu, low = 0xfffff;
     const EFI_MEMORY_TYPE want = HV_FAULT_IP == 1 ? EfiLoaderData : EfiRuntimeServicesData;
-    if (bs->AllocatePages(AllocateMaxAddress, want, (UINTN)((2 * bytes + 0x1000) >> 12), &block) != EFI_SUCCESS)
-        return "NO MEMORY BELOW 4 GIB";
-    if (bs->AllocatePages(AllocateMaxAddress, EfiRuntimeServicesData, 1, &low) != EFI_SUCCESS || !low)
-        return "NO PAGE BELOW 1 MIB";
-    why = memory_checked(low, 0x1000, &type);
+    const UINTN pages = (UINTN)((2 * bytes + 0x1000) >> 12);
+    if (bs->AllocatePages(AllocateMaxAddress, want, pages, &block) != EFI_SUCCESS) return "NO MEMORY BELOW 4 GIB";
+    own_block.at = block;
+    own_block.pages = pages;
+    if (bs->AllocatePages(AllocateMaxAddress, EfiRuntimeServicesData, 1, &low) != EFI_SUCCESS) return "NO PAGE BELOW 1 MIB";
+    own_low.at = low;
+    own_low.pages = 1;
+    if (!low) return "NO PAGE BELOW 1 MIB"; /* page 0: an address of 0 means none here */
+    why = map_read(bs, &memory_map);
+    if (!why) why = memory_checked(low, 0x1000, &type);
     if (!why) why = memory_checked(block, 2 * bytes + 0x1000, &type);
     ip_field("HV:IP:MEM:BLOCK=", block); ip_field(":BYTES=", bytes); ip_field(":SHOWN=", block + bytes);
     ip_field(":LOW=", low); ip_field(":TYPE=", type); ip_field(":IMAGE=", im.bytes);
@@ -560,6 +534,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     why = host_build(hv, image, &im, block - (uint64_t)image, pool_at, nested_at, (uint64_t)nested << 12, ids);
     if (why) return why;
 
+    screen("HV:IP: taking over the machine\r\n");
     why = probe_begin(&probe);
     if (why) return why;
     look_at(&look_before, probe.firmware, 1);
@@ -676,17 +651,22 @@ static const char *boot(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL *loaded)
     return "BOOT MANAGER RETURNED";
 }
 
-/** A stop before the entry: also on the firmware's console, which may be all there is. */
-__declspec(noreturn) static void refuse(const char *name)
+static void screen_stop(const char *name) { screen("\r\nHV:IP:STOP="); screen(name); screen("\r\n"); }
+
+/** A stop before the entry: the hypervisor does not start, and the machine goes on without it.
+ * @return for EfiMain(). Not EFI_SUCCESS: after another status the boot manager goes on in
+ *         BootOrder, and with EFI_SUCCESS it may stop at its menu (UEFI p. 153). */
+static EFI_STATUS refuse(const char *name)
 {
-    CHAR16 one[2] = {0, 0};
-    static const char head[] = "\r\nHV:IP:STOP=";
-    if (system_table->ConOut) {
-        for (const char *t = head; *t; ++t) { one[0] = (CHAR16)*t; system_table->ConOut->OutputString(system_table->ConOut, one); }
-        for (const char *t = name; *t; ++t) { one[0] = (CHAR16)*t; system_table->ConOut->OutputString(system_table->ConOut, one); }
-    }
+    screen_stop(name);
     ip_stop_lines(name);
-    for (;;) bs->Stall(1000000); /* the firmware's watchdog ends this (UEFI p. 289) */
+    ip_log_drain(&ip_log);
+    if (own_low.pages) bs->FreePages(own_low.at, own_low.pages);
+    if (own_block.pages) bs->FreePages(own_block.at, own_block.pages);
+    map_drop(bs, &memory_map);
+    screen("The hypervisor did not start. Windows starts next: a key, or 20 seconds.\r\n");
+    wait_for_key(system_table);
+    return EFI_ABORTED;
 }
 
 EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
@@ -711,8 +691,12 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
             ip_out("\r\n");
         }
         why = take_over(loaded);
-        if (!why) why = boot(image, loaded);
+        if (!why) {
+            screen("HV:IP: the hypervisor runs, Windows starts next\r\n");
+            why = boot(image, loaded);
+        }
     }
-    if (ip_inside) ip_stop(why);
-    refuse(why);
+    if (!ip_inside) return refuse(why);
+    screen_stop(why);
+    ip_stop(why);
 }

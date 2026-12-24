@@ -375,7 +375,9 @@ static const struct { const char *code, *what; } stays[] = {
     {"if (slot < IpLookCpus) processor_read(&others[slot]);", "no processor writes behind the table"},
     {"msr_known(0xc0010015u, &hwcr) && (hwcr >> 20 & 1) ? \"CF8 FAULTS\"", "HWCR bit 20 is IoCfgGpFault"},
     {"    for (unsigned i = 0; i < 200; ++i) {\n        if (in && in->ReadKeyStroke(in, &key) == EFI_SUCCESS) return;\n"
-     "        bs->Stall(100000);\n    }", "the wait for a key ends after 20 seconds"},
+     "        st->BootServices->Stall(100000);\n    }", "the wait for a key ends after 20 seconds"},
+    {"return ip_acpi_readable(m->at, m->bytes, m->stride, pa, len) ? (const uint8_t *)pa : 0;",
+     "no table is read outside the firmware's memory map"},
     {"have >> i & 1 ? __readmsr(ip_look_value_msr[i]) : 0;", "another processor reads only what the first read"},
     {"if (ip_look_value_msr[i] && msr_known(ip_look_value_msr[i], &ignored)) have |= 1u << i;",
      "what the first processor read is what it read without fault"},
@@ -385,22 +387,24 @@ static const struct { const char *code, *what; } stays[] = {
     {"    watchdog();\n    look();\n    if (port_stop || !choice.on_card) {",
      "each group starts the watchdog, and waits unless the card takes the log"},
     {"    watchdog();\n    look_log();\n    const uint64_t lines", "the choice of the port is said again at the end"},
-    {"    watchdog();\n    wait_for_key();\n", "the last wait starts the watchdog"},
+    {"    watchdog();\n    wait_for_key(system_table);\n", "the last wait starts the watchdog"},
 };
 static void check_never(void)
 {
     const char *program = source("firmware/ip_look.c", 1), *shared = source("firmware/ip_log_card.h", 1);
+    const char *firmware = source("firmware/ip_firmware.h", 1);
     for (unsigned i = 0; i < sizeof stays / sizeof stays[0]; ++i)
-        if (!strstr(program, stays[i].code) && !strstr(shared, stays[i].code)) {
+        if (!strstr(program, stays[i].code) && !strstr(shared, stays[i].code) && !strstr(firmware, stays[i].code)) {
             printf("FAIL: ip_look.c: %s: the code is gone\n", stays[i].what);
             ++failures;
         }
     check_source("firmware/ip_look.c");
     check_source("firmware/ip_look.h");
     check_source("firmware/ip_log_card.h"); /* shared with ip_loader.c */
+    check_source("firmware/ip_firmware.h"); /* the same */
     /* The headers it takes code from: inline functions there write no register either. */
     static const char *const headers[] = {
-        "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_clock.h", "firmware/ip_log_pci.h",
+        "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_clock.h", "firmware/ip_firmware.h", "firmware/ip_log_pci.h",
         "firmware/ip_map.h", "firmware/ip_msr.h", "firmware/ip_state.h", "firmware/ip_tables.h", "firmware/stock_memory_type.h"};
     static const char *const writes[] = {"__writemsr", "__writecr", "__wbinvd", "__invd", "__svm_", "__out"};
     for (unsigned h = 0; h < sizeof headers / sizeof headers[0]; ++h) {
