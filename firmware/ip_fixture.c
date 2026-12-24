@@ -271,7 +271,7 @@ static void check_mtrr(void)
     const uint64_t field_bits = ((UINT64_C(1) << (r[0] & 0xff)) - 1) & ~UINT64_C(0xfff);
     for (uint64_t at = area; at < area + 0x8000; at += 0x1000) fill_page(at);
     const uint64_t before = ask(IpAskMapTables);
-    write_pair(pair, HV_FAULT_IP == 9 ? block : area + 0x3000, field_bits | 0x800);
+    write_pair(pair, HV_FAULT_IP == 10 ? block : area + 0x3000, field_bits | 0x800);
     const uint64_t after = ask(IpAskMapTables);
     if (after <= before) stop("FIXTURE MTRR MAP");
     check_area();
@@ -311,7 +311,32 @@ static void check_firmware_timer(void)
     ip_say("IP:FIXTURE:FIRMWARETIMER:PASS\r\n");
 }
 
-/** What a machine shows whose firmware has switched SVM off, and a port without a UART. */
+/** The log port is the model of ip_uart.h: the scratch register keeps two values, a byte
+ * comes back in loopback, LSR is 60h outside of it (PC16550D data sheet SNLS378C, pp. 22-24).
+ * The last line goes to THR and must not be in the log of a run: nothing is attached to
+ * the guest's port. LCR, MCR and the scratch register are put back. */
+static void check_log_port(void)
+{
+    const uint8_t lcr = __inbyte(0x3fb), mcr = __inbyte(0x3fc), scratch = __inbyte(0x3ff);
+    for (unsigned i = 0; i < 2; ++i) {
+        const uint8_t value = i ? 0x55 : 0xaa;
+        __outbyte(0x3ff, value);
+        if (__inbyte(0x3ff) != value) stop("FIXTURE LOG PORT");
+    }
+    __outbyte(0x3fb, 0x03); /* DLAB clear: offset 0 is RBR and THR */
+    __outbyte(0x3fc, 0x10); /* loopback */
+    __outbyte(0x3f8, 0xa5);
+    if (!(__inbyte(0x3fd) & 1) || __inbyte(0x3f8) != 0xa5) stop("FIXTURE LOG PORT");
+    __outbyte(0x3fc, 0x00);
+    if (__inbyte(0x3fd) != 0x60) stop("FIXTURE LOG PORT");
+    for (const char *t = "IP:FIXTURE:THR:LEAKED\r\n"; *t; ++t) __outbyte(0x3f8, (uint8_t)*t);
+    __outbyte(0x3fc, mcr);
+    __outbyte(0x3fb, lcr);
+    __outbyte(0x3ff, scratch);
+}
+
+/** What a machine shows whose firmware has switched SVM off, and a serial port with
+ * nothing attached. */
 static void check_instructions(void)
 {
     int r[4];
@@ -330,9 +355,7 @@ static void check_instructions(void)
         stop("FIXTURE INSTRUCTION");
     }
     if ((__readmsr(0xc0010114u) & 0x18) != 0x18) stop("FIXTURE VM CR");
-    __outbyte(0x3ff, 0x55);
-    for (uint16_t port = 0x3f8; port < 0x400; ++port) if (__inbyte(port) != 0xff) stop("FIXTURE LOG PORT");
-    if (__indword(0x3f8) != 0xffffffffu) stop("FIXTURE LOG PORT");
+    check_log_port();
     field("IP:FIXTURE:INSTRUCTIONS:UNLOCKED=", (uint64_t)unlocked); ip_say("\r\n");
 }
 
@@ -438,7 +461,7 @@ static void alone(void)
 #if HV_FAULT_IP == 7
     ip_say("IP:FIXTURE:SHUTDOWN\r\n");
     fx_shutdown(0);
-#elif HV_FAULT_IP == 8
+#elif HV_FAULT_IP == 9
     const int vector = fx_try(fx_ask);
     if (vector != 6) stop("FIXTURE CALLS OPEN");
     fx_shutdown((uint64_t)vector); /* the only way left to say something */
@@ -521,7 +544,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE handle, EFI_SYSTEM_TABLE *st)
     gdtr[0] = sizeof gdt - 1; gdtr[1] = 0; ip_put64(gdtr + 2, (uint64_t)gdt);
     idtr[0] = 0xff; idtr[1] = 0x0f; ip_put64(idtr + 2, (uint64_t)idt);
 
-    if (HV_FAULT_IP != 8) ip_call(IpCallKeep, 0, 0, 0, 0);
+    if (HV_FAULT_IP != 9) ip_call(IpCallKeep, 0, 0, 0, 0);
     /* A notification may change the map, so a refused call is made again with a new key. */
     unsigned tries = 0;
     do {
@@ -530,6 +553,6 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE handle, EFI_SYSTEM_TABLE *st)
     } while (status != EFI_SUCCESS && ++tries < 4);
     if (status != EFI_SUCCESS) stop("FIXTURE EXIT");
     _disable();
-    if (HV_FAULT_IP != 8) check_registers("LEFT", 1);
+    if (HV_FAULT_IP != 9) check_registers("LEFT", 1);
     fx_switch(pool, gdtr, idtr, (uint64_t)stack + FxStack, alone);
 }
