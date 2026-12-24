@@ -42,6 +42,11 @@ int main(void)
         else if (!moves) CHECK(page[i] == other[i]);
     }
 
+    /* The accessed bit, bit 8 of the upper doubleword (APM vol. 2 pp. 555, 557), is set in
+     * every descriptor but the null one: the page is only read. The emulator does not write
+     * it for a far jump, so it would not notice. */
+    for (unsigned at = IpStartGdt + 8; at < IpStartGdtr; at += 8) CHECK(page[at + 5] & 1);
+
     FILE *f = fopen("build/ip_start_page.bin", "wb");
     CHECK(f);
     CHECK(fwrite(page, 1, sizeof page, f) == sizeof page && !fclose(f));
