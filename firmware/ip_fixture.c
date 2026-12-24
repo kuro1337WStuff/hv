@@ -256,9 +256,17 @@ static void write_pair(uint32_t pair, uint64_t base, uint64_t mask)
     __writecr0(cr0);
     if (__readmsr(0x200 + 2 * pair) != base || __readmsr(0x201 + 2 * pair) != mask) stop("FIXTURE MTRR VALUE");
 }
-/** One page becomes UC inside 2 MiB that had one type. The hypervisor has to split its leaf
- * before the write counts (p. 690), and the memory has to be the same through the new
- * translation, with the page UC and after it is as before. */
+/** MTRRdefType is written and has to read so. With E clear the hypervisor holds the write
+ * back (ip_msr.h): what counts here is that nobody notices. */
+static void write_default(uint64_t value)
+{
+    __writemsr(0x2ff, value);
+    compare("FIXTURE MTRR DEFAULT", 0x2ff, value, __readmsr(0x2ff));
+}
+/** One page becomes UC inside 2 MiB that had one type, with the MTRRs switched off around
+ * the change, as an operating system may do it: E, FE and Type all clear. The hypervisor
+ * has to split its leaf before the write counts (p. 690), and the memory has to be the same
+ * through the new translation, with the page UC and after it is as before. */
 static void check_mtrr(void)
 {
     int r[4];
@@ -270,8 +278,11 @@ static void check_mtrr(void)
     const uint64_t base = __readmsr(0x200 + 2 * pair), mask = __readmsr(0x201 + 2 * pair);
     const uint64_t field_bits = ((UINT64_C(1) << (r[0] & 0xff)) - 1) & ~UINT64_C(0xfff);
     for (uint64_t at = area; at < area + 0x8000; at += 0x1000) fill_page(at);
-    const uint64_t before = ask(IpAskMapTables);
+    const uint64_t before = ask(IpAskMapTables), standard = __readmsr(0x2ff);
+    write_default(0);
     write_pair(pair, HV_FAULT_IP == 10 ? block : area + 0x3000, field_bits | 0x800);
+    check_area();
+    write_default(standard);
     const uint64_t after = ask(IpAskMapTables);
     if (after <= before) stop("FIXTURE MTRR MAP");
     check_area();

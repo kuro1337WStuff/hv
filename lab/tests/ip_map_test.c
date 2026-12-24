@@ -774,7 +774,8 @@ static int own_type(void)
         const char *why=ip_map_own_type(&w.map,&c);
         CHECK(row[i].why ? is(why,row[i].why) : !why);
     }
-    c=a; ip_map_cpu_set(&c,0x2ff,0x400); CHECK(is(ip_map_own_type(&w.map,&c),"MTRR OFF"));
+    c=a; ip_map_cpu_set(&c,0x2ff,0x406); CHECK(is(ip_map_own_type(&w.map,&c),"MTRR OVER BLOCK")); /* E clear: all UC */
+    c=a; ip_map_cpu_set(&c,0x2ff,0xc00); CHECK(!ip_map_own_type(&w.map,&c)); /* the default has no say in a range */
     /* The low page lies in the first field of the first fixed range. */
     c=a; ip_map_cpu_set(&c,0x250,0x1e1e1e1e1e1e1e18ull); CHECK(is(ip_map_own_type(&w.map,&c),"MTRR OVER BLOCK"));
     ip_map_cpu_set(&c,0x2ff,0x800); CHECK(!ip_map_own_type(&w.map,&c)); /* FE clear: the variable range counts */

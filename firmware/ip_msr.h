@@ -16,6 +16,20 @@
  * processor, by the caller: a large page over two memory types is undefined
  * (p. 690), so the nested map is split for the old and the new value first.
  *
+ * One of them is held back: MTRRdefType with E clear, which makes all memory UC
+ * (p. 688), the VMCB too, and that "should be mapped as writeback" (p. 985). An
+ * operating system may clear E for the moment in which it changes the ranges. The
+ * guest then reads what it wrote, the register keeps its last value with E set,
+ * and the guest's next write with E set goes through. All of the register is held
+ * back, not E alone: FE and Type have no effect without E (p. 688), but would have
+ * one in a register that keeps it. With CR0.CD set in the guest the difference is
+ * small: its accesses go to main memory either way, as CD instead of UC (pp. 661,
+ * 672), and the hypervisor's stay WB, for each side has a CD of its own (p. 1039).
+ * A guest that leaves E clear for good and CD clear runs on cached memory where the
+ * machine would have none: the ranges in the registers count on. It can measure
+ * that. Threads that share the register (PPR 57896 Rev. 3.00, pp. 43, 173) each
+ * read E as they wrote it themselves.
+ *
  * A row that is there for a feature counts only where the processor offers it
  * (ip_msr_offered()). Without the feature the access is carried out as one that
  * no row lists, and the guest gets what the machine gives: a value, or #GP.
@@ -76,7 +90,7 @@ enum {
 
 typedef enum {
     IpMsrEfer, IpMsrVmCr, IpMsrHsave, IpMsrSvmKey, IpMsrRatio, IpMsrTsc,
-    IpMsrTscAdjust, IpMsrApicBaseWrite, IpMsrIcrReg, IpMsrMtrrWrite,
+    IpMsrTscAdjust, IpMsrApicBaseWrite, IpMsrIcrReg, IpMsrMtrrWrite, IpMsrMtrrDefault,
     IpMsrMicrocodeWrite, IpMsrPStateWrite, IpMsrGhcb
 } IpMsrKind;
 enum { IpMsrR=1, IpMsrW=2, IpMsrRW=3 };
@@ -105,7 +119,8 @@ static const IpMsrRow ip_msr_rows[]={
     {0x00000250u,0x00000250u,IpMsrW,IpMsrMtrrWrite},
     {0x00000258u,0x00000259u,IpMsrW,IpMsrMtrrWrite},
     {0x00000268u,0x0000026fu,IpMsrW,IpMsrMtrrWrite},
-    {0x000002ffu,0x000002ffu,IpMsrW,IpMsrMtrrWrite},
+    /* MTRRdefType: read too, for the value that is held back (top of this file). */
+    {0x000002ffu,0x000002ffu,IpMsrRW,IpMsrMtrrDefault},
     /* x2APIC ICR: how processors are started; the caller sends (p. 1154). It
      * sends its own messages through the same register, so a read gives the
      * guest's copy. */
@@ -225,6 +240,9 @@ typedef struct {
     uint64_t hwcr;     /**< HWCR at the start, for the log: bit 0 SmmLock, bit 21
                         * LockTscToCurrentP0 (PPR 57896 pp. 203-204) */
     uint64_t unlisted; /**< exits that no row lists, carried out or refused */
+    uint64_t mtrr_def; /**< MTRRdefType as the guest wrote it, while mtrr_off */
+    uint8_t mtrr_off;  /**< its last write had E clear and is held back. The caller
+                        * clears it once a write of an IpMsrMtrr result was accepted */
 } IpMsrGuest;
 
 /** Take the values the firmware left. On the processor the guest will run on,
@@ -247,6 +265,8 @@ static inline void ip_msr_guest_init(const IpMsrCpu *cpu, IpMsrGuest *guest)
     guest->hwcr=0;
     (void)IP_MSR_READ(0xc0010015u,&guest->hwcr);
     guest->unlisted=0;
+    guest->mtrr_def=0;
+    guest->mtrr_off=0;
 }
 
 /** NULL, or "SMM REGISTERS OPEN": without HWCR[0] SmmLock the guest can move the
@@ -271,6 +291,8 @@ typedef enum {
     IpMsrMtrr,      /**< a memory-type register: stop the other processors, split
                      * the nested map for the old and the new value, then write.
                      * SYSCFG bits 23, 24 and 26 cannot be taken back (p. 525) */
+    IpMsrMtrrOff,   /**< MTRRdefType with E clear, held back: flush this guest's TLB,
+                     * as the write would have done (p. 1014) */
     IpMsrMicrocode, /**< dropped; *value is the address the guest gave */
     IpMsrPState     /**< the P0 definition written: the rate of hv's clock may
                      * have moved */
@@ -392,6 +414,17 @@ static inline IpMsrResult ip_msr_exit(const IpMsrCpu *cpu, IpMsrGuest *guest,
         return v&IP_MSR_ICR_MBZ ? IpMsrGp : IpMsrIcr;
     case IpMsrMtrrWrite:
         return ip_msr_reserved(msr,v) ? IpMsrGp : IpMsrMtrr;
+    case IpMsrMtrrDefault:
+        if (!write) {
+            if (guest->mtrr_off) *value=guest->mtrr_def;
+            else if (IP_MSR_READ(msr,value)) return IpMsrGp;
+            return IpMsrNext;
+        }
+        if (ip_msr_reserved(msr,v)) return IpMsrGp;
+        if (v>>11&1) return IpMsrMtrr;
+        guest->mtrr_def=v;
+        guest->mtrr_off=1;
+        return IpMsrMtrrOff;
     case IpMsrMicrocodeWrite:
         return IpMsrMicrocode;
     case IpMsrPStateWrite:

@@ -18,8 +18,9 @@
  *   HV:IP:MSRGP  an MSR access of the guest ended in #GP; the first 32 of them
  *   HV:IP:EXITS  the number of exits is a power of two, from 4096 on: where the guest is
  *   HV:IP:EXIT, HV:IP:KERNEL
- *   HV:IP:APICBASE, HV:IP:MICROCODE, HV:IP:P0, HV:IP:SKINIT
- *                what the guest did there; the first 32 of them together
+ *   HV:IP:APICBASE, HV:IP:MICROCODE, HV:IP:P0, HV:IP:SKINIT, HV:IP:MTRROFF
+ *                what the guest did there; the first 32 of them together. MTRROFF: it
+ *                cleared MTRRdefType.E, which is held back (ip_msr.h)
  *   HV:IP:STOP=<name>, HV:IP:AT and HV:IP:REGS, HV:STOCK:STOP:<name>
  * The last one is the line on which the bench tools end a run. No stop line is ever
  * left out. A minute later the hypervisor resets the machine, if its firmware says how. */
@@ -73,7 +74,7 @@ typedef struct {
     uint8_t left, kernel;          /**< boot services have ended; EFER was written after */
     uint8_t keep;                  /**< the requests of ip_call.h stay open after that */
     uint8_t refused;               /**< HV:IP:MSRGP lines so far */
-    uint8_t told;                  /**< lines so far of the four that ip_tell() counts */
+    uint8_t told;                  /**< lines so far of the five that ip_tell() counts */
     StockHvSession session;
     StockHvStats stats;
 } IpHv;
@@ -338,6 +339,7 @@ static const char *ip_exit_mtrr(IpHv *hv, uint32_t msr, uint64_t value, uint64_t
         if (why) return why;
     }
     if (flush) ip_flush(hv);
+    if (!faulted && msr == 0x2ff) hv->guest.mtrr_off = 0;
     return faulted ? ip_refuse_msr(hv, msr, 1, value) : ip_done(hv, next);
 }
 
@@ -382,6 +384,10 @@ static const char *ip_exit_msr(IpHv *hv, IpBank *b, uint64_t next)
         return ip_done(hv, next);
     case IpMsrMtrr:
         return ip_exit_mtrr(hv, msr, value, next);
+    case IpMsrMtrrOff:
+        ip_flush(hv);
+        ip_tell(hv, "HV:IP:MTRROFF:HELD=", value);
+        return ip_done(hv, next);
     case IpMsrMicrocode:
         ip_tell(hv, "HV:IP:MICROCODE:DROPPED=", value);
         return ip_done(hv, next);

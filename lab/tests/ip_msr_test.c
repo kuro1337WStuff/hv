@@ -126,7 +126,7 @@ static const struct { uint32_t msr; unsigned exits; } expected[]={
     {0x238,2},{0x239,2},{0x23a,2},{0x23b,2},{0x23c,2},{0x23d,2},{0x23e,2},{0x23f,2},
     {0x250,2},{0x258,2},{0x259,2},                       /* fixed MTRRs 64K and 16K, p. 1220 */
     {0x268,2},{0x269,2},{0x26a,2},{0x26b,2},{0x26c,2},{0x26d,2},{0x26e,2},{0x26f,2}, /* fixed 4K */
-    {0x2ff,2},                                           /* MTRRdefType, p. 1220 */
+    {0x2ff,3},                                           /* MTRRdefType, p. 1220; read for a value held back */
     {0x830,3},                                           /* x2APIC ICR, p. 1151 */
     {0xc0000080u,3},                                     /* EFER, p. 1221 */
     {0xc0000104u,3},                                     /* TSC ratio, p. 1222 */
@@ -348,9 +348,15 @@ static void check_memory_types(void)
         refused(fixed[i],0x0700000000000000ull);
         refused(fixed[i],0x0000000300000000ull);
     }
-    each_bit(0x2ff,~0xcffull|0x02|0xf8,IpMsrMtrr);                    /* p. 688 */
+    /* p. 688: E is bit 11, FE bit 10, the type 7:0. With E set the caller writes. */
     left_to_caller(0x2ff,0xc06,IpMsrMtrr);
+    left_to_caller(0x2ff,0x800,IpMsrMtrr);
     refused(0x2ff,0xc07);
+    for (unsigned bit=0;bit<64;++bit) {
+        const uint64_t v=0x800|1ull<<bit;
+        if ((~0xcffull|0x02|0xf8)>>bit&1 && bit!=11) refused(0x2ff,v);
+        else left_to_caller(0x2ff,v,IpMsrMtrr);
+    }
     each_bit(0xc0010010u,~0x07fc0000ull,IpMsrMtrr);                   /* p. 524 */
     /* pp. 699-701: the reserved bits of these are ignored. */
     static const uint32_t ignore[]={0xc0010016u,0xc0010017u,0xc0010018u,0xc0010019u,0xc001001au,0xc001001du};
@@ -452,6 +458,29 @@ static void check_start(void)
     CHECK(ip_msr_smm_open(&guest));
 }
 
+/** MTRRdefType with E clear (bit 11, p. 688): the guest reads what it wrote, the
+ * processor keeps its value, reserved bits are #GP as ever, and the caller ends it. */
+static void check_mtrr_off(void)
+{
+    static const uint64_t off[]={0,0x406,0x006,0x400};
+    start(0,0,0); *held(0x2ff)=0xc06;
+    CHECK(rd(0x2ff)==IpMsrNext && value==0xc06);
+    for (unsigned i=0;i<sizeof off/sizeof off[0];++i) {
+        left_to_caller(0x2ff,off[i],IpMsrMtrrOff);
+        CHECK(rd(0x2ff)==IpMsrNext && value==off[i] && *held(0x2ff)==0xc06);
+        for (unsigned bit=0;bit<64;++bit)
+            if ((~0xcffull|0xf8)>>bit&1 && bit!=11) refused(0x2ff,off[i]|1ull<<bit);
+        refused(0x2ff,0x402); refused(0x2ff,0x407); /* no type */
+        CHECK(rd(0x2ff)==IpMsrNext && value==off[i]);
+    }
+    left_to_caller(0x2ff,0xc05,IpMsrMtrr);
+    CHECK(rd(0x2ff)==IpMsrNext && value==0x400);      /* until the caller has written */
+    guest.mtrr_off=0; *held(0x2ff)=0xc05;
+    CHECK(rd(0x2ff)==IpMsrNext && value==0xc05);
+    faulting=0x2ff;
+    CHECK(rd(0x2ff)==IpMsrGp && value==0xfeedfacefeedfaceull);
+}
+
 static void check_unlisted(void)
 {
     static const uint32_t others[]={0x48,0x174,0x277,0xc0000100u,0xc0002001u,0x4b564d00u};
@@ -486,6 +515,7 @@ static void check_exits(Exit exit)
     check_carried_out();
     check_not_offered();
     check_start();
+    check_mtrr_off();
     check_unlisted();
     check_reads_never_write();
 }
