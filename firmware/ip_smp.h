@@ -10,12 +10,12 @@
  *
  * Order of memory. A store and a later load of another word can pass each other, so where
  * two processors each write one word and then read the other's, the write is a locked one
- * (p. 654). There are four such pairs, named at the functions: `inside` and the gate,
- * `inside` and `pending`, `state` and `noted`, `state` and `sending`.
+ * (p. 654). There are five such pairs, named at the functions: `inside` and the gate,
+ * `inside` and `pending`, `inside` and `sending`, `state` and `noted`, `state` and `sending`.
  *
  * Pure: no message is sent and nothing waits here. Host test: lab/tests/ip_smp_test.c, which
  * runs the functions against each other in every order of their shared accesses. It takes
- * each access as done at once, so it does not show that the four writes have to be locked. */
+ * each access as done at once, so it does not show that these writes have to be locked. */
 #ifndef HV_IP_SMP_H
 #define HV_IP_SMP_H
 #include <stddef.h>
@@ -194,10 +194,11 @@ static inline IpSmpAct ip_smp_judge(IpSmpKind kind, IpSmpState state, int first)
  * until `sending` is 0, and only then sends. */
 static inline IpSmpState ip_smp_after_init(IpSmpState state) { return state == IpSmpGuest ? IpSmpLeaving : IpSmpInited; }
 
-/** Around every guest's message to this target: begin, read the state, send, wait for an
- * idle ICR, end. Whoever sends an INIT that will be taken for real waits for 0 after its
- * step of the state. An NMI that was judged by the old state is then at the target before
- * the INIT is, and not in the INIT state. */
+/** Around every message to this target that depends on its state, and around a kick: begin,
+ * read the state, send, wait for an idle ICR, end. Before an INIT that will be taken for real
+ * somebody waits for 0, behind the step of the state: the sender of the INIT for a foreign
+ * processor, else the processor itself (ip_smp_calm()). An NMI that was judged by the old
+ * state is then at the target before the INIT is, and not in the INIT state. */
 static inline void ip_smp_send_begin(IpSmpCpu *c) { IP_SMP_STEP(); _InterlockedIncrement(&c->sending); }
 static inline void ip_smp_send_end(IpSmpCpu *c) { IP_SMP_STEP(); _InterlockedDecrement(&c->sending); }
 
@@ -248,17 +249,27 @@ static inline uint32_t ip_smp_find(const IpSmpCpu *cpu, uint32_t count, IpSmpSta
  * so two are never on their way. Asking once is not enough. Another sender can hold the bit,
  * find the processor outside and take the bit back, while the processor has entered in
  * between; nobody would have sent.
- * @return 1: send one, now. 0: it is outside, or one is on its way. */
+ *
+ * `pending` does not say that the kick has arrived: an NMI of the guest can be taken for it
+ * before it is sent. So the kicker counts in `sending` as well. While one is on its way
+ * another poll writes nothing: two that wait would keep the line from the target.
+ * @return 1: send one, now, and then ip_smp_send_end(). 0: it is outside, or one is on its
+ *         way. */
 static inline int ip_smp_kick(IpSmpCpu *c)
 {
     IP_SMP_STEP();
     if (!c->inside) return 0;
     IP_SMP_STEP();
-    if (_InterlockedExchange(&c->pending, 1)) return 0;
+    if (c->pending) return 0;
+    ip_smp_send_begin(c);
     IP_SMP_STEP();
-    if (c->inside) return 1;
-    IP_SMP_STEP();
-    _InterlockedExchange(&c->pending, 0);
+    if (!_InterlockedExchange(&c->pending, 1)) {
+        IP_SMP_STEP();
+        if (c->inside) return 1;
+        IP_SMP_STEP();
+        _InterlockedExchange(&c->pending, 0);
+    }
+    ip_smp_send_end(c);
     return 0;
 }
 
@@ -268,10 +279,19 @@ static inline int ip_smp_kick(IpSmpCpu *c)
  * @return 1: it was a kick. 0: the guest's. */
 static inline int ip_smp_nmi_ours(IpSmpCpu *c) { IP_SMP_STEP(); return _InterlockedExchange(&c->pending, 0) != 0; }
 
-/** May the processor go from IpSmpLeaving to IpSmpReady? Only with `inside` = 0. A kick that
- * was sent has been taken then, and a later sender finds it outside, so that no kick meets
- * the INIT state. No start clears `pending`: that could clear the bit of a new kick. */
-static inline int ip_smp_kicks_done(const IpSmpCpu *c) { IP_SMP_STEP(); return !c->pending; }
+/** Has every NMI for this processor left its sender? Asked by the processor itself between
+ * IpSmpLeaving and IpSmpReady, with `inside` = 0: from then on nobody sends it one. Behind
+ * the answer 1 it needs one more moment with GIF = 1, before its step to IpSmpReady. An NMI
+ * that is still held then would lose against the real INIT, which has the higher priority
+ * (Table 8-9, p. 728), and stay pending in the INIT state (p. 1137).
+ * No start clears `pending`: that could clear the bit of a new kick. */
+static inline int ip_smp_calm(const IpSmpCpu *c)
+{
+    IP_SMP_STEP();
+    if (c->sending) return 0;
+    IP_SMP_STEP();
+    return !c->pending;
+}
 
 /* ---- the gate ---- */
 /** Take the map lock if it is free. No queue: one that is sent an INIT gives its try up. */

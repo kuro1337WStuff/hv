@@ -39,7 +39,7 @@ typedef struct {
     long map;         /* version of the nested map */
     long tlb[Most];   /* the version this processor's TLB holds */
     long guest[Most]; /* in guest mode */
-    long latch[Most]; /* an NMI is held; a second one merges with it, which is assumed here */
+    long latch[Most]; /* an NMI is held, bit 0 a kick, bit 1 the guest's; two merge, which is assumed here */
     long sx[Most];    /* a redirected INIT has arrived */
     long init[Most];  /* in the INIT state */
     long over[Most];  /* this processor's program has nothing more to ask */
@@ -177,8 +177,16 @@ static void explore(const char *name, const World *from, int count,
 }
 
 /* ---- the machine around the functions ---- */
-static void kick_out(int i) { step(); CHECK(!w.init[i]); CHECK(!w.latch[i]); w.latch[i]=1; }
-static void guest_nmi_out(int i) { step(); CHECK(!w.init[i]); w.latch[i]=1; }
+static void kick(int i)
+{
+    if (!ip_smp_kick(&w.c[i])) return;
+    step();
+    CHECK(!w.init[i]);
+    CHECK(!(w.latch[i]&1));
+    w.latch[i]|=1;
+    ip_smp_send_end(&w.c[i]);
+}
+static void guest_nmi_out(int i) { step(); CHECK(!w.init[i]); w.latch[i]|=2; }
 
 /** A moment with GIF = 1 in the host: the NMI gate. */
 static void window(int i)
@@ -221,7 +229,18 @@ static void stay(int i, int count)
     }
 }
 static void leave(int i) { step(); w.guest[i]=0; ip_smp_left(&w.c[i]); }
-static void drain(int i) { for (;;) { poll_begin(); window(i); if (ip_smp_kicks_done(&w.c[i])) return; poll_wait(); } }
+/** As ip_leave(). It asks once more behind its own window before it waits for the others. */
+static void drain(int i)
+{
+    for (;;) {
+        poll_begin();
+        if (ip_smp_calm(&w.c[i])) break;
+        window(i);
+        if (ip_smp_calm(&w.c[i])) break;
+        poll_wait();
+    }
+    window(i);
+}
 static void over(int i) { step(); w.over[i]=1; }
 
 /* ---- a change of the map against an entry ---- */
@@ -238,7 +257,7 @@ static void maker(int me)
         poll_begin();
         const uint32_t i=ip_smp_inside(w.c,2);
         if (i==2) break;
-        if (ip_smp_kick(&w.c[i])) kick_out((int)i);
+        kick((int)i);
         poll_wait();
     }
     step();
@@ -269,7 +288,7 @@ static void kicker(int me)
         poll_begin();
         step();
         if (!w.c[0].inside) break;
-        if (ip_smp_kick(&w.c[0])) kick_out(0);
+        kick(0);
         poll_wait();
     }
     over(me);
@@ -319,7 +338,7 @@ static void init_sender(void)
     w.init[2]=1;
 }
 static void init_nmi_sender(void) { guest_nmi_to(2); }
-static void init_after(void) { CHECK(w.latch[2]+w.c[2].noted==1 && !w.c[2].sending); }
+static void init_after(void) { CHECK((w.latch[2]!=0)+w.c[2].noted==1 && !w.c[2].sending); }
 
 /* ---- a map change against a processor on its way to the INIT state ---- */
 static void leaving_target(void)
@@ -349,7 +368,10 @@ static void leaving_first(void)
     over(1);
 }
 static void leaving_maker(void) { maker(2); }
-static void leaving_after(void) { CHECK(!w.c[0].pending && !w.c[0].waiting && !w.latch[0]); }
+static void leaving_after(void) { CHECK(!w.c[0].pending && !w.c[0].sending && !w.c[0].waiting && !w.latch[0]); }
+/* The same behind an NMI of the guest, which can be taken for the kick. */
+static void leaving_nmi_first(void) { guest_nmi_to(0); leaving_first(); }
+static void leaving_nmi_after(void) { CHECK(!w.c[0].pending && !w.c[0].sending && !w.latch[0]); }
 
 /* ---- a ready processor against the entry of processor 0 ---- */
 static void ready_first(void)
@@ -372,7 +394,7 @@ static void ready_target(void)
         poll_begin();
         step();
         if (w.c[1].state==IpSmpReset) break;
-        if (ip_smp_kick(&w.c[0])) kick_out(0);
+        kick(0);
         poll_wait();
     }
 }
@@ -392,6 +414,7 @@ static void orders(void)
     from.c[0].inside=from.guest[0]=1;
     explore("two kickers",&from,3,kicked_target,kicker1,kicker2,kicked_after);
     explore("map change against leaving",&from,3,leaving_target,leaving_first,leaving_maker,leaving_after);
+    explore("map change and guest's NMI against leaving",&from,3,leaving_target,leaving_nmi_first,leaving_maker,leaving_nmi_after);
 
     memset(&from,0,sizeof from);
     from.c[0].state=IpSmpStarting;

@@ -173,7 +173,6 @@ static void ip_serve(IpCpu *c)
     for (uint32_t t; (t = ip_smp_find(hv->smp, hv->cpus, IpSmpReady)) != hv->cpus;) {
         IpSmpCpu *s = &hv->smp[t];
         if (!ip_smp_move(s, IpSmpReady, IpSmpReset)) continue;
-        ip_senders_done(t);
         const uint64_t again = ip_clock_deadline(&hv->clock, IP_WAIT_AGAIN);
         const uint64_t end = ip_clock_deadline(&hv->clock, IP_WAIT_KICK);
         int sent = 1;
@@ -198,10 +197,14 @@ static void ip_round(IpCpu *c)
     ip_breath(c);
     if (!c->index) ip_serve(c);
 }
-static void ip_kick(const IpCpu *c, uint32_t which)
+/** @return 1: a kick is out. 0: ip_smp_kick() says that none is due. */
+static int ip_kick(const IpCpu *c, uint32_t which)
 {
     IpSmpCpu *s = &ip_hv->smp[which];
-    if (ip_smp_kick(s) && HV_FAULT_IP != 12) ip_apic_send(c, IpIcrNmi, s->id);
+    if (!ip_smp_kick(s)) return 0;
+    if (HV_FAULT_IP != 12) ip_apic_send(c, IpIcrNmi, s->id);
+    ip_smp_send_end(s);
+    return 1;
 }
 
 /* ---- the nested map ---- */
@@ -226,7 +229,7 @@ static void ip_map_close(IpCpu *c)
     ip_smp_close(&hv->board);
     for (uint32_t t; (t = ip_smp_inside(hv->smp, hv->cpus)) != hv->cpus;) {
         if (ip_clock_due(end)) ip_stop_for("KICK LOST", t);
-        for (uint32_t i = t; i < hv->cpus; ++i) ip_kick(c, i);
+        for (uint32_t i = t; i < hv->cpus; ++i) (void)ip_kick(c, i);
         ip_round(c);
     }
 }
@@ -363,10 +366,11 @@ static int ip_leave(IpCpu *c)
         ip_field(":TIMER=", ip_apic_read(c, IpApicTimer)); ip_out("\r\n");
     }
     uint64_t end = ip_clock_deadline(&hv->clock, IP_WAIT_KICK);
-    while (!ip_smp_kicks_done(s)) {
+    while (!ip_smp_calm(s)) {
         if (ip_clock_due(end)) ip_stop_for("KICK LOST", c->index);
         ip_breath(c);
     }
+    ip_window();
     c->sx = 0;
     __writemsr(0xc0010114u, __readmsr(0xc0010114u) & ~UINT64_C(2));
     (void)ip_smp_move(s, IpSmpLeaving, IpSmpReady);
@@ -374,7 +378,7 @@ static int ip_leave(IpCpu *c)
      * kick; one of another sender may be withdrawn, so ask until one is out or it is outside. */
     end = ip_clock_deadline(&hv->clock, IP_WAIT_KICK);
     while (first->inside) {
-        if (ip_smp_kick(first)) { ip_apic_send(c, IpIcrNmi, first->id); break; }
+        if (ip_kick(c, 0)) break;
         if (ip_clock_due(end)) ip_stop_for("KICK LOST", 0);
         _mm_pause();
     }
