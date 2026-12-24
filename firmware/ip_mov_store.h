@@ -27,6 +27,18 @@ typedef struct {
     uint32_t bytes; /**< 1, 2, 4 or 8 */
 } IpMovStore;
 
+/** The instruction bytes that the processor left at VMCB 0D0h, for the line of a stop. It leaves
+ * them at a data page fault only; every other intercept clears their count (p. 997).
+ * @param text receives two hexadecimal digits for each byte, in the order of memory, and a zero.
+ * @return how many bytes, at most 15. */
+static inline unsigned ip_mov_fetched(const uint8_t *vmcb, char text[31])
+{
+    const unsigned count = vmcb[0x0d0] & 15;
+    for (unsigned i = 0; i < 2 * count; ++i) text[i] = "0123456789ABCDEF"[vmcb[0x0d1 + i / 2] >> (i & 1 ? 0 : 4) & 15];
+    text[2 * count] = 0;
+    return count;
+}
+
 typedef enum {
     IpMovTaken,
     IpMovKind,  /**< not a data write to a present page at the final address: a read, a fetch, a

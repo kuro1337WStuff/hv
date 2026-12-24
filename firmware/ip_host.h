@@ -31,7 +31,8 @@
  *                started, and halts; an INIT for processor 0, which resets the machine;
  *                the processor that a wait of ip_processors.h ended for
  *   HV:IP:STOP=<name>, HV:IP:ON with several processors: which one, HV:IP:AT and
- *   HV:IP:REGS, HV:STOCK:STOP:<name>
+ *   HV:IP:REGS, HV:STOCK:STOP:<name>. AT ends in BYTES, the bytes at RIP, if the last exit
+ *                was a page fault of a data access
  * The last one is the line on which the bench tools end a run. No stop line is ever
  * left out. A minute later the hypervisor resets the machine, if its firmware says how. */
 #ifndef HV_IP_HOST_H
@@ -214,7 +215,10 @@ static void ip_stop_lines(const char *name)
         ip_field(":CS=", ip_vmcb64(v, 0x410)); ip_field(":RFLAGS=", ip_vmcb64(v, 0x570));
         ip_field(":CR0=", ip_vmcb64(v, 0x558)); ip_field(":CR2=", ip_vmcb64(v, 0x640));
         ip_field(":CR3=", ip_vmcb64(v, 0x550)); ip_field(":CR4=", ip_vmcb64(v, 0x548));
-        ip_field(":EFER=", ip_vmcb64(v, 0x4d0)); ip_out("\r\n");
+        ip_field(":EFER=", ip_vmcb64(v, 0x4d0));
+        char bytes[31];
+        if (ip_mov_fetched(v, bytes)) { ip_out(":BYTES="); ip_out(bytes); }
+        ip_out("\r\n");
         ip_field("HV:IP:REGS:RAX=", ip_vmcb64(v, 0x5f8)); ip_field(":RSP=", ip_vmcb64(v, 0x5d8));
         ip_field(":RBX=", b->rbx); ip_field(":RCX=", b->rcx); ip_field(":RDX=", b->rdx);
         ip_field(":RBP=", b->rbp); ip_field(":RSI=", b->rsi); ip_field(":RDI=", b->rdi);

@@ -157,6 +157,16 @@ int main(void)
         machine(M64,kinds[i],good[0].insn,15);
         refused(__LINE__,IpMovKind);
     }
+    /* What a stop says of an instruction that is not known. */
+    char text[31];
+    memset(vmcb+0xd0,0,16); memcpy(vmcb+0xd1,"\xf0\x0f\xb1\x0a\x90",5);
+    memset(text,'?',sizeof text); vmcb[0xd0]=4;
+    if (ip_mov_fetched(vmcb,text)!=4 || strcmp(text,"F00FB10A")) { printf("line %d: failed: %s\n",__LINE__,text); return 1; }
+    for (int i=0;i<15;++i) vmcb[0xd1+i]=(uint8_t)(0xe1+i);
+    vmcb[0xd0]=0xff;
+    if (ip_mov_fetched(vmcb,text)!=15 || strcmp(text,"E1E2E3E4E5E6E7E8E9EAEBECEDEEEF")) { printf("line %d: failed: %s\n",__LINE__,text); return 1; }
+    vmcb[0xd0]=0;
+    if (ip_mov_fetched(vmcb,text) || text[0]) { printf("line %d: failed: %s\n",__LINE__,text); return 1; }
     puts("ip_mov_store: stores of one, two, four and eight bytes from registers and as immediates, and the others by name");
     return 0;
 }
