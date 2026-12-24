@@ -16,7 +16,8 @@
  *   HOLD TOO LONG       the gate stays closed
  *   MAP LOCK            the map lock stays taken
  * A processor that takes a #SX in a wait gives the wait up and leaves, as the INIT would
- * have ended it on the machine. The one that changes the map finishes first. */
+ * have ended it on the machine. The one that changes the map finishes first, and the one that
+ * starts a processor stays until that has arrived or the second STARTUP is out. */
 #ifndef HV_IP_PROCESSORS_H
 #define HV_IP_PROCESSORS_H
 
@@ -269,7 +270,9 @@ static void ip_give(const IpCpu *c, uint32_t which)
         _mm_pause();
     }
 }
-/** A STARTUP with the hypervisor's page, after the step to IpSmpStarting. */
+/** A STARTUP with the hypervisor's page, after the step to IpSmpStarting. Only this sender
+ * repeats a lost one, so it does so even if it has to leave itself: the target would stay in
+ * IpSmpStarting, and the next sender would end in PROCESSOR NOT OURS. */
 static void ip_start(IpCpu *c, uint32_t which, uint32_t vector)
 {
     IpHv *hv = ip_hv;
@@ -289,11 +292,16 @@ static void ip_start(IpCpu *c, uint32_t which, uint32_t vector)
             if (HV_FAULT_IP != 11) ip_apic_send(c, message, s->id);
         }
         ip_round(c);
-        if (c->sx) return;
+        if (c->sx && sent == 2) return;
     }
 }
 /** One message for one processor, by the table of ip_smp.h. Returns early when an INIT was
- * taken in a wait: c->sx. */
+ * taken in a wait: c->sx.
+ *
+ * An INIT for a processor in the guest goes out once. A second one could arrive after the
+ * target has cleared R_INIT, as a real INIT that processor 0 has not sent, and x2APIC mode has
+ * no delivery status to rule that out (p. 1155). If the one is lost, the next STARTUP for the
+ * processor ends in INIT LOST. */
 static void ip_message_to(IpCpu *c, const IpSmpMessage *m, uint32_t which)
 {
     IpSmpCpu *s = &ip_hv->smp[which];
