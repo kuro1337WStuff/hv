@@ -2,14 +2,18 @@
  *
  * The bridges of the board are the guest's: it may give a port another I/O window, close it, or
  * reset what is behind it, and it does not know of the card. Its writes pass. When the card's
- * port reads FFh at the next line, the hypervisor compares the registers on the way with those
- * of the start and writes back what cuts the log off, and no more:
+ * port reads FFh at the next line, is stuck or has another LCR than the log gave it, the
+ * hypervisor compares the registers on the way with those of the start and writes back what cuts
+ * the log off, and no more:
  *  - in a bridge of the board I/O decode, the I/O window, and ISA and VGA enable;
  *  - in the hidden bridge and the card, which only a reset can have changed, also the bus
  *    numbers, the BAR and the command register, if they answer with their ID.
  * Nothing is written if a port of the board is in another power state than D0, in reset, without
  * a link or has other bus numbers, or if another bridge now passes these I/O ports on. The text
- * stays in the ring then, and the reason with it.
+ * stays in the ring then, and the reason with it, and the ports are not touched before the way
+ * is found open: another device may answer there. Not noticed: a device that takes the ports
+ * without a bridge of the record, and one that reads like the log's own UART, LCR 03h and a
+ * transmitter that is ready, from the first line on.
  *
  * Registers by the XIO2001 data sheet, SCPS212J ("TI p."): command p. 45, bus numbers p. 49, I/O
  * window pp. 50 and 54-55, bridge control pp. 56-57, power state p. 61, link p. 69. That a port
@@ -116,19 +120,22 @@ static inline uint32_t ip_way_read(void *ctx, uint32_t address)
 {
     return IP_WAY_READ(((const IpPciWay *)ctx)->memory + ((uint64_t)(address >> 8) << 12) + (address & 0xff));
 }
-/** Write `value` if the register holds something else in the bits of `mask`; the others stay. */
+/** If the register holds something else than `value` in the bits of `mask`, count it and, while
+ * there are tries left, write `value` there; the other bits stay. */
 static inline void ip_way_put(IpPciWay *w, uint32_t at, unsigned offset, unsigned bytes, uint32_t mask, uint32_t value,
                               uint32_t *writes)
 {
     const uint32_t now = ip_pci_register(ip_way_read, w, at, offset & ~3u) >> 8 * (offset & 3);
     if (!((now ^ value) & mask)) return;
-    IP_WAY_WRITE(w->memory + ((uint64_t)at << 12) + offset, bytes, (now & ~mask) | (value & mask));
+    if (w->tries < IpWayTries)
+        IP_WAY_WRITE(w->memory + ((uint64_t)at << 12) + offset, bytes, (now & ~mask) | (value & mask));
     ++*writes;
 }
 
-/** Open the way again.
+/** Open the way again. Without tries left it only looks, and IpWayLimit says that it is closed.
  * @param at     the function that the answer is about: the last one written to, or the reason.
- * @param writes registers written, also where a later function did not answer. */
+ * @param writes registers that were not as at the start, also where a later function did not
+ *               answer: written, if there are tries left. */
 static inline IpWayEnd ip_way_back(IpPciWay *w, uint32_t *at, uint32_t *writes)
 {
     *writes = 0;
@@ -169,7 +176,7 @@ static inline IpWayEnd ip_way_back(IpPciWay *w, uint32_t *at, uint32_t *writes)
     ip_way_put(w, w->at, w->bar_at, 4, 0xffffffff, w->bar, writes);
     ip_way_put(w, w->at, 0x04, 2, 0xffff, w->command, writes);
     if (*writes != before) *at = w->at;
-    return *writes ? IpWayOpen : IpWayNothing;
+    return !*writes ? IpWayNothing : w->tries < IpWayTries ? IpWayOpen : IpWayLimit;
 }
 
 static inline const char *ip_way_name(IpWayEnd end)
@@ -188,17 +195,25 @@ static inline const char *ip_way_name(IpWayEnd end)
     }
 }
 
-/** Before a text goes to the log, under the log's lock: if the card's port reads FFh, look once
- * and open the way. Says what came of it, if that is something else than the last time:
+/** Before a text goes to the log, under the log's lock: if the port does not read like the log's
+ * own, look once and open the way. A port that is gone is not even read before the way is open.
+ * Says what came of it, if that is something else than the last time:
  * HV:IP:LOG:WAY=<name>:AT=<place>:WRITES=:TRIES=. With a way that is open the line reaches the
  * port, else it waits in the ring. */
 static inline void ip_pci_log_way(IpPciWay *w, IpLog *log)
 {
     if (!w->on) return;
-    uint32_t at = w->at, writes = 0;
-    if (IP_LOG_IN((uint16_t)(w->base + IpUartLsr)) != 0xff) return;
-    const IpWayEnd end = w->tries < IpWayTries ? ip_way_back(w, &at, &writes) : IpWayLimit;
-    if (writes) ++w->tries;
+    log->by_way = 1;
+    /* 03h is the LCR of ip_log_setup(). */
+    if (!log->gone && !log->stuck && IP_LOG_IN((uint16_t)(w->base + IpUartLsr)) != 0xff &&
+        IP_LOG_IN((uint16_t)(w->base + IpUartLcr)) == 0x03) return;
+    uint32_t at, writes;
+    const IpWayEnd end = ip_way_back(w, &at, &writes);
+    if (w->tries == IpWayTries) writes = 0;
+    else if (writes) ++w->tries;
+    if ((end != IpWayOpen && end != IpWayNothing) || IP_LOG_IN((uint16_t)(w->base + IpUartLsr)) == 0xff) log->gone = 1;
+    /* A stuck port is not set up again for its LCR (ip_log.h). */
+    else if (log->gone || (!log->stuck && IP_LOG_IN((uint16_t)(w->base + IpUartLcr)) != 0x03)) ip_log_back(log);
     if (((uint32_t)end == w->said && end != IpWayOpen) || w->lines == IpWayLines) return;
     w->said = end;
     ++w->lines;

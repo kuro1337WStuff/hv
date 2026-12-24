@@ -1,7 +1,8 @@
 /* Host test of firmware/ip_pci_way.h: a machine with a root port, the card's bridge and the card,
  * whose I/O ports answer only while every register on the way lets them through. The guest closes
  * the way in each manner that is named, and the text has to come out again, or the reason stays
- * in the ring and not one register is written.
+ * in the ring and not one register is written. Behind the other root port is a device that can
+ * get the card's ports: nothing may be written to it.
  * Registers from the XIO2001 data sheet SCPS212J, pp. 45, 49, 50, 54-57, 61 and 69.
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_pci_way_test.c */
 #define HV_NPT_HOST_TYPES /* ip_msr.h's chain uses the firmware's integer names */
@@ -73,7 +74,12 @@ static void way_write(uint64_t at, unsigned bytes, uint32_t value)
 /* ---- the UART behind it ---- */
 static uint8_t lcr;
 static char out[60000];
-static unsigned sent;
+static unsigned sent, setups, busy;
+/* The device behind the other root port, and what it has seen. */
+static struct { uint8_t on, lsr, lcr; } device;
+static unsigned device_reads, device_writes, cut; /* cut: at this read the ports change hands, and it gives FFh */
+static void take(void) { Other[7]=0xe1e1; Root[7]=0xf1f1; }
+static void give(void) { Other[7]=0xf1f1; Root[7]=0xabcde1e1; }
 static int open_to(const uint32_t *b)
 {
     const uint32_t first=(b[7]&0xf0)<<8|b[12]<<16, last=(b[7]&0xf000)|0xfff|(b[12]&0xffff0000);
@@ -86,13 +92,19 @@ static int answers(void)
 static uint8_t in8(uint16_t port)
 {
     CHECK(port>=Port && port<Port+8);
-    if (!answers()) return 0xff;
-    return port==Port+3?lcr:port==Port+5?0x60:0;
+    if (cut && !--cut) { take(); return 0xff; }
+    if (!answers()) {
+        if (!device.on || !open_to(Other)) return 0xff;
+        ++device_reads;
+        return port==Port+3?device.lcr:port==Port+5?device.lsr:0;
+    }
+    return port==Port+3?lcr:port==Port+5?busy?0:0x60:0;
 }
 static void out8(uint16_t port, uint8_t value)
 {
     CHECK(port>=Port && port<Port+8);
-    if (!answers()) return;
+    if (!answers()) { device_writes+=device.on && open_to(Other); return; }
+    if (port==Port+2) ++setups;                             /* FCR: once in each ip_log_setup() */
     if (port==Port+3) lcr=value;
     if (port==Port && !(lcr&0x80)) { out[sent++]=(char)value; out[sent]=0; }
 }
@@ -119,7 +131,8 @@ static IpLog text;
 static void start(void)
 {
     IpLogPci card;
-    functions=writes=away=sent=0; out[0]=0; lcr=3;
+    functions=writes=away=sent=setups=busy=device_reads=device_writes=cut=0; out[0]=0; lcr=3;
+    memset(&device,0,sizeof device);
     memset(&card,0,sizeof card); memset(&h,0,sizeof h); memset(&w_,0,sizeof w_); memset(&text,0,sizeof text);
     memset(machine,0,sizeof machine);
     add(PLACE(0,0,0),0x14d81022,0);
@@ -161,6 +174,7 @@ static void refused(const char *name)
     say("ONE\r\n"); say("TWO\r\n");
     snprintf(want,sizeof want,"HV:IP:LOG:WAY=%s:AT=",name);
     CHECK(!writes && same() && !sent && held(want) && held("ONE\r\nTWO\r\n") && w_.lines==1 && !w_.tries);
+    CHECK(!device_writes);
 }
 #define ROOT "0000000000000009"
 #define BRIDGE "0000000000000100"
@@ -216,6 +230,33 @@ int main(void)
     /* The way is open and the port reads ones all the same: said, not written. */
     line_=__LINE__; start(); Card[4]=Port|1; w_.bar=0x9991; Card[4]=0x9991; refused("NOTHING CLOSED");
 
+    /* The ports are another device's, and it does not read FFh. */
+    static const uint8_t reads[][2]={{0,0},{0x20,0},{0x60,0x03},{0x01,0x03}};
+    for (unsigned i=0;i<4;++i) {
+        line_=__LINE__; start(); device.on=1; device.lsr=reads[i][0]; device.lcr=reads[i][1]; take();
+        text.stuck=device.lcr==3;                           /* else it reads like the log's own port */
+        refused("PORTS TAKEN"); CHECK(device_reads<=2);
+        line_=__LINE__; start(); take(); refused("PORTS TAKEN"); /* it is switched on only now */
+        device.on=1; device.lsr=reads[i][0]; device.lcr=reads[i][1];
+        say("THREE\r\n"); ip_log_drain(&text);
+        CHECK(!device_reads && !device_writes && !sent && held("THREE\r\n") && text.lost==text.written);
+        give(); say("FOUR\r\n");                            /* and the guest gives them back */
+        CHECK(!device_writes && !writes && setups==1 && strstr(out,"HV:IP:LOG:BACK:LOST=") &&
+              strstr(out,"HV:IP:LOG:WAY=NOTHING CLOSED:") && strstr(out,"FOUR\r\n") && !text.gone);
+    }
+    /* They change hands at any read of a line: at most the character of that moment is on its way. */
+    for (unsigned i=1;i<12;++i) {
+        line_=__LINE__; start(); device.on=1; device.lsr=0x60; device.lcr=0x03; cut=i;
+        say("0123456789\r\n"); say("NEXT\r\n");
+        CHECK(!cut && !device_writes && text.gone && held("HV:IP:LOG:WAY=PORTS TAKEN:") && held("NEXT\r\n"));
+    }
+    /* The way is open: a port that was reset is set up once, one that is stuck not at all. */
+    line_=__LINE__; start(); lcr=0; say("ONE\r\n"); say("TWO\r\n");
+    CHECK(setups==1 && !writes && lcr==3 && strstr(out,"HV:IP:LOG:BACK:LOST=0000000000000000\r\n") && strstr(out,"ONE\r\nTWO\r\n"));
+    line_=__LINE__; start(); busy=1; say("ONE\r\n"); say("TWO\r\n"); CHECK(text.stuck && !text.gone && !sent);
+    busy=0; say("THREE\r\n"); say("FOUR\r\n");
+    CHECK(!setups && !writes && !text.stuck && strstr(out,"THREE\r\nFOUR\r\n"));
+
     /* The guest closes it again and again: 16 times, then the log stays in the ring. */
     line_=__LINE__; start();
     for (unsigned i=0;i<IpWayTries;++i) {
@@ -225,7 +266,7 @@ int main(void)
     Root[1]&=~1u; writes=0; sent=0;
     for (unsigned i=0;i<100;++i) say("y\r\n");
     CHECK(!writes && !sent && held("HV:IP:LOG:WAY=LIMIT:") && w_.lines==IpWayTries+1);
-    Root[1]|=1; say("z\r\n"); CHECK(strstr(out,"HV:IP:LOG:BACK:LOST=") && strstr(out,"z\r\n"));
+    Root[1]|=1; say("z\r\n"); CHECK(!writes && strstr(out,"HV:IP:LOG:BACK:LOST=") && strstr(out,"z\r\n"));
     /* Reasons that take turns end as well. */
     line_=__LINE__; start(); Root[1]&=~1u;
     for (unsigned i=0;i<200;++i) { Root[19]=i&1?3:0; Root[32]=i&1?1u<<29:0; ip_pci_log_way(&w_,&text); }

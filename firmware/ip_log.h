@@ -23,6 +23,9 @@
  * is not counted. LCR is not read while the transmitter is stuck: a port that reads 00h
  * everywhere would be set up again, and waited for, at every text.
  *
+ * The ports of a PCI card can become another device's. Who can find that out
+ * (ip_pci_way.h) sets `by_way`: a port that is gone is then neither read nor written here.
+ *
  * The port accesses are macros, so that a host test can be the UART:
  * lab/tests/ip_log_test.c. */
 #ifndef HV_IP_LOG_H
@@ -56,6 +59,7 @@ typedef struct {
     uint8_t found;     /**< IpLogFound */
     uint8_t stuck;     /**< the transmitter did not take the last character */
     uint8_t gone;      /**< LSR read FFh or LCR had changed, and the port has not been set up since */
+    uint8_t by_way;    /**< only ip_pci_log_way() sets a port that is gone up again */
     /** Characters that did not reach the port, at least: a set-up clears the transmit FIFO
      * (p. 22), and a character still in it is not counted. */
     uint32_t lost;
@@ -197,7 +201,7 @@ static inline void ip_log_text(IpLog *log, const char *text)
     if (log->ports && !log->gone && !log->stuck && IP_LOG_IN((uint16_t)(log->base + IpUartLcr)) != 0x03)
         log->gone = 1;
     for (; *text; ++text) {
-        if (log->gone && IP_LOG_IN((uint16_t)(log->base + IpUartLsr)) != 0xff) ip_log_back(log);
+        if (log->gone && !log->by_way && IP_LOG_IN((uint16_t)(log->base + IpUartLsr)) != 0xff) ip_log_back(log);
         ip_log_char(log, *text);
     }
 }
