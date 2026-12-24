@@ -28,7 +28,7 @@ static uint64_t fake_tsc;
 #include "../../firmware/ip_msr.h"
 
 static int failures, quiet;
-#define CHECK(x) do { if (!(x)) { ++failures; if (!quiet) fprintf(stderr,"line %d: %s\n",__LINE__,#x); } } while (0)
+#define CHECK(x) do { if (!(x)) { ++failures; if (!quiet) fprintf(stderr,"line %d: failed: %s\n",__LINE__,#x); } } while (0)
 
 /* ---- the machine ---- */
 
