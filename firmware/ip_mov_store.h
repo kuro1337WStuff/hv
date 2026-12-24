@@ -65,6 +65,21 @@ static inline uint64_t ip_mov_register(const uint8_t *vmcb, const IpBank *b, uns
     default: return (&b->r8)[number - 8];
     }
 }
+/** Write all 64 bits of one. */
+static inline void ip_mov_put(uint8_t *vmcb, IpBank *b, unsigned number, uint64_t value)
+{
+    switch (number) {
+    case 0: ip_vmcb_put64(vmcb, 0x5f8, value); break;
+    case 1: b->rcx = value; break;
+    case 2: b->rdx = value; break;
+    case 3: b->rbx = value; break;
+    case 4: ip_vmcb_put64(vmcb, 0x5d8, value); break;
+    case 5: b->rbp = value; break;
+    case 6: b->rsi = value; break;
+    case 7: b->rdi = value; break;
+    default: (&b->r8)[number - 8] = value;
+    }
+}
 
 /** Read the store behind a nested page fault (exit 400h). The caller has compared the page of
  * EXITINFO2, and says afterwards whether this width at this address is one that it takes.

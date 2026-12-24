@@ -132,15 +132,27 @@ static inline const char *ip_host_map(StockNptPool *pool, uint64_t root, uint64_
     return 0;
 }
 
-/** Take a page out of the map again. The caller executes INVLPG for it.
- * @return 1; 0 if it was not mapped. */
-static inline int ip_host_unmap(StockNptPool *pool, uint64_t root, uint64_t at)
+/** The leaf of a page, mapped or not.
+ * @return NULL: there is no table for it, as no page near it was ever mapped. */
+static inline volatile UINT64 *ip_host_leaf(StockNptPool *pool, uint64_t root, uint64_t at)
 {
     UINT64 *table = at >> 47 ? 0 : stock_npt_pool_at(pool, root);
     for (unsigned shift = 39; table && shift > 12; shift -= 9)
         table = table[at >> shift & 511] ? stock_npt_pool_at(pool, table[at >> shift & 511] & STOCK_NPT_FRAME) : 0;
-    if (!table || !table[at >> 12 & 511]) return 0;
-    *(volatile UINT64 *)&table[at >> 12 & 511] = 0;
+    return table ? &table[at >> 12 & 511] : 0;
+}
+/** Take a page out of the map again. The caller executes INVLPG for it.
+ * @return 1; 0 if it was not mapped. */
+static inline int ip_host_unmap(StockNptPool *pool, uint64_t root, uint64_t at)
+{
+    volatile UINT64 *leaf = ip_host_leaf(pool, root, at);
+    if (!leaf || !*leaf) return 0;
+    *leaf = 0;
     return 1;
 }
+/** A leaf that lets the hypervisor read one frame that is not its own, somewhere else than one to
+ * one: present, accessed, read-only, no execution, PA0 of the PAT. The caller has made sure that
+ * the frame is WB memory, writes 0 behind the last read and executes INVLPG then: an entry that is
+ * not present is in no TLB (p. 618), so none is needed before. */
+static inline UINT64 ip_host_peek(uint64_t frame) { return frame | 0x21 | STOCK_NPT_NX; }
 #endif

@@ -43,14 +43,16 @@
  * lab/tests/ip_debug_test.c. */
 #ifndef HV_IP_DEBUG_H
 #define HV_IP_DEBUG_H
+#include <intrin.h>
 #include "ip_exit.h"
 
 enum {
     IpDebugSites = 4,            /**< as many as there are registers */
     IpDebugRegisters = 16,       /**< general registers in a record, by their number */
     IpDebugWords = 4,            /**< of the stack in a record */
-    /** Hits in other processes or at other privilege levels after which a site is taken down: each
-     * costs somebody else an exit. A starting value, not measured. */
+    IpDebugRecords = 64,         /**< that wait for their reader; a power of two */
+    /** Hits on one processor in other processes or at other privilege levels after which a site is
+     * taken down: each costs somebody else an exit. A starting value, not measured. */
     IpDebugForeignMost = 0x10000,
     /** Hits in a row with the same registers, and between them no exit but those for interrupts and
      * NMIs, after which a site is taken down. Either the resume does not work, or the program does
@@ -66,10 +68,15 @@ enum {
 #define IP_FLAG_RF UINT64_C(0x10000)
 #define IP_CR3_BASE UINT64_C(0x000ffffffffff000) /**< bits 11:0 can hold a PCID (p. 622) */
 
+/** Why a site is no longer armed. */
+typedef enum { IpDebugUp, IpDebugDownOrder, IpDebugDownRepeated, IpDebugDownForeign } IpDebugDown;
+
 typedef struct {
     uint64_t process; /**< CR3 without bits 11:0 */
     uint64_t address; /**< linear */
+    long id;          /**< number of the list when it was armed; stays when it is taken down */
     uint8_t cpl, armed;
+    uint8_t down;     /**< IpDebugDown */
 } IpDebugSite;
 
 /** One for all processors. Changed while every processor is outside the guest. */
@@ -83,6 +90,17 @@ typedef struct { uint64_t dr[4], mask[4]; } IpDebugReal;
 
 /** The registers of the last hit, to see that hits go on without progress. */
 typedef struct { uint64_t rip, reg[IpDebugRegisters], other; uint32_t same; } IpDebugLast;
+
+/** What one processor has counted at one site since it was armed. Only that processor writes it.
+ * The instruction has run hits - interrupted times. Where the guest has a breakpoint of its own at
+ * the same address, that holds only if its handler returns with RF = 1, as one has to that wants to
+ * get past it; else both hit again, and each is counted. */
+typedef struct {
+    long id;              /**< of the site; another one: these are the numbers of an earlier site */
+    uint64_t hits;        /**< in the process and at the privilege level of the site */
+    uint64_t interrupted; /**< of those, the ones before whose instruction an interrupt or an NMI came */
+    uint64_t foreign;
+} IpDebugCount;
 
 /** What each processor has loaded. It judges a #DB by this and not by the list, which may have
  * changed since its last entry. */
@@ -101,6 +119,7 @@ typedef struct {
     uint64_t at, count;          /**< RIP and RCX of the hit that is resumed */
     uint64_t other;              /**< exits but those for a #DB, an interrupt or an NMI */
     IpDebugLast last;
+    IpDebugCount counts[IpDebugSites];
 } IpDebugCpu;
 
 /** Whose a #DB is. Bit s of a set is site s. */
@@ -110,18 +129,26 @@ typedef struct {
     uint8_t guest;   /**< 1: the guest gets a #DB */
 } IpDebugVerdict;
 
-/** Flags of a record. */
-enum { IpDebugInterrupted = 1, IpDebugGuestFirst = 2 };
+/** Bits of IpDebugRecord.state. */
+enum { IpDebugInterrupted = 1, IpDebugGuestFirst = 2, IpDebugWhole = 4, IpDebugStateBits = 3 };
 
 typedef struct {
     uint64_t tsc, rip, rflags, cr3;
     uint64_t reg[IpDebugRegisters];
     uint64_t stack[IpDebugWords];
     uint32_t cpu;
-    volatile long flags;
+    volatile long state;         /**< 0: free, or still being written. Else IpDebugWhole, the flags,
+                                  *   and above them the number of the record */
     uint8_t site, cpl, words;    /**< words: how many of `stack` could be read */
-    volatile uint8_t whole;      /**< written last */
 } IpDebugRecord;
+
+/** The records of all processors, in the order in which they were begun. Many write, one reads.
+ * Full: the new one is lost and counted, for the reader wants the first ones too. Zeroed: empty. */
+typedef struct {
+    volatile long next, read;    /**< numbers of the next record to write and to read */
+    volatile long lost;
+    IpDebugRecord record[IpDebugRecords];
+} IpDebugRing;
 
 /* ---- the list ---- */
 static inline void ip_debug_change(IpDebugList *list) { list->number = list->number == 0x7fffffff ? 1 : list->number + 1; }
@@ -145,17 +172,25 @@ static inline const char *ip_debug_arm(IpDebugList *list, uint64_t process, unsi
     list->site[free].address = address;
     list->site[free].cpl = (uint8_t)cpl;
     list->site[free].armed = 1;
+    list->site[free].down = IpDebugUp;
     ip_debug_change(list);
+    list->site[free].id = list->number;
     *which = free;
     return 0;
 }
 /** @return 0: that site is not armed, and nothing has changed. */
-static inline int ip_debug_disarm(IpDebugList *list, unsigned which)
+static inline int ip_debug_disarm(IpDebugList *list, unsigned which, IpDebugDown why)
 {
     if (which >= IpDebugSites || !list->site[which].armed) return 0;
     list->site[which].armed = 0;
+    list->site[which].down = (uint8_t)why;
     ip_debug_change(list);
     return 1;
+}
+static inline const char *ip_debug_down_name(IpDebugDown why)
+{
+    return why == IpDebugDownRepeated ? "BREAKPOINT REPEATED" : why == IpDebugDownForeign ? "FOREIGN HITS" :
+           why == IpDebugDownOrder ? "ORDER" : "UP";
 }
 
 /* ---- the registers ---- */
@@ -193,7 +228,8 @@ static inline int ip_debug_stale(const IpDebugCpu *d, long number, uint64_t dr7)
 }
 
 /** Give the guest its values back, choose a register for each armed site, and take those. A site
- * keeps the one it has unless the guest enables it.
+ * keeps the one it has unless the guest enables it. The counts of a new site begin at 0; those of
+ * one that was taken down stay.
  * @param dr7  the guest's.
  * @param real what the processor has; changed to what it has to get.
  * @return the sites that found no register: they do not hit until one is free. */
@@ -208,6 +244,10 @@ static inline unsigned ip_debug_load(IpDebugCpu *d, const IpDebugList *list, uin
     d->watch = d->waiting = 0;
     for (unsigned s = 0; s < IpDebugSites; ++s) {
         d->site[s] = list->site[s];
+        if (d->counts[s].id != d->site[s].id) {
+            d->counts[s].id = d->site[s].id;
+            d->counts[s].hits = d->counts[s].interrupted = d->counts[s].foreign = 0;
+        }
         if (d->slot[s] && (!d->site[s].armed || used >> (d->slot[s] - 1) & 1)) d->slot[s] = 0;
         if (d->slot[s]) held |= 1u << (d->slot[s] - 1);
         d->watch |= d->site[s].armed;
@@ -397,6 +437,50 @@ static inline int ip_debug_same(IpDebugCpu *d, uint64_t rip, const uint64_t reg[
     last->other = d->other;
     last->same = same ? last->same + 1 : 0;
     return last->same >= IpDebugSameMost;
+}
+
+/* ---- records ---- */
+/** A place for the next record. The caller fills it and calls ip_debug_whole().
+ * @param number written with it.
+ * @return NULL: the ring is full, and the hit is in `lost`. */
+static inline IpDebugRecord *ip_debug_claim(IpDebugRing *ring, long *number)
+{
+    for (;;) {
+        const long next = ring->next;
+        if ((uint32_t)next - (uint32_t)ring->read >= IpDebugRecords) {
+            _InterlockedIncrement(&ring->lost);
+            return 0;
+        }
+        if (_InterlockedCompareExchange(&ring->next, (long)((uint32_t)next + 1), next) != next) continue;
+        *number = next;
+        return &ring->record[(uint32_t)next % IpDebugRecords];
+    }
+}
+/** The record is complete, and the reader may have it.
+ * @param flags 0 or IpDebugGuestFirst.
+ * @return for ip_debug_mark(). */
+static inline long ip_debug_whole(IpDebugRecord *record, long number, long flags)
+{
+    const long state = (long)((uint32_t)number << IpDebugStateBits) | IpDebugWhole | flags;
+    record->state = state;
+    return state;
+}
+/** The hit of this record was interrupted. Nothing happens if the reader has it already, also when
+ * another hit has its place by now; IpDebugCount has the number in any case. */
+static inline void ip_debug_mark(IpDebugRecord *record, long state)
+{
+    _InterlockedCompareExchange(&record->state, state | IpDebugInterrupted, state);
+}
+/** Take the oldest record. One reader at a time.
+ * @return 0: there is none, or the oldest is still being written. */
+static inline int ip_debug_take(IpDebugRing *ring, IpDebugRecord *out)
+{
+    IpDebugRecord *record = &ring->record[(uint32_t)ring->read % IpDebugRecords];
+    if (ring->read == ring->next || !record->state) return 0;
+    __movsb((unsigned char *)out, (const unsigned char *)record, sizeof *out); /* no memcpy in the images */
+    out->state = _InterlockedExchange(&record->state, 0); /* with a mark that came during the copy */
+    ring->read = (long)((uint32_t)ring->read + 1);
+    return 1;
 }
 
 /* ---- MOV DR ---- */

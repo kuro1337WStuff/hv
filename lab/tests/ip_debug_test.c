@@ -42,7 +42,8 @@ static int check_list(void)
     CHECK(is(ip_debug_arm(&list, 1ull << 63 | Process, 3, Site, &at), "SITE PROCESS"));
     CHECK(is(ip_debug_arm(&list, Process, 4, Site, &at), "SITE PRIVILEGE"));
     CHECK(at == 9 && !list.number);
-    CHECK(!ip_debug_disarm(&list, 0) && !ip_debug_disarm(&list, 4) && !list.number);
+    CHECK(!ip_debug_disarm(&list, 0, IpDebugDownOrder) && !ip_debug_disarm(&list, 4, IpDebugDownOrder) && !list.number);
+    CHECK(list.site[0].down == IpDebugUp);
     CHECK(!ip_debug_arm(&list, Process, 3, Site, &at) && at == 0 && list.number == 1);
     CHECK(list.site[0].process == Process && list.site[0].address == Site && list.site[0].cpl == 3 && list.site[0].armed == 1);
     CHECK(is(ip_debug_arm(&list, Process, 3, Site, &at), "SITE TWICE") && list.number == 1);
@@ -50,10 +51,74 @@ static int check_list(void)
     CHECK(!ip_debug_arm(&list, Other, 3, Site, &at) && at == 2);
     CHECK(!ip_debug_arm(&list, Process, 0, 0xffff800000000000, &at) && at == 3 && list.number == 4);
     CHECK(is(ip_debug_arm(&list, Process, 3, 0x00007fffffffffff, &at), "SITE LIST FULL"));
-    CHECK(ip_debug_disarm(&list, 1) && !list.site[1].armed && list.number == 5 && !ip_debug_disarm(&list, 1));
+    CHECK(ip_debug_disarm(&list, 1, IpDebugDownForeign) && !list.site[1].armed && list.number == 5);
+    CHECK(!ip_debug_disarm(&list, 1, IpDebugDownOrder) && list.site[1].down == IpDebugDownForeign); /* the first reason stays */
     CHECK(!ip_debug_arm(&list, Process, 3, 0x00007fffffffffff, &at) && at == 1 && list.number == 6);
+    CHECK(list.site[1].down == IpDebugUp && list.site[0].down == IpDebugUp);
     list.number = 0x7fffffff;
-    CHECK(ip_debug_disarm(&list, 0) && list.number == 1); /* never 0: nothing was ever armed */
+    CHECK(ip_debug_disarm(&list, 0, IpDebugDownOrder) && list.number == 1); /* never 0: nothing was ever armed */
+    return 0;
+}
+
+/** Counts belong to one arming: they outlive the site, and the next one in its place starts at 0. */
+static int check_counts(void)
+{
+    IpDebugList list = {0};
+    IpDebugCpu d = {0};
+    IpDebugReal real = {0};
+    unsigned at;
+    CHECK(!ip_debug_arm(&list, Process, 3, Site, &at) && !ip_debug_arm(&list, Process, 3, Site + 1, &at));
+    CHECK(list.site[0].id == 1 && list.site[1].id == 2);
+    ip_debug_load(&d, &list, 0x400, &real);
+    for (unsigned s = 0; s < 2; ++s) { d.counts[s].hits = 70 + s; d.counts[s].interrupted = 60 + s; d.counts[s].foreign = 50 + s; }
+    CHECK(ip_debug_disarm(&list, 0, IpDebugDownOrder));
+    ip_debug_load(&d, &list, 0x400, &real);
+    CHECK(d.counts[0].id == 1 && d.counts[0].hits == 70 && d.counts[0].interrupted == 60 && d.counts[0].foreign == 50);
+    CHECK(!ip_debug_arm(&list, Process, 3, Site, &at) && at == 0); /* the same address again */
+    ip_debug_load(&d, &list, 0x400, &real);
+    CHECK(d.counts[0].id == 4 && !d.counts[0].hits && !d.counts[0].interrupted && !d.counts[0].foreign);
+    CHECK(d.counts[1].id == 2 && d.counts[1].hits == 71 && d.counts[1].interrupted == 61 && d.counts[1].foreign == 51);
+    ip_debug_init(&d, &real); /* an INIT changes no count */
+    ip_debug_load(&d, &list, 0x400, &real);
+    CHECK(d.counts[1].hits == 71);
+    return 0;
+}
+
+/** Records come out once each, in their order, whole, and across the wrap of the numbers. */
+static int check_ring(void)
+{
+    static IpDebugRing ring;
+    IpDebugRecord out, *record[IpDebugRecords], *late;
+    long number[IpDebugRecords], state[IpDebugRecords], n;
+    CHECK(!ip_debug_take(&ring, &out));
+    ring.next = ring.read = 0x7fffffff - 5;
+    for (unsigned round = 0; round < 3; ++round) {
+        for (unsigned i = 0; i < IpDebugRecords; ++i) {
+            record[i] = ip_debug_claim(&ring, &number[i]);
+            CHECK(record[i] && !record[i]->state);
+            for (unsigned k = 0; k < i; ++k) CHECK(record[k] != record[i]);
+            record[i]->rip = 1000 * round + i;
+        }
+        CHECK(!ip_debug_claim(&ring, &n) && ring.lost == (long)round + 1);
+        CHECK(!ip_debug_take(&ring, &out)); /* claimed, and not whole */
+        for (unsigned i = 1; i < IpDebugRecords; ++i) state[i] = ip_debug_whole(record[i], number[i], i == 2 ? IpDebugGuestFirst : 0);
+        CHECK(!ip_debug_take(&ring, &out)); /* the oldest is still being written */
+        state[0] = ip_debug_whole(record[0], number[0], 0);
+        ip_debug_mark(record[3], state[3]);
+        for (unsigned i = 0; i < IpDebugRecords; ++i) {
+            CHECK(ip_debug_take(&ring, &out) && out.rip == 1000 * round + i && !record[i]->state);
+            CHECK((out.state & 7) == (i == 2 ? 6 : i == 3 ? 5 : 4));
+        }
+        CHECK(!ip_debug_take(&ring, &out));
+        /* A mark that comes too late: for a free place, and for one that has another hit. */
+        ip_debug_mark(record[0], state[0]);
+        CHECK(!record[0]->state);
+        late = ip_debug_claim(&ring, &n);
+        CHECK(late);
+        const long now = ip_debug_whole(late, n, 0);
+        for (unsigned i = 0; i < IpDebugRecords; ++i) ip_debug_mark(record[i], state[i]);
+        CHECK(late->state == now && ip_debug_take(&ring, &out) && (out.state & 7) == 4);
+    }
     return 0;
 }
 
@@ -361,7 +426,7 @@ static int drive(Model *m, uint64_t flags, int shadow, int guest_has_it, int kic
         CHECK(v.mine == 1 && !v.foreign && v.guest == guest_has_it);
         ++seen->hits;
         if (v.guest) ip_debug_give(vmcb, &d); else ip_debug_go_on(vmcb, &d, m->rcx);
-        if (down) (void)ip_debug_disarm(&list, 0);
+        if (down) (void)ip_debug_disarm(&list, 0, IpDebugDownOrder);
     }
 }
 
@@ -428,7 +493,7 @@ static int check_between(void)
             if (code != 0x41) continue;
             if (!hits++) {
                 if (row[i].code == 0x60) m.interrupt = 0; else m.nmi = 0;
-                if (row[i].down) (void)ip_debug_disarm(&list, 0);
+                if (row[i].down) (void)ip_debug_disarm(&list, 0, IpDebugDownOrder);
             }
             ip_debug_go_on(vmcb, &d, m.rcx);
         }
@@ -493,7 +558,8 @@ static int check_same(void)
 
 int main(void)
 {
-    if (check_list() || check_registers() || check_nothing_armed() || check_gate() || check_init() || check_judge() ||
+    if (check_list() || check_counts() || check_ring() || check_registers() || check_nothing_armed() || check_gate() ||
+        check_init() || check_judge() ||
         check_moves() || check_hits() || check_between() || check_entry() || check_same()) return 1;
     puts("ip_debug: list, registers, verdicts, moves, hits and bounds are as the manual says");
     return 0;
