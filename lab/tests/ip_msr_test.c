@@ -142,8 +142,14 @@ static const struct { uint32_t msr; unsigned exits; } expected[]={
     {0xc0010130u,3}                                      /* GHCB, p. 1225 */
 };
 
+/* What exits besides while a hidden breakpoint is held: writes of DebugCtl (p. 862), both ways of
+ * DR1-DR3_ADDR_MASK and DR0_ADDR_MASK (p. 1227). */
+static const struct { uint32_t msr; unsigned exits; } expected_debug[]={
+    {0x1d9,2}, {0xc0011019u,3}, {0xc001101au,3}, {0xc001101bu,3}, {0xc0011027u,3}
+};
+
 /** Both bits of every MSR of the three ranges of Table 15-8 (p. 1002). */
-static void check_map(const uint8_t *map)
+static void check_map_of(const uint8_t *map, int debug)
 {
     static const struct { uint32_t base; unsigned byte; } ranges[3]={{0,0},{0xc0000000u,0x800},{0xc0010000u,0x1000}};
     for (unsigned r=0;r<3;++r) {
@@ -153,12 +159,15 @@ static void check_map(const uint8_t *map)
             unsigned want=0;
             for (unsigned k=0;k<sizeof expected/sizeof expected[0];++k)
                 if (msr==expected[k].msr) want=expected[k].exits;
+            for (unsigned k=0;debug && k<sizeof expected_debug/sizeof expected_debug[0];++k)
+                if (msr==expected_debug[k].msr) want=expected_debug[k].exits;
             const unsigned got=(map[ranges[r].byte+i/4]>>(i%4*2))&3u;
             wrong+=got!=want;
         }
         CHECK(!wrong);
     }
 }
+static void check_map(const uint8_t *map) { check_map_of(map,0); }
 
 /* ---- the exits ---- */
 
@@ -645,6 +654,15 @@ static int planted(void)
     memcpy(map+0x1000,half,0x800);
     check_map(map); ok&=caught("wrong half of the map");
 
+    /* The map of a processor that holds a breakpoint. */
+    for (unsigned gone=0;gone<IpMsrDebugRowCount;++gone) {
+        ip_msrpm_build(map,ip_msr_rows,IpMsrRowCount);
+        for (unsigned i=0;i<IpMsrDebugRowCount;++i) if (i!=gone) ip_msrpm_add(map,&ip_msr_debug_rows[i],1);
+        check_map_of(map,1); ok&=caught("one row for breakpoints missing");
+    }
+    ip_msrpm_build(map,ip_msr_debug_rows,IpMsrDebugRowCount);
+    check_map_of(map,1); ok&=caught("only the rows for breakpoints");
+
     static const struct { uint32_t msr; uint64_t bit; const char *name; } reserved[]={
         {0xc0000080u,1u<<9,"EFER bit 9"}, {0xc0010114u,1u<<5,"VM_CR bit 5"},
         {0xc0010117u,1u<<11,"VM_HSAVE_PA bit 11"}, {0xc0000104u,1ull<<40,"TSC ratio bit 40"},
@@ -800,6 +818,8 @@ int main(void)
     memset(map,0xa5,sizeof map);
     ip_msrpm_build(map,ip_msr_rows,IpMsrRowCount);
     check_map(map);
+    ip_msrpm_add(map,ip_msr_debug_rows,IpMsrDebugRowCount);
+    check_map_of(map,1);
     check_features();
     check_exits(ip_msr_exit);
     check_access();

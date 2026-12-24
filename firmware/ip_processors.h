@@ -529,7 +529,7 @@ static int ip_enter(IpCpu *c)
         ip_smp_nmi_entry(s, c->vmcb);
         break;
     }
-    why = ip_entry_gate(c->vmcb, c->start.efer, several);
+    why = ip_entry_gate(c->vmcb, c->start.efer, several, 0);
     if (!why && several) why = ip_smp_entry_gate(s, c->vmcb, epoch);
     if (why) ip_stop(why);
     if (several) ip_dark_end(c);

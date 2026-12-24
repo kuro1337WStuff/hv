@@ -88,7 +88,7 @@ static int check_controls(void)
         for (unsigned i=0;i<sizeof vmcb;++i)
             if (vmcb[i]!=want[i]) { printf("line %d: failed: controls byte %03x is %02x, not %02x\n",__LINE__,i,vmcb[i],want[i]); return 1; }
         CHECK(!ip_state_fill(vmcb,&l,gdt));
-        CHECK(!ip_entry_gate(vmcb,1u<<11,several));
+        CHECK(!ip_entry_gate(vmcb,1u<<11,several,0));
     }
     return 0;
 }

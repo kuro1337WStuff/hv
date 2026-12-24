@@ -477,7 +477,7 @@ const char *IpPrepare(IpStart *start)
     _sgdt(start->gdtr);
 #endif
     why = ip_host_gate(hv->block, hv->bytes, start->gdtr, start->idtr, start->cr3, start->stack);
-    return why ? why : ip_entry_gate(vmcb, start->efer, hv->cpus > 1);
+    return why ? why : ip_entry_gate(vmcb, start->efer, hv->cpus > 1, 0);
 }
 
 /** The registers that the hypervisor has for itself on each processor. With several, INIT
