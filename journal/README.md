@@ -8,6 +8,18 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[394 · Windows on the in-place form, twice as declared](trials/394.md) — `feature/inplace-uart` at `77f07423`.** Windows 10 on one processor, the log complete, no exit from the logon on but our own requests.
+
+**[393 · Single instructions before and behind the entry: the write of SPEC_CTRL is what costs](trials/393.md) — `feature/inplace-cost` at `f7285a5c`. Not as declared by one line.** 213 cycles before, 3,391 behind, with no exit to the hypervisor: the layer below takes the time. The clock, CR3 and INVLPG cost the same.
+
+**[392 · The first setting for the closed port does nothing, the second one works](trials/392.md) — `feature/inplace-uart` at `77f07423`. Not as declared.** Windows was asked for the power state of the port.
+
+**[391 · Windows accepts the port and powers it down](trials/391.md) — `feature/inplace-uart` at `77f07423`. Not as declared.** COM1 works in Windows, and closed it is switched off together with the hypervisor's log. The log counts what it lost and comes back by itself.
+
+**[390 · The hidden log port answers as a serial port](trials/390.md) — `feature/inplace-uart` at `77f07423`.** Ten boots as declared, with a new negative image.
+
+**[389 · Where the in-place form is slower: every entry of the Windows kernel, without an exit](trials/389.md) — `feature/inplace` at `ccddfcb0`.** CPUID, the clock and memory cost the same in both arms. 28 workloads ran without one exit but the program's own requests.
+
 **[388 · The matched arm: the slower start belongs to the hypervisor arm](trials/388.md) — no image.** The VM of trials 386 and 387 without the hypervisor. Its start is quicker, and exits do not explain the difference.
 
 **[387 · Windows reaches its desktop on the in-place form](trials/387.md) — `feature/inplace` at `ccddfcb0`.** Windows 10 starts from its own boot manager on one processor and names no hypervisor. No exit from the logon on but those of our own requests. The hidden log port made Windows give the port up, so the log went silent.
