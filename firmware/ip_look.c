@@ -72,8 +72,8 @@ static void said(const char *head, const char *name)
     end();
 }
 /* ---- MSRs that may fault ---- */
-/** A #GP that is none of ip_msr_read(): nothing can go on. The firmware's watchdog ends
- * it (p. 154). */
+/** A #GP that is none of ip_msr_read(): nothing can go on. The processor halts with
+ * interrupts off and the machine stands until it is reset from outside. */
 __declspec(noreturn) void ip_msr_gp_other(void) { for (;;) __halt(); }
 
 /** An IDT for a short time, with interrupts off: the firmware's, but for the #GP gate
@@ -538,7 +538,7 @@ static void look_would(void)
 
     said("HV:LOOK:WOULD:ADMIT=", admitted);
     said("HV:LOOK:WOULD:SMM=", ip_msr_smm_open(&guest));
-    field("HV:LOOK:WOULD:WRITES ASKED=", writes_asked); end();
+    field("HV:LOOK:WOULD:WRITESASKED=", writes_asked); end();
 
     why = ip_map_cpu_refused(&memory);
     if (!why) why = ip_map_pages(&memory, IpLookBlockBytes, 2, 16 + IpMapSetPlaces, &nested);
@@ -592,8 +592,8 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     screen("Windows starts next. If it does not, choose Windows in the firmware's boot menu.\r\n");
     ip_log_drain(&port);
     wait_for_key();
-    /* Not EFI_SUCCESS: after a Boot#### option that returns it, a boot manager with a
-     * menu stops at the menu; after another status it goes on in BootOrder (UEFI 2.11
+    /* Not EFI_SUCCESS: when a Boot#### option returns that, a boot manager with a menu
+     * stops at its menu; after another status it goes on in BootOrder (UEFI 2.11
      * p. 153). */
     return EFI_ABORTED;
 }

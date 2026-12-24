@@ -254,13 +254,20 @@ static void check_acpi(void)
         CHECK(!ip_look_in_full((const uint8_t *)listed[i]));
     }
     memset(memory, 0, sizeof memory);
+    /* FADT with both DSDT fields: X_DSDT counts. */
+    uint8_t *fadt = memory + 0x600;
+    put32(fadt + 40, 0x1900);
+    put32(fadt + 140, 0x1800);
+    table_at(0x600, "FACP", 148);
+    table_at(0x800, "DSDT", 48);
+    table_at(0x900, "DSDT", 52);
     table_at(0x200, "APIC", 44);
     table_at(0x300, "SSDT", 40);
     table_at(0x400, "HUGE", 0x20000);
     uint8_t *xsdt = memory + 0x100;
-    static const uint64_t entry[] = {0x1200, 0x9000000, 0x1300, 0x1400};
-    for (unsigned i = 0; i < 4; ++i) put32(xsdt + 36 + 8 * i, (uint32_t)entry[i]);
-    table_at(0x100, "XSDT", 36 + 8 * 4);
+    static const uint64_t entry[] = {0x1200, 0x9000000, 0x1300, 0x1400, 0x1600};
+    for (unsigned i = 0; i < 5; ++i) put32(xsdt + 36 + 8 * i, (uint32_t)entry[i]);
+    table_at(0x100, "XSDT", 36 + 8 * 5);
     uint8_t *rsdp = memory;
     memcpy(rsdp, "RSD PTR ", 8);
     rsdp[15] = 2;
@@ -270,7 +277,9 @@ static void check_acpi(void)
     sum(rsdp, 36, 32);
     table_count = 0;
     CHECK(!ip_look_acpi(0x1000, map, 0, see_table, 0));
-    CHECK(table_count == 3);
+    CHECK(table_count == 5);
+    CHECK(tables[3].pa == 0x1600 && !strcmp(tables[3].name, "FACP") && tables[4].pa == 0x1800 &&
+          !strcmp(tables[4].name, "DSDT") && tables[4].length == 48);
     CHECK(tables[0].pa == 0x1200 && !strcmp(tables[0].name, "APIC") && tables[0].length == 44 && tables[0].whole);
     CHECK(tables[1].pa == 0x1300 && !strcmp(tables[1].name, "SSDT") && tables[1].whole);
     CHECK(!strcmp(tables[2].name, "HUGE") && tables[2].length == 0x20000 && !tables[2].whole);

@@ -229,7 +229,7 @@ static inline uint32_t ip_look_pci(IpPciRead read, void *ctx, IpLookSee see, voi
 }
 
 /* ---- ACPI ---- */
-/** A table that the XSDT names.
+/** A table that the XSDT names, or the DSDT, which the FADT names.
  * @param table NULL where its length is not 36 to STOCK_SMP_ACPI_TABLE_MAX or it cannot
  *              be mapped; else `length` bytes. */
 typedef void (*IpLookTable)(void *ctx, uint64_t pa, const uint8_t *header, const uint8_t *table, uint32_t length);
@@ -245,7 +245,24 @@ static inline int ip_look_in_full(const uint8_t *header)
     return 0;
 }
 
-/** Every table of the XSDT, in its order.
+static inline void ip_look_table(uint64_t pa, StockSmpAcpiMap map, void *map_ctx, IpLookTable see, void *ctx)
+{
+    const uint8_t *header = map(map_ctx, pa, 36);
+    if (!header) return;
+    const uint32_t size = stock_smp_le32(header + 4);
+    const uint8_t *table = size >= 36 && size <= STOCK_SMP_ACPI_TABLE_MAX ? map(map_ctx, pa, size) : 0;
+    see(ctx, pa, header, table, size);
+    /* The FADT: DSDT at 40, X_DSDT at 140, the second one where it is not zero (ACPI
+     * 6.6 pp. 183, 188). The DSDT's own header holds no such name, so it ends here. */
+    if (table && size >= 44 && header[0] == 'F' && header[1] == 'A' && header[2] == 'C' && header[3] == 'P') {
+        uint64_t dsdt = size >= 148 ? stock_smp_le64(table + 140) : 0;
+        if (!dsdt) dsdt = stock_smp_le32(table + 40);
+        header = map(map_ctx, dsdt, 36);
+        if (header && header[0] == 'D') ip_look_table(dsdt, map, map_ctx, see, ctx);
+    }
+}
+
+/** Every table of the XSDT, in its order, the DSDT behind the FADT.
  * @return NULL, or why the RSDP or the XSDT is not one, as ip_acpi_find() says it. */
 static inline const char *ip_look_acpi(uint64_t rsdp_pa, StockSmpAcpiMap map, void *map_ctx, IpLookTable see, void *ctx)
 {
@@ -257,14 +274,8 @@ static inline const char *ip_look_acpi(uint64_t rsdp_pa, StockSmpAcpiMap map, vo
     const uint64_t xsdt_pa = stock_smp_le64(map(map_ctx, rsdp_pa, 36) + 24);
     const uint32_t length = stock_smp_le32(map(map_ctx, xsdt_pa, 36) + 4);
     const uint8_t *xsdt = map(map_ctx, xsdt_pa, length);
-    for (uint32_t off = 36; off + 8 <= length; off += 8) {
-        const uint64_t pa = stock_smp_le64(xsdt + off);
-        const uint8_t *header = map(map_ctx, pa, 36);
-        if (!header) continue;
-        const uint32_t size = stock_smp_le32(header + 4);
-        const uint8_t *table = size >= 36 && size <= STOCK_SMP_ACPI_TABLE_MAX ? map(map_ctx, pa, size) : 0;
-        see(ctx, pa, header, table, size);
-    }
+    for (uint32_t off = 36; off + 8 <= length; off += 8)
+        ip_look_table(stock_smp_le64(xsdt + off), map, map_ctx, see, ctx);
     return 0;
 }
 #endif
