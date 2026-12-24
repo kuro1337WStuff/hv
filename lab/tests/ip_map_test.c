@@ -837,6 +837,20 @@ static int trap(uint64_t gpa, unsigned rights, int flushes)
     w.trap[t].at=gpa&~0xfffull; w.trap[t].rights=rights;
     return walk();
 }
+/* More rights while others run on the map: one entry changes, by the two bits alone. */
+static uint64_t *entry_of(uint64_t gpa, unsigned shift);
+static int open_write(uint64_t gpa, unsigned rights)
+{
+    const uint32_t used=w.map.pool.used;
+    uint64_t *e=entry_of(gpa,12);
+    const uint64_t old=*e;
+    unsigned t=0;
+    CHECK(!ip_map_open_write(&w.map,gpa) && *e==(old|0x42) && w.map.pool.used==used);
+    while (t<w.traps && w.trap[t].at!=(gpa&~0xfffull)) ++t;
+    CHECK(t<w.traps);
+    w.trap[t].rights=rights;
+    return walk();
+}
 static int traps(void)
 {
     enum { R=1, W=2, X=4 };
@@ -857,6 +871,15 @@ static int traps(void)
         OK(trap(at,R|W|X,0));             /* more rights: none */
         OK(trap(at,R|W,1)); OK(trap(at,R|X,1)); OK(trap(at,R,1)); OK(trap(at,0,1));
         OK(trap(at,R,0)); OK(trap(at,R|W,0)); OK(trap(at,0,1)); OK(trap(at,R|W|X,0));
+        OK(trap(at,R|X,1)); OK(open_write(at+0x300,R|W|X)); OK(open_write(at,R|W|X)); /* NX stays as it was */
+        OK(trap(at,R,1)); OK(open_write(at,R|W)); OK(trap(at,R,1));
+        OK(trap(at,0,1)); CHECK(is(ip_map_open_write(&w.map,at),"MAP RIGHTS")); OK(walk());
+        {
+            const uint32_t before=w.map.pool.used;
+            CHECK(is(ip_map_open_write(&w.map,300*GIB),"MAP PAGE LARGE") && w.map.pool.used==before);
+            CHECK(is(ip_map_open_write(&w.map,TIB),"MAP ADDRESS") && is(ip_map_open_write(&w.map,~0ull),"MAP ADDRESS"));
+        }
+        OK(trap(at,R|W|X,0));
         OK(trap(high,R,1));
         OK(trap(w.hidden[1].start+0x2345,R|X,1)); /* a hidden address keeps its shown page */
         OK(trap(w.hidden[1].shown,R,1));
