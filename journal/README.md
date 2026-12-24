@@ -8,6 +8,22 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[452 · Windows on four processors with the joined code](trials/452.md) — `feature/inplace-admission` at `55db2a24`.** The state that was merged. Two boots as declared.
+
+**[451 · The interrupted delivery on the joined code](trials/451.md) — `feature/inplace-admission` at `55db2a24`.** With a corrected plan. As declared.
+
+**[450 · Windows with the joined code, not started](trials/450.md) — `feature/inplace-admission` at `55db2a24`. No boot.** It depended on 446.
+
+**[449 · The restart after a stop, beneath a running Windows](trials/449.md) — `feature/inplace-admission` at `55db2a24`.** As declared.
+
+**[448 · The restart after a stop, on the joined code](trials/448.md) — `feature/inplace-admission` at `55db2a24`.** Four boots as declared.
+
+**[447 · The look program for the real test PC](trials/447.md) — `feature/inplace-admission` at `55db2a24`.** Both boots as declared.
+
+**[446 · The joined code, and a plan that was behind it](trials/446.md) — `feature/inplace-admission` at `55db2a24`. Not as declared.** The boots end as they should; three declared lines had an old form.
+
+**[445 · Two refusals, early and late](trials/445.md) — `feature/inplace-admission` at `55db2a24`.** Both boots as declared.
+
 **[444 · A machine that restarts by itself after a stop](trials/444.md) — `feature/inplace-admission` at `45616b3c`.** Four boots as declared.
 
 **[443 · Windows on four processors, with the repaired delivery](trials/443.md) — `fix/inplace-delivery` at `1551554a`.** The state that was merged. Two boots as declared.
