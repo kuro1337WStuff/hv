@@ -462,6 +462,8 @@ rem the last one needs two processors.
 rem serial takes its orders by the serial port and none from the guest (HV_WIRE=0,
 rem HV_IP_ORDERS=1): lab\hvorder.py is the other end. It is alone on its medium,
 rem build\hv-inplace-serial.iso, and starts the system on the disk.
+rem orders is its fixture on a medium of its own, which is the PC at the other end
+rem too: ip_fixture_serial.c. order-hidden and order-sum are its negatives.
 rem The word hide-<class> is for a test on a machine without the serial card: the
 rem first PCI device of this class and subclass, four hexadecimal digits, is
 rem hidden from the guest (HV_IP_HIDE_CLASS). Alone it is build\hv-inplace-hide-
@@ -575,12 +577,17 @@ if defined BREAKPOINT (
   exit /b 0
 )
 if /i "%~2"=="serial" set "ORDERS=1"
+if /i "%~2"=="orders" set "ORDERS=2"
+if /i "%~2"=="order-hidden" set "ORDERS=3"
+if /i "%~2"=="order-sum" set "ORDERS=4"
 if defined ORDERS (
   set "IP_FAULT=0"
   set "IP_TAG=O%ORDERS%"
   set "EFI=IPLOADO%ORDERS%"
   set "ISO=hv-inplace-%~2"
   set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_ORDERS=%ORDERS% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+  if not "%ORDERS%"=="1" set "ISO=hv-inplace-fixture-%~2"
+  if not "%ORDERS%"=="1" set "BOOT_MANAGER=build\IPFIXO%ORDERS%.EFI"
   exit /b 0
 )
 if not defined IP_FAULT (echo Unexpected inplace firmware build argument: %2 & exit /b 1)
@@ -646,6 +653,11 @@ if defined BREAKPOINT (
   ml64 /nologo /c /Fo"build\ipx_order_call.obj" firmware\ip_order_call.asm || exit /b 1
   cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\ipx_c_breakpoint.obj firmware\ip_fixture_breakpoint.c || exit /b 1
   set "IPX_DELIVERY=build\ipx_c_breakpoint.obj build\ipx_delivery.obj build\ipx_order_call.obj"
+)
+if defined ORDERS (
+  ml64 /nologo /c /Fo"build\ipx_delivery.obj" firmware\ip_fixture_delivery.asm || exit /b 1
+  cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\ipx_c_serial.obj firmware\ip_fixture_serial.c || exit /b 1
+  set "IPX_DELIVERY=build\ipx_c_serial.obj build\ipx_delivery.obj"
 )
 link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\IPFIX%IP_TAG%.map /out:%BOOT_MANAGER% build\IPFIX%IP_TAG%.obj build\ipx_gates.obj build\ipx_c_smp.obj build\ipx_smp.obj build\ipl_ip_call.obj build\ipl_ip_selectors.obj %IPX_PCI% %IPX_DELIVERY% || exit /b 1
 exit /b 0

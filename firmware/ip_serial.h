@@ -215,6 +215,23 @@ static int ip_serial_port(void)
     ip_pci_log_way(&ip_hv->way, &ip_log);
     return 1;
 }
+#if HV_IP_ORDERS >= 2 /* the guest is the PC: IpCallPort */
+static unsigned ip_serial_in(uint8_t *to, unsigned most)
+{
+    unsigned n = 0;
+    for (volatile uint8_t *at = to; n < ip_hv->port.in_count && n < most; ++n) at[n] = ip_hv->port.in[n];
+    ip_hv->port.in_count = 0; /* `most` is all that it can have */
+    return n;
+}
+static unsigned ip_serial_places(void) { return sizeof ip_hv->port.out; }
+static unsigned ip_serial_room(void) { return ip_hv->port.out_count ? 0 : ip_serial_places(); }
+static void ip_serial_out(uint8_t byte) { ip_hv->port.out[ip_hv->port.out_count++] = byte; }
+#else
+static unsigned ip_serial_in(uint8_t *to, unsigned most) { return ip_log_in(&ip_log, to, most); }
+static unsigned ip_serial_places(void) { return ip_log_places(&ip_log); }
+static unsigned ip_serial_room(void) { return ip_log_room(&ip_log); }
+static void ip_serial_out(uint8_t byte) { ip_log_put(&ip_log, byte); }
+#endif
 /** Processor 0, behind the work of each exit. */
 static void ip_serial_look(IpCpu *c)
 {
@@ -226,6 +243,9 @@ static void ip_serial_look(IpCpu *c)
      * fixture sends in pieces: an order can have a line of its own. */
     if (c->sx || c->used || ip_vmcb64(c->vmcb, 0x070) == 0x41) return;
     if (!s->listens && (int64_t)(now - hv->look) < 0) return;
+#if HV_IP_ORDERS >= 2 /* the calls of the fixture must not do the work of the listening */
+    if (s->listens && ip_vmcb64(c->vmcb, 0x070) == 0x81) return;
+#endif
     hv->look = now + ip_clock_ticks(&hv->clock, IP_SERIAL_LOOK);
     if (s->on) ip_serial_met(c);
     const uint64_t quiet = ip_clock_ticks(&hv->clock, IP_SERIAL_QUIET);
@@ -235,11 +255,11 @@ static void ip_serial_look(IpCpu *c)
     if (ip_serial_port()) {
         const uint64_t knock = ip_clock_ticks(&hv->clock, IP_SERIAL_KNOCK);
         uint8_t in[16];
-        const unsigned n = ip_log_in(&ip_log, in, sizeof in);
+        const unsigned n = ip_serial_in(in, sizeof in);
         /* What comes behind an order in the same look is lost: the PC waits for the answer. */
         for (unsigned i = 0; i < n && !carry; ++i)
             carry = ip_serial_byte(l, in[i], now, knock) && ip_serial_frame(l, &order, now, quiet);
-        if (carry && order.kind == IpSerialHello) hv->window = ip_log_places(&ip_log) > 1 ? IpSerialWindow : 1;
+        if (carry && order.kind == IpSerialHello) hv->window = ip_serial_places() > 1 ? IpSerialWindow : 1;
         ip_log_give(1);
     }
     if (!s->listens) return;
@@ -253,9 +273,9 @@ static void ip_serial_look(IpCpu *c)
     if (carry) ip_serial_order(c, &order);
     if (ip_serial_waits(l) && ip_serial_port()) {
         int answers = 0;
-        for (unsigned room = ip_log_room(&ip_log); room && ip_serial_waits(l); --room) {
+        for (unsigned room = ip_serial_room(); room && ip_serial_waits(l); --room) {
             answers |= !l->owes;
-            ip_log_put(&ip_log, ip_serial_next(l));
+            ip_serial_out(ip_serial_next(l));
         }
         if (answers) ip_serial_sent(s, now, quiet);
         ip_log_give(1);

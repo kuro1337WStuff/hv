@@ -1,0 +1,455 @@
+/** @file The guest of ip_fixture_serial.h: processor 0 sends the orders of a PC and compares the answers
+ * with what it knows itself; the others run a small program or stand still.
+ *
+ * The hypervisor moves bytes of a session only at interrupts of processor 0. C code runs with IF = 0
+ * here, as the gates of ip_fixture_delivery.asm save no register, so each interrupt is taken in ticks().
+ * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46. */
+#include <Uefi.h>
+#include "hv_config.h"
+#include "ip_fixture_blocks.h"
+#include "ip_fixture_serial.h"
+#include "ip_smp.h" /* IpSmpGuest */
+
+/** One processor, at the start of its block. */
+typedef struct {
+    DlHead head;
+    uint64_t words[IpDebugWords];   /**< the stack of the program, which uses none */
+    volatile uint64_t passes, left; /**< counted by the program */
+    volatile uint64_t wait;         /**< interrupts until the program of sf_idle() ends */
+    volatile uint32_t again;        /**< the timer goes on without anybody who waits */
+    volatile uint32_t go;           /**< 1: run the program; 0 again when it is done */
+    uint32_t user;                  /**< at CPL 3 */
+} SfCpu;
+_Static_assert(sizeof(SfCpu) <= DlIdtAt, "the IDT has a page of its own");
+_Static_assert(offsetof(SfCpu, head) == 0, "ip_fixture_delivery.asm finds the head at the start of the block");
+
+/** Pages of block 0. The second process has the first one's memory and one page more, at SfLinear. */
+enum { SfProgramAt = 0, SfIdleAt = 0x100, SfRootAt = 0x1000, SfTablesAt = 0x2000, SfLeafAt = 0x4000, SfDataAt = 0x5000 };
+#define SF_LINEAR UINT64_C(0x00007f0000000000) /**< entry 254 of the first table, which the first process leaves empty */
+
+static const DlKind sf_flags[2] = {{.flags = 0}, {.flags = DlIf}};
+static uint64_t base, process, second; /* the blocks; CR3 of the two processes */
+static uint32_t cpus;
+
+static SfCpu *cpu_of(uint32_t index) { return (SfCpu *)dl_block(base, index + 1); }
+static uint64_t shared(uint64_t at) { return dl_block(base, 0) + at; }
+
+/* ---- on each processor ---- */
+static void apic_write(unsigned offset, uint32_t value)
+{
+    const uint64_t apic = __readmsr(0x1b);
+    if (apic >> 10 & 1) __writemsr(0x800 + (offset >> 4), value); /* x2APIC mode (pp. 1150-1151) */
+    else *(volatile uint32_t *)((apic & UINT64_C(0x000ffffffffff000)) + offset) = value;
+}
+
+void dl_trap(DlTrap *t)
+{
+    SfCpu *me = (SfCpu *)((uint64_t)t & ~(uint64_t)(DlCpuBytes - 1));
+    if (t->vector != DlVector) {
+        field("IP:ORDERS:TRAP:VECTOR=", t->vector); field(":RIP=", t->rip); field(":CPU=", me->head.index); ip_say("\r\n");
+        stop("ORDERS TRAP");
+    }
+    if (me->wait) --me->wait;
+    if (me->wait || me->again) apic_write(0x380, 20000);
+    apic_write(0xb0, 0);
+}
+
+static void run(SfCpu *me, uint64_t passes)
+{
+    uint64_t frame[5];
+    me->left = passes;
+    dl_enter_frame(frame, &sf_flags[me->again], me->user ? DlUser : DlKernel, shared(SfProgramAt), (uint64_t)me->words);
+    dl_go(&me->head, frame);
+}
+
+void dl_main(DlHead *head)
+{
+    SfCpu *me = (SfCpu *)head;
+    sg_load(head->gdtr, head->idtr, IpSelTss);
+    head->here = 1;
+    for (;;) {
+        while (!me->go) _mm_pause();
+        run(me, me->left);
+        me->go = 0;
+    }
+}
+
+/* ---- on processor 0 ---- */
+/** Take so many interrupts of the timer (pp. 1130-1132), halted between them. */
+static void ticks(uint64_t many)
+{
+    SfCpu *me = cpu_of(0);
+    uint64_t frame[5];
+    me->wait = many;
+    apic_write(0x380, 20000);
+    dl_enter_frame(frame, &sf_flags[0], DlKernel, shared(SfIdleAt), (uint64_t)me->words);
+    dl_go(&me->head, frame);
+}
+static void ticks_for(uint64_t units)
+{
+    for (const uint64_t begin = ask(IpAskClock); ask(IpAskClock) - begin < units;) ticks(100);
+}
+/** @return the exits of this processor in SfTicks interrupts. */
+static uint64_t exits(void)
+{
+    const uint64_t before = ask(IpAskExits);
+    ticks(SfTicks);
+    return ask(IpAskExits) - before - 1; /* the question is one */
+}
+
+/** Run the program on every processor, and wait for all. */
+static void run_all(uint64_t passes)
+{
+    for (uint32_t i = 0; i < cpus; ++i) { cpu_of(i)->passes = 0; cpu_of(i)->left = passes; }
+    for (uint32_t i = 1; i < cpus; ++i) cpu_of(i)->go = 1;
+    run(cpu_of(0), passes);
+    const uint64_t begin = ask(IpAskClock);
+    for (uint32_t i = 1; i < cpus; ++i)
+        while (cpu_of(i)->go) if (ask(IpAskClock) - begin > ms(10000)) stop("ORDERS STUCK");
+}
+
+/* ---- the PC ---- */
+static SfHeard heard;
+static IpSerialAnswer frame_out; /* an order has the form of an answer */
+static uint8_t number;
+static uint32_t window = 1;      /* what the PC may do before Hello has told it more */
+
+__declspec(noreturn) static void fail(const char *name)
+{
+    const int body = sf_body(&heard);
+    field("IP:ORDERS:FAIL:KIND=", frame_out.byte[0]); field(":GOT=", heard.byte[0]); field(":BYTES=", (uint64_t)(int64_t)body);
+    field(":WORD=", body >= 8 ? sf_word(&heard, 0) : 0);
+    if (heard.byte[0] == IpSerialRefused && body > 1 && body < 32) {
+        heard.byte[4 + body] = 0;
+        ip_say(":WHY="); ip_say((const char *)heard.byte + 5);
+    }
+    ip_say("\r\n");
+    stop(name);
+}
+static void passed(const char *part) { ip_say("IP:ORDERS:"); ip_say(part); ip_say("\r\n"); }
+
+/** Send frame_out, and hear the answer. Whatever the hypervisor cannot take yet waits for the next
+ * interrupt.
+ * @param hurt a byte of the line that gets a wrong bit; 0: none. */
+static void talk(uint32_t hurt)
+{
+    const uint64_t begin = ask(IpAskClock);
+    uint32_t sent = 0;
+    __stosb((unsigned char *)&heard, 0, sizeof heard);
+    frame_out.next = 0;
+    while (!heard.whole) {
+        uint64_t bytes = 0, n = 0;
+        while (n < 8 && ip_answer_waits(&frame_out) && sent - heard.taken < window) {
+            uint8_t byte = ip_answer_next(&frame_out);
+            if (hurt && sent == hurt) byte ^= 2;
+            bytes |= (uint64_t)byte << 8 * n++;
+            ++sent;
+        }
+        const uint64_t came = ip_call(IpCallPort, bytes, n, 0, 0);
+        for (unsigned i = 0; i < came >> 56; ++i) sf_hear(&heard, (uint8_t)(came >> 8 * i));
+        if (ask(IpAskClock) - begin > ms(10000)) fail("ORDERS NO ANSWER");
+        if (!n && !(came >> 56)) ticks(1);
+    }
+    if (sf_body(&heard) < 0) fail("ORDERS ANSWER");
+}
+static void frame_order(unsigned kind, uint64_t a, uint64_t b, uint64_t c, int words)
+{
+    const uint64_t word[4] = {a, b, c, 0};
+    ip_answer_open(&frame_out, kind, ++number);
+    for (int i = 0; i < words; ++i) ip_answer_word(&frame_out, word[i]);
+    ip_answer_close(&frame_out);
+}
+/** An order that has to be carried out.
+ * @param bytes of the answer; -1: any number. */
+static void order(IpSerialKind kind, uint64_t a, uint64_t b, uint64_t c, int bytes)
+{
+    frame_order(kind, a, b, c, ip_serial_words(kind));
+    talk(0);
+    if (heard.byte[0] == IpSerialRefused) fail("ORDERS REFUSED");
+    if (heard.byte[0] != (kind | 0x80) || heard.byte[1] != number || (bytes >= 0 && sf_body(&heard) != bytes)) fail("ORDERS ANSWER");
+}
+/** One that has to be refused.
+ * @param name of the stop if it is not. */
+static void refused(IpSerialKind kind, uint64_t a, uint64_t b, uint64_t c, const char *why, const char *name)
+{
+    frame_order(kind, a, b, c, ip_serial_words(kind));
+    talk(0);
+    if (!sf_refused(&heard, kind, why) || heard.byte[1] != number) fail(name);
+}
+static void hello(void)
+{
+    order(IpSerialHello, 0, 0, 0, 48);
+    window = (uint32_t)sf_word(&heard, 1);
+    if (sf_word(&heard, 0) != IpSerialVersion || window != IpSerialWindow || sf_word(&heard, 2) != cpus) fail("ORDERS ANSWER");
+}
+static uint64_t session_on(void) { order(IpSerialState, 0, 0, 0, 32); return sf_word(&heard, 0); }
+
+/* ---- the parts ---- */
+static void check_frames(void)
+{
+    uint64_t site, id;
+    if (session_on()) fail("ORDERS SESSION");
+    refused(IpSerialProcessors, 0, 0, 0, "ORDER ALONE", "ORDERS ANSWER");
+    hello();
+    /* Bit 1 of the address of the site, whose bits 5:0 are byte 17 of the line. */
+    frame_order(IpSerialArm, process, shared(SfProgramAt), 0, 3);
+    talk(17);
+    if (!sf_refused(&heard, 0, "ORDER DAMAGED") || heard.byte[1]) fail("ORDER DAMAGED");
+    frame_order(99, 0, 0, 0, 0);
+    talk(0);
+    if (!sf_refused(&heard, 99, "ORDER UNKNOWN")) fail("ORDERS ANSWER");
+    frame_order(IpSerialArm, process, shared(SfProgramAt), 0, 2);
+    talk(0);
+    if (!sf_refused(&heard, IpSerialArm, "ORDER LENGTH")) fail("ORDERS ANSWER");
+    frame_order(IpSerialArm, process, shared(SfProgramAt), 0, 4);
+    talk(0);
+    if (!sf_refused(&heard, 0, "ORDER TOO LONG")) fail("ORDERS ANSWER");
+    /* None of them has changed anything. */
+    for (unsigned s = 0; s < IpDebugSites; ++s) {
+        order(IpSerialSite, s, 0, 0, (int)(8 * (5 + 6 * cpus)));
+        if (sf_word(&heard, 1) || sf_word(&heard, 2)) fail("ORDERS SITE");
+    }
+    order(IpSerialState, 0, 0, 0, 32);
+    if (sf_word(&heard, 0) != 1 || sf_word(&heard, 2) != 4) fail("ORDERS ANSWER");
+    /* The answer was lost, and the PC repeats the order: one site, not two. */
+    order(IpSerialArm, process, shared(SfProgramAt), 0, 16);
+    site = sf_word(&heard, 0); id = sf_word(&heard, 1);
+    talk(0);
+    if (heard.byte[0] != (IpSerialArm | 0x80) || sf_word(&heard, 0) != site || sf_word(&heard, 1) != id) fail("ORDERS SITE");
+    refused(IpSerialArm, process, shared(SfProgramAt), 0, "SITE TWICE", "ORDERS SITE");
+    order(IpSerialDisarm, site, 0, 0, 16);
+    refused(IpSerialDisarm, site, 0, 0, "SITE NOT ARMED", "ORDERS SITE");
+    refused(IpSerialSite, IpDebugSites, 0, 0, "SITE NUMBER", "ORDERS SITE");
+    passed("FRAMES");
+}
+
+static void check_processors(const IpFixtureSmp *with)
+{
+    order(IpSerialProcessors, 0, 0, 0, (int)(24 * cpus));
+    for (uint32_t i = 0; i < cpus; ++i) {
+        int known = 0;
+        for (uint32_t n = 0; n < cpus; ++n) known += with->ids[n] == sf_word(&heard, 3 * i);
+        if (known != 1 || sf_word(&heard, 3 * i + 1) != IpSmpGuest || !sf_word(&heard, 3 * i + 2)) fail("ORDERS ANSWER");
+    }
+    /* Each processor has tables of its own, and all of them are found. */
+    uint64_t found = 0;
+    for (uint32_t i = 0; i < cpus; ++i) {
+        order(IpSerialRegisters, i, 0, 0, 8 * SfRegisterWords);
+        if (sf_word(&heard, 2) || sf_word(&heard, SfCr3) != process) fail("ORDERS REGISTERS");
+        for (uint32_t n = 0; n < cpus; ++n) if (sf_word(&heard, SfGdtBase) == (uint64_t)cpu_of(n)->head.gdt) found |= UINT64_C(1) << n;
+        /* This one waits in sf_idle(), with RBX (3 behind the first three words) as dl_go() has set it. */
+        if (!i && (sf_word(&heard, 6) != (uint64_t)cpu_of(0) || sf_word(&heard, 19) - shared(SfIdleAt) >= SfIdleBytes)) fail("ORDERS REGISTERS");
+    }
+    if (found != (UINT64_C(1) << cpus) - 1) fail("ORDERS REGISTERS");
+    refused(IpSerialRegisters, cpus, 0, 0, "ORDER PROCESSOR", "ORDERS REGISTERS");
+    passed("PROCESSORS");
+}
+
+static void same_bytes(uint64_t at, int bytes)
+{
+    const volatile uint8_t *want = (const volatile uint8_t *)at;
+    if (sf_body(&heard) != bytes) fail("ORDERS MEMORY");
+    for (int i = 0; i < bytes; ++i) if (heard.byte[4 + i] != want[i]) fail("ORDERS MEMORY");
+}
+static void check_memory(void)
+{
+    const uint64_t data = shared(SfDataAt), block = ask(IpAskBlock);
+    volatile uint64_t *leaf = (volatile uint64_t *)shared(SfLeafAt);
+    for (unsigned i = 0; i < 0x1000; ++i) ((volatile uint8_t *)data)[i] = (uint8_t)(i * 7 + (i >> 8));
+    /* Its second page is not there, and its third is the first of the hypervisor's. */
+    leaf[0] = data | 3;
+    leaf[1] = 0;
+    leaf[2] = block | 3;
+    order(IpSerialPhysical, data, 0x1000, 0, -1);
+    same_bytes(data, 0x1000);
+    order(IpSerialPhysical, data + 0xff3, 100, 0, -1);
+    same_bytes(data + 0xff3, 13);
+    order(IpSerialMemory, second, SF_LINEAR + 5, 3, -1);
+    same_bytes(data + 5, 3);
+    order(IpSerialMemory, second, SF_LINEAR, 0x1000, -1);
+    same_bytes(data, 0x1000);
+    if (leaf[0] != (data | 3) || leaf[1]) fail("ORDERS MEMORY"); /* no accessed bit */
+    refused(IpSerialMemory, second, SF_LINEAR + 0x1000, 8, "MEMORY NOT PRESENT", "ORDERS MEMORY");
+    refused(IpSerialMemory, process, SF_LINEAR, 8, "MEMORY NOT PRESENT", "ORDERS MEMORY");
+    refused(IpSerialMemory, process, UINT64_C(1) << 47, 8, "MEMORY NOT PLAIN", "ORDERS MEMORY");
+    refused(IpSerialPhysical, data, 0, 0, "MEMORY BYTES", "ORDERS MEMORY");
+    /* The hypervisor's own: by its address, by a page table that leads there, as a page table. */
+    refused(IpSerialPhysical, block, 64, 0, "MEMORY NOT PLAIN", "HIDDEN PAGE READ");
+    refused(IpSerialPhysical, block + ask(IpAskBlockBytes) - 8, 8, 0, "MEMORY NOT PLAIN", "HIDDEN PAGE READ");
+    refused(IpSerialPhysical, ask(IpAskLow), 64, 0, "MEMORY NOT PLAIN", "HIDDEN PAGE READ");
+    refused(IpSerialMemory, second, SF_LINEAR + 0x2000, 64, "MEMORY NOT PLAIN", "HIDDEN PAGE READ");
+    refused(IpSerialMemory, block, 0, 64, "MEMORY NOT PLAIN", "HIDDEN PAGE READ");
+    /* A device: the page of the APIC. */
+    refused(IpSerialPhysical, __readmsr(0x1b) & UINT64_C(0x000ffffffffff000), 4, 0, "MEMORY NOT PLAIN", "ORDERS MEMORY");
+    passed("MEMORY");
+}
+
+static void check_processes(void)
+{
+    SfCpu *me = cpu_of(0);
+    me->user = 1;
+    me->again = 1;
+    apic_write(0x380, 20000);
+    __writecr3(second);
+    for (const uint64_t begin = ask(IpAskClock); ask(IpAskClock) - begin < ms(SfUserMs);) run(me, SfUserPasses);
+    __writecr3(process);
+    me->user = me->again = 0;
+    /* The others are at CPL 3 in the first process while the list is asked for. */
+    for (uint32_t i = 1; i < cpus; ++i) {
+        SfCpu *c = cpu_of(i);
+        c->user = 1;
+        c->passes = 0;
+        c->left = ~UINT64_C(0) >> 1;
+        c->go = 1;
+        for (const uint64_t begin = ask(IpAskClock); !c->passes;) if (ask(IpAskClock) - begin > ms(1000)) stop("ORDERS STUCK");
+    }
+    order(IpSerialProcesses, 0, 0, 0, -1);
+    int seen = 0;
+    for (int i = 0; 8 + 32 * (i + 1) <= sf_body(&heard); ++i) {
+        const uint64_t cr3 = sf_word(&heard, 1 + 4 * i), first = sf_word(&heard, 2 + 4 * i), last = sf_word(&heard, 3 + 4 * i);
+        if (first - shared(SfProgramAt) >= BpProgramBytes || last - shared(SfProgramAt) >= BpProgramBytes) fail("ORDERS PROCESSES");
+        seen |= cr3 == second ? 1 : cr3 == process ? 2 : 4;
+    }
+    if (seen != (cpus > 1 ? 3 : 1)) fail("ORDERS PROCESSES");
+    for (uint32_t i = 1; i < cpus; ++i) {
+        SfCpu *c = cpu_of(i);
+        /* Its DEC can write over this one, so again. */
+        for (const uint64_t begin = ask(IpAskClock); c->go;) {
+            c->left = 1;
+            if (ask(IpAskClock) - begin > ms(1000)) stop("ORDERS STUCK");
+        }
+        c->user = 0;
+    }
+    passed("PROCESSES");
+}
+
+/** Take all records. @return how many. @param id 0: whatever they are. */
+static uint64_t take_records(uint64_t site, uint64_t id, uint64_t *lost)
+{
+    IpDebugRecord r;
+    for (uint64_t n = 0;; ++n) {
+        order(IpSerialRecord, 0, 0, 0, -1);
+        *lost = sf_word(&heard, 0);
+        if (sf_body(&heard) == 8) return n;
+        if (sf_body(&heard) != 8 + sizeof r) fail("ORDERS RECORD");
+        __movsb((unsigned char *)&r, heard.byte + 12, sizeof r);
+        if (id && (r.rip != shared(SfProgramAt) || r.cr3 != process || r.cpl || r.site != site || (uint64_t)r.id != id ||
+                   r.cpu >= cpus || r.words != IpDebugWords || !(r.state & IpDebugWhole))) fail("ORDERS RECORD");
+    }
+}
+/** Ask for a site, and compare it. @return hits of all processors. */
+static uint64_t site_state(uint64_t site, uint64_t id, IpDebugDown down)
+{
+    uint64_t hits = 0;
+    order(IpSerialSite, site, 0, 0, (int)(8 * (5 + 6 * cpus)));
+    if (sf_word(&heard, 0) != down || sf_word(&heard, 1) != id || sf_word(&heard, 2) != process ||
+        sf_word(&heard, 3) != shared(SfProgramAt) || sf_word(&heard, 4)) fail("ORDERS SITE");
+    for (uint32_t i = 0; i < cpus; ++i) {
+        if (sf_word(&heard, 5 + 6 * i) != (down == IpDebugUp) || sf_word(&heard, 8 + 6 * i)) fail("ORDERS SITE");
+        hits += sf_word(&heard, 6 + 6 * i);
+    }
+    return hits;
+}
+static void check_sites(void)
+{
+    uint64_t lost, before, site, id;
+    order(IpSerialRecord, 0, 0, 0, 8);
+    before = sf_word(&heard, 0);
+    order(IpSerialArm, process, shared(SfProgramAt), 0, 16);
+    site = sf_word(&heard, 0); id = sf_word(&heard, 1);
+    run_all(SfPasses);
+    for (uint32_t i = 0; i < cpus; ++i) if (cpu_of(i)->passes != SfPasses) fail("ORDERS SITE");
+    if (site_state(site, id, IpDebugUp) != (uint64_t)SfPasses * cpus) fail("ORDERS SITE");
+    const uint64_t records = take_records(site, id, &lost);
+    if (records + lost - before != (uint64_t)SfPasses * cpus) fail("ORDERS RECORD");
+    passed("SITE");
+
+    /* Nothing but hits, with the same registers: the site is paused, and the program goes on. */
+    run_all(0x1000);
+    refused(IpSerialAgain, site, 0, 0, "SITE NOT PAUSED", "ORDERS PAUSE");
+    cpu_of(0)->passes = 0;
+    run(cpu_of(0), SfRepeats);
+    if (cpu_of(0)->passes != SfRepeats) fail("ORDERS PAUSE");
+    const uint64_t hits = site_state(site, id, IpDebugDownRepeated);
+    if (hits < IpDebugSameMost || hits >= SfRepeats + (uint64_t)(SfPasses + 0x1000) * cpus) fail("ORDERS PAUSE");
+    (void)take_records(site, 0, &lost);
+    order(IpSerialAgain, site, 0, 0, 16);
+    if (sf_word(&heard, 0) != site || sf_word(&heard, 1) == id) fail("ORDERS PAUSE");
+    id = sf_word(&heard, 1);
+    run_all(SfPasses);
+    if (site_state(site, id, IpDebugUp) != (uint64_t)SfPasses * cpus) fail("ORDERS PAUSE");
+    (void)take_records(site, id, &lost);
+    order(IpSerialDisarm, site, 0, 0, 16);
+    run_all(SfPasses);
+    if (site_state(site, id, IpDebugDownOrder) != (uint64_t)SfPasses * cpus) fail("ORDERS SITE");
+    passed("PAUSE");
+}
+
+/** Behind the end of a session: nobody has one, and its site is down for that reason. */
+static void session_over(uint64_t site, uint64_t id)
+{
+    if (session_on()) fail("ORDERS SESSION");
+    run_all(SfPasses);
+    hello();
+    if (site_state(site, id, IpDebugDownSession)) fail("ORDERS SESSION");
+}
+static void check_end(void)
+{
+    order(IpSerialArm, process, shared(SfProgramAt), 0, 16);
+    uint64_t site = sf_word(&heard, 0), id = sf_word(&heard, 1);
+    order(IpSerialBye, 0, 0, 0, 0);
+    session_over(site, id);
+    order(IpSerialArm, process, shared(SfProgramAt), 0, 16);
+    site = sf_word(&heard, 0); id = sf_word(&heard, 1);
+    ticks_for(IP_SERIAL_QUIET + ms(2000)); /* the PC says nothing more */
+    session_over(site, id);
+    order(IpSerialBye, 0, 0, 0, 0);
+    (void)ip_call(IpCallPort, IpSerialBegin, 1, 0, 0); /* a knock, and no more */
+    ticks_for(IP_SERIAL_KNOCK + ms(2000));
+    (void)ip_call(IpCallPort, 0, 0, 0, 0);
+    passed("END");
+}
+
+void ip_fixture_serial(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_t low))
+{
+    uint8_t gdtr[16], idtr[16];
+    base = with->memory;
+    cpus = with->cpus;
+    if (dl_block(base, cpus + 1) > with->memory + with->memory_bytes) stop("ORDERS ROOM");
+    __stosq((unsigned long long *)shared(0), 0, DlCpuBytes / 8);
+    bp_program((uint8_t *)shared(SfProgramAt), offsetof(SfCpu, passes), offsetof(SfCpu, left), 0);
+    sf_idle((uint8_t *)shared(SfIdleAt), offsetof(SfCpu, wait));
+    dl_prepare(&cpu_of(0)->head, 0);
+    dl_user_pages(shared(0), (uint64_t)(cpus + 1) * DlCpuBytes);
+    process = __readcr3();
+    second = shared(SfRootAt);
+    __movsq((unsigned long long *)second, (const unsigned long long *)(process & IP_CR3_BASE), 512);
+    ((volatile uint64_t *)second)[SF_LINEAR >> 39 & 511] = shared(SfTablesAt) | 3;
+    *(volatile uint64_t *)shared(SfTablesAt) = shared(SfTablesAt + 0x1000) | 3;
+    *(volatile uint64_t *)shared(SfTablesAt + 0x1000) = shared(SfLeafAt) | 3;
+    dl_start(with, send, "ORDERS NOT STARTED");
+    _sgdt(gdtr);
+    __sidt(idtr);
+    sg_load(cpu_of(0)->head.gdtr, cpu_of(0)->head.idtr, IpSelTss);
+    apic_write(0xf0, 0x100 | SgSpurious);
+    apic_write(0x3e0, 0xb);
+    apic_write(0x320, DlVector);
+
+    const uint64_t before = exits();
+    check_frames();
+    const uint64_t in_session = exits();
+    check_processors(with);
+    check_memory();
+    check_processes();
+    check_sites();
+    order(IpSerialState, 0, 0, 0, 32);
+    const uint64_t listened = sf_word(&heard, 3);
+    check_end();
+    const uint64_t after = exits();
+    field("IP:ORDERS:EXITS:BEFORE=", before); field(":WITH=", in_session); field(":AFTER=", after);
+    field(":TICKS=", SfTicks); field(":LISTENED=", listened); ip_say("\r\n");
+    const char *why = sf_exits(before, in_session, after);
+    if (why) stop(why);
+    apic_write(0x320, 0x10000 | DlVector);
+    sg_load(gdtr, idtr, 0);
+}

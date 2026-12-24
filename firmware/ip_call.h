@@ -21,9 +21,13 @@ typedef enum {
     IpCallStop,     /**< a, b, c, d: the name of a stop, as for text; does not return */
     IpCallLeft,     /**< boot services have ended */
     IpCallKeep,     /**< answer after that too; refused once they have ended */
-    IpCallArm       /**< a: a page of the guest that loses rights until this processor touches it,
+    IpCallArm,      /**< a: a page of the guest that loses rights until this processor touches it,
                      *   0 for none any more; b: those it keeps, 1 (read) or 0. Every other
                      *   processor leaves the guest for a moment. HV_IP_DELIVERY only */
+    IpCallPort      /**< the guest is the other end of the serial line (ip_serial.h). a: bytes that it
+                     *   sends, the lowest first; b: how many, at most 8. The answer: up to 7 that
+                     *   have come, and their number in bits 63:56. HV_IP_ORDERS 2 to 4 and
+                     *   processor 0 only */
 } IpCall;
 
 /** Events whose delivery an exit has interrupted (ip_event.h), on the processor that asks. */

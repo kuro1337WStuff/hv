@@ -211,6 +211,9 @@ typedef struct {
     uint64_t listened;             /**< exits that were for nothing but the listening */
     uint64_t look;                 /**< TSC: not before this, while nobody listens */
 #endif
+#if HV_IP_ORDERS >= 2 /* IpCallPort: two FIFOs of a UART */
+    struct { uint8_t in[16], out[16]; uint32_t in_count, out_count, out_next; } port;
+#endif
 #if HV_WIRE
     IpDebugRecord hand;            /**< the record that IpOrderWords reads; with log_lock */
 #endif
@@ -744,6 +747,18 @@ static int ip_exit_call(IpCpu *c)
         return 1;
     }
 #endif
+#if HV_IP_ORDERS >= 2
+    case IpCallPort: {
+        uint64_t came = 0, n = 0;
+        if (c->index || part[1] > 8) return 0;
+        for (unsigned i = 0; i < part[1]; ++i) /* a full FIFO keeps what it has (SNLS378C p. 21) */
+            if (hv->port.in_count < sizeof hv->port.in) hv->port.in[hv->port.in_count++] = (uint8_t)(part[0] >> 8 * i);
+        for (; n < 7 && hv->port.out_next < hv->port.out_count; ++n) came |= (uint64_t)hv->port.out[hv->port.out_next++] << 8 * n;
+        if (hv->port.out_next == hv->port.out_count) hv->port.out_next = hv->port.out_count = 0;
+        ip_vmcb_put64(c->vmcb, 0x5f8, came | n << 56);
+        return 1;
+    }
+#endif
     default:
         return 0;
     }
@@ -1182,11 +1197,13 @@ int IpExit(IpStart *start)
     if (c->debug.number && ip_debug_exit(v, &c->debug, ip_vmcb64(v, 0x070), c->bank.rcx)) ip_hit_interrupted(c);
 #endif
     /* Not at a VMMCALL: the loader and the fixture send one line of text with several. Not at a hit,
-     * which never waits for the port. Not behind an INIT: the page is closed first, and the first
+     * which never waits for the port, nor at an interrupt that ends one or is listened for (60h, 64h):
+     * those say nothing of the guest. Not behind an INIT: the page is closed first, and the first
      * piece of a line would hold that up. */
-    if (!c->sx && c->exits >= 4096 && !(c->exits & (c->exits - 1)) && ip_vmcb64(v, 0x070) != 0x81 &&
-        ip_vmcb64(v, 0x070) != 0x41) {
-        ip_field("HV:IP:EXITS=", c->exits); ip_field(":CODE=", ip_vmcb64(v, 0x070));
+    const uint64_t code = ip_vmcb64(v, 0x070);
+    if (!c->sx && c->exits >= 4096 && !(c->exits & (c->exits - 1)) && code != 0x81 && code != 0x41 &&
+        code != 0x60 && code != 0x64) {
+        ip_field("HV:IP:EXITS=", c->exits); ip_field(":CODE=", code);
         ip_field(":INFO1=", ip_vmcb64(v, 0x078)); ip_field(":RCX=", c->bank.rcx);
         ip_field(":RIP=", ip_vmcb64(v, 0x578)); ip_field(":CR3=", ip_vmcb64(v, 0x550)); ip_out("\r\n");
     }
