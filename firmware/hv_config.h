@@ -607,8 +607,8 @@
 #error hv_config.h: HV_IP_STARVE is built with HV_INPLACE = 1 and no other variant
 #endif
 
-/** 1 in the image of `build.cmd inplace cost`: its loader starts nothing, times single
- * instructions before and behind the entry and stops (ip_cost_run.h). */
+/** 1 in the image of `build.cmd inplace cost`: its loader starts nothing, times instructions and
+ * pieces of a kernel's entry before and behind its own entry, and stops (ip_cost_run.h). */
 #ifndef HV_IP_COST
 #define HV_IP_COST 0
 #endif

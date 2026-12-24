@@ -29,7 +29,8 @@
  * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:VOLUME, HV:IP:DIFFERS.
  *
  * With HV_IP_COST nothing is started: behind HV:IP:SAME come the lines of ip_cost_run.h
- * and the stop COST DONE. */
+ * and the stop COST DONE, with the answer on the screen as well. The hypervisor does not leave
+ * the machine again, so what follows is the reset of every stop, a minute later. */
 #include <Uefi.h>
 #include <Guid/Acpi.h>
 #include <Pi/PiMultiPhase.h> /* EFI_AP_PROCEDURE, which MpService.h does not include */
@@ -435,7 +436,9 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     why = host_build(hv, image, &im, block - (uint64_t)image, pool_at, nested_at, (uint64_t)nested << 12, ids);
     if (why) return why;
 #if HV_IP_COST
-    ip_cost_before(timer.memory ? 0 : (uint16_t)timer.address);
+    screen("HV:IP: timing instructions without the hypervisor\r\n");
+    why = ip_cost_before(timer.memory ? 0 : (uint16_t)timer.address);
+    if (why) return why;
 #endif
     screen("HV:IP: taking over the machine\r\n");
     ip_field("HV:IP:ENTER:RIP=", (uint64_t)IpTakeOver); ip_field(":ARRIVE=", c->start.arrive); ip_out("\r\n");
@@ -527,6 +530,21 @@ static const char *boot(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL *loaded)
     return "BOOT MANAGER RETURNED";
 }
 
+#if HV_IP_COST
+/** Time the rows as a guest and show the answer, alone on the screen. @return the name of the stop. */
+static const char *cost(void)
+{
+    static char text[IpCostScreen];
+    screen("HV:IP: timing them again as its guest\r\n");
+    const char *why = ip_cost_behind(text);
+    if (!text[0]) return why;
+    if (system_table->ConOut) system_table->ConOut->ClearScreen(system_table->ConOut);
+    screen(text);
+    screen("Take a picture and disconnect the drive. The PC resets itself in a minute.\r\n");
+    return why;
+}
+#endif
+
 static void screen_stop(const char *name) { screen("\r\nHV:IP:STOP="); screen(name); screen("\r\n"); }
 
 /** A stop before the entry: the hypervisor does not start, and the machine goes on without it.
@@ -571,7 +589,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         why = take_over(loaded);
 #if HV_IP_COST
         (void)boot;
-        if (!why) why = ip_cost_behind();
+        if (!why) why = cost();
 #else
         if (!why) {
             screen("HV:IP: the hypervisor runs, Windows starts next\r\n");

@@ -462,8 +462,9 @@ rem A word refuse-<what> gives a loader that gets one false answer and has to
 rem refuse before it takes the machine (HV_IP_REFUSE). It is alone on its medium,
 rem build\hv-inplace-refuse-<what>.iso: the system on the disk starts afterwards.
 rem wire-stop is alone as well, build\hv-inplace-wire-stop.iso (HV_FAULT_IP=18).
-rem cost: the loader starts nothing, times single instructions before and behind
-rem the entry and stops with COST DONE (ip_cost_run.h): build\hv-inplace-cost.iso.
+rem cost: the loader starts nothing, times instructions before and behind the
+rem entry on the first processor and stops with COST DONE (ip_cost_run.h):
+rem build\hv-inplace-cost.iso.
 :inplace_config
 rem The dash in front keeps the variable defined: a substring of none is no syntax.
 set "HIDE_WORD=-%~2"
