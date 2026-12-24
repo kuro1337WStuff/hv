@@ -91,9 +91,56 @@ static int check_answers(void)
     return 0;
 }
 
+/* The two sides against each other, as ip_exit_wire() asks them: the order first, then the wire. */
+static StockHvSession there;
+static StockHvStats stats;
+static IpOrder last;
+static const char *refuse;
+static int mute;
+static void answer(IpOrderCall *c)
+{
+    if (mute) return;
+    if (!ip_order_is(c->rax, c->rcx, c->r10, c->r11)) {
+        UINT64 rax = c->rax, rcx = c->rcx, rdx = c->rdx, r8 = c->r8, r10 = c->r10, r11 = c->r11;
+        (void)stock_wire_dispatch(&rax, &rcx, &rdx, &r8, &r10, &r11, 3, &there, &stats, 0);
+        c->rax = rax; c->r10 = r10;
+        return;
+    }
+    if (!ip_order_next(&there, c->rcx, c->r11, 3, &last)) { c->r10 = 0x4856523352454a54; return; }
+    c->r10 = 0x4856523341435054;
+    c->rax = refuse != 0;
+    if (refuse) { uint64_t part[2]; ip_order_name(refuse, part); c->rdx = part[0]; c->r8 = part[1]; }
+    else { c->rdx += 5; c->r8 += 6; c->r9 = 7; }
+}
+static int check_client(void)
+{
+    IpOrderClient me = {answer, 0x77, 0};
+    IpOrderCall c;
+    char text[17];
+    stats.exits = 99;
+    CHECK(ip_order_send(&me, &c, IpOrderAsk, 0, 0, 0, 0, 0) == IpOrderRejected); /* no session yet */
+    CHECK(ip_order_open(&me, &c) == IpOrderDone && c.rax == 99);
+    CHECK(ip_order_send(&me, &c, IpOrderArm, 1, 3, 9, 100, 200) == IpOrderDone);
+    CHECK(last.kind == IpOrderArm && last.site == 1 && last.cpl == 3 && last.index == 9);
+    CHECK(c.rdx == 105 && c.r8 == 206 && c.r9 == 7);
+    refuse = "SITE LIST FULL";
+    CHECK(ip_order_send(&me, &c, IpOrderDisarm, 0, 0, 0, 0, 0) == IpOrderRefused);
+    ip_order_text(&c, text);
+    CHECK(!strcmp(text, "SITE LIST FULL"));
+    refuse = 0;
+    CHECK(ip_order_send(&me, &c, IpOrderTake, 0, 0, 0, 0, 0) == IpOrderDone); /* a refused order had its turn */
+    mute = 1;
+    CHECK(ip_order_send(&me, &c, IpOrderTake, 0, 0, 0, 0, 0) == IpOrderNobody);
+    mute = 0;
+    CHECK(ip_order_send(&me, &c, IpOrderTake, 0, 0, 0, 0, 0) == IpOrderDone); /* and one without an answer has not */
+    CHECK(ip_order_close(&me, &c) == IpOrderDone && !there.valid);
+    CHECK(ip_order_send(&me, &c, IpOrderTake, 0, 0, 0, 0, 0) == IpOrderRejected);
+    return 0;
+}
+
 int main(void)
 {
-    if (check_is() || check_next() || check_answers()) return 1;
+    if (check_is() || check_next() || check_answers() || check_client()) return 1;
     puts("ip_orders: slot, session, sequence, names and the words of a record are as the header says");
     return 0;
 }

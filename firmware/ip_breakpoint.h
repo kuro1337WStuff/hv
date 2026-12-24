@@ -67,6 +67,9 @@ static const char *ip_breakpoint_enter(IpCpu *c)
         ip_debug_put(c, &real);
     }
     if (ip_debug_entry(v, d)) ip_hit_interrupted(c);
+#if HV_IP_BREAKPOINT == 3 /* dbg-b-intr: a waiting interrupt is taken with RF = 1 */
+    ip_debug_intr(v, 0);
+#endif
     ip_vmcb_put64(v, 0x048, (uint64_t)(d->held ? hv->msrpm_debug : hv->msrpm));
     if (!d->held) return 0;
     /* A #DB clears LBR and BTF (pp. 873-874). Read at each entry, as a #DB of the guest or an INT1
@@ -80,7 +83,7 @@ static const char *ip_breakpoint_enter(IpCpu *c)
 static void ip_breakpoint_init(IpCpu *c)
 {
     IpDebugReal real;
-    if (!c->debug.number) return;
+    if (!c->debug.number || HV_IP_BREAKPOINT == 5) return; /* 5: dbg-smp-init */
     ip_debug_registers(c, &real);
     ip_debug_init(&c->debug, &real);
     ip_debug_put(c, &real);
@@ -228,6 +231,9 @@ static const char *ip_exit_breakpoint(IpCpu *c)
     c->hit_sites = whose.mine;
     if (__readmsr(0x1d9) != c->debugctl) __writemsr(0x1d9, c->debugctl);
     ip_debug_go_on(v, d, c->bank.rcx);
+#if HV_IP_BREAKPOINT == 2 /* dbg-hit-norf */
+    ip_vmcb_put64(v, 0x570, ip_vmcb64(v, 0x570) & ~IP_FLAG_RF);
+#endif
     if (ip_debug_same(d, ip_vmcb64(v, 0x578), reg)) ip_site_down(c, whose.mine | whose.foreign, IpDebugDownRepeated);
     else if (many) ip_site_down(c, many, IpDebugDownForeign);
     return ip_resume(c);
@@ -245,7 +251,13 @@ static const char *ip_exit_dr(IpCpu *c, uint64_t code, uint64_t info1, uint64_t 
     if (n == 8) return "UNLISTED EXIT";
     if (ip_debug_detect(v, d)) return 0;
     if (!(code & 0x10)) {
-        ip_mov_put(v, &c->bank, number, ip_debug_read(v, d, n));
+        value = ip_debug_read(v, d, n);
+#if HV_IP_BREAKPOINT == 4 /* dbg-shadow-raw: what the processor has */
+        IpDebugReal real;
+        ip_debug_registers(c, &real);
+        if (n < 4) value = real.dr[n];
+#endif
+        ip_mov_put(v, &c->bank, number, value);
         return ip_done(c, next);
     }
     value = ip_debug_width(v, ip_mov_register(v, &c->bank, number));
@@ -331,7 +343,7 @@ static const char *ip_order_read(const IpCpu *c, const IpOrder *o, uint64_t answ
     if (o->kind == IpOrderAsk) {
         answer[0] = ip_vmcb64(c->vmcb, 0x550) & IP_CR3_BASE;
         answer[1] = hv->cpus;
-        answer[2] = (uint32_t)hv->hits.lost;
+        answer[2] = c->exits;
     } else if (o->kind == IpOrderSite) {
         answer[0] = site->down;
         answer[1] = (uint64_t)site->id;

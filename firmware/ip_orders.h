@@ -13,7 +13,7 @@
  *
  *   order          takes                        answers in RDX, R8, R9
  *   Ask            -                            the process that asks, as Arm takes it; processors;
- *                                               records lost so far
+ *                                               exits of this processor so far
  *   Arm            RDX = linear address,        site; its ID; 0
  *                  R8 = process, CPL
  *   Disarm         site                         site; its ID; 0
@@ -85,5 +85,67 @@ static inline void ip_order_name(const char *name, uint64_t part[2])
 static inline uint64_t ip_order_word(const IpDebugRecord *record, unsigned n)
 {
     return n < IpRecordWords ? ((const volatile uint64_t *)record)[n] : 0;
+}
+
+/* ---- the sender's side ---- */
+/** The registers of a request and of its answer, in the order of ip_order_call.asm. */
+typedef struct { uint64_t rax, rcx, rdx, r8, r9, r10, r11; } IpOrderCall;
+_Static_assert(offsetof(IpOrderCall, r11) == 0x30, "ip_order_call.asm");
+void ip_order_call(IpOrderCall *call);
+
+/** One session. `send` is ip_order_call(), or a function that also catches its #UD. */
+typedef struct {
+    void (*send)(IpOrderCall *call);
+    uint64_t tag; /**< not 0 */
+    uint32_t seq; /**< of the next order */
+} IpOrderClient;
+typedef enum {
+    IpOrderDone,
+    IpOrderRefused,  /**< ip_order_text() has the reason */
+    IpOrderRejected, /**< not taken as an order at all */
+    IpOrderNobody    /**< nobody has answered */
+} IpOrderResult;
+
+/** @return IpOrderDone: accepted. What RAX holds is the caller's affair. */
+static inline IpOrderResult ip_order_request(const IpOrderClient *to, IpOrderCall *call, unsigned slot, uint32_t seq,
+                                             uint64_t data, uint64_t rdx, uint64_t r8)
+{
+    call->rax = 1;
+    call->rcx = stock_wire_pack(slot, seq, data);
+    call->rdx = rdx;
+    call->r8 = r8;
+    call->r9 = 0;
+    call->r10 = HV_WIRE_SENTINEL;
+    call->r11 = to->tag;
+    to->send(call);
+    return call->r10 == HV_WIRE_ACCEPTED ? IpOrderDone : call->r10 == HV_WIRE_REJECTED ? IpOrderRejected : IpOrderNobody;
+}
+/** Establish the session and ask for the exit count, as lab/guest/hvwire.c does: with
+ * ip_order_close() these are the three requests that a judge of the log expects of every sender.
+ * @param call RAX is the exits of this processor so far. */
+static inline IpOrderResult ip_order_open(IpOrderClient *to, IpOrderCall *call)
+{
+    const IpOrderResult got = ip_order_request(to, call, HV_WIRE_SLOT_SESSION, 0, 0, HV_WIRE_CLASS_DIAG, HV_WIRE_VERSION);
+    if (got != IpOrderDone) return got;
+    to->seq = 2;
+    return ip_order_request(to, call, HV_WIRE_SLOT_DIAG, 1, 0, 0, 0);
+}
+static inline IpOrderResult ip_order_close(const IpOrderClient *to, IpOrderCall *call)
+{
+    return ip_order_request(to, call, HV_WIRE_SLOT_SESSION, 0, 1, HV_WIRE_CLASS_DIAG, HV_WIRE_VERSION);
+}
+/** @param call RDX, R8 and R9 are the answer. */
+static inline IpOrderResult ip_order_send(IpOrderClient *to, IpOrderCall *call, IpOrderKind kind, unsigned site,
+                                          unsigned cpl, unsigned index, uint64_t rdx, uint64_t r8)
+{
+    const IpOrderResult got = ip_order_request(to, call, HV_WIRE_SLOT_SITES, to->seq, ip_order_pack(kind, site, cpl, index), rdx, r8);
+    if (got != IpOrderDone) return got;
+    ++to->seq;
+    return call->rax ? IpOrderRefused : IpOrderDone;
+}
+static inline void ip_order_text(const IpOrderCall *call, char text[17])
+{
+    for (unsigned i = 0; i < 16; ++i) text[i] = (char)((i < 8 ? call->rdx : call->r8) >> (8 * (i & 7)));
+    text[16] = 0;
 }
 #endif

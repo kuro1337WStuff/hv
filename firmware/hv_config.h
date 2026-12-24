@@ -607,6 +607,27 @@
 #error hv_config.h: HV_IP_STARVE is built with HV_INPLACE = 1 and no other variant
 #endif
 
+/** The in-place hypervisor beneath the guest of ip_fixture_breakpoint.h, which arms hidden
+ * breakpoints by the wire's orders and counts its own passes. 1: as it is. The negatives, each with
+ * the stop that it has to end in:
+ *   2  dbg-hit-norf    a hit is resumed without RF: BREAKPOINT REPEATED
+ *   3  dbg-b-intr      no INTR intercept at the entry that resumes a hit: RESUME FLAG SEEN
+ *   4  dbg-shadow-raw  the guest reads the processor's debug registers: DEBUG REGISTER SEEN
+ *   5  dbg-smp-init    a processor does not load the list again behind an INIT: BREAKPOINT LOST */
+#ifndef HV_IP_BREAKPOINT
+#define HV_IP_BREAKPOINT 0
+#endif
+#if HV_IP_BREAKPOINT < 0 || HV_IP_BREAKPOINT > 5
+#error hv_config.h: HV_IP_BREAKPOINT is 0 to 5
+#endif
+#if HV_IP_BREAKPOINT && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
+                         HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE)
+#error hv_config.h: HV_IP_BREAKPOINT is built with HV_INPLACE = 1 and no other variant
+#endif
+#if HV_IP_BREAKPOINT && !HV_WIRE
+#error hv_config.h: HV_IP_BREAKPOINT needs HV_WIRE = 1, its guest sends orders
+#endif
+
 /** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
  * board that starts at the reset vector, 0 with a guest of our own, a probe or
  * the observation of the processor start. Only the DEF field uses it here. It
@@ -710,7 +731,8 @@ enum {
  * 7); F8h the in-place fixture in x2APIC mode (HV_IP_X2APIC), F9h and FAh the negatives of the
  * xAPIC page (HV_IP_PAGE_FAULT 1 and 2); FBh and FCh the in-place hypervisor with HV_FAULT_IP 17
  * and 18; FDh the loader with HV_IP_REFUSE 8; FEh the in-place fixture that sends without a
- * pause (HV_IP_STARVE). */
+ * pause (HV_IP_STARVE); C3h the in-place hypervisor with hidden breakpoints armed by its guest, C4h
+ * to C7h its negatives (HV_IP_BREAKPOINT 1 to 5). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -766,6 +788,8 @@ enum {
 #define HV_CFG_FIXTURE (0xea + HV_FAULT_IP)
 #elif HV_IP_DELIVERY
 #define HV_CFG_FIXTURE (0xea + HV_IP_DELIVERY)
+#elif HV_IP_BREAKPOINT
+#define HV_CFG_FIXTURE (0xc2 + HV_IP_BREAKPOINT)
 #elif HV_INPLACE
 #define HV_CFG_FIXTURE (0xd0 + HV_FAULT_IP)
 #else

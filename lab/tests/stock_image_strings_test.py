@@ -805,6 +805,8 @@ HOST_CASES = (
     ('hv_config', '/DHV_EVENT_FIXTURE=1 /DHV_FAULT_REG=1 /DEXPECT_MASK=0xff /DEXPECT_DEF=0xff /DEXPECT_FIX=0x91'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_REG=1 /DEXPECT_MASK=0xff /DEXPECT_DEF=0xff /DEXPECT_FIX=0x94'),
     ('stock_apstart', ''), ('stock_apstart', '/DHV_BUILD_DEBUG=0'), ('stock_apstart', '/DHV_APSTART_OBSERVE=1'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_BREAKPOINT=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc3 /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_BREAKPOINT=5 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc7 /DEXPECT_RESET=0'),
 )
 # Defines hv_config.h must refuse to compile, with the start of its #error text.
 INVALID_CASES = (
@@ -884,6 +886,10 @@ INVALID_CASES = (
     ('/DHV_BREAKPOINTS=1 /DHV_STOCK_SMP=2', 'hv_config.h: HV_BREAKPOINTS is not built with HV_STOCK_SMP = 1 or 2'),
     ('/DHV_STOCK_SMP=2 /DHV_APSTART_OBSERVE=1 /DHV_FORCED_EXIT=1', 'hv_config.h: HV_APSTART_OBSERVE is not built together'),
     ('/DHV_TSC_PROBE=1 /DHV_STOCK_SMP=2', 'hv_config.h: HV_TSC_PROBE is not built with HV_STOCK_SMP = 2'),
+    ('/DHV_INPLACE=1 /DHV_IP_BREAKPOINT=6', 'hv_config.h: HV_IP_BREAKPOINT is 0 to 5'),
+    ('/DHV_IP_BREAKPOINT=1', 'hv_config.h: HV_IP_BREAKPOINT is built with HV_INPLACE = 1 and no other variant'),
+    ('/DHV_INPLACE=1 /DHV_IP_BREAKPOINT=1 /DHV_IP_DELIVERY=1', 'hv_config.h: HV_IP_BREAKPOINT is built with HV_INPLACE = 1'),
+    ('/DHV_INPLACE=1 /DHV_IP_BREAKPOINT=1 /DHV_WIRE=0', 'hv_config.h: HV_IP_BREAKPOINT needs HV_WIRE = 1'),
 )
 
 
