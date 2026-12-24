@@ -42,6 +42,7 @@
 #include "ip_call.h"
 #include "ip_clock.h"
 #include "ip_entry.h"
+#include "ip_event.h"
 #include "ip_exit.h"
 #include "ip_gate.h"
 #include "ip_log.h"
@@ -663,14 +664,32 @@ static const char *ip_exit_pci_store(IpCpu *c)
     return why ? why : ip_done(c, next);
 }
 
+/** The cause of an exit that was for no instruction is gone, and the guest goes on where it
+ * was: what becomes of an event whose delivery the exit has interrupted (ip_event.h).
+ * @return NULL, or "EXIT IN RESERVED EVENT". */
+static const char *ip_resume(IpCpu *c)
+{
+    uint8_t *v = c->vmcb;
+    const uint32_t event = ip_vmcb32(v, 0x088);
+    if (!(event >> 31)) return 0;
+    /* DebugCtl is in the MSR, as in ip_done(). Only vector 1 as an exception asks for it. */
+    const int bus_lock = (event & 0x7ff) == 0x301 && (__readmsr(0x1d9) >> 2 & 1);
+    const IpEventWay way = ip_event_back(v, bus_lock);
+    if (way == IpEventReserved) return "EXIT IN RESERVED EVENT";
+    return 0;
+}
+
 /** A nested page fault. The guest's own ones cannot occur but at the pages of hidden PCI
  * functions, and at the page of the APIC, which is read-only with several processors: carry the
- * store out, or the message in it. */
+ * store out, or the message in it.
+ * @return also "EXIT DURING DELIVERY": the frame of an event goes to one of these pages. The
+ *         store is not that of the instruction at RIP, which would be carried out instead. */
 static const char *ip_exit_store(IpCpu *c)
 {
     const IpHv *hv = ip_hv;
     IpApicStore store;
     int out = 1;
+    if (ip_vmcb32(c->vmcb, 0x088) >> 31) return "EXIT DURING DELIVERY";
     if (ip_pci_by_memory(&hv->hide, ip_vmcb64(c->vmcb, 0x080))) return ip_exit_pci_store(c);
     if (hv->cpus == 1 || (ip_vmcb64(c->vmcb, 0x080) & ~UINT64_C(0xfff)) != hv->apic) return "NESTED FAULT";
     if (c->x2) return "APIC PAGE IN X2APIC MODE";
@@ -685,12 +704,11 @@ static const char *ip_exit_store(IpCpu *c)
  * @param before c->nmis at the exit. A wait for the log may have taken it since. */
 static const char *ip_exit_nmi(IpCpu *c, uint32_t before)
 {
-    const char *why = ip_smp_event_back(&ip_hv->smp[c->index], c->vmcb);
-    for (unsigned n = 0; !why && c->nmis == before; ++n) {
+    for (unsigned n = 0; c->nmis == before; ++n) {
         if (n == IpNmiWindows) return "NMI NOT TAKEN";
         ip_window();
     }
-    return why;
+    return ip_resume(c);
 }
 
 static const char *ip_exit_msr(IpCpu *c, uint64_t next)

@@ -717,59 +717,12 @@ static void guest_nmi(void)
     CHECK(!c.waiting && !c.masked && c.noted==1 && c.pending==1 && c.sending==1);
 }
 
-/** An exit while vector 1 is delivered, behind an entry with `injected` in EVENTINJ. */
-static const char *debug_back(uint64_t injected, uint64_t entry, uint64_t rip, uint64_t info)
-{
-    static IpSmpCpu c;
-    memset(vmcb[0],0,sizeof vmcb[0]);
-    put(0x0a8,injected); put(0x578,entry);
-    ip_smp_nmi_entry(&c,vmcb[0]);
-    put(0x0a8,0); put(0x578,rip); put(0x088,info);
-    return ip_smp_event_back(&c,vmcb[0]);
-}
-
-static void interrupted(void)
-{
-    static const IpSmpCpu none={0};
-    static const struct { int line; uint64_t info, back; const char *name; } row[]={
-        {__LINE__,0,0,0},
-        {__LINE__,0x00000b0d,0,0},                                         /* V clear */
-        {__LINE__,0x80000041,0x80000041,0},                               /* an interrupt */
-        {__LINE__,0x80000001,0x80000001,0},                               /* vector 1 as an interrupt is no #DB */
-        {__LINE__,0x80000202,0x80000202,0},                               /* NMI */
-        {__LINE__,UINT64_C(0x1280000b0e),UINT64_C(0x1280000b0e),0},       /* #PF with its error code */
-        {__LINE__,0x80000306,0x80000306,0},                               /* #UD */
-        {__LINE__,0x800f1041,0x80000041,0},                               /* reserved bits are SBZ in EVENTINJ */
-        {__LINE__,0x80000480,0,"EXIT IN SOFTWARE INTERRUPT"},             /* INTn */
-        {__LINE__,0x80000303,0,"EXIT IN SOFTWARE INTERRUPT"},             /* INT3 */
-        {__LINE__,0x80000304,0,"EXIT IN SOFTWARE INTERRUPT"},             /* INTO */
-        {__LINE__,0x80000301,0,"EXIT IN DEBUG EXCEPTION"},                /* a #DB, or INT1 */
-    };
-    for (unsigned i=0;i<sizeof row/sizeof row[0];++i) {
-        memset(vmcb[0],0,sizeof vmcb[0]);
-        put(0x088,row[i].info);
-        const char *name=ip_smp_event_back(&none,vmcb[0]);
-        if (((name && row[i].name) ? strcmp(name,row[i].name)!=0 : name!=row[i].name) || get(0x0a8)!=row[i].back) {
-            printf("line %d: failed: event %llX: %s, back %llX\n",row[i].line,row[i].info,name?name:"taken",get(0x0a8));
-            exit(1);
-        }
-    }
-    /* The hypervisor's own #DB goes back, without the undefined error code. */
-    CHECK(!debug_back(0x80000301,0x1000,0x1000,0x80000301) && get(0x0a8)==0x80000301);
-    CHECK(!debug_back(0x80000301,0x1000,0x1000,UINT64_C(0x7780000301)) && get(0x0a8)==0x80000301);
-    /* At another RIP it has been delivered, and behind an entry without one it is the guest's. */
-    CHECK(debug_back(0x80000301,0x1000,0x1002,0x80000301) && !get(0x0a8));
-    CHECK(debug_back(0,0x1000,0x1000,0x80000301) && !get(0x0a8));
-    CHECK(debug_back(0x80000306,0x1000,0x1000,0x80000301) && !get(0x0a8));
-}
-
 int main(void)
 {
     states();
     messages();
     board();
     guest_nmi();
-    interrupted();
     orders();
     puts("ip_smp: tables, messages, gate, NMI and every order of the shared accesses");
     return 0;
