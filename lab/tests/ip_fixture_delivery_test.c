@@ -45,6 +45,9 @@ static int check_kinds(void)
         /* The way of ip_event.h: a fault and a #DB go back, the instructions run again. */
         CHECK(kind->inject == (kind->bytes[0] == 0x0f || kind->bytes[0] == 0x90));
         CHECK(!(kind->flags & 0x200)); /* nothing else arrives while a chain runs */
+        /* What a name promises is set. STEP is the NOP: there TF is the event itself. */
+        CHECK(!!strstr(kind->name, ":TF") == (kind->flags == 0x100 && kind->bytes[0] != 0x90));
+        CHECK(!!strstr(kind->name, ":RF") == (kind->flags == 0x10000));
     }
     return 0;
 }
