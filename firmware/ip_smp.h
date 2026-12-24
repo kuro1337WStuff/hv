@@ -10,9 +10,9 @@
  *
  * Order of memory. A store and a later load of another word can pass each other, so where
  * two processors each write one word and then read the other's, the write is a locked one
- * (p. 654). There are seven such pairs, named at the functions: `inside` and the gate,
+ * (p. 654). There are eight such pairs, named at the functions: `inside` and the gate,
  * `inside` and `pending`, `inside` and `sending`, `inside` and `noted`, `inside` and `ready`,
- * `state` and `noted`, `state` and `sending`.
+ * `state` and `noted`, `state` and `sending`, `state` and `open`.
  *
  * Pure: no message is sent and nothing waits here. Host test: lab/tests/ip_smp_test.c, which
  * runs the functions against each other in every order of their shared accesses. It takes
@@ -515,7 +515,8 @@ static inline void ip_smp_answer(IpSmpCpu *c, long asked)
     _InterlockedExchange(&c->asked, 0);
 }
 
-/** Asked behind every opening with the lock held, and before a STARTUP goes out. Before its
+/** Asked behind every opening with the lock held, and before a STARTUP goes out, behind the step
+ * to IpSmpStarting: of `state` and `open` one of the two sees what the other wrote. Before its
  * step to IpSmpReady a processor asks ip_smp_page_open() alone: its own state still allows an
  * open page there.
  * @return NULL, or "APIC PAGE OPEN": the guest can write the page while a processor is, or is

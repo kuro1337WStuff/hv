@@ -53,6 +53,7 @@ typedef struct {
     long wtlb[Most];  /* this processor's TLB lets it as well */
     long stale;       /* a translation without the right is used on after the page was opened */
     long quick;       /* another exit comes right behind each store to the page */
+    long line;        /* a processor that leaves has a window in an output before it closes the page */
 } World;
 static World w;
 _Static_assert(sizeof(World)%8==0,"hashed in whole words");
@@ -620,6 +621,7 @@ static void page_leaver(int i)
         if (init || page_window(i) || page_enter(i)) break;
     }
     (void)ip_smp_init_step(c,IpSmpGuest);
+    if (w.line) (void)page_window(i); /* the output of IpExit() */
     page_close(i);
     for (;;) {
         poll_begin();
@@ -773,6 +775,8 @@ static void orders(void)
     from.c[2].inside=from.guest[2]=1;
     explore("open page: INIT to two, STARTUP to the first",&from,3,page_leaver0,page_sender_two0,page_leaver2,page_two_after);
     explore("open page: INIT to two, STARTUP to the second",&from,3,page_leaver0,page_sender_two2,page_leaver2,page_two_after);
+    from.line=1;
+    explore("the same with a line before each closing",&from,3,page_leaver0,page_sender_two2,page_leaver2,page_two_after);
 
     memset(&from,0,sizeof from);
     from.c[0].state=IpSmpStarting;

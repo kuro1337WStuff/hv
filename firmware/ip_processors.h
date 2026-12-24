@@ -105,6 +105,7 @@ static void ip_apic_send(const IpCpu *c, uint32_t low, uint32_t id)
  * outside, into the INIT state. One in the guest exits with 5Eh and finds `stop` set. */
 static void ip_others_stop(IpCpu *c)
 {
+    c->ends = 1;
     if (ip_hv->cpus == 1) return;
     const IpSmpStop claim = ip_smp_stop(&ip_hv->board, c->index);
     if (claim == IpSmpStopOther) ip_halt(c);
@@ -132,6 +133,7 @@ static uint32_t ip_map_owner(const IpCpu *c)
  * (p. 1020). A stop if the machine is still there behind both ports of ip_reset(). */
 __declspec(noreturn) static void ip_restart(void)
 {
+    ip_cpu()->ends = 1;
     ip_out("HV:IP:INIT:FIRST\r\n");
     ip_reset();
     ip_stop("INIT OF PROCESSOR 0");
@@ -156,10 +158,7 @@ void IpHostInit(void)
 /** GIF = 1 for a moment, and the end if the machine has stopped. */
 static void ip_breath(IpCpu *c)
 {
-    IpSmpCpu *s = &ip_hv->smp[c->index];
-    const long asked = ip_smp_asked(s);
     ip_let_in(c);
-    ip_smp_answer(s, asked); /* behind IpHostInit(), which makes the step of the state */
     if (ip_hv->board.stop) ip_halt(c);
     _mm_pause();
 }
@@ -454,7 +453,6 @@ static int ip_leave(IpCpu *c)
     IpSmpCpu *s = &hv->smp[c->index], *first = &hv->smp[0];
     if (!c->index) ip_restart();
     const uint64_t begin = __rdtsc();
-    (void)ip_smp_init_step(s, IpSmpGuest); /* no sender did: a device or SMM */
     if (HV_IP_PAGE_FAULT != 1) ip_page_close(c); /* before the line: a STARTUP that comes while the page is open is lost */
     const uint64_t closed = __rdtsc() - begin;
     if (c->starts <= IpStartsTold) {
