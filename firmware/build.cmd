@@ -446,6 +446,7 @@ rem same file in both. The negatives are the values of HV_FAULT_IP
 rem (hv_config.h), each of which has to end in the stop named there.
 rem x2apic is the same fixture with every processor in x2APIC mode (HV_IP_X2APIC).
 rem page-kept and page-early are the negatives of the xAPIC page (HV_IP_PAGE_FAULT).
+rem starve is the fixture whose processors send without a pause (HV_IP_STARVE).
 rem The word hide-<class> is for a test on a machine without the serial card: the
 rem first PCI device of this class and subclass, four hexadecimal digits, is
 rem hidden from the guest (HV_IP_HIDE_CLASS). Alone it is build\hv-inplace-hide-
@@ -515,11 +516,13 @@ if /i "%~2"=="stop-fault" set "IP_FAULT=16"
 if /i "%~2"=="x2apic" set "IP_FAULT=0"
 if /i "%~2"=="page-kept" set "IP_FAULT=0"
 if /i "%~2"=="page-early" set "IP_FAULT=0"
+if /i "%~2"=="starve" set "IP_FAULT=0"
 if not defined IP_FAULT (echo Unexpected inplace firmware build argument: %2 & exit /b 1)
 set "IP_TAG=%IP_FAULT%"
 if /i "%~2"=="x2apic" set "IP_TAG=X"
 if /i "%~2"=="page-kept" set "IP_TAG=P1"
 if /i "%~2"=="page-early" set "IP_TAG=P2"
+if /i "%~2"=="starve" set "IP_TAG=S"
 set "EFI=IPLOAD%IP_TAG%"
 set "ISO=hv-inplace"
 if not "%~2"=="" set "ISO=hv-inplace-fixture"
@@ -529,6 +532,7 @@ set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=%IP_FAULT% /DHV_BUILD_DEBUG=0 /DHV_
 if /i "%~2"=="x2apic" set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_X2APIC=1"
 if /i "%~2"=="page-kept" set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_PAGE_FAULT=1"
 if /i "%~2"=="page-early" set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_PAGE_FAULT=2"
+if /i "%~2"=="starve" set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_STARVE=1"
 exit /b 0
 :inplace_hide
 set "HIDE_CLASS=%HIDE_WORD:~6%"

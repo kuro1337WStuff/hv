@@ -11,6 +11,10 @@
  * been in: shared words, registers and stacks, known by a hash of 64 bits. A state that
  * comes back within one order is a wait without an end, and fails. An access counts as done
  * at once, so a store that a processor still holds back is not modelled.
+ *
+ * Nor are fixed interrupts, their priorities and time. A wait ends here when its condition can
+ * come, however late: that a stream of messages holds back another one until a bound is over
+ * (trial 438, eight processors) only a machine shows.
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_smp_test.c */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>

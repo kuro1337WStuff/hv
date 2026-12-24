@@ -572,6 +572,20 @@
 #error hv_config.h: HV_FAULT_GUEST is built with HV_GUEST_ALONE = 1 only
 #endif
 
+/** 1 in a fixture (`build.cmd inplace starve`) whose processors send without a pause while the
+ * last one is restarted, as before trial 438 (check_restart() in ip_fixture_smp.c). With eight
+ * processors it may end in SMP MESSAGE LATE, or pass, and never in SMP MESSAGE LOST. */
+#ifndef HV_IP_STARVE
+#define HV_IP_STARVE 0
+#endif
+#if HV_IP_STARVE != 0 && HV_IP_STARVE != 1
+#error hv_config.h: HV_IP_STARVE is 0 or 1
+#endif
+#if HV_IP_STARVE && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
+                     HV_IP_REFUSE || HV_IP_LOOK || HV_GUEST_ALONE)
+#error hv_config.h: HV_IP_STARVE is built with HV_INPLACE = 1 and no other variant
+#endif
+
 /** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
  * board that starts at the reset vector, 0 with a guest of our own, a probe or
  * the observation of the processor start. Only the DEF field uses it here. It
@@ -672,7 +686,8 @@ enum {
  * in-place hypervisor with a hidden PCI device (HV_IP_HIDE_CLASS), E9h and EAh its negatives
  * (HV_IP_HIDE_OPEN 1 and 2); F1h to F7h the loader that refuses (HV_IP_REFUSE 1 to 7); F8h the
  * in-place fixture in x2APIC mode (HV_IP_X2APIC), F9h and FAh the negatives of the xAPIC page
- * (HV_IP_PAGE_FAULT 1 and 2). */
+ * (HV_IP_PAGE_FAULT 1 and 2); FEh the in-place fixture that sends without a pause
+ * (HV_IP_STARVE). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -718,6 +733,8 @@ enum {
 #define HV_CFG_FIXTURE 0xf8
 #elif HV_IP_PAGE_FAULT
 #define HV_CFG_FIXTURE (0xf8 + HV_IP_PAGE_FAULT)
+#elif HV_IP_STARVE
+#define HV_CFG_FIXTURE 0xfe
 #elif HV_IP_HIDE_CLASS
 #define HV_CFG_FIXTURE (0xe8 + HV_IP_HIDE_OPEN)
 #elif HV_INPLACE
