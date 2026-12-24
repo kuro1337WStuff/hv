@@ -8,6 +8,18 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[458 · What the open interrupt page changes, a cohort on four processors](trials/458.md) — none, `55db2a24`, `738d7003`.** The exits are gone. The times change little on this bench: kernel entries stay 13.6 times as long, without an exit of ours.
+
+**[457 · Half an hour of load and three restarts with the open page](trials/457.md) — `feature/inplace-apic-page` at `738d7003`.** 5,825 exits behind the load, where it was 5.9 million.
+
+**[456 · Ten starts of Windows with the open page](trials/456.md) — `feature/inplace-apic-page` at `738d7003`.** Ten of ten as declared.
+
+**[455 · The same image with one processor](trials/455.md) — `feature/inplace-apic-page` at `738d7003`.** Windows, as declared.
+
+**[454 · Windows on four processors writes the interrupt page itself](trials/454.md) — `feature/inplace-apic-page` at `738d7003`.** About 1,100 exits on three of the processors a minute behind the logon, where it was 113,000 and more.
+
+**[453 · The open page again, eight processors five times](trials/453.md) — `feature/inplace-apic-page` at `738d7003`.** 19 boots as declared.
+
 **[452 · Windows on four processors with the joined code](trials/452.md) — `feature/inplace-admission` at `55db2a24`.** The state that was merged. Two boots as declared.
 
 **[451 · The interrupted delivery on the joined code](trials/451.md) — `feature/inplace-admission` at `55db2a24`.** With a corrected plan. As declared.
