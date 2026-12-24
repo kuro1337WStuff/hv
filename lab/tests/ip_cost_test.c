@@ -181,7 +181,7 @@ static int check_choice(void)
     r[row_of("WBNOINVD")].after.median=1000000; /* absent */
     const unsigned n=ip_cost_order(r,order);
     for (unsigned i=0;i<n;++i) { strcat_s(got,sizeof got,ip_cost_rows[order[i]].name); strcat_s(got,sizeof got," "); }
-    if (strcmp(got,"PAUSE WRMSR-EFER WRMSR-SPECCTRL MOV-FROM-CR4 WBINVD SWAPGS CPUID0 ")) { printf("order %s\n",got); return 1; }
+    if (strcmp(got,"PAUSE WRMSR-EFER WRMSR-SPECCTRL MOV-FROM-CR4 WBINVD SWAPGS CPUID0 ")) { printf("FAIL order %s\n",got); return 1; }
     CHECK(ip_cost_ratio(&r[row_of("WRMSR-SPECCTRL")])==1700 && ip_cost_ratio(&r[row_of("INVLPG")])==50);
     CHECK(ip_cost_ratio(&r[row_of("PAUSE")])==UINT64_MAX && ip_cost_ratio(&r[row_of("RDTSCP")])==100);
     ip_cost_screen(r,text);
@@ -195,7 +195,7 @@ static int check_choice(void)
         "SWAPGS                50    100   2.00 \r\n"
         "CPUID0               100    110   1.10 \r\n"
         "REST: 3 rows up to 1.10 or one count slower, 35 not offered, 1 without an answer\r\n";
-    if (strcmp(text,want)) { printf("got\n%s",text); return 1; }
+    if (strcmp(text,want)) { printf("FAIL text of the screen, got\n%s",text); return 1; }
     return 0;
 }
 
@@ -213,7 +213,7 @@ static int check_screen(void)
         if (*c=='\n') { ++lines; if (width>widest) widest=width; width=0; }
         else if (*c!='\r') ++width;
     }
-    if (width || widest>79 || lines!=1+16+1+1) { printf("lines %u widest %u\n%s",lines,widest,text); return 1; }
+    if (width || widest>79 || lines!=1+16+1+1) { printf("FAIL lines %u widest %u\n%s",lines,widest,text); return 1; }
     char more[32];
     sprintf_s(more,sizeof more,"\n%u more above 1.10",(unsigned)IpCostRowCount-32);
     CHECK(strstr(text,more));
