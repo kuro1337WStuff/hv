@@ -78,7 +78,8 @@ typedef struct {
     volatile uint32_t changed;   /**< the last round in which all had */
     volatile uint32_t written;   /**< the first processor has changed an MTRR */
     volatile long readers;       /**< writers that have read the MTRRs */
-    volatile uint32_t over;      /**< the loop beside the MTRR can end */
+    volatile uint32_t over;      /**< the loop beside the MTRR, or beside the restarts, can end */
+    volatile uint32_t again;     /**< who comes through the start page now was restarted alone */
 } SgBoard;
 
 #define SG_AT(type, field, at) _Static_assert(offsetof(type, field) == (at), #type "." #field " moved: ip_fixture_smp.asm")
@@ -756,6 +757,7 @@ static void check_end(SgCpu *me)
 }
 
 /* ---- the start ---- */
+static void check_restart(SgCpu *me); /* below: it needs start() */
 /** The C side of sg_enter, on the processor's own stack and tables. */
 void sg_main(SgCpu *me)
 {
@@ -764,7 +766,13 @@ void sg_main(SgCpu *me)
     _enable();
     me->here = 1;
     while (!board.go) _mm_pause(); /* or until the next INIT; the first processor has the clock */
-    run(me);
+    if (board.again) {
+        while (!board.over) ++me->beat; /* or until the next INIT */
+        barrier(me);
+    } else {
+        run(me);
+        check_restart(me);
+    }
     for (;;) ++me->beat; /* until the INIT of check_end() */
 }
 
@@ -852,6 +860,58 @@ static void start_all(SgCpu *me, const uint64_t *idt)
     }
 }
 
+/** The first processor restarts the last one again and again, while those in between send it
+ * messages, each the next one when the last has arrived. First with the waits of MP p. 77,
+ * which has to work each time. Then with none between the INIT and a single STARTUP: nothing
+ * promises that this works, so it is counted only, and a processor that did not come is
+ * started with the waits. */
+static void check_restart(SgCpu *me)
+{
+    enum { Restarts = 20 };
+    const uint32_t last = board.cpus - 1;
+    barrier(me);
+    if (me->index == last) for (;;) ++me->beat; /* until the INIT; it comes back through sg_main() */
+    SgCpu *first = cpu_of(0), *target = cpu_of(last);
+    if (me->index) {
+        const uint32_t slot = sg_slot(me->index);
+        while (!board.over) {
+            if (me->index >= SgWindow) { _mm_pause(); continue; } /* a vector for one sender only */
+            const uint32_t want = first->got[slot] + 1;
+            send(me, sg_icr(SgFixed, 0, SgFirst + slot), 0);
+            for (const uint64_t begin = __rdtsc(); first->got[slot] != want;)
+                patience(me, begin, SgMessageMs, "SMP MESSAGE LOST", 0, want, first->got[slot]);
+        }
+        barrier(me);
+        return;
+    }
+    const uint64_t *idt = (const uint64_t *)board.with->memory;
+    const uint32_t before = me->total, vector = ip_start_vector(board.with->start_page);
+    uint32_t quick = 0;
+    board.again = 1;
+    for (unsigned n = 0; n < Restarts; ++n) {
+        all_beat(me, last, "SMP NOT RUNNING");
+        start(me, SgOneByOne, last, board.cpus, target->arrived + 1, idt);
+    }
+    for (unsigned n = 0; n < Restarts; ++n) {
+        all_beat(me, last, "SMP NOT RUNNING");
+        const uint32_t times = target->arrived + 1;
+        prepare(last, idt); /* the same tables again; nothing interrupts it now */
+        start_one(me, SgInit, SgOneByOne, last, 0);
+        start_one(me, SgStartup, SgOneByOne, last, vector);
+        spin_us(100000);
+        if (target->here) ++quick;
+        else start(me, SgOneByOne, last, board.cpus, times, idt);
+    }
+    all_beat(me, last, "SMP NOT RUNNING");
+    board.over = 1;
+    barrier(me);
+    SgLine l;
+    l.used = 0;
+    sg_text(&l, "SMP:RESTART:BESIDE MESSAGES"); sg_field(&l, ":TIMES=", Restarts);
+    sg_field(&l, ":MESSAGES=", me->total - before); sg_field(&l, ":WITHOUT WAIT=", quick);
+    board.with->say(sg_end(&l));
+}
+
 /** The TSC and the APIC timer against the PM timer, over 50 ms. */
 static void measure(void)
 {
@@ -914,6 +974,7 @@ void ip_fixture_smp(const IpFixtureSmp *with)
         me->total = me->nmis = me->foreign = 0;
         board.go = 1;
         run(me);
+        check_restart(me);
         check_end(me);
     }
     _disable();

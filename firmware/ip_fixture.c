@@ -575,6 +575,22 @@ static void check_others(void)
     field("IP:FIXTURE:OTHERS:RUN=", cpus - 1); ip_say("\r\n");
 }
 
+/** What stores to the page of the APIC cost, with every processor in the guest: no exit for
+ * each of them, unless the log says HV:IP:APICPAGE:SHUT. Reported only: a kick or an NMI is
+ * an exit too. */
+static void count_apic_stores(void)
+{
+    enum { Stores = 1000 };
+    if (cpus < 2) return;
+    apic_find();
+    if (apic_x2) return;
+    const uint32_t priority = *(volatile uint32_t *)(apic_base + 0x80);
+    const uint64_t before = ask(IpAskExits);
+    for (unsigned i = 0; i < Stores; ++i) apic_write(0x80, priority);
+    const uint64_t exits = ask(IpAskExits) - before - 1; /* the question is one */
+    field("IP:FIXTURE:APICPAGE:STORES=", Stores); field(":EXITS=", exits); ip_say("\r\n");
+}
+
 /* ---- the machine for itself ---- */
 /** Overwrite what an operating system may take: loader and boot services memory (UEFI pp.
  * 236-237), but for the fixture itself. The loader and the firmware's tables are gone. */
@@ -647,8 +663,10 @@ static void alone(void)
     start_others();
     check_mtrr();
     check_others();
-    start_others();
+    count_apic_stores();
+    start_others(); /* each leaves and joins again: the page is closed and opened behind it */
     check_others();
+    count_apic_stores();
     if (cpus > 1) ip_fixture_smp(&together);
     field("IP:FIXTURE:PASS:EXITS=", ask(IpAskExits)); ip_say("\r\n");
     stop("FIXTURE DONE");
