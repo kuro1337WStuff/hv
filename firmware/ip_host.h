@@ -43,11 +43,11 @@
  *                instruction at RIP runs again (ip_event.h); the first IpRerunsTold of all
  *                processors together. A processor that leaves RIP behind the instruction
  *                loses the event there, and nothing but this line would show it
- *   HV:IP:SITE:DOWN, HV:IP:SITE:WAITS
- *                a hidden breakpoint was taken down without an order, WHY says for what
- *                (IpDebugDown); the guest has enabled all four of its own, so on this processor a
- *                site has no register until it gives one up (ip_debug.h). WAITS counts with the 32
- *                lines of ip_tell()
+ *   HV:IP:SITE:ARM, HV:IP:SITE:DISARM, HV:IP:SITE:DOWN, HV:IP:SITE:WAITS
+ *                an order has armed or taken down a hidden breakpoint (ip_orders.h); it was taken
+ *                down without one, WHY says for what (IpDebugDown); the guest has enabled all four
+ *                of its own, so on this processor a site has no register until it gives one up
+ *                (ip_debug.h). WAITS counts with the 32 lines of ip_tell()
  *   HV:IP:STARTUP:AGAIN, HV:IP:STRAY, HV:IP:INIT:FIRST, HV:IP:NOANSWER
  *                a STARTUP was sent a second time; a processor arrived that nobody has
  *                started, and halts; an INIT for processor 0, which resets the machine;
@@ -85,6 +85,9 @@
 #include "ip_walk.h"
 #include "ip_apic_store.h"
 #include "stock_hypercall.h"
+#if HV_WIRE
+#include "ip_orders.h"
+#endif
 #include "stock_smp_ipi.h" /* stock_smp_vmcb_init_state, stock_smp_vmcb_sipi_state */
 #pragma intrinsic(_disable)
 
@@ -183,6 +186,8 @@ typedef struct {
     volatile long types;           /**< writes of the guest to registers that decide memory types */
     IpDebugList sites;             /**< hidden breakpoints; changed with the gate of the map closed */
     IpDebugRing hits;
+    IpDebugRecord hand;            /**< the record that IpOrderWords reads; with log_lock */
+    volatile long site_lines;      /**< of ip_site_line(), with those that were not printed */
     StockHvSession session;
     StockHvStats stats;
 } IpHv;
@@ -720,6 +725,7 @@ static int ip_exit_wire(IpCpu *c)
     IpBank *b = &c->bank;
     UINT64 rax = ip_vmcb64(c->vmcb, 0x5f8);
     StockWireReceipt receipt = StockWireQuiet;
+    if (ip_exit_order(c)) return 1;
     const int taken = ip_log_take_lock();
     if (!taken && ip_in_haste(c)) return 1;
     hv->stats.exits = c->exits;

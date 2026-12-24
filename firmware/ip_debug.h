@@ -140,6 +140,7 @@ typedef struct {
     volatile long state;         /**< 0: free, or still being written. Else IpDebugWhole, the flags,
                                   *   and above them the number of the record */
     uint8_t site, cpl, words;    /**< words: how many of `stack` could be read */
+    long id;                     /**< of the site */
 } IpDebugRecord;
 
 /** The records of all processors, in the order in which they were begun. Many write, one reads.
