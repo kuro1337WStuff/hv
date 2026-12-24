@@ -54,7 +54,9 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
-**[Trial 438 · The guest writes the page of the interrupt controller itself](trials/438.md).** Nearly all exits with several processors were writes to this page. A thousand of them cost none now. 20 of 23 boots are as declared; the rest are faults of the fixture and of the bench, and Windows waits for their repair.
+**[Trial 454 · Windows on four processors writes the interrupt page itself](trials/454.md).** With several processors nearly all exits were writes to one page. It is now open while every processor is in the guest: about 1,100 exits on three of the processors from the start to a minute behind the logon, and some 19,900 on the one that starts the machine. Ten starts ([456](trials/456.md)), and half an hour of load with 5,825 exits where it was 5.9 million ([457](trials/457.md)). The first try, [438](trials/438.md), had faults of the fixture.
+
+**[Trial 458 · What the open interrupt page changes, a cohort on four processors](trials/458.md).** The times change little on this bench. Entries into the Windows kernel take 13.6 times as long as without the hypervisor, although it has no exit there; earlier trials point to VMware. Only a real processor can tell.
 
 **[Trial 441 · An exit in the middle of a software interrupt](trials/441.md).** A program could have stopped the machine with a loop over INT3. The instruction now runs again. Final state: [442](trials/442.md), Windows [443](trials/443.md).
 
