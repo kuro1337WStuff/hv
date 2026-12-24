@@ -16,9 +16,11 @@
  *   HV:STOCK:RUN the run loop begins: once in a boot, before any receipt of the wire. The
  *                bench tools count boots by it
  *   HV:IP:MSRNEW the guest is about to write an MSR that ip_msr.h does not list and the
- *                permission map does not cover. The processor answers it, with #GP or not
- *   HV:IP:MSRGP  an MSR access of the guest ended in #GP. Of both kinds the first 32 on each
- *                processor, then each whose number N is a power of two
+ *                permission map does not cover. The processor answers it, with #GP or not.
+ *                The first 32 on all processors together, then each whose number N is a
+ *                power of two
+ *   HV:IP:MSRGP  an MSR access of the guest ended in #GP. The same, but counted on each
+ *                processor by itself
  *   HV:IP:EXITS  the number of exits is a power of two, from 4096 on: where the guest is
  *   HV:IP:EXIT, HV:IP:KERNEL
  *   HV:IP:APICBASE, HV:IP:MICROCODE, HV:IP:P0, HV:IP:SKINIT, HV:IP:MTRROFF,
@@ -93,9 +95,9 @@ typedef struct {
     volatile uint32_t nmis; /**< taken by ip_nmi_gate */
     volatile uint8_t sx;   /**< a redirected INIT was taken: the processor has to leave */
     uint8_t x2;            /**< its APIC is in x2APIC mode */
-    uint32_t refused, unlisted; /**< HV:IP:MSRGP and HV:IP:MSRNEW, with those without a line */
+    uint32_t refused;      /**< HV:IP:MSRGP, with those without a line */
     uint8_t told;          /**< lines so far that ip_tell() counts */
-    uint8_t faults;        /**< of the hypervisor on this processor so far, at most 2 */
+    uint8_t faults;        /**< of the hypervisor on this processor so far, at most 3 */
     char line[IpLineMost]; /**< goes to the log as a whole, so that no two lines mix */
 } IpCpu;
 _Static_assert(offsetof(IpCpu, gdt) % 0x1000 == 0 && offsetof(IpCpu, bank) % 16 == 0 && offsetof(IpCpu, stack) % 0x1000 == 0,
@@ -120,6 +122,7 @@ typedef struct {
     IpOthers others;               /**< what the start page gives to IpJoin */
     IpSmpBoard board;
     volatile long log_lock;        /**< for ip_log with the guest's port, and for the wire's session */
+    volatile long unlisted;        /**< HV:IP:MSRNEW of all processors, with those without a line */
     StockNptPool pool;             /**< the hypervisor's own page tables */
     IpMap map;
     uint32_t fn80000001_edx, fn80000008_eax, fn8000001f_ebx;
@@ -191,6 +194,7 @@ static void ip_out(const char *text)
         if (*text != '\n' && c->used < IpLineMost - 1) continue;
         c->line[c->used] = 0;
         c->used = 0;
+        if (HV_FAULT_IP == 17 && c->faults) __ud2();
         const int taken = ip_log_take_lock();
         if (taken) ip_pci_log_way(&ip_hv->way, &ip_log);
         ip_log_text(&ip_log, c->line);
@@ -211,7 +215,7 @@ static void ip_stop_lines(const char *name)
     const IpCpu *c = ip_cpu();
     ip_out("HV:IP:STOP="); ip_out(name); ip_out("\r\n");
     if (c && ip_hv->cpus > 1) { ip_field("HV:IP:ON:CPU=", c->index); ip_out("\r\n"); }
-    if (HV_FAULT_IP == 16 && c) __ud2();
+    if ((HV_FAULT_IP == 16 || HV_FAULT_IP == 17) && c) __ud2();
     if (c && c->exits) {
         const uint8_t *v = c->vmcb;
         const IpBank *b = &c->bank;
@@ -274,24 +278,40 @@ static void ip_reset_say(const char *way, uint16_t port, uint8_t value)
  * @return only if the machine is still there, after at most twice IP_RESET_WAIT, with GIF = 0. */
 static void ip_reset(void) { ip_reset_ports(&ip_hv->clock, ip_hv->reset_port, ip_hv->reset_value, ip_reset_say); }
 
-/** The end of a stop, behind its lines: reset the machine after a minute, by its ports and
- * then by a shutdown of the processor: an exception without an IDT. The chipset answers the
- * shutdown with a reset (PPR 57883 Rev. 0.51 vol. 6, Family 1Ah Model 11h, physical p. 25;
- * AM5: not checked). */
-__declspec(noreturn) static void ip_stop_end(const IpCpu *c)
+/** Every way to a reset, behind ip_end_gates() and with the other processors as for ip_reset(): the
+ * ports, then a shutdown of this processor, which is an exception without an IDT.
+ *
+ * What a shutdown leads to is the chipset's. Read for one only, Family 1Ah Model 11h B0 (PPR 57883
+ * Rev. 0.51 vol. 6, physical pp. 327 and 313); for AM5 and any other it is not known. There two
+ * bits decide that are 0 after a reset, so the firmware has to have set them: en_shutdown_msg,
+ * without which the message is off, and shutdownoption, without which it becomes an INIT and no
+ * reset. VM_CR.R_INIT would make a #SX of such an INIT (APM p. 1021, Table 15-12), so it
+ * goes to 0 first. Whether such an INIT restarts the machine is not known: the processor goes on
+ * at the reset vector (APM p. 1020), but one that the APIC delivers waits for a STARTUP (p. 1137),
+ * and the manual does not say which of the two the chipset's is.
+ * @param say as for ip_reset_ports(). */
+__declspec(noreturn) static void ip_reset_all(IpResetSay say)
 {
     static const uint8_t no_idt[16] = {0}; /* limit 0: no vector has a gate */
+    const uint64_t vm_cr = __readmsr(0xc0010114u);
+    ip_reset_ports(&ip_hv->clock, ip_hv->reset_port, ip_hv->reset_value, say);
+    if (say) say("SHUTDOWN", 0, 0);
+    if (vm_cr & 2) __writemsr(0xc0010114u, vm_cr & ~UINT64_C(2));
+    /* An INIT ends a shutdown too (p. 716), but with GIF = 0 only a RESET does (15.27.6, p. 1047,
+     * said of the GIF that SKINIT clears; that CLGI's is no different is assumed). */
+    __svm_stgi();
+    __lidt((void *)no_idt);
+    for (;;) __ud2();
+}
+
+/** The end of a stop, behind its lines: reset the machine after a minute. */
+__declspec(noreturn) static void ip_stop_end(const IpCpu *c)
+{
     ip_log_drain(&ip_log);
     if (ip_hv) {
         ip_end_gates();
         ip_reset_wait(&ip_hv->clock, 60 * IP_CLOCK_UNITS_PER_SECOND, 0, 0);
-        ip_reset();
-        ip_reset_say("SHUTDOWN", 0, 0);
-        /* With GIF = 0 only a RESET ends a shutdown (15.27.6, p. 1047, said of the GIF that
-         * SKINIT clears; that CLGI's is no different is assumed). */
-        __svm_stgi();
-        __lidt((void *)no_idt);
-        __ud2();
+        ip_reset_all(ip_reset_say);
     }
     ip_halt(c);
 }
@@ -346,12 +366,8 @@ static void ip_tell(IpCpu *c, const char *name, uint64_t value)
     ip_field(name, value); ip_out("\r\n");
 }
 
-/** Count one more; does it get a line? The first 32 do, then each power of two. */
-static int ip_counted(uint32_t *n)
-{
-    ++*n;
-    return *n <= 32 || !(*n & (*n - 1));
-}
+/** Does number `n` of its kind, from 1 on, get a line? The first 32 do, then each power of two. */
+static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }
 
 #include "ip_processors.h"
 
@@ -447,16 +463,20 @@ int IpHostStart(IpStart *start)
 }
 
 /** A fault of the hypervisor itself. The output of a stop can fault too, and would do so again
- * each time: the second fault of a processor gets the stop line alone, a third one halts. */
+ * each time: the second fault of a processor gets the stop line alone. The third says nothing and
+ * resets the machine at once, for nobody would learn anything by waiting. One in that halts. */
 void IpFault(const IpTrap *trap)
 {
     IpCpu *c = ip_cpu();
     const unsigned before = c ? c->faults : 0;
-    if (before == 2) ip_halt(c);
-    if (c) {
-        ++c->faults;
-        if (c->used) ip_out("\r\n"); /* the line that the fault has cut */
+    if (before == 3) ip_halt(c);
+    if (c) ++c->faults;
+    if (before == 2) {
+        ip_others_stop(c);
+        ip_end_gates();
+        ip_reset_all(0);
     }
+    if (c && c->used) ip_out("\r\n"); /* the line that the fault has cut */
     ip_field("HV:IP:FAULT:VECTOR=", trap->vector); ip_field(":ERROR=", trap->error);
     ip_field(":RIP=", trap->rip); ip_field(":RSP=", trap->rsp); ip_field(":RFLAGS=", trap->rflags);
     ip_field(":CR2=", __readcr2()); ip_field(":RCX=", trap->rcx); ip_field(":RDX=", trap->rdx);
@@ -564,6 +584,7 @@ static int ip_exit_wire(IpCpu *c)
     ip_field("HV:WIRE:RCX=", last); ip_field(":R10=", b->r10); ip_field(":RAX=", rax);
     ip_field(":CPL=", c->vmcb[0x4cb]); ip_field(":CR3=", ip_vmcb64(c->vmcb, 0x550)); ip_out("\r\n");
     if (receipt == StockWirePrintLast) { ip_field("HV:WIRE:LIMIT:ACCEPTED=", (uint64_t)accepted); ip_out("\r\n"); }
+    if (HV_FAULT_IP == 18 && hv->stats.receipts[1] == 3) ip_stop("WIRE STOP");
     return 1;
 #else
     (void)c;
@@ -576,7 +597,7 @@ static int ip_exit_wire(IpCpu *c)
  * @param value of a write; a read has none. */
 static const char *ip_refuse_msr(IpCpu *c, uint32_t msr, int write, uint64_t value)
 {
-    if (ip_counted(&c->refused)) {
+    if (ip_gets_line(++c->refused)) {
         ip_field("HV:IP:MSRGP:MSR=", msr); ip_field(":WRITE=", (uint64_t)write);
         ip_field(":VALUE=", write ? value : 0); ip_field(":RIP=", ip_vmcb64(c->vmcb, 0x578));
         ip_field(":N=", c->refused); ip_out("\r\n");

@@ -4,8 +4,8 @@
  *
  * What it changes, all of it: the registers of the serial port it prints to; port CF8h,
  * for each configuration read; where the serial card does not answer I/O, that card's
- * I/O decode, through EFI_PCI_IO_PROTOCOL.Attributes; for the time of some RDMSRs
- * with interrupts off, IDTR; and the firmware's watchdog timer. It writes no MSR and no
+ * I/O decode until it returns, through EFI_PCI_IO_PROTOCOL.Attributes; for the time of some
+ * RDMSRs with interrupts off, IDTR; and the firmware's watchdog timer. It writes no MSR and no
  * control register, leaves boot services on, and writes no variable, disk or file. It opens the
  * boot manager's file on each volume for reading, to see whether it is there, and closes it.
  *
@@ -149,6 +149,7 @@ static IpLogPci card; /* zeros stay where the finder writes nothing */
 static const char *found, *port_stop;
 static IpLookPort choice;
 static EFI_STATUS card_status;
+static EFI_PCI_IO_PROTOCOL *card_switched;
 static int asked;
 
 /** Choose the serial port and open it. */
@@ -159,7 +160,7 @@ static void log_open(void)
     /* A card whose I/O decode is off is switched on by the firmware; a bridge that
      * does not forward its ports is only reported (WINDOW=0). */
     if (!found && !card.decode) {
-        card_status = ip_card_enable(bs, &card);
+        card_status = ip_card_enable(bs, &card, &card_switched);
         asked = 1;
         found = ip_log_pci_find(ip_card_read, 0, &card);
     }
@@ -487,25 +488,11 @@ static uint64_t free_below(uint64_t limit, uint64_t pages)
     return best;
 }
 
-/** What ip_state_fill() would say to these registers. Set are the ones its verdict
- * depends on; the VMCB it fills is this program's own memory and nobody enters it. */
+/** What ip_state_fill() would say to these registers (ask_state()). */
 static void would_state(void)
 {
-    static uint8_t vmcb[4096], gdtr[10];
     static IpLive live;
-    uint16_t selector[8];
-    _sgdt(gdtr);
-    ip_selectors(selector);
-    live.es = selector[0];
-    live.cs = selector[1];
-    live.ss = selector[2];
-    live.ds = selector[3];
-    live.gdt_limit = ip_le16(gdtr);
-    live.gdt_base = ip_le64(gdtr + 2);
-    live.cr0 = __readcr0();
-    live.cr4 = __readcr4();
-    live.efer = __readmsr(0xc0000080u); /* EFER (APM vol. 2 p. 518); long mode is on here */
-    const char *why = ip_state_fill(vmcb, &live, (const uint8_t *)live.gdt_base);
+    const char *why = ask_state(&live);
     if (!go) go = why;
     text("HV:LOOK:WOULD:STATE="); text(why ? why : "OK"); field(":EFER=", live.efer);
     field(":ES=", live.es); field(":CS=", live.cs); field(":SS=", live.ss); field(":DS=", live.ds);
@@ -569,19 +556,8 @@ static void look_would(void)
     text("HV:LOOK:WOULD:MAP="); text(why ? why : "OK"); field(":NESTED=", nested); field(":BYTES=", bytes); end();
     if (!go) go = why;
 
-    /* The loader asks for the block, what is shown in its place and one page more in one piece. */
-    const uint64_t block = free_below(UINT64_C(1) << 32, (2 * bytes + 0x1000) >> 12), low = free_below(0x100000, 1);
     const StockMemoryView view = {table_entry, 0, &memory.mtrr, memory.pat, __readcr3(), __readcr4(),
                                   stock_smp_host_table_limit(memory.mtrr.phys_bits, UINT64_C(1) << 47)};
-    const StockMemorySpan span[] = {{"BLOCK", block, (UINT32)(bytes >> 12), 1}, {"LOW PAGE", low, 1, 0}};
-    why = !block ? "NO MEMORY BELOW 4 GIB" : !low ? "NO PAGE BELOW 1 MIB" :
-          !stock_memory_wb(&view, span, 2, &bad) ? "CONTROL MEMORY TYPE" : 0;
-    text("HV:LOOK:WOULD:MEMTYPE="); text(why ? why : "OK");
-    field(":BLOCK=", block); field(":LOW=", low);
-    if (block && low && why) { field(":PA=", bad.pa); field(":MTRR=", bad.mtrr); field(":PAT=", bad.pat); }
-    end();
-    if (!go) go = why;
-
     why = ask_hide(choice.on_card && !port_stop ? &card : 0, admit.svm_edx, memory.pat, guest.hwcr, &view, rsdp,
                    &memory_map, &hide, &way);
     text("HV:LOOK:WOULD:HIDE="); text(why ? why : "OK"); field(":DEVICES=", hide.devices); field(":AT=", hide.device[0]);
@@ -591,6 +567,17 @@ static void look_would(void)
     would_state();
     bs->Stall(250000); /* the loader measures its clock between the two looks */
     would("HV:LOOK:WOULD:STEADY=", before_stop ? before_stop : look_steady());
+
+    /* The loader asks for the block, what is shown in its place and one page more in one piece. */
+    const uint64_t block = free_below(UINT64_C(1) << 32, (2 * bytes + 0x1000) >> 12), low = free_below(0x100000, 1);
+    const StockMemorySpan span[] = {{"BLOCK", block, (UINT32)(bytes >> 12), 1}, {"LOW PAGE", low, 1, 0}};
+    why = !block ? "NO MEMORY BELOW 4 GIB" : !low ? "NO PAGE BELOW 1 MIB" :
+          !stock_memory_wb(&view, span, 2, &bad) ? "CONTROL MEMORY TYPE" : 0;
+    text("HV:LOOK:WOULD:MEMTYPE="); text(why ? why : "OK");
+    field(":BLOCK=", block); field(":LOW=", low);
+    if (block && low && why) { field(":PA=", bad.pa); field(":MTRR=", bad.mtrr); field(":PAT=", bad.pat); }
+    end();
+    if (!go) go = why;
 }
 
 static void look_cpuid(void) { ip_look_cpuid(op_cpuid, see_leaf, 0); }
@@ -646,6 +633,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     said("HV:STOCK:STOP:", "LOOK DONE");
     screen("Windows starts next. If it does not, choose Windows in the firmware's boot menu.\r\n");
     ip_log_drain(&port);
+    ip_card_back(card_switched);
     watchdog();
     wait_for_key(system_table);
     /* Not EFI_SUCCESS: when a Boot#### option returns that, a boot manager with a menu

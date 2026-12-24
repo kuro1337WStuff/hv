@@ -54,6 +54,12 @@ static void alone(void)
     p = good(); p.msr[IpAlikeApic] = 0xfee00000;
     WANT(ip_alike_alone(&p, 1), "ADMIT APIC OFF"); WANT(ip_alike_alone(&p, 0), 0);
     p = good(); p.admit.svm_edx = 0; WANT(ip_alike_alone(&p, 1), "ADMIT NO DECODE ASSISTS");
+    for (unsigned bit = 0; bit < 64; ++bit) { /* SmmLock is bit 0, and an open SMM refuses nothing */
+        p = good();
+        p.msr[IpAlikeHwcr] = UINT64_C(1) << bit;
+        WANT(ip_alike_smm_open(&p) ? "OPEN" : 0, bit ? "OPEN" : 0);
+        WANT(ip_alike_alone(&p, 1), 0);
+    }
 }
 
 static void same(void)
