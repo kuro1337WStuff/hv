@@ -10,8 +10,9 @@
 #pragma intrinsic(_disable)
 
 /** An IpPciRead: a configuration dword of segment 0 through CF8h and CFCh, with no interrupt
- * between the two. With HWCR bit 20, IoCfgGpFault, it raises #GP (PPR 57896 Rev. 3.00 p. 203):
- * the caller has looked. */
+ * between the two. With HWCR bit 20, IoCfgGpFault, it raises #GP (PPR 57896 Rev. 3.00, physical
+ * p. 203, for Family 1Ah Model 44h B0; PPR 56713 Rev. 3.05, physical p. 201, for Family 19h
+ * Model 61h B1; that another model means the same by it is assumed): the caller has looked. */
 static uint32_t ip_card_read(void *ctx, uint32_t address)
 {
     (void)ctx;
