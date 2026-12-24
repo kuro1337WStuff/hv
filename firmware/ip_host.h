@@ -47,6 +47,7 @@
 #include "ip_map.h"
 #include "ip_msr.h"
 #include "ip_pci_hide.h"
+#include "ip_pci_way.h"
 #include "ip_port.h"
 #include "ip_smp.h"
 #include "ip_tables.h"
@@ -121,6 +122,7 @@ typedef struct {
     uint8_t left, kernel;          /**< boot services have ended; EFER was written after */
     uint8_t keep;                  /**< the requests of ip_call.h stay open after that */
     IpPciHide hide;                /**< PCI devices that the guest does not find */
+    IpPciWay way;                  /**< to the log card, if that is one of them */
     StockHvSession session;
     StockHvStats stats;
 } IpHv;
@@ -174,6 +176,7 @@ static void ip_out(const char *text)
         c->line[c->used] = 0;
         c->used = 0;
         const int taken = ip_log_take_lock();
+        if (taken) ip_pci_log_way(&ip_hv->way, &ip_log);
         ip_log_text(&ip_log, c->line);
         ip_log_give(taken);
     }

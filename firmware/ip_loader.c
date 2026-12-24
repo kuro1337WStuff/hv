@@ -255,7 +255,7 @@ static uint64_t table_entry(void *ctx, uint64_t table_pa, unsigned index)
 /** Choose the devices, find their pages and lead them to the page of ones. After
  * ip_map_check(), which knows none of this, and before host_build().
  * @param view the firmware's own page tables: it reads configuration space through them.
- * @return NULL; a name of ip_pci_hide.h or of ip_map_leaf(); "CF8 FAULTS"; "PCI NO MCFG";
+ * @return NULL; a name of ip_pci_hide.h, ip_pci_way.h or ip_map_leaf(); "CF8 FAULTS"; "PCI NO MCFG";
  *         "PCI MCFG NOT MAPPED"; "PCI MCFG DIFFERS": a register read by memory is not the one
  *         read by port; "ADMIT NO DECODE ASSISTS": a lost write could not be told from another
  *         (ip_mov_store.h); "HOST PAT". */
@@ -295,7 +295,14 @@ static const char *hide_build(IpHv *hv, const IpMapCpu *memory, const StockMemor
         *slot = (uint64_t)hv->ones | 0x25 | STOCK_NPT_NX; /* P, U/S, A: read-only, no code */
     }
 #endif
-    return 0;
+    if (ip_log.found != IpLogCard) return 0;
+    why = ip_way_record(ip_card_read, 0, &card, h, &hv->way);
+    for (uint32_t i = 0, at; !why && (at = ip_way_place(&hv->way, i)) != ~0u; ++i) {
+        const uint64_t page = ip_pci_page(h, at);
+        if (stock_memory_pat_index(view, page) < 0) return "PCI MCFG NOT MAPPED";
+        if (ip_mmcfg_read(page) != ip_card_read(0, at << 8)) return "PCI MCFG DIFFERS";
+    }
+    return why;
 }
 
 /* ---- the hypervisor's memory, filled ---- */
@@ -367,6 +374,8 @@ static const char *host_build(IpHv *hv, const uint8_t *image, const IpImage *im,
     hv->bridge_bytes = (((uint64_t)IpArrive - 1) & ~UINT64_C(0xfff)) + 0x1000 - hv->bridge;
     if (!why) why = ip_host_map(&hv->pool, root, hv->bridge, hv->bridge_bytes, IpMapExec);
     for (uint32_t i = 0; i < hv->cpus && !why; ++i) why = cpu_build(hv, i, ids[i], root, delta);
+    for (uint32_t i = 0, at; !why && (at = ip_way_place(&hv->way, i)) != ~0u; ++i)
+        why = ip_host_map(&hv->pool, root, ip_pci_page(&hv->hide, at), 0x1000, IpMapWrite | IpMapUncached);
     if (why || !several) return why;
     why = ip_host_map(&hv->pool, root, hv->apic, 0x1000, IpMapWrite | IpMapUncached);
     if (!why) why = ip_host_map(&hv->pool, root, hv->low, 0x1000, IpMapExec);

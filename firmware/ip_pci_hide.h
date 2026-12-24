@@ -85,19 +85,25 @@ static inline uint32_t ip_pci_functions(IpPciRead read, void *ctx, uint32_t at)
     return functions;
 }
 
-/** Does this function call itself a PCI-Express-to-PCI bridge? Device/port type 0111b, bits
- * 23:20 of the dword of capability 10h (TI p. 65). The list starts at 34h (TI p. 55) if bit 20
- * of 04h says there is one (TI p. 46). */
-static inline int ip_pci_express_to_pci(IpPciRead read, void *ctx, uint32_t at)
+/** Where the capability `id` of a function starts, 0 for none. The list starts at 34h (TI
+ * p. 55) if bit 20 of 04h says there is one (TI p. 46). */
+static inline uint8_t ip_pci_capability(IpPciRead read, void *ctx, uint32_t at, unsigned id)
 {
     if (!(ip_pci_register(read, ctx, at, 0x04) >> 20 & 1)) return 0;
     unsigned next = ip_pci_register(read, ctx, at, 0x34) & 0xfc;
     for (unsigned n = 0; n < 48 && next >= 0x40; ++n) { /* 48: no more fit behind the header */
         const uint32_t item = ip_pci_register(read, ctx, at, next);
-        if ((item & 0xff) == 0x10) return (item >> 20 & 15) == 7;
+        if ((item & 0xff) == id) return (uint8_t)next;
         next = item >> 8 & 0xfc;
     }
     return 0;
+}
+/** Does this function call itself a PCI-Express-to-PCI bridge? Device/port type 0111b, bits
+ * 23:20 of the dword of capability 10h (TI p. 65). */
+static inline int ip_pci_express_to_pci(IpPciRead read, void *ctx, uint32_t at)
+{
+    const uint8_t express = ip_pci_capability(read, ctx, at, 0x10);
+    return express && (ip_pci_register(read, ctx, at, express) >> 20 & 15) == 7;
 }
 
 /** Hide the card with the log. With it goes the bridge directly above, if that is one from PCI
