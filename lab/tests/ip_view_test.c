@@ -217,6 +217,8 @@ static int check_processor(void)
     CHECK(ip_view_fault(vmcb, &map, &view, &c) == IpViewNo && !c.in);
     fault(0, 0x10, walked, 3, 0); /* page 0 is not the watched one either */
     CHECK(ip_view_fault(vmcb, &map, &view, &c) == IpViewNo && !c.in);
+    ip_view_mark(vmcb, &c); /* nor is a process with CR3 = 0 the watched one */
+    CHECK(c.seen.other == 1 && !c.seen.own && !c.seen.missed);
 
     CHECK(!ip_view_begin(&map, &view, TOP, &flush));
     ip_view_sync(&map, &view);

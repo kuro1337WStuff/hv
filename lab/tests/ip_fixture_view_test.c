@@ -132,7 +132,7 @@ static int check_verdict(void)
         CHECK(p);
         const char *got = vw_verdict(p, &row[i].seen, row[i].passes, row[i].ticks);
         if (got != row[i].want && (!got || !row[i].want || strcmp(got, row[i].want))) {
-            printf("line %d: failed: row %u: %s\n", __LINE__, i, got ? got : "passed");
+            printf("line %d: failed: row %u: %s\n", __LINE__, i, got ? got : "no stop");
             return 1;
         }
     }
