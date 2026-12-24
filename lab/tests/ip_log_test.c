@@ -65,7 +65,7 @@ static void out8(uint16_t port, uint8_t value)
 #define IP_LOG_OUT(port,value) out8(port,value)
 #include "../../firmware/ip_log.h"
 
-#define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
+#define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: failed: %s\n",__LINE__,#e); return 1; } } while (0)
 static IpLog text;
 
 static void fresh(Kind k)
