@@ -58,6 +58,8 @@ typedef struct {
     long stale;       /* a translation without the right is used on after the page was opened */
     long quick;       /* another exit comes right behind each store to the page */
     long line;        /* a processor that leaves has a window in an output before it closes the page */
+    long owner;       /* index + 1 of the processor that says why the machine ends, and resets it */
+    long told;        /* how often it has said something, the reset among it */
 } World;
 static World w;
 _Static_assert(sizeof(World)%8==0,"hashed in whole words");
@@ -513,6 +515,54 @@ static void carrier(void)
     }
 }
 
+/* ---- a stop against an INIT for processor 0 ---- */
+/** A line of the end, or the reset: both by one processor alone. */
+static void ends(int i)
+{
+    step();
+    CHECK(!w.owner || w.owner==i+1);
+    w.owner=i+1;
+    ++w.told;
+}
+/** As ip_others_stop() with two processors. @return 0: another one stops the machine, this one halts. */
+static int others_stop(int i)
+{
+    const IpSmpStop claim=ip_smp_stop(&w.b,(uint32_t)i);
+    if (claim==IpSmpStopOther) { ip_smp_stopped(&w.c[i]); return 0; }
+    if (claim==IpSmpStopFirst) guest_init_out(!i);
+    return 1;
+}
+/** Processor 0: an exit with the look at `stop`, a window in an output, the entry. An INIT that it
+ * takes in the window leads to ip_restart(), whoever has sent it. The look in ip_leave() is left
+ * out: a stop can also begin behind it. */
+static void stop_first(void)
+{
+    for (;;) {
+        leave(0);
+        step();
+        if (w.b.stop) break;
+        window(0);
+        if (w.sx[0]) {
+            w.sx[0]=0;
+            (void)ip_smp_init_step(&w.c[0],IpSmpGuest);
+            if (others_stop(0)) { ends(0); ends(0); }
+            return;
+        }
+        if (!enter(0)) break; /* held: by the stop alone, and ip_breath() halts */
+        for (;;) {
+            poll_begin();
+            step();
+            if (w.sx[0]) break;
+            poll_wait();
+        }
+    }
+    CHECK(w.b.stop);
+    ip_smp_stopped(&w.c[0]);
+}
+static void stop_maker(void) { if (others_stop(1)) { ends(1); ends(1); } }
+static void stop_device(void) { guest_init_out(0); }
+static void stop_after(void) { CHECK(w.owner==w.b.stop && w.told==2 && w.c[2-w.owner].state==IpSmpStopped); }
+
 /* ---- the xAPIC page, open and closed ---- */
 /** A message that the guest has sent without an exit. A STARTUP does nothing to a processor
  * that is not in the INIT state; behind R_INIT = 0 it would start the guest's code outside. */
@@ -759,6 +809,7 @@ static void orders(void)
     from.sx[0]=1;
     explore("INIT message against the INIT of a device",&from,2,init_leaving_target,init_message_sender,0,init_message_after);
     from.sx[0]=0;
+    explore("a stop against the INIT of a device for processor 0",&from,3,stop_first,stop_maker,stop_device,stop_after);
     from.late=1;
     explore("x2APIC: NMI message against leaving",&from,3,leaving_target,leaving_nmi_first,carrier,leaving_after);
     from.late=0;
@@ -936,8 +987,8 @@ static void board(void)
 static void page(void)
 {
     /* foreign, inited, starting, guest, leaving, ready, reset, stopped */
-    static const char all[]="00010000", passes[]="00011001";
-    CHECK(sizeof all-1==IpSmpStates && sizeof passes-1==IpSmpStates);
+    static const char all[]="00010000", open[]="00011001";
+    CHECK(sizeof all-1==IpSmpStates && sizeof open-1==IpSmpStates);
     for (unsigned at=0;at<Most;++at) for (long state=0;state<IpSmpStates;++state) {
         IpSmpBoard b={0};
         IpSmpCpu c[Most]={0};
@@ -947,7 +998,7 @@ static void page(void)
         CHECK(!ip_smp_page_gate(&b,c,Most));
         ip_smp_page(&b,1);
         const char *why=ip_smp_page_gate(&b,c,Most);
-        CHECK(passes[state]=='1' ? !why : why && !strcmp(why,"APIC PAGE OPEN"));
+        CHECK(open[state]=='1' ? !why : why && !strcmp(why,"APIC PAGE OPEN"));
     }
 }
 

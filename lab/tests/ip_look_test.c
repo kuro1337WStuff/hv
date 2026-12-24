@@ -440,9 +440,11 @@ static const struct { const char *code, *what; } stays[] = {
     {"    if (c) {\n        c->ends = 1;\n        ++c->faults;\n    }\n", "the lines of a fault go out whole"},
     {"    if (!c->sx) c->init = __rdtsc();", "the first INIT of a leave gives its time"},
     {"const uint64_t closed = __rdtsc() - c->init;", "CLOSED counts from that INIT"},
+    {"    if (hv->board.stop) ip_halt(c); \n    if (!c->index) ip_restart();\n", "the INIT of a stop ends in the halt"},
     {"if (!c->sx && c->exits >= 4096 && !(c->exits & (c->exits - 1))", "no line about exits goes out in front of a closing"},
     {"static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }", "the lines that a guest can cause are bounded"},
     {"    ip_reset();\n    ip_stop(\"INIT OF PROCESSOR 0\");", "an INIT for processor 0 resets by the same ports"},
+    {"    ip_others_stop(ip_cpu());\n    ip_out(\"HV:IP:INIT:FIRST\\r\\n\");", "but not a machine that another processor stops"},
 };
 /** Does `first` stand in the text, and in front of the first `then`? */
 static int before(const char *text, const char *first, const char *then)

@@ -137,10 +137,14 @@ static uint32_t ip_map_owner(const IpCpu *c)
 }
 /** An INIT for processor 0 is a restart of the machine: it "transfers control to the same
  * instruction address as RESET" (p. 1020). A stop if the machine is still there behind both
- * ports of ip_reset(). */
+ * ports of ip_reset().
+ *
+ * The INIT can be that of a stop: processor 0 takes it in a window, behind the look at `stop` in
+ * IpExit(). Then the machine belongs to the processor that stops it, with its lines and its
+ * minute, and this one halts. So the claim comes first. */
 __declspec(noreturn) static void ip_restart(void)
 {
-    ip_cpu()->ends = 1;
+    ip_others_stop(ip_cpu());
     ip_out("HV:IP:INIT:FIRST\r\n");
     ip_reset();
     ip_stop("INIT OF PROCESSOR 0");
@@ -459,6 +463,7 @@ static int ip_leave(IpCpu *c)
 {
     IpHv *hv = ip_hv;
     IpSmpCpu *s = &hv->smp[c->index], *first = &hv->smp[0];
+    if (hv->board.stop) ip_halt(c); /* the INIT of a stop, taken in a window: nothing to close or to say */
     if (!c->index) ip_restart();
     if (HV_IP_PAGE_FAULT != 1) ip_page_close(c); /* before the line: a STARTUP that comes while the page is open is lost */
     const uint64_t closed = __rdtsc() - c->init; /* with what the processor still had to finish */
