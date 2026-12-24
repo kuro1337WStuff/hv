@@ -10,6 +10,9 @@
 #include <intrin.h>
 #include "ip_call.h"
 #include "ip_fixture_delivery.h"
+#if HV_WIRE
+#include "ip_orders.h"
+#endif
 #include "ip_start_page.h"
 #pragma intrinsic(_disable)
 
@@ -49,6 +52,20 @@ __declspec(noreturn) static inline void stop(const char *name)
     ip_send(IpCallStop, name);
     for (;;) { _disable(); __halt(); }
 }
+#if HV_WIRE
+/** Send an order of ip_orders.h that has to be carried out. A refusal stops with its reason.
+ * @param rejected the stop if it was not even taken as an order. */
+static inline void dl_order(IpOrderClient *client, const char *rejected, IpOrderCall *call, IpOrderKind kind, unsigned site,
+                            unsigned cpl, unsigned index, uint64_t rdx, uint64_t r8)
+{
+    char why[17];
+    const IpOrderResult got = ip_order_send(client, call, kind, site, cpl, index, rdx, r8);
+    if (got == IpOrderDone) return;
+    if (got != IpOrderRefused) stop(rejected);
+    ip_order_text(call, why);
+    stop(why);
+}
+#endif
 /** A register of the processor's APIC; in x2APIC mode it is an MSR (pp. 1150-1151). */
 static inline void apic_write(unsigned offset, uint32_t value)
 {

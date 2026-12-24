@@ -7,7 +7,6 @@
 #include "hv_config.h"
 #include "ip_fixture_blocks.h"
 #include "ip_fixture_breakpoint.h"
-#include "ip_orders.h"
 
 /** One processor, at the start of its block. */
 typedef struct {
@@ -145,12 +144,7 @@ void dl_main(DlHead *head)
 /* ---- on processor 0 ---- */
 static void order(IpOrderCall *call, IpOrderKind kind, unsigned site, unsigned cpl, unsigned index, uint64_t rdx, uint64_t r8)
 {
-    char why[17];
-    const IpOrderResult got = ip_order_send(&client, call, kind, site, cpl, index, rdx, r8);
-    if (got == IpOrderDone) return;
-    if (got != IpOrderRefused) stop("BREAKPOINT REJECTED");
-    ip_order_text(call, why);
-    stop(why);
+    dl_order(&client, "BREAKPOINT REJECTED", call, kind, site, cpl, index, rdx, r8);
 }
 
 static int others_run(void)
