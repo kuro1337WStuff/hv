@@ -180,6 +180,8 @@ static int check_choice(void)
     set(r,"APIC-TIMER",2024641,5513094,0,0);   /* noisy, however much slower */
     r[row_of("HLT-TIMER")].state=IpCostSilent; /* no numbers count without an answer */
     r[row_of("HLT-TIMER")].after.median=1000000;
+    r[row_of("APIC-SELF-IPI")].state=IpCostSilent;
+    r[row_of("APIC-SELF-IPI")].after.median=1000000;
     r[row_of("WBNOINVD")].after.median=1000000; /* absent */
     const unsigned n=ip_cost_order(r,order);
     for (unsigned i=0;i<n;++i) { strcat_s(got,sizeof got,ip_cost_rows[order[i]].name); strcat_s(got,sizeof got," "); }
@@ -197,7 +199,7 @@ static int check_choice(void)
         "SWAPGS                50    100   2.00 \r\n"
         "CPUID0              1000   1100   1.10 \r\n"
         "NOISY, not compared: APIC-TIMER 2024K 5513K\r\n"
-        "REST: 4 up to 1.10 or 10 counts more, 33 not offered, 1 without an answer\r\n";
+        "REST: 4 up to 1.10 or 10 counts more, 32 not offered, 2 without an answer\r\n";
     if (strcmp(text,want)) { printf("FAIL text of the screen, got\n%s",text); return 1; }
     return 0;
 }
