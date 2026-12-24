@@ -1165,6 +1165,7 @@ static int hidden_wb(const Machine *m)
             if ((label(m,w.hidden[i].start+at).seen&15)!=WB) return 0;
     return 1;
 }
+static uint32_t last_written; /* by go(), 0: nothing */
 /* Write the registers of `from` in the order of ip_map_step() until they are those of `to`.
  * `end`: NULL, or the name it has to end with. */
 static int go(Machine *from, Machine *to, const char *end)
@@ -1172,6 +1173,7 @@ static int go(Machine *from, Machine *to, const char *end)
     IpMapCpu now, want;
     IpMapStep step;
     uint32_t msr;
+    last_written=0;
     OK(tell(&now,from)); OK(tell(&want,to));
     for (unsigned n=0;;++n) {
         CHECK(n<=3*8+11+1); /* a pair takes three writes at most */
@@ -1186,6 +1188,7 @@ static int go(Machine *from, Machine *to, const char *end)
             else CHECK(!(from->var[pair+1]>>11&1) || from->var[pair+1]==to->var[pair+1]);
         }
         wrmsr(from,step.msr,step.value);
+        last_written=step.msr;
         ip_map_cpu_set(&now,step.msr,step.value);
         CHECK(hidden_wb(from));
     }
@@ -1206,7 +1209,13 @@ static int steps(void)
     range(&to,5,12*GIB,MIB,WT); OK(go(&from,&to,NULL));                    /* moved and made smaller */
     from=to=desk; range(&to,0,2*GIB,GIB,WB); range(&to,1,0,2*GIB,WB); OK(go(&from,&to,NULL)); /* the block changes its pair */
     from=to=desk; to.def=0xc06; to.var[1]=0; OK(go(&from,&to,NULL));       /* the default first */
+    CHECK(last_written==0x201);
     from=to; to=desk; OK(go(&from,&to,NULL));                              /* and last on the way back */
+    CHECK(last_written==0x2ff);
+    from=to=desk; to.def=0xc06; range(&to,5,20*GIB,GIB,UC); OK(go(&from,&to,NULL)); /* free to choose: last */
+    CHECK(last_written==0x2ff);
+    from=to; to=desk; OK(go(&from,&to,NULL));                              /* both ways */
+    CHECK(last_written==0x2ff);
     from=to=desk; to.fix[0]=0x1e1e1e1e1e1e181eull; OK(go(&from,&to,NULL)); /* a fixed range beside the low page */
     from=to=desk; range(&to,0,GIB,GIB,WB); OK(go(&from,&to,"MTRR NO ORDER")); /* its only pair, both registers */
     from=to=desk; to.var[1]=0; OK(go(&from,&to,"MTRR NO ORDER"));          /* a set that must not come */
