@@ -57,6 +57,20 @@ static int check_list(void)
     CHECK(list.site[1].down == IpDebugUp && list.site[0].down == IpDebugUp);
     CHECK(is(ip_debug_down_name(IpDebugUp), "UP") && is(ip_debug_down_name(IpDebugDownOrder), "ORDER"));
     CHECK(is(ip_debug_down_name(IpDebugDownRepeated), "BREAKPOINT REPEATED") && is(ip_debug_down_name(IpDebugDownForeign), "FOREIGN HITS"));
+    CHECK(is(ip_debug_down_name(IpDebugDownSession), "SESSION"));
+    /* Only a paused site can be set again, and not where another one stands by now. */
+    CHECK(is(ip_debug_rearm(&list, 0), "SITE NOT PAUSED") && is(ip_debug_rearm(&list, 4), "SITE NOT PAUSED") && list.number == 6);
+    CHECK(ip_debug_disarm(&list, 2, IpDebugDownForeign) && is(ip_debug_rearm(&list, 2), "SITE NOT PAUSED"));
+    CHECK(ip_debug_disarm(&list, 1, IpDebugDownRepeated) && list.number == 8 && !ip_debug_rearm(&list, 1));
+    CHECK(list.site[1].armed && list.site[1].down == IpDebugUp && list.number == 9 && list.site[1].id == 9);
+    CHECK(list.site[1].address == 0x00007fffffffffff && list.site[1].process == Process && list.site[1].cpl == 3);
+    CHECK(ip_debug_disarm(&list, 1, IpDebugDownRepeated));
+    CHECK(!ip_debug_arm(&list, Other, 3, 0x1000, &at) && at == 1 && is(ip_debug_rearm(&list, 1), "SITE NOT PAUSED"));
+    CHECK(ip_debug_disarm(&list, 0, IpDebugDownRepeated));
+    list.site[1].process = Process; list.site[1].address = Site; /* as if another had taken the place in the program */
+    CHECK(is(ip_debug_rearm(&list, 0), "SITE TWICE") && !list.site[0].armed && list.site[0].down == IpDebugDownRepeated);
+    list.site[1].address = 0x1000;
+    CHECK(!ip_debug_rearm(&list, 0));
     list.number = 0x7fffffff;
     CHECK(ip_debug_disarm(&list, 0, IpDebugDownOrder) && list.number == 1); /* never 0: nothing was ever armed */
     return 0;
@@ -610,6 +624,34 @@ static int check_entry(void)
     return 0;
 }
 
+/** An NMI between a hit and its instruction is counted for the sites of that hit, with RF saved or
+ * not; one behind the instruction is not, nor another exit there. */
+static int check_kicked(void)
+{
+    static const struct { int line; unsigned code, past, rcx, rf, hit; unsigned kicked; } row[] = {
+        {__LINE__, 0x61, 0, 2, Rf, 1, 1}, {__LINE__, 0x61, 0, 2, 0, 1, 1}, {__LINE__, 0x61, 0, 2, Rf, 0, 0},
+        {__LINE__, 0x61, 5, 2, Rf, 1, 0}, {__LINE__, 0x61, 0, 1, Rf, 1, 0}, {__LINE__, 0x60, 0, 2, Rf, 1, 0},
+        {__LINE__, 0x400, 0, 2, Rf, 1, 0},
+    };
+    for (unsigned i = 0; i < sizeof row / sizeof row[0]; ++i) {
+        const IpDebugList list = armed(1);
+        IpDebugCpu d = {0};
+        IpDebugReal real = {{0}, {0}};
+        fresh();
+        (void)ip_debug_load(&d, &list, 0x400, &real);
+        put(0x578, Site);
+        d.hit = (uint8_t)row[i].hit;
+        ip_debug_go_on(vmcb, &d, 2);
+        put(0x578, Site + row[i].past); put(0x570, row[i].rf | 2u);
+        (void)ip_debug_exit(vmcb, &d, row[i].code, row[i].rcx);
+        if (d.counts[0].kicked != row[i].kicked || d.counts[1].kicked) {
+            printf("line %d: failed: kicked %llu\n", row[i].line, d.counts[0].kicked);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /** Hits without progress. An interrupt and a kick are none; any register or another exit is. */
 static int check_same(void)
 {
@@ -624,7 +666,8 @@ static int check_same(void)
         else if (change == 16) (void)ip_debug_exit(vmcb, &d, 0x7c, 0);
         CHECK(!ip_debug_same(&d, Site + change + (change == 17), reg));
         for (n = 1; !ip_debug_same(&d, Site + change + (change == 17), reg); ++n) {
-            (void)ip_debug_exit(vmcb, &d, n & 1 ? 0x60 : n & 2 ? 0x61 : 0x41, 0);
+            static const uint8_t none[] = {0x41, 0x60, 0x61, 0x64};
+            (void)ip_debug_exit(vmcb, &d, none[n & 3], 0);
             CHECK(n < 0x10000);
         }
         CHECK(n == 0x10000);
@@ -690,7 +733,7 @@ int main(void)
     if (check_list() || check_counts() || check_waits() || check_shared() || check_ring() || check_registers() ||
         check_nothing_armed() || check_gate() ||
         check_init() || check_judge() ||
-        check_moves() || check_hits() || check_between() || check_entry() || check_same() || check_row()) return 1;
+        check_moves() || check_hits() || check_between() || check_entry() || check_kicked() || check_same() || check_row()) return 1;
     puts("ip_debug: list, registers, verdicts, moves, hits and bounds are as the manual says");
     return 0;
 }

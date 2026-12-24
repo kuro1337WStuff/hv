@@ -194,6 +194,18 @@ static uint64_t fewest_kicks(void)
     return fewest;
 }
 
+/** The kicks of all processors between a hit and its instruction, since the site was armed. */
+static uint64_t kicks_at(unsigned site)
+{
+    IpOrderCall call;
+    uint64_t all = 0;
+    for (uint32_t i = 0; i < cpus; ++i) {
+        order(&call, IpOrderWaits, site, 0, i, 0, 0);
+        all += call.r9;
+    }
+    return all;
+}
+
 /** Take the records of a phase and compare each with what the program had at the site.
  * @return how many. */
 static uint64_t take_records(const BpPhase *p, unsigned site, uint64_t id)
@@ -228,7 +240,7 @@ static uint64_t take_records(const BpPhase *p, unsigned site, uint64_t id)
 static uint64_t run_phase(const IpFixtureSmp *with, const BpPhase *p, void (*send)(uint32_t id, uint32_t low))
 {
     BpSeen all = {0};
-    uint64_t exits = 0, ticks = 0, records = 0, id = 0;
+    uint64_t exits = 0, ticks = 0, records = 0, id = 0, kicked = 0;
     const uint64_t before = lost;
     unsigned site = 0, repeats = 0;
     IpOrderCall call;
@@ -244,7 +256,10 @@ static uint64_t run_phase(const IpFixtureSmp *with, const BpPhase *p, void (*sen
         c->passes = c->own = c->ticks = c->exits = 0;
     }
     const uint64_t begin = ask(IpAskClock);
-    do run_all(p, begin); while (++repeats < BpRepeats && !bp_kicked(p, cpus, fewest_kicks()));
+    do {
+        run_all(p, begin);
+        if (p->armed) kicked = kicks_at(site);
+    } while (++repeats < BpRepeats && !bp_kicked(p, cpus, fewest_kicks(), kicked));
     if (p->armed) {
         order(&call, IpOrderSite, site, 0, 0, 0, 0);
         if (call.rdx != IpDebugUp) stop(ip_debug_down_name((IpDebugDown)call.rdx));
@@ -273,10 +288,11 @@ static uint64_t run_phase(const IpFixtureSmp *with, const BpPhase *p, void (*sen
     ip_say("IP:BREAKPOINT:"); ip_say(p->name);
     field(":PASSES=", all.passes); field(":HITS=", all.hits); field(":INTERRUPTED=", all.interrupted);
     field(":FOREIGN=", all.foreign); field(":WAITS=", all.waits); field(":OWN=", all.own); field(":TICKS=", ticks);
-    field(":RECORDS=", records); field(":LOST=", lost - before); field(":EXITS=", exits); ip_say("\r\n");
+    field(":RECORDS=", records); field(":LOST=", lost - before); field(":EXITS=", exits); field(":KICKED=", kicked);
+    ip_say("\r\n");
     if (records + lost - before != all.hits) stop("BREAKPOINT RECORDS");
     if (p->timer && !all.interrupted) stop("BREAKPOINT NOT INTERRUPTED");
-    if (!bp_kicked(p, cpus, fewest_kicks())) stop("BREAKPOINT NOT KICKED");
+    if (!bp_kicked(p, cpus, fewest_kicks(), kicked)) stop("BREAKPOINT NOT KICKED");
     if (p->armed) order(&call, IpOrderDisarm, site, 0, 0, 0, 0);
     return exits;
 }

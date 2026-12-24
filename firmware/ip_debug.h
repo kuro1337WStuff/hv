@@ -57,8 +57,9 @@ enum {
      * taken down: each costs somebody else an exit. A starting value, not measured. */
     IpDebugForeignMost = 0x10000,
     /** Hits in a row with the same registers, and between them no sign of progress
-     * (IpDebugCpu.other), after which a site is taken down. Either the resume does not work, or the
-     * program does nothing but pass the site. A starting value, not measured. */
+     * (IpDebugCpu.other), after which a site is paused. Either the resume does not work, or the
+     * program does nothing but pass the site: nobody here can tell the two apart, so the analyst
+     * decides, with ip_debug_rearm(). A starting value, not measured. */
     IpDebugSameMost = 0x10000
 };
 #define IP_DR6_NONE UINT64_C(0xffff0ff0) /**< no cause: the value after a reset (p. 966) */
@@ -70,8 +71,9 @@ enum {
 #define IP_FLAG_RF UINT64_C(0x10000)
 #define IP_CR3_BASE UINT64_C(0x000ffffffffff000) /**< bits 11:0 can hold a PCID (p. 622) */
 
-/** Why a site is no longer armed. */
-typedef enum { IpDebugUp, IpDebugDownOrder, IpDebugDownRepeated, IpDebugDownForeign } IpDebugDown;
+/** Why a site is no longer armed. IpDebugDownRepeated is a pause: ip_debug_rearm(). With
+ * IpDebugDownSession the PC that armed it is gone (ip_order.h). */
+typedef enum { IpDebugUp, IpDebugDownOrder, IpDebugDownRepeated, IpDebugDownForeign, IpDebugDownSession } IpDebugDown;
 
 typedef struct {
     uint64_t process; /**< CR3 without bits 11:0 */
@@ -105,6 +107,9 @@ typedef struct {
     uint64_t interrupted; /**< of those, the ones before whose instruction an interrupt or an NMI came */
     uint64_t foreign;     /**< exits that it alone has cost somebody else */
     uint64_t waits;       /**< times that it has had to wait for a register: above 0, hits can be missing */
+    uint64_t kicked;      /**< exits for an NMI between a hit and its instruction. If the processor has
+                           *   saved RF there, the instruction has run without a second hit; if not,
+                           *   it has hit twice and `interrupted` does not say so */
 } IpDebugCount;
 
 /** What each processor has loaded. It judges a #DB by this and not by the list, which may have
@@ -123,8 +128,9 @@ typedef struct {
     uint64_t dr6, dr7;           /**< the guest's while `merged` */
     uint64_t seen;               /**< DR6 of the processor at the last exit */
     uint64_t at, count;          /**< RIP and RCX of the hit that is resumed */
-    uint64_t other;              /**< signs of progress: exits but those for a #DB, an interrupt or an
-                                  *   NMI, any with RIP or RCX past the hit that is resumed, new sites */
+    uint64_t other;              /**< signs of progress: exits but those for a #DB, an interrupt, a
+                                  *   virtual one or an NMI, any with RIP or RCX past the hit that is
+                                  *   resumed, new sites */
     IpDebugLast last;
     IpDebugCount counts[IpDebugSites];
 } IpDebugCpu;
@@ -186,6 +192,22 @@ static inline const char *ip_debug_arm(IpDebugList *list, uint64_t process, unsi
     *which = free;
     return 0;
 }
+/** Set a paused site again, with a new ID: its counts begin at 0, and so does the row of equal hits.
+ * @return NULL; "SITE NOT PAUSED"; "SITE TWICE": another one has its address by now. */
+static inline const char *ip_debug_rearm(IpDebugList *list, unsigned which)
+{
+    if (which >= IpDebugSites || list->site[which].armed || list->site[which].down != IpDebugDownRepeated) return "SITE NOT PAUSED";
+    IpDebugSite *site = &list->site[which];
+    for (unsigned s = 0; s < IpDebugSites; ++s) {
+        const IpDebugSite *other = &list->site[s];
+        if (other->armed && other->process == site->process && other->cpl == site->cpl && other->address == site->address) return "SITE TWICE";
+    }
+    site->armed = 1;
+    site->down = IpDebugUp;
+    ip_debug_change(list);
+    site->id = list->number;
+    return 0;
+}
 /** @return 0: that site is not armed, and nothing has changed. */
 static inline int ip_debug_disarm(IpDebugList *list, unsigned which, IpDebugDown why)
 {
@@ -198,7 +220,7 @@ static inline int ip_debug_disarm(IpDebugList *list, unsigned which, IpDebugDown
 static inline const char *ip_debug_down_name(IpDebugDown why)
 {
     return why == IpDebugDownRepeated ? "BREAKPOINT REPEATED" : why == IpDebugDownForeign ? "FOREIGN HITS" :
-           why == IpDebugDownOrder ? "ORDER" : "UP";
+           why == IpDebugDownSession ? "SESSION" : why == IpDebugDownOrder ? "ORDER" : "UP";
 }
 
 /* ---- the registers ---- */
@@ -255,7 +277,7 @@ static inline unsigned ip_debug_load(IpDebugCpu *d, const IpDebugList *list, uin
         if (d->counts[s].id != d->site[s].id) {
             ++d->other; /* the equal hits in a row were those of the site before it */
             d->counts[s].id = d->site[s].id;
-            d->counts[s].hits = d->counts[s].interrupted = d->counts[s].foreign = d->counts[s].waits = 0;
+            d->counts[s].hits = d->counts[s].interrupted = d->counts[s].foreign = d->counts[s].waits = d->counts[s].kicked = 0;
             d->hit &= (uint8_t)~(1u << s); /* and so was the one that is resumed */
             waited &= ~(1u << s);
         }
@@ -365,7 +387,7 @@ static inline uint64_t ip_debug_dr6(uint64_t old, uint64_t seen, uint32_t held)
 static inline int ip_debug_exit(uint8_t *vmcb, IpDebugCpu *d, uint64_t code, uint64_t rcx)
 {
     ip_debug_intr(vmcb, 0);
-    if (code != 0x41 && code != 0x60 && code != 0x61) ++d->other;
+    if (code != 0x41 && code != 0x60 && code != 0x61 && code != 0x64) ++d->other;
     if (d->merged) {
         const uint64_t dr7 = ip_vmcb64(vmcb, 0x560), ours = ip_debug_fields(d->held);
         d->seen = ip_vmcb64(vmcb, 0x568);
@@ -378,6 +400,7 @@ static inline int ip_debug_exit(uint8_t *vmcb, IpDebugCpu *d, uint64_t code, uin
     const uint64_t flags = ip_vmcb64(vmcb, 0x570);
     const int there = ip_vmcb64(vmcb, 0x578) == d->at && rcx == d->count;
     if (!there) ++d->other; /* the resume works, also if this exit is for an interrupt or an NMI */
+    if (there && code == 0x61) for (unsigned s = 0; s < IpDebugSites; ++s) if (d->hit >> s & 1) ++d->counts[s].kicked;
     d->resume = there && (flags & IP_FLAG_RF);
     if (!d->resume || code != 0x60) return 0;
     ip_vmcb_put64(vmcb, 0x570, flags & ~IP_FLAG_RF);

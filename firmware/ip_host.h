@@ -43,9 +43,10 @@
  *                instruction at RIP runs again (ip_event.h); the first IpRerunsTold of all
  *                processors together. A processor that leaves RIP behind the instruction
  *                loses the event there, and nothing but this line would show it
- *   HV:IP:SITE:ARM, HV:IP:SITE:DISARM, HV:IP:SITE:DOWN, HV:IP:SITE:WAITS
+ *   HV:IP:SITE:ARM, HV:IP:SITE:DISARM, HV:IP:SITE:DOWN, HV:IP:SITE:PAUSED, HV:IP:SITE:WAITS
  *                an order has armed or taken down a hidden breakpoint (ip_orders.h); it was taken
- *                down without one, WHY says for what (IpDebugDown); the guest has enabled all four
+ *                down without one, WHY says for what (IpDebugDown); its hits made no progress, and
+ *                it can be set again (ip_debug_rearm()); the guest has enabled all four
  *                of its own, so on this processor a site has no register until it gives one up
  *                (ip_debug.h). WAITS counts with the 32 lines of ip_tell()
  *   HV:IP:STARTUP:AGAIN, HV:IP:STRAY, HV:IP:INIT:FIRST, HV:IP:NOANSWER

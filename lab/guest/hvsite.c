@@ -141,7 +141,7 @@ static void compare_counts(unsigned site, unsigned cpus)
     for (unsigned i = 0; i < cpus; ++i) {
         IpOrderCall waits;
         if (!order(&call, IpOrderCount, site, i, 0, 0) || !order(&waits, IpOrderWaits, site, i, 0, 0)) return;
-        say("cpu=%u hits=%llu interrupted=%llu foreign=%llu waits=%llu", i, call.rdx, call.r8, call.r9, waits.rdx);
+        say("cpu=%u hits=%llu interrupted=%llu foreign=%llu waits=%llu kicked=%llu", i, call.rdx, call.r8, call.r9, waits.rdx, waits.r9);
         if (call.rdx - call.r8 < (uint64_t)calls_each) bad("fewer hits on a processor than its own thread has calls");
         hits += call.rdx; interrupted += call.r8; foreign += call.r9; waited += waits.rdx;
     }

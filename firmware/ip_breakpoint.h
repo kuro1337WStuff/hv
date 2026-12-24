@@ -7,7 +7,7 @@
  * processor that holds no site has the intercepts and the MSR map of one that never had any.
  *
  * A hit prints nothing: its record goes to memory (IpHv.hits). The only line that a hit can lead to
- * is HV:IP:SITE:DOWN, at most once for each time that a site is armed.
+ * is HV:IP:SITE:DOWN or HV:IP:SITE:PAUSED, at most once for each time that a site is armed.
  *
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46, from p. 1400 on of vol. 3,
  * 24594 Rev. 3.39. */
@@ -172,8 +172,9 @@ static void ip_site_line(const IpCpu *c, const char *what, unsigned site, const 
 }
 
 /* ---- hits ---- */
-/** Take sites down. Every processor leaves the guest for it, as for a change of the map. Another
- * one may have done it since, or somebody has armed the place again: then nothing happens. */
+/** Take sites down, or pause them (IpDebugDownRepeated). Every processor leaves the guest for it, as
+ * for a change of the map. Another one may have done it since, or somebody has armed the place
+ * again: then nothing happens. */
 static void ip_site_down(IpCpu *c, unsigned sites, IpDebugDown why)
 {
     IpHv *hv = ip_hv;
@@ -184,7 +185,7 @@ static void ip_site_down(IpCpu *c, unsigned sites, IpDebugDown why)
         if ((sites >> s & 1) && hv->sites.site[s].id == c->debug.site[s].id && ip_debug_disarm(&hv->sites, s, why)) gone |= 1u << s;
     ip_map_give(0);
     for (unsigned s = 0; s < IpDebugSites; ++s)
-        if (gone >> s & 1) ip_site_line(c, "DOWN", s, &c->debug.site[s], ip_debug_down_name(why));
+        if (gone >> s & 1) ip_site_line(c, why == IpDebugDownRepeated ? "PAUSED" : "DOWN", s, &c->debug.site[s], ip_debug_down_name(why));
 }
 
 static void ip_hit_record(IpCpu *c, unsigned site, const uint64_t reg[IpDebugRegisters], int guest_first)
@@ -354,6 +355,7 @@ static const char *ip_order_read(const IpCpu *c, const IpOrder *o, uint64_t answ
         if (o->kind == IpOrderWaits) {
             answer[0] = n->waits;
             answer[1] = d->waiting >> o->site & 1;
+            answer[2] = n->kicked;
             return 0;
         }
         answer[0] = n->hits;
