@@ -931,6 +931,26 @@ static void board(void)
     CHECK(!ip_smp_taken(&c,&last,&still,3) && !ip_smp_taken(&c,&last,&still,3) && ip_smp_taken(&c,&last,&still,3));
 }
 
+/* Who may write the xAPIC page: each state at each place, the others in the guest. The orders
+ * below ask only as the opener and the leaver do, so never about every place and state. */
+static void page(void)
+{
+    /* foreign, inited, starting, guest, leaving, ready, reset, stopped */
+    static const char all[]="00010000", passes[]="00011001";
+    CHECK(sizeof all-1==IpSmpStates && sizeof passes-1==IpSmpStates);
+    for (unsigned at=0;at<Most;++at) for (long state=0;state<IpSmpStates;++state) {
+        IpSmpBoard b={0};
+        IpSmpCpu c[Most]={0};
+        for (unsigned i=0;i<Most;++i) c[i].state=IpSmpGuest;
+        c[at].state=state;
+        CHECK(ip_smp_all_guest(c,Most)==all[state]-'0');
+        CHECK(!ip_smp_page_gate(&b,c,Most));
+        ip_smp_page(&b,1);
+        const char *why=ip_smp_page_gate(&b,c,Most);
+        CHECK(passes[state]=='1' ? !why : why && !strcmp(why,"APIC PAGE OPEN"));
+    }
+}
+
 /* 00Ch: intercepts, IRET is bit 20; 070h EXITCODE, 74h = IRET; 088h EXITINTINFO; 0A8h
  * EVENTINJ; 578h RIP. */
 static void guest_nmi(void)
@@ -993,6 +1013,7 @@ int main(void)
     states();
     messages();
     board();
+    page();
     guest_nmi();
     orders();
     puts("ip_smp: tables, messages, gate, NMI and every order of the shared accesses");

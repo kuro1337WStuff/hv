@@ -113,7 +113,8 @@ static inline const char *ip_acpi_processors(const uint8_t *madt, uint32_t len, 
  * both (6.2 Errata B, p. 198; 6.3, p. 204). The FADT has the version of the specification,
  * major at 8 (p. 182) and minor in bits 3:0 at 131 (p. 188).
  *
- * Not covered: a kernel that starts such an ID against its tables.
+ * Not covered: a kernel that starts such an ID against its tables, and a firmware that counts
+ * more processors than the MADT lists: without an entry with Enabled = 0 the answer is no.
  * @param madt    one that ip_acpi_processors() has accepted.
  * @param fadt    from ip_acpi_find(..., "FACP", ...).
  * @param known   processors that the hypervisor takes along.
