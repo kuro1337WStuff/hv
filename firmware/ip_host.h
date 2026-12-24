@@ -50,6 +50,11 @@
  *                progress; an order has set it again (ip_debug_rearm()); the guest has enabled all four
  *                of its own, so on this processor a site has no register until it gives one up
  *                (ip_debug.h). WAITS counts with the 32 lines of ip_tell()
+ *   HV:IP:WATCH:ON, HV:IP:WATCH:OFF=<why>
+ *                a process is watched from here on (ip_view.h), or no longer: by ORDER, with the
+ *                SESSION, or because others wrote too often to the frame of its top table (OUTSIDE).
+ *                PROCESS and SECOND are its top tables, PAGES the tables that all watches have taken.
+ *                The first 32, then each whose number N is a power of two
  *   HV:IP:SESSION:ON, HV:IP:SESSION:OFF=<why>
  *                the PC has begun a session by the serial port (ip_order.h), and it is over. The
  *                number is that of the knock; the first 32, then each power of two. OFF alone:
@@ -210,6 +215,7 @@ typedef struct {
 #endif
 #if HV_VIEWS
     IpView view;                   /**< changed with the gate of the map closed */
+    volatile long watch_lines;     /**< of ip_watch(), with those that were not printed */
 #endif
 #if HV_IP_ORDERS /* ip_serial.h; processor 0 only */
     IpSerialLine line;
@@ -527,6 +533,9 @@ static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }
 #include "ip_breakpoint.h"
 #endif
 #include "ip_processors.h"
+#if HV_VIEWS
+#include "ip_watch.h"
+#endif
 #if HV_IP_ORDERS
 #include "ip_serial.h"
 #endif
@@ -670,9 +679,6 @@ static const char *ip_done(IpCpu *c, uint64_t next)
     const int tf = (int)(ip_vmcb64(c->vmcb, 0x570) >> 8 & 1);
     return ip_exit_done(c->vmcb, next, tf && (__readmsr(0x1d9) >> 1 & 1));
 }
-#if HV_VIEWS
-#include "ip_watch.h"
-#endif
 
 static uint64_t ip_answer(const IpCpu *c, uint64_t what)
 {
@@ -772,7 +778,8 @@ static int ip_exit_call(IpCpu *c)
 #endif
 #if HV_IP_VIEW
     case IpCallWatch: {
-        const char *why = ip_watch(c, part[0]);
+        const uint64_t top[IpViewTops] = {part[0], part[1]};
+        const char *why = ip_watch(c, part[0] ? top : 0, IpViewOverOrder);
         if (why) ip_stop(why);
         return 1;
     }
@@ -1031,8 +1038,8 @@ static const char *ip_resume(IpCpu *c)
  * flush ends that translation.
  * With HV_VIEWS the page of a watched top table comes first: the processor goes on in the other
  * root, and an event whose delivery has walked that table is delivered again.
- * @return also "VIEW STALE": the root that has just been loaded lets the access through, and the
- *         processor still has the translation of the one before;
+ * @return also "VIEW FAULT IN W": the root that has just been loaded lets the access through, and the
+ *         processor still has the translation of the one before, though ip_view_gate() saw the flush;
  *         "NESTED FAULT": at any other page; and before all of these "EXIT DURING DELIVERY":
  *         at whatever page, the access was one of the delivery of an event, to its frame, a gate,
  *         a descriptor or the TSS. It is not that of the instruction at RIP, which would be
@@ -1052,8 +1059,9 @@ static const char *ip_exit_store(IpCpu *c)
     switch (ip_view_fault(c->vmcb, &hv->map, &hv->view, &c->view)) {
     case IpViewGoes:
         ip_flush(c);
+        if (ip_view_many(&c->view)) (void)ip_watch(c, 0, IpViewOverOutside); /* tried again if an INIT comes first */
         return ip_resume(c);
-    case IpViewStale: return "VIEW STALE";
+    case IpViewStale: return "VIEW FAULT IN W";
     case IpViewNo: break;
     }
 #endif
@@ -1251,6 +1259,9 @@ int IpExit(IpStart *start)
     }
     ++c->exits;
     ip_exit_begin(v);
+#if HV_VIEWS
+    ip_view_exit(v, &c->view);
+#endif
 #if HV_SITES
     if (c->debug.number && ip_debug_exit(v, &c->debug, ip_vmcb64(v, 0x070), c->bank.rcx)) ip_hit_interrupted(c);
 #endif

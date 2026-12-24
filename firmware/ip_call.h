@@ -29,7 +29,8 @@ typedef enum {
                      *   have come, and their number in bits 63:56. HV_IP_ORDERS 2 to 4 and
                      *   processor 0 only */
     IpCallWatch,    /**< a: the frame of the top page table of the process that gets a nested root of
-                     *   its own (ip_view.h); 0: none any more. HV_IP_VIEW only */
+                     *   its own (ip_view.h), 0: none any more; b: that of its second one, or 0.
+                     *   HV_IP_VIEW only */
     IpCallSeen      /**< a: number of a quadword of IpViewSeen, of the processor that asks; the answer
                      *   is its value. HV_IP_VIEW only */
 } IpCall;

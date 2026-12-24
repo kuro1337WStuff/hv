@@ -551,7 +551,7 @@ static void look_would(void)
 
     uint64_t bytes = ip_look_block(census.count ? census.count : 1);
     why = ip_map_cpu_refused(&memory);
-    if (!why) why = ip_map_pages(&memory, bytes + 0x1000, 2, 16 + IpMapSetPlaces, &nested);
+    if (!why) why = ip_map_pages(&memory, bytes + 0x1000, 2, IpMapLaterPlaces, &nested);
     bytes += (uint64_t)nested << 12;
     text("HV:LOOK:WOULD:MAP="); text(why ? why : "OK"); field(":NESTED=", nested); field(":BYTES=", bytes); end();
     if (!go) go = why;

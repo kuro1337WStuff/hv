@@ -58,10 +58,15 @@ static const char *ip_breakpoint_enter(IpCpu *c)
     uint8_t *v = c->vmcb;
     IpDebugReal real;
     if (!hv->sites.number) return 0;
+#if HV_VIEWS
+    d->in = c->view.in;
+#endif
     if (ip_debug_stale(d, hv->sites.number, ip_vmcb64(v, 0x560))) {
-        uint32_t r[4];
-        op_cpuid(0, 0x80000001u, 0, r);
-        c->masks = (uint8_t)(r[2] >> 26 & 1); /* p. 874 */
+        if (d->number != hv->sites.number) { /* not at each change of the view */
+            uint32_t r[4];
+            op_cpuid(0, 0x80000001u, 0, r);
+            c->masks = (uint8_t)(r[2] >> 26 & 1); /* p. 874 */
+        }
         ip_debug_registers(c, &real);
         (void)ip_debug_load(d, &hv->sites, ip_vmcb64(v, 0x560), &real);
         ip_debug_put(c, &real);
@@ -169,6 +174,9 @@ static void ip_site_line(const IpCpu *c, const char *what, unsigned site, const 
     ip_out("HV:IP:SITE:"); ip_out(what); ip_field("=", site); ip_field(":ID=", (uint64_t)was->id);
     ip_field(":CPU=", c->index); ip_field(":N=", n); ip_field(":AT=", was->address);
     ip_field(":PROCESS=", was->process); ip_field(":CPL=", was->cpl);
+#if HV_VIEWS
+    if (was->view) ip_field(":VIEW=", 1);
+#endif
     ip_out(":WHY="); ip_out(why); ip_out("\r\n");
 }
 
@@ -332,7 +340,7 @@ static int ip_exit_debug_msr(IpCpu *c, uint32_t msr, int write, uint64_t value, 
 
 /* ---- orders ---- */
 /** Change the list while no processor is in the guest.
- * @param want   what to arm: process, cpl and address. NULL to disarm or set again.
+ * @param want   what to arm: process, cpl, address and view. NULL to disarm or set again.
  * @param again  1: set the paused site `answer[0]` again; else disarm it, or arm `want`.
  * @param answer the site, below IpDebugSites if there is no `want`; on success the site and its ID.
  * @return NULL, or why not. With c->sx the processor leaves for an INIT, and nothing has changed. */
@@ -345,6 +353,10 @@ static const char *ip_site_change(IpCpu *c, const IpDebugSite *want, int again, 
     if (!(hv->admit.svm_edx >> 7 & 1)) return "SITE NO DECODE";
     if (!ip_map_take(c, 1)) return 0;
     if (hv->cpus > 1) ip_map_close(c);
+#if HV_VIEWS
+    if (want && want->view) why = ip_view_arm(&hv->view, &hv->sites, want->process, want->cpl, want->address, &which);
+    else
+#endif
     if (want) why = ip_debug_arm(&hv->sites, want->process, want->cpl, want->address, &which);
     else if (again) why = ip_debug_rearm(&hv->sites, which);
     else if (!ip_debug_disarm(&hv->sites, which, IpDebugDownOrder)) why = "SITE NOT ARMED";
@@ -419,7 +431,7 @@ static int ip_exit_order(IpCpu *c)
         return 1;
     }
     if (o.kind == IpOrderArm) {
-        const IpDebugSite want = {.process = b->r8, .address = b->rdx, .cpl = (uint8_t)o.cpl};
+        const IpDebugSite want = {.process = b->r8, .address = b->rdx, .cpl = (uint8_t)o.cpl, .view = HV_VIEWS && o.index};
         why = ip_site_change(c, &want, 0, answer);
     } else if (o.kind == IpOrderDisarm) {
         answer[0] = o.site;

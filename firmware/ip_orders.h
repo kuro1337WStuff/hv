@@ -14,8 +14,9 @@
  *   order          takes                        answers in RDX, R8, R9
  *   Ask            -                            the process that asks, as Arm takes it; processors;
  *                                               exits of this processor so far
- *   Arm            RDX = linear address,        site; its ID; 0
- *                  R8 = process, CPL
+ *   Arm            RDX = linear address,        site; its ID; 0. With 1 in the place of the processor
+ *                  R8 = process, CPL            it hits only in the root of a watched process, in an
+ *                                               image with HV_VIEWS
  *   Disarm         site                         site; its ID; 0
  *   Site           site                         IpDebugDown; ID, 0 for never armed; processors
  *                                               that have it in a register now

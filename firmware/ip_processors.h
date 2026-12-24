@@ -550,6 +550,9 @@ static int ip_enter(IpCpu *c)
     why = ip_entry_gate(c->vmcb, c->start.efer, several, 0, IpListenNo);
 #endif
     if (!why && several) why = ip_smp_entry_gate(s, c->vmcb, epoch);
+#if HV_VIEWS
+    if (!why) why = ip_view_gate(c->vmcb, &c->view);
+#endif
     if (why) ip_stop(why);
     if (several) ip_dark_end(c);
     return 0;

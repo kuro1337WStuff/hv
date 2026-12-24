@@ -93,6 +93,10 @@ enum {
      * holes have no such bound. A guest that writes a new set register by register
      * passes through sets in between, and what they cut stays cut. */
     IpMapSetPlaces=STOCK_MTRR_MAX_VARIABLE+3+3,
+    IpMapViewPages=64, /**< tables for all watches of a run: IpViewPages in ip_view.h */
+    /** The reserve that the loader asks ip_map_pages() for, and the look program with it: 16 leaves
+     * for hidden pages, one more MTRR set, and the watches. */
+    IpMapLaterPlaces=16+IpMapSetPlaces+IpMapViewPages,
     /** Most table pages ever asked for: 4 GiB of them. 48 bits in 2 MiB leaves
      * take 1 GiB. */
     IpMapPagesMost=1<<20
