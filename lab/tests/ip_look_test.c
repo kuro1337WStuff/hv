@@ -380,8 +380,8 @@ static void check_source(const char *path, int asks)
             ++failures;
         }
 }
-/** Code that has to stay as it is: each holds a bound or an order that no host run of
- * ip_look.c could show. */
+/** Code of the look program, the loader and the hypervisor that has to stay as it is: each holds
+ * a bound or an order that no host run could show. */
 static const struct { const char *code, *what; } stays[] = {
     {"    _disable();\n    __outdword(0xcf8, 0x80000000u | address);\n    const uint32_t value = __indword(0xcfc);\n"
      "    __writeeflags(flags);\n", "interrupts off between CF8h and CFCh"},
@@ -413,7 +413,37 @@ static const struct { const char *code, *what; } stays[] = {
     {"mp->StartupThisAP(mp, ask_tsc_there, i, 0, 1000000, &there, 0)", "the same for its TSC"},
     {"    said(head, why);\n    if (!go) go = why;\n", "the first refusal is the answer, not the last"},
     {"    watchdog();\n    wait_for_key(system_table);\n", "the last wait starts the watchdog"},
+    {"if (limit < 14 * 16 - 1 || limit >= sizeof probe_idt) {", "no IDT is copied that is longer than ours"},
+    {"if (!why && hides) why = ip_pci_trapped(&p->msr[IpAlikeTrap]);", "I/O traps refuse where a device is hidden"},
+    {"open += (uint32_t)ip_alike_smm_open(&ask_other);", "every processor is asked for SmmLock"},
+    {"if (a->value[i] == b->value[i] && a->id[i] == b->id[i] && a->kind[i] == b->kind[i]) continue;",
+     "another value is a difference"},
+    {"if (status == EFI_SUCCESS) *switched = io;", "a card that was switched on is remembered"},
+    {"    ip_log_drain(&port);\n    ip_card_back(card_switched);\n", "the look program switches it off, behind its last line"},
+    {"    map_drop(bs, &memory_map);\n    ip_card_back(card_switched);\n", "so does a refusal"},
+    {"    if (own_low.pages) bs->FreePages(own_low.at, own_low.pages);\n"
+     "    if (own_block.pages) bs->FreePages(own_block.at, own_block.pages);\n", "a refusal gives its memory back"},
+    {"    wait_for_key(system_table);\n    return EFI_ABORTED;\n}", "a refusal is no success for the boot manager"},
+    {"    ip_idt_gate(ip_hv->idt, 2, (uint64_t)ip_end_gate, IpSelCode, 0);\n"
+     "    ip_idt_gate(ip_hv->idt, 18, (uint64_t)ip_end_gate, IpSelCode, 0);\n"
+     "    ip_idt_gate(ip_hv->idt, 30, (uint64_t)ip_end_sx_gate, IpSelCode, 0);\n",
+     "an NMI, a machine check and an INIT return in the wait for the reset"},
+    {"    if (vm_cr & 2) __writemsr(0xc0010114u, vm_cr & ~UINT64_C(2));\n    \n    __svm_stgi();\n"
+     "    __lidt((void *)no_idt);\n", "no INIT is redirected at the shutdown, and GIF is 1"},
+    {"    if (before == 2) {\n        ip_others_stop(c);\n        ip_end_gates();\n        ip_reset_all(0);\n    }\n",
+     "the third fault resets the machine without a word"},
+    {"    if (write && !ip_msr_find(msr)) {\n"
+     "        const uint32_t n = (uint32_t)_InterlockedIncrement(&hv->unlisted);\n        if (ip_gets_line(n)) {",
+     "a write of an MSR in no list is said, with one count for all processors"},
+    {"static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }", "the lines that a guest can cause are bounded"},
+    {"    ip_reset();\n    ip_stop(\"INIT OF PROCESSOR 0\");", "an INIT for processor 0 resets by the same ports"},
 };
+/** Does `first` stand in the text, and in front of the first `then`? */
+static int before(const char *text, const char *first, const char *then)
+{
+    const char *a = strstr(text, first), *b = strstr(text, then);
+    return a && b && a < b;
+}
 /** The questions to the file systems open one file for reading and close it again. */
 static void check_ask(void)
 {
@@ -426,14 +456,24 @@ static void check_ask(void)
 }
 static void check_never(void)
 {
-    static const char *const holds[] = {"firmware/ip_look.c", "firmware/ip_log_card.h", "firmware/ip_firmware.h", "firmware/ip_ask.h"};
+    static const char *const holds[] = {"firmware/ip_look.c", "firmware/ip_log_card.h", "firmware/ip_firmware.h", "firmware/ip_ask.h",
+                                        "firmware/ip_same.h", "firmware/ip_loader.c", "firmware/ip_host.h", "firmware/ip_processors.h"};
+    enum { Holds = sizeof holds / sizeof holds[0] };
     for (unsigned i = 0; i < sizeof stays / sizeof stays[0]; ++i) {
         unsigned h = 0;
-        while (h < 4 && !strstr(source(holds[h], 1), stays[i].code)) ++h;
-        if (h < 4) continue;
-        printf("FAIL: ip_look.c: %s: the code is gone\n", stays[i].what);
+        while (h < Holds && !strstr(source(holds[h], 1), stays[i].code)) ++h;
+        if (h < Holds) continue;
+        printf("FAIL: %s: the code is gone\n", stays[i].what);
         ++failures;
     }
+    /* All that can be asked is asked before memory is taken, which a refusal may not undo whole. */
+    static const char *const asks[] = {"why = ask_hide(", "why = ask_state(", "why = look_steady(", "why = volumes_ask(", "why = ask_processors("};
+    const char *loader = source("firmware/ip_loader.c", 1);
+    for (unsigned i = 0; i < sizeof asks / sizeof asks[0]; ++i) CHECK(before(loader, asks[i], "AllocatePages("));
+    /* The look program names the reason that the loader would meet first. */
+    const char *look = source("firmware/ip_look.c", 1);
+    CHECK(before(look, "why = ask_hide(", "would_state();") && before(look, "would_state();", "look_steady()") &&
+          before(look, "look_steady()", "\"NO MEMORY BELOW 4 GIB\""));
     check_source("firmware/ip_look.c", 0);
     check_source("firmware/ip_look.h", 0);
     check_source("firmware/ip_log_card.h", 0); /* shared with ip_loader.c, as the next three */
@@ -460,9 +500,10 @@ static void check_never(void)
     CHECK(!strstr(c, "__out"));
     CHECK(times(card, "__outdword") == 1 && times(card, "__outdword(0xcf8, 0x80000000u | address);") == 1);
     CHECK(!strstr(source("firmware/ip_look.h", 1), "__out"));
-    /* The one change of a PCI function: its I/O decode, switched on by the firmware. */
-    CHECK(!strstr(c, "Attributes(") && times(card, "Attributes(") == 1 &&
-          times(card, "Attributes(io, EfiPciIoAttributeOperationEnable, EFI_PCI_IO_ATTRIBUTE_IO, 0)") == 1);
+    /* The one change of a PCI function: its I/O decode, switched on and off by the firmware. */
+    CHECK(!strstr(c, "Attributes(") && times(card, "Attributes(") == 2 &&
+          times(card, "Attributes(io, EfiPciIoAttributeOperationEnable, EFI_PCI_IO_ATTRIBUTE_IO, 0)") == 1 &&
+          times(card, "Attributes(switched, EfiPciIoAttributeOperationDisable, EFI_PCI_IO_ATTRIBUTE_IO, 0)") == 1);
     /* MSVC's __cpuid and __readmsr read only; nothing else reaches the processor. */
     CHECK(strstr(c, "return EFI_ABORTED;") && !strstr(c, "return EFI_SUCCESS;"));
     /* The build links the access routines and nothing else. ip_pci_hide.h and ip_pci_way.h hold

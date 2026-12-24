@@ -43,20 +43,22 @@ static inline void ip_reset_wait(const IpClock *clock, uint64_t units, uint16_t 
     IP_RESET_GIF(0);
 }
 
+/** Says which way comes next. It puts its line out completely, for nothing may follow it. It may
+ * change GIF. */
+typedef void (*IpResetSay)(const char *way, uint16_t port, uint8_t value);
+
 /** Reset the machine by its ports, one after the other.
  * @param port  of ip_acpi_reset_port(), 0 for none.
- * @param say   called before each write; it puts its line out completely, for nothing may
- *              follow it. It may change GIF.
+ * @param say   called before each write; NULL where the output itself is what fails.
  * @return only if the machine is still there. GIF is 0 then. */
-static inline void ip_reset_ports(const IpClock *clock, uint16_t port, uint8_t value,
-                                  void (*say)(const char *way, uint16_t port, uint8_t value))
+static inline void ip_reset_ports(const IpClock *clock, uint16_t port, uint8_t value, IpResetSay say)
 {
     if (port) {
-        say("FADT", port, value);
+        if (say) say("FADT", port, value);
         ip_reset_wait(clock, IP_RESET_WAIT, port, value);
     }
     if (port == IpResetPort) return;
-    say("CF9", IpResetPort, IpResetValue);
+    if (say) say("CF9", IpResetPort, IpResetValue);
     ip_reset_wait(clock, IP_RESET_WAIT, IpResetPort, IpResetValue);
 }
 #endif

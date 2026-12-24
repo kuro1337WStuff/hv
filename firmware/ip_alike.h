@@ -14,9 +14,9 @@
 #include "ip_msr.h"
 
 /** The MSRs of a record. The last five are the I/O traps of ip_pci_trapped(). */
-enum { IpAlikeEfer, IpAlikeSyscfg, IpAlikePat, IpAlikeApic, IpAlikeTrap, IpAlikeMsrs = IpAlikeTrap + 5 };
+enum { IpAlikeEfer, IpAlikeSyscfg, IpAlikePat, IpAlikeApic, IpAlikeHwcr, IpAlikeTrap, IpAlikeMsrs = IpAlikeTrap + 5 };
 static const uint32_t ip_alike_msr[IpAlikeMsrs] = {
-    0xc0000080u, 0xc0010010u, 0x277u, 0x1bu,
+    0xc0000080u, 0xc0010010u, 0x277u, 0x1bu, 0xc0010015u,
     0xc0010050u, 0xc0010051u, 0xc0010052u, 0xc0010053u, 0xc0010054u};
 
 /** What one processor says of itself. */
@@ -49,6 +49,13 @@ static inline const char *ip_alike_alone(const IpAlike *p, int several)
     if ((pat & 7) != 6 || (several && pat >> 24 & 7)) return "HOST PAT";
     return several ? ip_admit_several(&p->admit, p->msr[IpAlikeApic]) : 0;
 }
+
+/** Is SMM open on this processor? HWCR[0] SmmLock is clear (pp. 534 and 1074), or HWCR could not
+ * be read. Said and no refusal, as ip_msr_smm_open(): a hole that the firmware has left, and no
+ * hang. Asked of every processor, because the register can be each thread's own. It is on Family
+ * 19h Model 61h B1 (PPR 56713 Rev. 3.05, physical pp. 201 and 202) and Family 1Ah Model 44h B0
+ * (PPR 57896 Rev. 3.00, physical pp. 203 and 204); that says nothing of another model. */
+static inline int ip_alike_smm_open(const IpAlike *p) { return !(p->msr[IpAlikeHwcr] & 1); }
 
 /** Is it like the first one in all that ip_join() compares, and in the registers that decide
  * memory types? There the manual wants all processors alike (p. 691), and there is one nested

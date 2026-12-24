@@ -169,7 +169,11 @@ IpTakeOver ENDP
 ;  - LTR marked the TSS busy at the start before this one (vol. 3, p. 1748), and it is #GP
 ;    for a busy one (p. 1749): bit 1 of the type goes back to 0.
 ; A processor that is not in the list has no stack to print on. It halts with GIF = 0, and
-; the one that has sent the STARTUP stops the machine by name.
+; the one that has sent the STARTUP stops the machine by name. An external SMI is held there
+; (p. 1015, Table 15-10; an internal one is lost), so a reset that the firmware's SMM makes
+; (ip_reset.h) can have to wait until the handler gives this processor up. STGI here would not
+; help: the INIT of that stop puts it into the INIT state, where an SMI waits for a STARTUP as
+; well (p. 1137).
 PUBLIC IpJoin
 IpJoin PROC
     mov rbp, rcx

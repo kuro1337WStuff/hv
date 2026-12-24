@@ -1,6 +1,7 @@
 /** @file What has to be asked of the machine through its firmware before the hypervisor takes it:
- * every processor, the devices to hide, the volumes with a boot manager. The loader (ip_loader.c)
- * refuses by these answers, and the look program (ip_look.c) prints them, so both say the same.
+ * every processor, the devices to hide, the registers, the volumes with a boot manager. The loader
+ * (ip_loader.c) refuses by these answers, and the look program (ip_look.c) prints them, so both
+ * say the same.
  *
  * Nothing here changes the machine: reads, and calls of the firmware that read. Files are opened
  * for reading, to see whether they are there.
@@ -31,6 +32,7 @@
 #include "ip_map.h"
 #include "ip_pci_hide.h"
 #include "ip_pci_way.h"
+#include "ip_state.h"
 #include "ip_volume.h"
 #include "stock_memory_type.h"
 
@@ -101,7 +103,7 @@ static const char *ask_processors(EFI_BOOT_SERVICES *bs, const IpMapCpu *m, cons
     EFI_MP_SERVICES_PROTOCOL *mp = 0;
     UINTN total = 0, enabled = 0, self = 0;
     uint64_t longest = 0, value;
-    uint32_t ran = 1, msr;
+    uint32_t ran = 1, open, msr;
     Probe probe;
     const char *why = probe_begin(&probe);
     if (why) return why;
@@ -122,6 +124,7 @@ static const char *ask_processors(EFI_BOOT_SERVICES *bs, const IpMapCpu *m, cons
     why = ask_judge(&ask_first, count > 1, hides);
     if (why) return why;
     answered[0] = ask_first.apic;
+    open = (uint32_t)ip_alike_smm_open(&ask_first);
 
     if (bs->LocateProtocol(&guid, 0, (void **)&mp) != EFI_SUCCESS || !mp ||
         mp->GetNumberOfProcessors(mp, &total, &enabled) != EFI_SUCCESS || mp->WhoAmI(mp, &self) != EFI_SUCCESS) {
@@ -155,6 +158,7 @@ static const char *ask_processors(EFI_BOOT_SERVICES *bs, const IpMapCpu *m, cons
             return why;
         }
         if (after - before > longest) longest = after - before;
+        open += (uint32_t)ip_alike_smm_open(&ask_other);
         answered[ran++] = ask_other.apic;
     }
 #if HV_IP_REFUSE == 5
@@ -162,6 +166,7 @@ static const char *ask_processors(EFI_BOOT_SERVICES *bs, const IpMapCpu *m, cons
 #endif
     ASK_FIELD(ASK_HEAD "CPUS:MADT=", count); ASK_FIELD(":RAN=", ran); ASK_FIELD(":TYPES=", ask_types.count);
     ASK_FIELD(":TSCWITHIN=", longest); ASK_END();
+    ASK_FIELD(ASK_HEAD "CPUS:SMMOPEN=", open); ASK_END(); /* how many of them; no refusal */
     return ip_alike_roster(ids, count, answered, ran);
 }
 
@@ -204,6 +209,30 @@ static const char *ask_hide(const IpLogPci *on, uint32_t svm_edx, uint64_t pat, 
     why = ip_way_record(ip_card_read, 0, on, h, w);
     for (uint32_t i = 0, at; !why && (at = ip_way_place(w, i)) != ~0u; ++i) why = ask_both_ways(view, h, at);
     return why;
+}
+
+/* ---- the registers ---- */
+/** What ip_state_fill() will say to the registers of this processor. The VMCB it fills is this
+ * program's own memory, and nobody enters it.
+ * @param live zeroed; gets the ones that the verdict depends on.
+ * @return as ip_state_fill(). */
+static const char *ask_state(IpLive *live)
+{
+    static uint8_t vmcb[4096];
+    uint8_t gdtr[10];
+    uint16_t selector[8];
+    _sgdt(gdtr);
+    ip_selectors(selector);
+    live->es = selector[0];
+    live->cs = selector[1];
+    live->ss = selector[2];
+    live->ds = selector[3];
+    live->gdt_limit = ip_le16(gdtr);
+    live->gdt_base = ip_le64(gdtr + 2);
+    live->cr0 = __readcr0();
+    live->cr4 = __readcr4();
+    live->efer = __readmsr(0xc0000080u); /* EFER (APM vol. 2 p. 518); long mode is on here */
+    return ip_state_fill(vmcb, live, (const uint8_t *)live->gdt_base);
 }
 
 /* ---- the volumes ---- */

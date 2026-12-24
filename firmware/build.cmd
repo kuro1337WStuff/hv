@@ -455,6 +455,7 @@ rem that open-memory or open-port gives a negative (HV_IP_HIDE_OPEN).
 rem A word refuse-<what> gives a loader that gets one false answer and has to
 rem refuse before it takes the machine (HV_IP_REFUSE). It is alone on its medium,
 rem build\hv-inplace-refuse-<what>.iso: the system on the disk starts afterwards.
+rem wire-stop is alone as well, build\hv-inplace-wire-stop.iso (HV_FAULT_IP=18).
 :inplace_config
 rem The dash in front keeps the variable defined: a substring of none is no syntax.
 set "HIDE_WORD=-%~2"
@@ -487,12 +488,21 @@ if /i "%~2"=="refuse-moves" set "IP_REFUSE=4"
 if /i "%~2"=="refuse-missing" set "IP_REFUSE=5"
 if /i "%~2"=="refuse-volumes" set "IP_REFUSE=6"
 if /i "%~2"=="refuse-card" set "IP_REFUSE=7"
+if /i "%~2"=="refuse-memory" set "IP_REFUSE=8"
 if defined IP_REFUSE (
   set "IP_FAULT=0"
   set "IP_TAG=R%IP_REFUSE%"
   set "EFI=IPLOADR%IP_REFUSE%"
   set "ISO=hv-inplace-%~2"
   set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_REFUSE=%IP_REFUSE% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+  exit /b 0
+)
+if /i "%~2"=="wire-stop" (
+  set "IP_FAULT=18"
+  set "IP_TAG=18"
+  set "EFI=IPLOAD18"
+  set "ISO=hv-inplace-wire-stop"
+  set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=18 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
   exit /b 0
 )
 if "%~2"=="" set "IP_FAULT=0"
@@ -513,6 +523,7 @@ if /i "%~2"=="stale-map" set "IP_FAULT=13"
 if /i "%~2"=="no-init" set "IP_FAULT=14"
 if /i "%~2"=="no-nmi" set "IP_FAULT=15"
 if /i "%~2"=="stop-fault" set "IP_FAULT=16"
+if /i "%~2"=="mute" set "IP_FAULT=17"
 if /i "%~2"=="x2apic" set "IP_FAULT=0"
 if /i "%~2"=="page-kept" set "IP_FAULT=0"
 if /i "%~2"=="page-early" set "IP_FAULT=0"

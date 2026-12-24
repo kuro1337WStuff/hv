@@ -6,6 +6,13 @@
  * the log, the memory back, and the program returns, so that the firmware starts the operating
  * system without a hypervisor (refuse()).
  *
+ * One thing the firmware may keep: EDK II remembers the most runtime memory that was ever in use,
+ * which giving it back does not lower, and can write that to a variable and reset once more before
+ * it starts the operating system (Page.c, BmBoot.c and BmMisc.c of edk2-stable202311; what another
+ * firmware does is not known). So all that can be asked before is asked before anything is
+ * allocated. Behind it are left: whether the memory is granted, its type and caching, and the
+ * checks of what was built in it, up to IpPrepare().
+ *
  * Page numbers are physical pages of UEFI 2.11 where they say so, else of AMD APM vol. 2,
  * 24593 Rev. 3.46.
  *
@@ -16,9 +23,9 @@
  * HV:IP:NPT, HV:IP:ENTER, HV:IP:HOST (the hypervisor's), HV:IP:GUEST, HV:IP:SAME,
  * HV:IP:CONNECT, HV:IP:BOOTMGR, HV:IP:EXIT (the hypervisor's, on a call from here). Behind
  * START comes HV:IP:LOG:CARD if the machine has a serial card, or the search was not possible;
- * behind CPU comes HV:IP:CPUS, what the other processors answered (ip_ask.h); behind NPT comes
- * HV:IP:HIDE if a device is hidden, and before it HV:IP:TRAPS if the firmware has I/O accesses
- * raise an SMI. A refusal can have a line of its own before its name: HV:IP:CPUS:REFUSED,
+ * behind CPU come two lines HV:IP:CPUS, what the other processors answered (ip_ask.h); behind
+ * NPT comes HV:IP:HIDE if a device is hidden, and before it HV:IP:TRAPS if the firmware has I/O
+ * accesses raise an SMI. A refusal can have a line of its own before its name: HV:IP:CPUS:REFUSED,
  * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:VOLUME, HV:IP:DIFFERS. */
 #include <Uefi.h>
 #include <Guid/Acpi.h>
@@ -73,6 +80,7 @@ static struct { EFI_PHYSICAL_ADDRESS at; UINTN pages; } own_block, own_low;
 
 /* ---- the log's port ---- */
 static IpLogPci card; /* zeros stay where the finder writes nothing */
+static EFI_PCI_IO_PROTOCOL *card_switched; /* the card, if its I/O decode was off before us */
 
 /** Take the card or the UART at 3F8h. A card whose I/O decode is off is switched on by the
  * firmware; one whose ports a bridge does not pass on is not taken.
@@ -93,7 +101,7 @@ static const char *log_open(const char **found)
     }
     if (!stop) stop = ip_log_pci_find(ip_card_read, 0, &card);
     if (!stop && !card.decode) {
-        (void)ip_card_enable(bs, &card); /* what came of it is DECODE of the second look */
+        (void)ip_card_enable(bs, &card, &card_switched); /* what came of it is DECODE of the second look */
         stop = ip_log_pci_find(ip_card_read, 0, &card);
     }
 #if HV_IP_REFUSE == 7
@@ -134,19 +142,16 @@ static uint64_t table_entry(void *ctx, uint64_t table_pa, unsigned index)
 }
 
 /* ---- what the guest does not find ---- */
-/** The devices of ask_hide(), and their pages lead to the page of ones. After ip_map_check(),
- * which knows none of this, and before host_build(). ask_processors() has judged the I/O traps
- * of every processor by then.
- * @param view the firmware's own page tables: it reads configuration space through them.
- * @return NULL; a name of ask_hide() or ip_map_leaf(). */
-static const char *hide_build(IpHv *hv, const IpMapCpu *memory, const StockMemoryView *view, uint64_t rsdp, uint64_t hwcr)
+/** The pages of the devices in hv->hide lead to the page of ones. After ip_map_check(), which
+ * knows none of this, and before host_build(). ask_processors() has judged the I/O traps of
+ * every processor by then.
+ * @return NULL; a name of ip_map_leaf(). */
+static const char *hide_build(IpHv *hv)
 {
     static const char *const name[] = {"HV:IP:TRAPS:C0010050=", ":C0010051=", ":C0010052=", ":C0010053=", ":C0010054="};
-    IpPciHide *h = &hv->hide;
+    const IpPciHide *h = &hv->hide;
     const uint64_t *trap = &ask_first.msr[IpAlikeTrap];
-    const char *why = ask_hide(ip_log.found == IpLogCard ? &card : 0, hv->admit.svm_edx, memory->pat, hwcr, view, rsdp,
-                               &memory_map, h, &hv->way);
-    if (why || !h->devices) return why;
+    if (!h->devices) return 0;
     if (trap[4] >> 15 & 1) {
         for (unsigned n = 0; n < 5; ++n) ip_field(name[n], trap[n]);
         ip_out("\r\n");
@@ -159,7 +164,7 @@ static const char *hide_build(IpHv *hv, const IpMapCpu *memory, const StockMemor
     for (uint32_t i = 0; i < 8 * h->devices; ++i) {
         UINT64 *slot;
         BOOLEAN flush = FALSE; /* nobody has used the map yet */
-        why = ip_map_leaf(&hv->map, ip_pci_page(h, h->device[i >> 3] | (i & 7)), &slot, &flush);
+        const char *why = ip_map_leaf(&hv->map, ip_pci_page(h, h->device[i >> 3] | (i & 7)), &slot, &flush);
         if (why) return why;
         *slot = (uint64_t)hv->ones | 0x25 | STOCK_NPT_NX; /* P, U/S, A: read-only, no code */
     }
@@ -269,6 +274,9 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     static IpClock clock;
     static uint32_t ids[AskCpus]; /* 0 to 254, each one once: ip_acpi_processors() refuses others */
     static Volumes volumes;
+    static IpPciHide hide;
+    static IpPciWay way;
+    static IpLive live;
     static EFI_GUID acpi20 = EFI_ACPI_20_TABLE_GUID;
     const StockSmpCpuOps ops = {op_cpuid, op_rdmsr, op_wrmsr, 0};
     const uint8_t *image = loaded->ImageBase, *table = 0;
@@ -336,7 +344,15 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
      * tables][shown for it][shown for the low page] */
     const uint64_t fixed = im.bytes + IP_HV_BYTES + cpus * IP_CPU_BYTES + IP_SMP_BYTES(cpus) + IpHostPool * 0x1000;
     why = ip_map_pages(&memory, fixed + 0x1000, 2, 16 + IpMapSetPlaces, &nested);
+    const StockMemoryView view = {table_entry, 0, &memory.mtrr, memory.pat, __readcr3(), __readcr4(),
+                                  stock_smp_host_table_limit(memory.mtrr.phys_bits, UINT64_C(1) << 47)};
+    if (!why) why = ask_hide(ip_log.found == IpLogCard ? &card : 0, admit.svm_edx, memory.pat, guest.hwcr, &view, rsdp,
+                             &memory_map, &hide, &way);
+    if (!why) why = ask_state(&live);
+    if (!why) why = look_steady();
     if (why) return why;
+
+    /* Nothing was allocated so far but pool, and from here on a refusal may cost a reset more. */
     const uint64_t bytes = fixed + ((uint64_t)nested << 12);
     EFI_PHYSICAL_ADDRESS block = 0xffffffffu, low = 0xfffff;
     const EFI_MEMORY_TYPE want = HV_FAULT_IP == 1 ? EfiLoaderData : EfiRuntimeServicesData;
@@ -355,11 +371,9 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     ip_field(":LOW=", low); ip_field(":TYPE=", type); ip_field(":IMAGE=", im.bytes);
     ip_field(":NESTED=", nested); ip_out("\r\n");
     if (why) return why;
-    const StockMemoryView view = {table_entry, 0, &memory.mtrr, memory.pat, __readcr3(), __readcr4(),
-                                  stock_smp_host_table_limit(memory.mtrr.phys_bits, UINT64_C(1) << 47)};
     const StockMemorySpan span[] = {{"BLOCK", block, (UINT32)(bytes >> 12), 1}, {"LOW PAGE", low, 1, 0}};
-    StockMemoryRefusal bad;
-    if (!stock_memory_wb(&view, span, 2, &bad)) {
+    static StockMemoryRefusal bad;
+    if (!stock_memory_wb(&view, span, 2, &bad) || HV_IP_REFUSE == 8) {
         ip_field("HV:IP:MEMTYPE:PA=", bad.pa); ip_field(":MTRR=", bad.mtrr); ip_field(":PAT=", bad.pat); ip_out("\r\n");
         return "CONTROL MEMORY TYPE";
     }
@@ -379,6 +393,8 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     hv->admit = admit;
     hv->cpu = cpu;
     hv->clock = clock;
+    copy_bytes(&hv->hide, &hide, sizeof hide);
+    copy_bytes(&hv->way, &way, sizeof way);
     hv->reset_port = reset_port;
     hv->reset_value = reset_value;
     hv->cpus = cpus;
@@ -399,7 +415,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     ip_field("HV:IP:NPT:BITS=", ip_map_reach_bits(&memory)); ip_field(":ROOT=", hv->map.root);
     ip_field(":4K=", seen.leaves[0]); ip_field(":2M=", seen.leaves[1]); ip_field(":1G=", seen.leaves[2]);
     ip_field(":TABLES=", seen.tables); ip_field(":ROOM=", ip_map_room(&hv->map)); ip_out("\r\n");
-    why = hide_build(hv, &memory, &view, rsdp, guest.hwcr);
+    why = hide_build(hv);
     if (why) return why;
 #if HV_FAULT_IP == 2
     {   /* the block's first page leads to itself again */
@@ -411,9 +427,6 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     }
 #endif
     why = host_build(hv, image, &im, block - (uint64_t)image, pool_at, nested_at, (uint64_t)nested << 12, ids);
-    if (why) return why;
-
-    why = look_steady();
     if (why) return why;
     screen("HV:IP: taking over the machine\r\n");
     ip_field("HV:IP:ENTER:RIP=", (uint64_t)IpTakeOver); ip_field(":ARRIVE=", c->start.arrive); ip_out("\r\n");
@@ -508,6 +521,7 @@ static const char *boot(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL *loaded)
 static void screen_stop(const char *name) { screen("\r\nHV:IP:STOP="); screen(name); screen("\r\n"); }
 
 /** A stop before the entry: the hypervisor does not start, and the machine goes on without it.
+ * The card's I/O decode goes off again if it was off, behind the last text for the log.
  * @return for EfiMain(). Not EFI_SUCCESS: after another status the boot manager goes on in
  *         BootOrder, and with EFI_SUCCESS it may stop at its menu (UEFI p. 153). */
 static EFI_STATUS refuse(const char *name)
@@ -518,6 +532,7 @@ static EFI_STATUS refuse(const char *name)
     if (own_low.pages) bs->FreePages(own_low.at, own_low.pages);
     if (own_block.pages) bs->FreePages(own_block.at, own_block.pages);
     map_drop(bs, &memory_map);
+    ip_card_back(card_switched);
     screen("The hypervisor did not start. Windows starts next: a key, or 20 seconds.\r\n");
     wait_for_key(system_table);
     return EFI_ABORTED;

@@ -59,6 +59,7 @@ static void say(const char *way, uint16_t port, uint8_t value)
     note(way); note(" ");
     m.gif = 0;
 }
+static IpResetSay voice = say;
 /** @return 1 if the board was reset. */
 static int run(uint16_t port, uint8_t value, uint16_t smi_port, uint64_t smi_takes, int cf9)
 {
@@ -66,7 +67,7 @@ static int run(uint16_t port, uint8_t value, uint16_t smi_port, uint64_t smi_tak
     m.now = 5;
     m.smi_port = smi_port; m.smi_takes = smi_takes; m.cf9 = cf9;
     if (setjmp(reset)) return 1;
-    ip_reset_ports(&second, port, value, say);
+    ip_reset_ports(&second, port, value, voice);
     return 0;
 }
 
@@ -85,6 +86,11 @@ int main(void)
     CHECK(m.now >= 10 * Hz && m.now < 11 * Hz);
     CHECK(!run(0xcf9, 0xe, 0, 0, 0) && !strcmp(m.did, "FADT CF9=E ") && !m.gif);
     CHECK(m.now >= 5 * Hz && m.now < 6 * Hz);
+    /* Without a voice: the same ports in the same order, each with GIF = 1. */
+    voice = 0;
+    CHECK(run(0xb2, 0xbe, 0xb2, 1, 0) && !strcmp(m.did, "B2=BE "));
+    CHECK(run(0xb2, 0xbe, 0xb2, 0, 1) && !strcmp(m.did, "B2=BE CF9=6 "));
+    CHECK(!run(0, 0xbe, 0, 0, 0) && !strcmp(m.did, "CF9=6 ") && !m.gif);
     /* A wait without a write: GIF is 1 for all of it but the reading that sets its end. */
     memset(&m, 0, sizeof m);
     ip_reset_wait(&second, 60 * IP_CLOCK_UNITS_PER_SECOND, 0, 0xbe);
