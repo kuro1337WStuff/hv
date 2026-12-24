@@ -313,7 +313,7 @@ static void ip_message_to(IpCpu *c, const IpSmpMessage *m, uint32_t which)
     for (;;) {
         ip_smp_send_begin(s);
         const IpSmpState state = (IpSmpState)s->state;
-        const IpSmpAct act = ip_smp_judge((IpSmpKind)m->kind, state, !which);
+        const IpSmpAct act = ip_smp_judge((IpSmpKind)m->kind, state, !which, m->x2);
         if (act == IpSmpSend && m->kind == IpSmpNmi) ip_apic_send(c, m->low & IpIcrForm, s->id);
         ip_smp_send_end(s);
         switch (act) {
@@ -326,7 +326,7 @@ static void ip_message_to(IpCpu *c, const IpSmpMessage *m, uint32_t which)
         case IpSmpDrop:
             return;
         case IpSmpTell:
-            ip_tell(c, "HV:IP:STARTUP:WITHOUT:INIT:CPU=", which);
+            ip_tell(c, m->kind == IpSmpNmi ? "HV:IP:NMI:NOT:SENT:CPU=" : "HV:IP:STARTUP:WITHOUT:INIT:CPU=", which);
             return;
         case IpSmpStart:
             if (!ip_smp_move(s, IpSmpInited, IpSmpStarting)) break;

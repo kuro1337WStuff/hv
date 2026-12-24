@@ -354,7 +354,7 @@ static void guest_nmi_to(int target)
     for (;;) {
         ip_smp_send_begin(&w.c[target]);
         step();
-        const IpSmpAct act=ip_smp_judge(IpSmpNmi,(IpSmpState)w.c[target].state,0);
+        const IpSmpAct act=ip_smp_judge(IpSmpNmi,(IpSmpState)w.c[target].state,0,w.late!=0);
         int done=1;
         CHECK(act==IpSmpSend || act==IpSmpNote || act==IpSmpGive);
         if (act==IpSmpSend) guest_nmi_out(target);
@@ -588,9 +588,11 @@ static void messages(void)
 {
     static const char letter[]="SDTGNWRK"; /* send, drop, tell, start, note, wait, restart, give */
     static const char *const want[3]={"SDWSDDDD","TGDDWWWD","SNNKNNND"};
-    for (int kind=0;kind<3;++kind) for (int s=0;s<8;++s) {
-        CHECK(letter[ip_smp_judge((IpSmpKind)kind,(IpSmpState)s,0)]==want[kind][s]);
-        CHECK(letter[ip_smp_judge((IpSmpKind)kind,(IpSmpState)s,1)]==(kind==0 && s!=7 ? 'R' : want[kind][s]));
+    for (int x2=0;x2<2;++x2) for (int kind=0;kind<3;++kind) for (int s=0;s<8;++s) {
+        /* x2APIC mode: nobody knows when an NMI has arrived at a foreign processor */
+        const char act=x2 && kind==2 && s==0 ? 'T' : want[kind][s];
+        CHECK(letter[ip_smp_judge((IpSmpKind)kind,(IpSmpState)s,0,x2)]==act);
+        CHECK(letter[ip_smp_judge((IpSmpKind)kind,(IpSmpState)s,1,x2)]==(kind==0 && s!=7 ? 'R' : act));
     }
 
     enum { No, Yes, Maybe };

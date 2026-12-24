@@ -213,8 +213,9 @@ typedef enum {
  * guest none goes out either: x2APIC mode has no delivery status (p. 1155), so nobody could
  * say that it has arrived before a later INIT does. It is left in `noted`, and a kick, whose
  * arrival `pending` shows, takes the processor out for it. One for a foreign processor goes
- * out: nothing of the hypervisor runs there. In x2APIC mode nobody knows then whether it has
- * arrived before an INIT that follows.
+ * out in xAPIC mode: nothing of the hypervisor runs there, and the sender waits until it has
+ * arrived. In x2APIC mode nobody could say that it arrives before an INIT that follows, so it
+ * is not sent, and a line says so.
  *
  * INIT. One that is sent to a processor in the INIT state may be held by the same sentence
  * and would then reset the start code. The state is the same without it: not sent. */
@@ -225,10 +226,12 @@ static const uint8_t ip_smp_table[3][IpSmpStates] = {
     {IpSmpSend, IpSmpNote,  IpSmpNote, IpSmpGive, IpSmpNote, IpSmpNote, IpSmpNote, IpSmpDrop}};
 
 /** @param kind  not IpSmpOther.
- * @param first the target is processor 0. */
-static inline IpSmpAct ip_smp_judge(IpSmpKind kind, IpSmpState state, int first)
+ * @param first the target is processor 0.
+ * @param x2    the sender is in x2APIC mode. */
+static inline IpSmpAct ip_smp_judge(IpSmpKind kind, IpSmpState state, int first, int x2)
 {
     if (kind == IpSmpInit && first && state != IpSmpStopped) return IpSmpRestart;
+    if (kind == IpSmpNmi && state == IpSmpForeign && x2) return IpSmpTell;
     return (IpSmpAct)ip_smp_table[kind][state];
 }
 
