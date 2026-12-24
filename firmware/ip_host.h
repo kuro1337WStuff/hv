@@ -42,7 +42,8 @@
  *                the next moment the machine is to be reset: FADT, CF9 (ip_reset.h) or
  *                SHUTDOWN. A second one says that the way before did not work
  * HV:STOCK:STOP is the line on which the bench tools end a run. No stop line is ever
- * left out. A minute later the hypervisor resets the machine. */
+ * left out. A minute later the hypervisor resets the machine. If the output itself faults, it
+ * can say nothing and resets the machine at once (IpFault()). */
 #ifndef HV_IP_HOST_H
 #define HV_IP_HOST_H
 #include "ip_acpi.h"
@@ -777,9 +778,12 @@ static const char *ip_exit_msr(IpCpu *c, uint64_t next)
     const uint32_t msr = (uint32_t)b->rcx;
     uint64_t value = (uint64_t)(uint32_t)b->rdx << 32 | (uint32_t)ip_vmcb64(v, 0x5f8);
     /* Before it is carried out: the machine may not come back from it. */
-    if (write && !ip_msr_find(msr) && ip_counted(&c->unlisted)) {
-        ip_field("HV:IP:MSRNEW:MSR=", msr); ip_field(":VALUE=", value); ip_field(":RIP=", ip_vmcb64(v, 0x578));
-        ip_field(":N=", c->unlisted); ip_out("\r\n");
+    if (write && !ip_msr_find(msr)) {
+        const uint32_t n = (uint32_t)_InterlockedIncrement(&hv->unlisted);
+        if (ip_gets_line(n)) {
+            ip_field("HV:IP:MSRNEW:MSR=", msr); ip_field(":VALUE=", value); ip_field(":RIP=", ip_vmcb64(v, 0x578));
+            ip_field(":N=", n); ip_out("\r\n");
+        }
     }
     switch (ip_msr_exit(&hv->cpu, &c->guest, v, msr, write, &value)) {
     case IpMsrNext:
