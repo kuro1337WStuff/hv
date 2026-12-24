@@ -58,6 +58,8 @@ static int check_verdict(void)
         {"INT3",    {2000, 2000, 0, 0, 2000}, 0},
         {"INT3",    {2000, 2000, 0, 0, 0}, "BREAKPOINT OWN"},
         {"AFTER",   {2000, 0, 0, 0, 0}, 0}};
+    /* Only the guest that uses all four registers has a second round, in which it gives them up. */
+    for (unsigned i = 0; i < BpPhases; ++i) CHECK(bp_rounds(&bp_phase[i]) == (is(bp_phase[i].name, "FOUR") ? 2u : 1u));
     for (unsigned i = 0; i < sizeof row / sizeof row[0]; ++i) {
         const BpPhase *p = named(row[i].phase);
         if (!p) { printf("no phase %s\n", row[i].phase); return 1; }
