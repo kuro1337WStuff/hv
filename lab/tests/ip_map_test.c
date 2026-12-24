@@ -1180,9 +1180,11 @@ static int go(Machine *from, Machine *to, const char *end)
         CHECK(!memcmp(&kept,&now,sizeof now));
         if (why) { CHECK(end && is(why,end) && !step.msr); return 0; }
         if (!step.msr) break;
-        const uint32_t pair=(step.msr-0x200)&~1u;
-        if (step.msr<0x200+2*(from->cap&0xff) && !(step.msr&1) && from->var[pair+1]!=to->var[pair+1])
-            CHECK(!(from->var[pair+1]>>11&1)); /* never a new base with an old mask */
+        if (step.msr<0x200+2*(from->cap&0xff)) { /* no valid pair of an old and a new register */
+            const uint32_t pair=(step.msr-0x200)&~1u;
+            if (step.msr&1) CHECK(!(step.value>>11&1) || from->var[pair]==to->var[pair]);
+            else CHECK(!(from->var[pair+1]>>11&1) || from->var[pair+1]==to->var[pair+1]);
+        }
         wrmsr(from,step.msr,step.value);
         ip_map_cpu_set(&now,step.msr,step.value);
         CHECK(hidden_wb(from));
