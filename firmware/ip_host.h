@@ -19,10 +19,14 @@
  *   HV:IP:EXITS  the number of exits is a power of two, from 4096 on: where the guest is
  *   HV:IP:EXIT, HV:IP:KERNEL
  *   HV:IP:APICBASE, HV:IP:MICROCODE, HV:IP:P0, HV:IP:SKINIT, HV:IP:MTRROFF,
- *   HV:IP:STARTUP:WITHOUT:INIT, HV:IP:MESSAGE:NOBODY
+ *   HV:IP:STARTUP:TO:RUNNING, HV:IP:STARTUP:WITHOUT:INIT, HV:IP:MESSAGE:NOBODY
  *                what the guest did there; the first 32 of them together on each processor.
  *                MTRROFF: it cleared MTRRdefType.E, which is held back (ip_msr.h). The last
- *                two: a STARTUP that was not sent, a message to an ID the MADT does not have
+ *                three: a STARTUP to a processor in the guest, not the first one since its
+ *                start; one that was not sent; a message to an ID the MADT does not have
+ *   HV:IP:APICPAGE:SHUT=<reason>, HV:IP:APICPAGE:OPEN
+ *                the guest never gets to write the xAPIC page itself (ip_acpi_later()); it
+ *                does from here on, until a processor leaves (ip_smp_page())
  *   HV:IP:JOIN   another processor is about to enter the guest; START counts its starts
  *   HV:IP:LEAVE  it has taken an INIT, with three registers of its APIC as that left them.
  *                Both for the first IpStartsTold starts of each processor
@@ -119,6 +123,7 @@ typedef struct {
     uint8_t reset_value;
     uint8_t left, kernel;          /**< boot services have ended; EFER was written after */
     uint8_t keep;                  /**< the requests of ip_call.h stay open after that */
+    uint8_t page_shut;             /**< the guest never writes the xAPIC page itself: ip_acpi_later() */
     StockHvSession session;
     StockHvStats stats;
 } IpHv;
@@ -360,6 +365,7 @@ static int ip_start_other(IpCpu *c)
         ip_field(":START=", c->starts); ip_field(":X2APIC=", c->x2); ip_out("\r\n");
     }
     if (!ip_smp_move(s, IpSmpStarting, IpSmpGuest)) ip_stop("PROCESSOR STATE");
+    if (ip_page_open(c) && c->starts <= IpStartsTold) { ip_field("HV:IP:APICPAGE:OPEN:CPU=", c->index); ip_out("\r\n"); }
     return ip_enter(c);
 }
 
@@ -641,7 +647,9 @@ static const char *ip_exit_apic_base(IpCpu *c, uint64_t value, uint64_t next)
 }
 
 /** A nested page fault. The guest's own ones cannot occur but at the page of the APIC, which
- * is read-only with several processors: carry the store out, or the message in it. */
+ * is read-only with several processors unless all of them are in the guest: carry the store
+ * out, or the message in it. On an open page the store came by a translation from before the
+ * opening, and is carried out in the same way; the flush ends that translation. */
 static const char *ip_exit_store(IpCpu *c)
 {
     const IpHv *hv = ip_hv;
@@ -653,6 +661,7 @@ static const char *ip_exit_store(IpCpu *c)
     if (!why && store.offset == IpApicIcrLow) why = ip_message(c, store.value, ip_apic_read(c, IpApicIcrHigh) >> 24, &out);
     if (why || c->sx) return why;
     if (out) ip_apic_write(c, store.offset, store.value);
+    if (ip_smp_page_open(&hv->board)) ip_flush(c);
     return ip_done(c, store.next);
 }
 
@@ -785,8 +794,12 @@ int IpExit(IpStart *start)
     uint8_t *v = c->vmcb;
     const uint32_t nmis = c->nmis;
     if (hv->cpus > 1) {
+        /* A message that the guest has sent itself has to be out before a closing counts this
+         * processor as outside. */
+        const int sent = !ip_smp_page_open(&hv->board) || ip_apic_idle(c);
         ip_smp_left(s);
         if (hv->board.stop) ip_halt(c);
+        if (!sent) ip_stop("ICR BUSY");
         ip_smp_nmi_exit(s, v);
     }
     ++c->exits;

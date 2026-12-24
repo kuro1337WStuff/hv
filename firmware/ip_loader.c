@@ -13,8 +13,10 @@
  * HV:IP:CONNECT, HV:IP:BOOTMGR, HV:IP:EXIT (the hypervisor's, on a call from here). */
 #include <Uefi.h>
 #include <Guid/Acpi.h>
+#include <Pi/PiMultiPhase.h> /* EFI_AP_PROCEDURE, which MpService.h does not include */
 #include <Protocol/DevicePath.h>
 #include <Protocol/LoadedImage.h>
+#include <Protocol/MpService.h>
 #include <Protocol/SimpleFileSystem.h>
 #include <intrin.h>
 #include "hv_config.h"
@@ -302,6 +304,17 @@ static const char *own_first(uint32_t *ids, uint32_t count, uint32_t own)
     return "PROCESSOR NOT IN MADT";
 }
 
+/** Processors that the firmware counts, enabled or not; 0 if it does not say. */
+static uint32_t processors_present(void)
+{
+    static EFI_GUID guid = EFI_MP_SERVICES_PROTOCOL_GUID;
+    EFI_MP_SERVICES_PROTOCOL *mp = 0;
+    UINTN total = 0, enabled = 0;
+    if (bs->LocateProtocol(&guid, 0, (void **)&mp) != EFI_SUCCESS || !mp ||
+        mp->GetNumberOfProcessors(mp, &total, &enabled) != EFI_SUCCESS) return 0;
+    return (uint32_t)total;
+}
+
 /** From the first look at the machine to the first instruction as a guest. */
 static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 {
@@ -332,7 +345,8 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     why = ip_acpi_find(rsdp, acpi_at, 0, "APIC", &table, &len);
     if (why) return why;
     why = ip_acpi_processors(table, len, ids, sizeof ids / sizeof ids[0], &census);
-    const uint32_t cpus = census.count;
+    const uint8_t *madt = table;
+    const uint32_t madt_len = len, cpus = census.count;
     const uint64_t apic_base = __readmsr(0x1b);
 
     op_cpuid(0, 1, 0, r1);
@@ -362,6 +376,8 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     if (!why) why = ip_clock_measure(&timer, &clock);
     if (why) return why;
     reset_port = ip_acpi_reset_port(table, len, &reset_value);
+    const char *later = cpus > 1 ? ip_acpi_later(madt, madt_len, table, len, cpus, processors_present()) : 0;
+    if (later) { ip_out("HV:IP:APICPAGE:SHUT="); ip_out(later); ip_out("\r\n"); }
 #if HV_FAULT_IP == 4
     clock.hz += clock.hz / 8;
 #endif
@@ -414,6 +430,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     hv->reset_port = reset_port;
     hv->reset_value = reset_value;
     hv->cpus = cpus;
+    hv->page_shut = later != 0;
     hv->apic = cpus > 1 ? apic_base & UINT64_C(0x000ffffffffff000) : 0;
     hv->smp[0].state = IpSmpGuest;
     IpCpu *c = ip_cpu_at(hv, 0);

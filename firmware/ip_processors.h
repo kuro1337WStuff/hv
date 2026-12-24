@@ -15,6 +15,7 @@
  *   PROCESSOR NOT OURS  a STARTUP is out, and the processor does not arrive
  *   HOLD TOO LONG       the gate stays closed
  *   MAP LOCK            the map lock stays taken
+ *   WINDOW LOST         a processor outside the guest does not get to its GIF = 1
  * A processor that takes a #SX in a wait gives the wait up and leaves, as the INIT would
  * have ended it on the machine. The one that changes the map finishes first, and the one that
  * starts a processor stays until that has arrived or the second STARTUP is out. */
@@ -26,9 +27,9 @@
 #define IP_WAIT_ICR   IP_CLOCK_UNITS_PER_SECOND
 #define IP_WAIT_AGAIN IP_CLOCK_UNITS_PER_SECOND        /**< then an INIT or a STARTUP is sent once more */
 #define IP_WAIT_KICK  (2 * IP_CLOCK_UNITS_PER_SECOND)
-#define IP_WAIT_GATE  (6 * IP_CLOCK_UNITS_PER_SECOND)  /**< a kick, and a real INIT that processor 0 sends meanwhile */
-#define IP_WAIT_LOCK  (10 * IP_CLOCK_UNITS_PER_SECOND)
-#define IP_WAIT_STATE (14 * IP_CLOCK_UNITS_PER_SECOND) /**< a start contains the wait for the map lock */
+#define IP_WAIT_GATE  (8 * IP_CLOCK_UNITS_PER_SECOND)  /**< a kick, a window, and a real INIT that processor 0 sends meanwhile */
+#define IP_WAIT_LOCK  (12 * IP_CLOCK_UNITS_PER_SECOND)
+#define IP_WAIT_STATE (24 * IP_CLOCK_UNITS_PER_SECOND) /**< a leave: the map lock, two kicks, a window, `pending`, the real INIT */
 
 enum {
     IpApicSpurious = 0xf0, IpApicEnable = 0x100, /**< APIC_SW_EN */
@@ -160,7 +161,10 @@ void IpHostInit(void)
 /** GIF = 1 for a moment, and the end if the machine has stopped. */
 static void ip_breath(IpCpu *c)
 {
+    IpSmpCpu *s = &ip_hv->smp[c->index];
+    const long asked = ip_smp_asked(s);
     ip_window();
+    ip_smp_answer(s, asked); /* behind IpHostInit(), which makes the step of the state */
     if (ip_hv->board.stop) ip_halt(c);
     _mm_pause();
 }
@@ -260,6 +264,47 @@ static void ip_map_hold(IpCpu *c, IpMapCpu *m, uint32_t msr, uint64_t value)
     if (!ip_map_suits(&ip_hv->map, m, msr, value)) ip_map_close(c);
 }
 
+/* ---- the xAPIC page ---- */
+/** A processor has just come into the guest: if all are there now, the guest may write the page
+ * itself (ip_smp_page()). An INIT that is taken in the wait ends the try.
+ * @return 1: this call has opened it. */
+static int ip_page_open(IpCpu *c)
+{
+    IpHv *hv = ip_hv;
+    const char *why = 0;
+    int opened = 0;
+    if (hv->page_shut || c->x2 || !ip_map_take(c, 1)) return 0;
+    if (!ip_smp_page_open(&hv->board) && ip_smp_all_guest(hv->smp, hv->cpus)) {
+        ip_smp_page(&hv->board, 1);
+        why = ip_map_open_write(&hv->map, hv->apic);
+        opened = 1;
+    }
+    if (!why) why = ip_smp_page_gate(&hv->board, hv->smp, hv->cpus);
+    if (why) ip_stop(why);
+    ip_map_give(0);
+    return opened;
+}
+/** A processor leaves the guest for an INIT: nobody may write the page from here on. */
+static void ip_page_close(IpCpu *c)
+{
+    IpHv *hv = ip_hv;
+    BOOLEAN flush = FALSE;
+    (void)ip_map_take(c, 0);
+    if (ip_smp_page_open(&hv->board)) {
+        ip_map_close(c);
+        for (uint32_t t = 0; t < hv->cpus; ++t) if (t != c->index) ip_smp_ask(&hv->smp[t]);
+        const uint64_t end = ip_clock_deadline(&hv->clock, IP_WAIT_KICK);
+        for (uint32_t t = 0; t < hv->cpus; ++t) while (t != c->index && !ip_smp_answered(&hv->smp[t])) {
+            if (ip_clock_due(end)) ip_stop_for("WINDOW LOST", t);
+            ip_round(c);
+        }
+        const char *why = ip_map_rights(&hv->map, hv->apic, IpMapR, &flush);
+        if (why) ip_stop(why);
+        ip_smp_page(&hv->board, 0);
+    }
+    ip_map_give(flush);
+}
+
 /* ---- messages of the guest ---- */
 /** An NMI for a processor in the guest. No window and no way out in between: on the machine the
  * message has left when the sender goes on, and the target needs nothing of the sender. */
@@ -286,6 +331,8 @@ static void ip_start(IpCpu *c, uint32_t which, uint32_t vector)
     ip_senders_done(which);
     ip_smp_fresh(s);
     ip_cpu_at(hv, which)->vector = vector;
+    const char *why = ip_smp_page_gate(&hv->board, hv->smp, hv->cpus);
+    if (why) ip_stop(why);
     const uint64_t again = ip_clock_deadline(&hv->clock, IP_WAIT_AGAIN);
     if (HV_FAULT_IP != 11) ip_apic_send(c, message, s->id);
     while (s->state == IpSmpStarting) {
@@ -326,6 +373,8 @@ static void ip_message_to(IpCpu *c, const IpSmpMessage *m, uint32_t which)
             ip_apic_send(c, m->low & IpIcrForm, s->id);
             return;
         case IpSmpDrop:
+            if (m->kind == IpSmpStartup && state == IpSmpGuest && ip_smp_extra(s))
+                ip_tell(c, "HV:IP:STARTUP:TO:RUNNING:CPU=", which);
             return;
         case IpSmpTell:
             ip_tell(c, m->kind == IpSmpNmi ? "HV:IP:NMI:NOT:SENT:CPU=" : "HV:IP:STARTUP:WITHOUT:INIT:CPU=", which);
@@ -410,6 +459,7 @@ static int ip_leave(IpCpu *c)
     IpSmpCpu *s = &hv->smp[c->index], *first = &hv->smp[0];
     if (!c->index) ip_restart();
     (void)ip_smp_init_step(s, IpSmpGuest); /* no sender did: a device or SMM */
+    ip_page_close(c); /* before the line: a STARTUP that comes while the page is open is lost */
     if (c->starts <= IpStartsTold) {
         ip_field("HV:IP:LEAVE:CPU=", c->index); ip_field(":TPR=", ip_apic_read(c, IpApicTpr));
         ip_field(":SPURIOUS=", ip_apic_read(c, IpApicSpurious));
@@ -422,6 +472,7 @@ static int ip_leave(IpCpu *c)
     }
     ip_window();
     c->sx = 0;
+    if (ip_smp_page_open(&hv->board)) ip_stop("APIC PAGE OPEN");
     __writemsr(0xc0010114u, __readmsr(0xc0010114u) & ~UINT64_C(2));
     (void)ip_smp_get_ready(&hv->board, s);
     /* Processor 0 looks for a ready one behind its `inside`. If it is in the guest it gets a
