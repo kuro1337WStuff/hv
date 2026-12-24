@@ -44,6 +44,8 @@ typedef struct {
     long init[Most];  /* in the INIT state */
     long over[Most];  /* this processor's program has nothing more to ask */
     long given;       /* NMIs the guest got */
+    long merged;      /* NMIs that found another one in the latch */
+    long taken;       /* NMIs of the guest alone that were counted as a kick */
 } World;
 static World w;
 _Static_assert(sizeof(World)%8==0,"hashed in whole words");
@@ -177,24 +179,35 @@ static void explore(const char *name, const World *from, int count,
 }
 
 /* ---- the machine around the functions ---- */
-static void kick(int i)
+/** @return 1: a kick is out. */
+static int kick(int i)
 {
-    if (!ip_smp_kick(&w.c[i])) return;
+    if (!ip_smp_kick(&w.c[i])) return 0;
     step();
     CHECK(!w.init[i]);
-    CHECK(!(w.latch[i]&1));
+    CHECK(!(w.latch[i]&1) || w.taken); /* two kicks only behind one of the guest's */
+    if (w.latch[i]) ++w.merged;
     w.latch[i]|=1;
     ip_smp_send_end(&w.c[i]);
+    return 1;
 }
-static void guest_nmi_out(int i) { step(); CHECK(!w.init[i]); w.latch[i]|=2; }
+static void guest_nmi_out(int i)
+{
+    step();
+    CHECK(!w.init[i]);
+    if (w.latch[i]) ++w.merged;
+    w.latch[i]|=2;
+}
 
 /** A moment with GIF = 1 in the host: the NMI gate. */
 static void window(int i)
 {
     step();
     if (!w.latch[i]) return;
+    const int guests=w.latch[i]==2;
     w.latch[i]=0;
     if (!ip_smp_nmi_ours(&w.c[i])) w.c[i].waiting=1;
+    else if (guests) ++w.taken;
 }
 /** One try to enter. @return 0: held. */
 static int enter(int i)
@@ -296,6 +309,37 @@ static void kicker(int me)
 static void kicker1(void) { kicker(1); }
 static void kicker2(void) { kicker(2); }
 static void kicked_after(void) { CHECK(!w.latch[0] && !w.c[0].pending && !w.c[0].waiting); }
+
+/* ---- one NMI for the guest beside kicks: it gets that one, unless the latch merged it ---- */
+static void given_target(void)
+{
+    for (;;) {
+        stay(0,3);
+        leave(0);
+        window(0);
+        step();
+        if (w.over[1] && w.over[2] && !w.latch[0] && !w.c[0].noted && !w.c[0].waiting) return;
+        enter_wait(0);
+        ip_smp_nmi_entry(&w.c[0],vmcb[0]);
+        if (get(0x0a8)) { ++w.given; put(0x0a8,0); w.c[0].masked=0; }
+    }
+}
+static void given_sender(void) { guest_nmi_out(0); over(1); }
+static void given_maker(void) { maker(2); }
+/** As ip_leave() asks for processor 0: until a kick is out or it is outside. */
+static void given_kicker(int me)
+{
+    for (;;) {
+        poll_begin();
+        step();
+        if (!w.c[0].inside || kick(0)) break;
+        poll_wait();
+    }
+    over(me);
+}
+static void given_kicker1(void) { guest_nmi_out(0); given_kicker(1); }
+static void given_kicker2(void) { given_kicker(2); }
+static void given_after(void) { CHECK(w.given+w.merged==1 && !w.c[0].pending && !w.c[0].sending); }
 
 /* ---- an NMI of the guest against the first entry of its target ---- */
 static void guest_nmi_to(int target)
@@ -413,6 +457,8 @@ static void orders(void)
 
     from.c[0].inside=from.guest[0]=1;
     explore("two kickers",&from,3,kicked_target,kicker1,kicker2,kicked_after);
+    explore("one NMI beside a map change",&from,3,given_target,given_sender,given_maker,given_after);
+    explore("one NMI beside two kickers",&from,3,given_target,given_kicker1,given_kicker2,given_after);
     explore("map change against leaving",&from,3,leaving_target,leaving_first,leaving_maker,leaving_after);
     explore("map change and guest's NMI against leaving",&from,3,leaving_target,leaving_nmi_first,leaving_maker,leaving_nmi_after);
 

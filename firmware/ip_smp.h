@@ -245,14 +245,19 @@ static inline uint32_t ip_smp_find(const IpSmpCpu *cpu, uint32_t count, IpSmpSta
 
 /* ---- the kick ---- */
 /** Must an NMI be sent, to get this processor out of the guest? Whoever waits for it asks
- * again at every poll: the answer is 1 only for the one that turns `pending` from 0 to 1,
- * so two are never on their way. Asking once is not enough. Another sender can hold the bit,
- * find the processor outside and take the bit back, while the processor has entered in
- * between; nobody would have sent.
+ * again at every poll: the answer is 1 only for the one that turns `pending` from 0 to 1.
+ * So two are on their way only if an NMI of the guest was counted as the first before that
+ * one was sent. If those two merge in the target, the guest's is lost (ip_smp_nmi_ours()).
+ * Asking once is not enough. Another sender can hold the bit, find the processor outside and
+ * take the bit back, while the processor has entered in between; nobody would have sent.
  *
  * `pending` does not say that the kick has arrived: an NMI of the guest can be taken for it
  * before it is sent. So the kicker counts in `sending` as well. While one is on its way
  * another poll writes nothing: two that wait would keep the line from the target.
+ *
+ * A kicker that takes the bit back and finds it 0 has sent nothing, so the NMI that was
+ * counted as its kick was the guest's. It is left in `noted`. The target finds it there at
+ * its next entry; if it has entered already, the next poll of the kicker gets it out.
  * @return 1: send one, now, and then ip_smp_send_end(). 0: it is outside, or one is on its
  *         way. */
 static inline int ip_smp_kick(IpSmpCpu *c)
@@ -267,7 +272,10 @@ static inline int ip_smp_kick(IpSmpCpu *c)
         IP_SMP_STEP();
         if (c->inside) return 1;
         IP_SMP_STEP();
-        _InterlockedExchange(&c->pending, 0);
+        if (!_InterlockedExchange(&c->pending, 0)) {
+            IP_SMP_STEP();
+            _InterlockedExchange(&c->noted, 1);
+        }
     }
     ip_smp_send_end(c);
     return 0;
