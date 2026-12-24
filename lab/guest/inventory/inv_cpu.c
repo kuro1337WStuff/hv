@@ -5,6 +5,9 @@
  * Instructions run as a few bytes in a page of their own through inv_run(). A vectored handler records the exception
  * and continues behind the call, so one probe cannot end the program.
  *
+ * `insn32.*` are the same questions of a 32-bit program: the code runs in compatibility mode, behind a far call to the
+ * code segment that Windows has for such programs. Code, data and stack lie below 4 GiB for it.
+ *
  * An exception is written `exc:<code>:at:<offset>:rf:<0|1>[:p:<first>,<second>]`. The code is what Windows makes of
  * the processor's exception: C000001Dh of \#UD, C0000096h or C0000005h of \#GP, 80000004h of \#DB, 80000003h of \#BP.
  * The offset counts from the first byte of the instruction, RF is bit 16 of the flags the exception saved.
@@ -37,6 +40,11 @@ typedef struct {
 static __declspec(thread) Probe probe;
 static BYTE *code_page;
 static BYTE *data_page; /**< writable, zero, for instructions that take an address */
+static BYTE *low;       /**< below 2 GiB: at LowEnter the way to 32-bit code, at LowCode that code, then data and stack */
+
+enum { LowEnter = 0, LowRsp = 0x40, LowGate = 0x48, LowSs = 0x50, LowCode = 0x1000, LowData = 0x2000, LowSize = 0x20000 };
+/** Windows' code segments for user mode: 64-bit and 32-bit programs. */
+enum { Cs64 = 0x33, Cs32 = 0x23 };
 
 static LONG CALLBACK on_exception(EXCEPTION_POINTERS *x)
 {
@@ -64,6 +72,7 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *x)
     p->parameters = e->NumberParameters < 2 ? e->NumberParameters : 2;
     for (unsigned i = 0; i < p->parameters; ++i) p->parameter[i] = e->ExceptionInformation[i];
     c->EFlags &= ~FLAG_TF;
+    c->SegCs = Cs64;
     c->Rip = (UINT64)inv_run_back;
     c->Rsp = p->regs->rsp;
     return EXCEPTION_CONTINUE_EXECUTION;
@@ -89,7 +98,44 @@ const void *inv_code(const BYTE *bytes, unsigned size)
     return at;
 }
 
-static DWORD run(const void *code, unsigned size, int mode, InvRegs *r)
+/** Prepares the way to 32-bit code. @return 0 if there is no room below 2 GiB.
+ *
+ * SS is loaded anew on it. Without that the far call faults most of the time if a system call was made before, as when
+ * the program goes to another processor. SYSRET sets the selector of SS and leaves base, limit and attributes as they were
+ * (APM vol. 3, 24594 Rev. 3.39, pp. 495-496, PDF pp. 1821-1822), which would explain it. */
+static int low_open(void)
+{
+    for (UINT64 at = 0x10000000; at < 0x70000000 && !low; at += 0x100000)
+        low = VirtualAlloc((void *)at, LowSize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!low) return 0;
+    const UINT32 base = (UINT32)(UINT_PTR)low, saved = base + LowRsp, gate = base + LowGate, stack = base + LowSize - 0x100;
+    const UINT32 target = base + LowCode, ss = base + LowSs;
+    const UINT16 selector = Cs32;
+    BYTE *p = low + LowEnter;
+    memcpy(p, "\x48\x89\x24\x25", 4); memcpy(p + 4, &saved, 4);       /* MOV [saved], RSP */
+    memcpy(p + 8, "\x8c\x14\x25", 3); memcpy(p + 11, &ss, 4);         /* MOV [ss], SS */
+    memcpy(p + 15, "\x8e\x14\x25", 3); memcpy(p + 18, &ss, 4);        /* MOV SS, [ss] */
+    memcpy(p + 22, "\x48\xc7\xc4", 3); memcpy(p + 25, &stack, 4);     /* MOV RSP, stack */
+    memcpy(p + 29, "\xff\x1c\x25", 3); memcpy(p + 32, &gate, 4);      /* CALL FAR [gate] */
+    memcpy(p + 36, "\x48\x8b\x24\x25", 4); memcpy(p + 40, &saved, 4); /* MOV RSP, [saved] */
+    p[44] = 0xc3;
+    memcpy(low + LowGate, &target, 4);
+    memcpy(low + LowGate + 4, &selector, 2);
+    FlushInstructionCache(GetCurrentProcess(), low, LowSize);
+    return 1;
+}
+
+/** Puts 32-bit code behind the gate, with a far return. It replaces the last one. */
+static const void *code32(const BYTE *bytes, unsigned size)
+{
+    memcpy(low + LowCode, bytes, size);
+    low[LowCode + size] = 0xcb;
+    FlushInstructionCache(GetCurrentProcess(), low + LowCode, CodeBytes);
+    return low + LowCode;
+}
+
+/** Calls @p enter, which is the code itself or leads to it. Offsets are counted from @p code. */
+static DWORD run_by(const void *enter, const void *code, unsigned size, int mode, InvRegs *r)
 {
     memset(&probe, 0, sizeof probe);
     probe.code = code;
@@ -97,9 +143,14 @@ static DWORD run(const void *code, unsigned size, int mode, InvRegs *r)
     probe.mode = mode;
     probe.regs = r;
     probe.active = 1;
-    inv_run(code, r);
+    inv_run(enter, r);
     probe.active = 0;
     return probe.exception;
+}
+
+static DWORD run(const void *code, unsigned size, int mode, InvRegs *r)
+{
+    return run_by(code, code, size, mode, r);
 }
 
 DWORD inv_try(const void *code, InvRegs *r)
@@ -292,43 +343,82 @@ static const Insn insns[] = {
     {"lsl.53", 3, {0x0f, 0x03, 0xc1}, Eax, 0, 0x53},
 };
 
-static void registers_text(char *to, size_t room, const Insn *i, const InvRegs *was, const InvRegs *is)
+/** For 32-bit code: no byte 40h to 4Fh in front, which is an instruction of its own there. */
+static const Insn insns32[] = {
+    {"cpuid.0", 2, {0x0f, 0xa2}, Changed, 0},
+    {"cpuid.1", 2, {0x0f, 0xa2}, Changed, 1},
+    {"cpuid.40000000", 2, {0x0f, 0xa2}, Changed, 0x40000000},
+    {"cpuid.80000001", 2, {0x0f, 0xa2}, Changed, 0x80000001},
+    {"cpuid.8000000a", 2, {0x0f, 0xa2}, Changed, 0x8000000a},
+    {"cpuid.locked", 3, {0xf0, 0x0f, 0xa2}, Ran},
+    {"vmrun", 3, {0x0f, 0x01, 0xd8}, Ran, DATA},
+    {"vmload", 3, {0x0f, 0x01, 0xda}, Ran, DATA},
+    {"vmsave", 3, {0x0f, 0x01, 0xdb}, Ran, DATA},
+    {"stgi", 3, {0x0f, 0x01, 0xdc}, Ran},
+    {"clgi", 3, {0x0f, 0x01, 0xdd}, Ran},
+    {"skinit", 3, {0x0f, 0x01, 0xde}, Ran},
+    {"invlpga", 3, {0x0f, 0x01, 0xdf}, Ran, DATA},
+    {"vmmcall.zero", 3, {0x0f, 0x01, 0xd9}, Changed},
+    {"vmmcall.ones", 3, {0x0f, 0x01, 0xd9}, Changed, 0xffffffff, 0xffffffff, 0xffffffff},
+    {"vmmcall.vmware", 3, {0x0f, 0x01, 0xd9}, Changed, 0x564d5868, 10, 0},
+    {"vmmcall.locked", 4, {0xf0, 0x0f, 0x01, 0xd9}, Changed},
+    {"vmmcall.15-bytes", 15, {0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x0f, 0x01, 0xd9}, Changed},
+    {"vmmcall.16-bytes", 16, {0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x2e, 0x0f, 0x01, 0xd9}, Changed},
+    {"vmgexit", 4, {0xf3, 0x0f, 0x01, 0xd9}, Changed},
+    {"vmcall", 3, {0x0f, 0x01, 0xc1}, Changed},
+    {"ud0", 3, {0x0f, 0xff, 0xc0}, Ran},
+    {"ud1", 3, {0x0f, 0xb9, 0xc0}, Ran},
+    {"ud2", 2, {0x0f, 0x0b}, Ran},
+    {"rdtsc", 2, {0x0f, 0x31}, Ran},
+    {"rdtscp", 3, {0x0f, 0x01, 0xf9}, Ran},
+    {"rdpru.aperf", 3, {0x0f, 0x01, 0xfd}, Ran, 0, 1},
+    {"rdpmc.0", 2, {0x0f, 0x33}, Ran, 0, 0},
+    {"xgetbv.0", 3, {0x0f, 0x01, 0xd0}, EdxEax, 0, 0},
+    {"in.vmware-port", 1, {0xed}, Changed, 0x564d5868, 10, 0x5658},
+    {"hlt", 1, {0xf4}, Ran},
+};
+
+/** @p narrow: 32-bit code has the first eight registers and of each the low half; the rest is undefined behind it. */
+static void registers_text(char *to, size_t room, const Insn *i, const InvRegs *was, const InvRegs *is, int narrow)
 {
+    const UINT64 mask = narrow ? 0xffffffff : ~0ull;
     static const char *const name[] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"};
     int n = snprintf(to, room, "ran");
     if (i->show == Eax) snprintf(to + n, room - n, ":%08X", (UINT32)is->rax);
     if (i->show == EdxEax) snprintf(to + n, room - n, ":%08X%08X", (UINT32)is->rdx, (UINT32)is->rax);
     if (i->show != Changed) return;
-    for (unsigned r = 0; r < _countof(name); ++r)
-        if ((&was->rax)[r] != (&is->rax)[r] && n < (int)room) n += snprintf(to + n, room - n, ":%s:%llX", name[r], (&is->rax)[r]);
+    for (unsigned r = 0; r < (narrow ? 6u : _countof(name)); ++r)
+        if (((&was->rax)[r] ^ (&is->rax)[r]) & mask) n += snprintf(to + n, room - n, ":%s:%llX", name[r], (&is->rax)[r] & mask);
 }
 
-static void instruction_facts(void)
+/** @param narrow run them as 32-bit code. */
+static void instruction_facts(const char *prefix, const Insn *insn, unsigned count, int narrow)
 {
     const size_t row = (size_t)inv_cpus * Passes;
-    InvText *text = inv_zalloc(row * _countof(insns), sizeof *text);
+    BYTE *data = narrow ? low + LowData : data_page;
+    InvText *text = inv_zalloc(row * count, sizeof *text);
     for (unsigned pass = 0; pass < Passes; ++pass)
-        for (unsigned k = 0; k < _countof(insns); ++k) {
-            const Insn *i = insns + k;
-            const void *code = inv_code(i->bytes, i->size);
+        for (unsigned k = 0; k < count; ++k) {
+            const Insn *i = insn + k;
+            const void *code = narrow ? code32(i->bytes, i->size) : inv_code(i->bytes, i->size);
             if (!pass) inv_at(i->name);
             for (unsigned cpu = 0; cpu < inv_cpus; ++cpu) {
                 char *to = text[k * row + pass * inv_cpus + cpu].text;
                 InvRegs r = {i->rax, i->rbx, i->rcx, i->rdx};
-                r.rdi = (UINT64)data_page;
+                r.rdi = (UINT64)data;
                 r.r8 = i->r8;
                 r.r10 = i->r10;
                 r.r11 = i->r11;
-                if (r.rax == DATA) r.rax = (UINT64)data_page;
+                if (r.rax == DATA) r.rax = (UINT64)data;
                 const InvRegs was = r;
                 inv_pin(cpu);
-                if (inv_try(code, &r)) exception_text(to, sizeof text->text);
-                else registers_text(to, sizeof text->text, i, &was, &r);
+                if (run_by(narrow ? low + LowEnter : code, code, 0, Plain, &r)) exception_text(to, sizeof text->text);
+                else registers_text(to, sizeof text->text, i, &was, &r, narrow);
             }
         }
-    for (unsigned k = 0; k < _countof(insns); ++k) {
+    for (unsigned k = 0; k < count; ++k) {
         char key[40];
-        snprintf(key, sizeof key, "insn.%s", insns[k].name);
+        snprintf(key, sizeof key, "%s.%s", prefix, insn[k].name);
         inv_emit(key, text + k * row, Passes);
     }
     free(text);
@@ -439,7 +529,10 @@ void inv_cpu_facts(void)
     inv_line("fact", "cpu-groups", "%u", GetActiveProcessorGroupCount());
     inv_at("cpuid");
     cpuid_facts();
-    instruction_facts();
+    instruction_facts("insn", insns, _countof(insns), 0);
+    inv_at("32-bit code");
+    if (low_open()) instruction_facts("insn32", insns32, _countof(insns32), 1);
+    else inv_line("fact", "insn32", "error:%lu", GetLastError());
     inv_at("descriptor tables");
     table_facts();
     inv_at("single step");

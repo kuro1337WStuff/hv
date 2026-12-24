@@ -20,10 +20,13 @@ typedef struct {
 void inv_run(const void *code, InvRegs *r);
 extern const BYTE inv_run_back[];
 
-/** One value of one processor in one pass, as text. */
+/** One value of one processor in one pass, as text. The longest is that of eight traps and an exception: nothing is cut. */
 typedef struct {
-    char text[168];
+    char text[400];
 } InvText;
+
+/** Room for any text of inv_utf8(). */
+enum { InvUtf8Room = 1152 };
 
 /** Number of logical processors in all groups. */
 extern unsigned inv_cpus;
@@ -43,7 +46,8 @@ void inv_bytes(const char *key, const void *data, size_t size, size_t most);
  * "fact" if all are equal, "cpu" if they differ by processor only, "vary" if one processor gave two values. */
 void inv_emit(const char *key, const InvText *v, unsigned passes);
 
-/** UTF-8 of @p wide in one of a few static buffers, cut at 1 KiB. */
+/** UTF-8 of @p wide in one of a few static buffers. Of a text longer than 340 units the first 340 are followed by
+ * `:cut:<units>:sha256:<of the whole>`. */
 const char *inv_utf8(const wchar_t *wide);
 
 /** calloc() that ends the program when there is no memory. */
@@ -58,7 +62,8 @@ void inv_cpu_facts(void);
 const void *inv_code(const BYTE *bytes, unsigned size);
 /** Runs code of inv_code() with the registers @p r. @return the exception it raised as Windows numbers it, or 0. */
 DWORD inv_try(const void *code, InvRegs *r);
-void inv_windows_facts(void);
+/** @param serial ask WMI for the serial ports too: its provider opens each of them. */
+void inv_windows_facts(int serial);
 /** Asks the serial port @p name for its state. Opening a port can move its modem lines, so this is only done on request. */
 void inv_com_facts(const wchar_t *name);
 void inv_times(void);

@@ -1,6 +1,6 @@
 /** @file
  * What Windows says about the machine: its processor features and system information classes, the firmware's tables and
- * variables, WMI, the memory map in the registry, the measured start, the events of the start and the devices.
+ * variables, WMI, the memory map in the registry, the measured start, the events of the start, the devices and the volumes.
  *
  * The numbers and structures of the system information classes are those of the phnt headers (ntexapi.h, Winsiderss).
  * A refused or missing source gives `error:<number>`; the number is the NTSTATUS, HRESULT or Windows error of the call.
@@ -197,8 +197,8 @@ static void variable_facts(void)
     inv_line("fact", "efi.variables", status ? "error:%08lX" : "ok", status);
     for (const BYTE *p = all; !status && size;) {
         const Variable *v = (const Variable *)p;
-        char key[400];
-        snprintf(key, sizeof key, "efi.%08lX.%.300s", v->vendor.Data1, inv_utf8(v->name));
+        char key[InvUtf8Room + 32];
+        snprintf(key, sizeof key, "efi.%08lX.%s", v->vendor.Data1, inv_utf8(v->name));
         inv_bytes(key, p + v->value_at, v->value_size, 600);
         if (!v->next) break;
         p += v->next;
@@ -280,6 +280,11 @@ static void registry_facts(void)
     range_facts(L"Loader Reserved", L".Raw", "loader-reserved");
     range_facts(L"Reserved", L".Translated", "reserved");
     for (unsigned i = 0; i < _countof(values); ++i) registry_value(HKEY_LOCAL_MACHINE, values[i].path, values[i].name, values[i].key);
+    /* The time that Windows ascribes to the firmware. It is another one in every start. */
+    DWORD post = 0, post_size = sizeof post;
+    const LSTATUS no_post = RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power",
+                                         L"FwPOSTTime", RRF_RT_REG_DWORD, NULL, &post, &post_size);
+    inv_line("time", "firmware.post-ms", no_post ? "error:%lu" : "%lu", no_post ? (DWORD)no_post : post);
     InvText *text = inv_zalloc(inv_cpus, sizeof *text);
     for (unsigned v = 0; v < _countof(processor); ++v) {
         for (unsigned cpu = 0; cpu < inv_cpus; ++cpu) {
@@ -288,15 +293,15 @@ static void registry_facts(void)
             DWORD type, size = 64;
             int n = 0;
             swprintf(path, _countof(path), L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\%u", cpu);
-            const LSTATUS status = RegGetValueW(HKEY_LOCAL_MACHINE, path, processor[v], RRF_RT_ANY, &type, data, &size);
+            LSTATUS status = RegGetValueW(HKEY_LOCAL_MACHINE, path, processor[v], RRF_RT_ANY, &type, data, &size);
             char *to = text[cpu].text;
             if (status == ERROR_MORE_DATA) {
                 size = sizeof data - 2;
-                RegGetValueW(HKEY_LOCAL_MACHINE, path, processor[v], RRF_RT_ANY, &type, data, &size);
+                status = RegGetValueW(HKEY_LOCAL_MACHINE, path, processor[v], RRF_RT_ANY, &type, data, &size);
             }
-            if (status && status != ERROR_MORE_DATA) snprintf(to, sizeof text->text, "error:%ld", status);
+            if (status) snprintf(to, sizeof text->text, "error:%ld", status);
             else if (type == REG_SZ) snprintf(to, sizeof text->text, "%s", inv_utf8((wchar_t *)data));
-            else for (DWORD i = 0; i < size && i < 64; ++i) n += snprintf(to + n, sizeof text->text - n, "%02X", data[i]);
+            else for (DWORD i = 0; i < size; ++i) n += snprintf(to + n, sizeof text->text - n, "%02X", data[i]);
         }
         snprintf(key, sizeof key, "description.cpu.%s", inv_utf8(processor[v]));
         inv_emit(key, text, 1);
@@ -444,19 +449,26 @@ static void log_events(const wchar_t *log, const SYSTEMTIME *from, const SYSTEMT
     }
     unsigned count = 0;
     while (EvtNext(result, 1, &event, INFINITE, 0, &got) && got) {
-        static wchar_t wide[16384];
-        static char xml[3 * 16384];
         char provider[100], id_text[60];
         const char *id, *data;
-        DWORD used, properties;
-        const BOOL rendered = EvtRender(NULL, event, EvtRenderEventXml, sizeof wide, wide, &used, &properties);
+        DWORD used = 0, properties;
+        EvtRender(NULL, event, EvtRenderEventXml, 0, NULL, &used, &properties);
+        wchar_t *wide = inv_zalloc(used + sizeof *wide, 1);
+        const size_t room = 3 * (used / sizeof *wide) + 1; /* one UTF-16 unit is at most three bytes */
+        char *xml = inv_zalloc(room, 1);
+        const BOOL rendered = EvtRender(NULL, event, EvtRenderEventXml, used, wide, &used, &properties);
+        const DWORD error = rendered ? 0 : GetLastError();
         EvtClose(event);
-        if (!rendered) continue;
-        WideCharToMultiByte(CP_UTF8, 0, wide, -1, xml, sizeof xml, NULL, NULL);
+        if (rendered) WideCharToMultiByte(CP_UTF8, 0, wide, -1, xml, (int)room, NULL, NULL);
+        else inv_line("fact", "event", "error:%lu", error);
+        free(wide);
         cut(xml, "<Provider Name='", '\'', provider, sizeof provider);
         cut(xml, "<EventID", '<', id_text, sizeof id_text);
         id = strchr(id_text, '>');
-        if (!id || !start_provider(provider)) continue;
+        if (!id || !start_provider(provider)) {
+            free(xml);
+            continue;
+        }
         snprintf(key, sizeof key, "event.%s.%s", provider, id + 1);
         unsigned k = 0;
         while (k < most - 1 && seen[k].count && strcmp(seen[k].key, key)) ++k;
@@ -465,6 +477,7 @@ static void log_events(const wchar_t *log, const SYSTEMTIME *from, const SYSTEMT
         data = strstr(xml, "<EventData");
         if (!data) data = strstr(xml, "<UserData");
         inv_line("fact", key, "%s", data ? data : "");
+        free(xml);
         ++count;
     }
     snprintf(key, sizeof key, "events.%s", inv_utf8(log));
@@ -500,26 +513,29 @@ static void event_facts(void)
 
 /* ---- Devices ---- */
 
-static int device_text(DEVINST device, const DEVPROPKEY *what, char *to, size_t room)
+static void device_text(DEVINST device, const DEVPROPKEY *what, char to[InvUtf8Room])
 {
-    wchar_t wide[512];
+    wchar_t wide[4096];
     DEVPROPTYPE type;
     ULONG size = sizeof wide;
     const CONFIGRET status = CM_Get_DevNode_PropertyW(device, what, &type, (BYTE *)wide, &size, 0);
-    if (status) snprintf(to, room, "none");
-    else if (type == DEVPROP_TYPE_UINT32) snprintf(to, room, "%X", *(UINT32 *)wide);
-    else snprintf(to, room, "%.300s", inv_utf8(wide)); /* of a list the first entry */
-    return !status;
+    if (status == CR_NO_SUCH_VALUE) snprintf(to, InvUtf8Room, "none");
+    else if (status) snprintf(to, InvUtf8Room, "error:%lu", status);
+    else if (type == DEVPROP_TYPE_UINT32) snprintf(to, InvUtf8Room, "%X", *(UINT32 *)wide);
+    else snprintf(to, InvUtf8Room, "%s", inv_utf8(wide)); /* of a list the first entry */
 }
 
 /** Memory, port and bus ranges in one line, interrupts in another: Windows hands those out anew in every start. */
 static void resource_facts(DEVINST device, const char *path)
 {
+    enum { Room = 131072, Longest = 64 }; /* a device has at most 2048 interrupts */
+    static char ranges[Room], irqs[Room];
     LOG_CONF conf;
     RES_DES at, next;
     RESOURCEID kind;
-    char key[400], ranges[1024] = "", irqs[1024] = "";
+    char key[InvUtf8Room + 32];
     int n = 0, q = 0;
+    ranges[0] = irqs[0] = 0;
     if (CM_Get_First_Log_Conf(&conf, device, ALLOC_LOG_CONF) != CR_SUCCESS) return;
     at = (RES_DES)conf;
     for (CONFIGRET more = CM_Get_Next_Res_Des(&next, at, ResType_All, &kind, 0); more == CR_SUCCESS;
@@ -534,8 +550,13 @@ static void resource_facts(DEVINST device, const char *path)
         } u;
         if (at != (RES_DES)conf) CM_Free_Res_Des_Handle(at);
         at = next;
-        if (CM_Get_Res_Des_Data(at, &u, sizeof u, 0) != CR_SUCCESS || n > 900 || q > 900) continue;
-        if (kind == ResType_Mem)
+        const CONFIGRET status = CM_Get_Res_Des_Data(at, &u, sizeof u, 0);
+        if (n > Room - Longest || q > Room - Longest) {
+            n += snprintf(ranges + n, sizeof ranges - n, ":cut");
+            break;
+        }
+        if (status) n += snprintf(ranges + n, sizeof ranges - n, ":error:%lu", status);
+        else if (kind == ResType_Mem)
             n += snprintf(ranges + n, sizeof ranges - n, ":mem:%llX-%llX", u.memory.MEM_Header.MD_Alloc_Base, u.memory.MEM_Header.MD_Alloc_End);
         else if (kind == ResType_MemLarge)
             n += snprintf(ranges + n, sizeof ranges - n, ":mem:%llX-%llX", u.large.MEM_LARGE_Header.MLD_Alloc_Base,
@@ -569,24 +590,24 @@ static void device_facts(void)
     for (DWORD i = 0; SetupDiEnumDeviceInfo(set, i, &info); ++i, ++count) {
         const DEVINST d = info.DevInst;
         wchar_t wide[MAX_DEVICE_ID_LEN];
-        char id[420], service[320], parts[6][320];
+        char id[InvUtf8Room + 32], service[InvUtf8Room], parts[6][InvUtf8Room];
         ULONG state = 0, problem = 0;
         DEVINST child;
         unsigned children = 0;
         if (CM_Get_Device_IDW(d, wide, _countof(wide), 0) != CR_SUCCESS) continue;
         CM_Get_DevNode_Status(&state, &problem, d, 0);
-        device_text(d, &DEVPKEY_Device_Service, service, sizeof service);
-        snprintf(id, sizeof id, "device.%.400s", inv_utf8(wide));
+        device_text(d, &DEVPKEY_Device_Service, service);
+        snprintf(id, sizeof id, "device.%s", inv_utf8(wide));
         inv_line("fact", id, "service:%s:problem:%lu", service, problem);
         if (_wcsnicmp(wide, L"PCI\\", 4)) continue;
         ++pci;
         for (CONFIGRET more = CM_Get_Child(&child, d, 0); more == CR_SUCCESS; more = CM_Get_Sibling(&child, child, 0)) ++children;
-        device_text(d, &DEVPKEY_Device_LocationPaths, parts[0], sizeof parts[0]);
-        device_text(d, &DEVPKEY_PciDevice_DeviceType, parts[1], sizeof parts[1]);
-        device_text(d, &DEVPKEY_PciDevice_CurrentLinkSpeed, parts[2], sizeof parts[2]);
-        device_text(d, &DEVPKEY_PciDevice_CurrentLinkWidth, parts[3], sizeof parts[3]);
-        device_text(d, &DEVPKEY_Device_Address, parts[4], sizeof parts[4]);
-        device_text(d, &DEVPKEY_Device_BusNumber, parts[5], sizeof parts[5]);
+        device_text(d, &DEVPKEY_Device_LocationPaths, parts[0]);
+        device_text(d, &DEVPKEY_PciDevice_DeviceType, parts[1]);
+        device_text(d, &DEVPKEY_PciDevice_CurrentLinkSpeed, parts[2]);
+        device_text(d, &DEVPKEY_PciDevice_CurrentLinkWidth, parts[3]);
+        device_text(d, &DEVPKEY_Device_Address, parts[4]);
+        device_text(d, &DEVPKEY_Device_BusNumber, parts[5]);
         snprintf(id, sizeof id, "pci.%s", parts[0]);
         inv_line("fact", id, "%s:bus:%s:address:%s:type:%s:children:%u:problem:%lu", inv_utf8(wide), parts[5], parts[4], parts[1],
                  children, problem);
@@ -599,7 +620,75 @@ static void device_facts(void)
     inv_line("fact", "devices.pci", "%u", pci);
 }
 
+/* ---- Volumes ---- */
+
+/** The names in the root of a volume, separated by a character that no name can hold. */
+static void root_facts(const wchar_t *volume, const char *key)
+{
+    wchar_t all[80];
+    WIN32_FIND_DATAW entry;
+    size_t n = 0, room = 65536;
+    swprintf(all, _countof(all), L"%ls*", volume);
+    const HANDLE find = FindFirstFileW(all, &entry);
+    if (find == INVALID_HANDLE_VALUE) {
+        inv_line("fact", key, "error:%lu", GetLastError());
+        return;
+    }
+    char *names = inv_zalloc(room, 1);
+    do {
+        if (!wcscmp(entry.cFileName, L".") || !wcscmp(entry.cFileName, L"..")) continue;
+        if (room - n < InvUtf8Room + 1) {
+            char *more = inv_zalloc(room *= 2, 1);
+            memcpy(more, names, n);
+            free(names);
+            names = more;
+        }
+        n += (size_t)snprintf(names + n, room - n, "/%s", inv_utf8(entry.cFileName));
+    } while (FindNextFileW(find, &entry));
+    FindClose(find);
+    inv_line("fact", key, "%s", n ? names + 1 : "empty");
+    free(names);
+}
+
+/** Every volume by its letter, or by its identifier if it has none. The medium our loader came from is one, if it is
+ * still there. */
+static void volume_facts(void)
+{
+    wchar_t name[64];
+    unsigned count = 0;
+    const UINT mode = SetErrorMode(SEM_FAILCRITICALERRORS); /* no question for a medium */
+    const HANDLE find = FindFirstVolumeW(name, _countof(name));
+    if (find == INVALID_HANDLE_VALUE) {
+        inv_line("fact", "volumes", "error:%lu", GetLastError());
+        SetErrorMode(mode);
+        return;
+    }
+    do {
+        wchar_t path[MAX_PATH + 1] = L"", label[MAX_PATH + 1], format[MAX_PATH + 1];
+        DWORD serial, longest, flags, got;
+        char key[64];
+        const UINT type = GetDriveTypeW(name);
+        if (GetVolumePathNamesForVolumeNameW(name, path, _countof(path), &got) && wcslen(path) == 3)
+            snprintf(key, sizeof key, "volume.%c", (char)path[0]);
+        else snprintf(key, sizeof key, "volume.%.38s", inv_utf8(name + 10)); /* behind \\?\Volume */
+        if (GetVolumeInformationW(name, label, _countof(label), &serial, &longest, &flags, format, _countof(format)))
+            inv_line("fact", key, "type:%u:file-system:%s:label:%s:serial:%08lX:flags:%08lX", type, inv_utf8(format), inv_utf8(label),
+                     serial, flags);
+        else inv_line("fact", key, "type:%u:error:%lu", type, GetLastError());
+        strcat(key, ".root");
+        root_facts(name, key);
+        ++count;
+    } while (FindNextVolumeW(find, name, _countof(name)));
+    FindVolumeClose(find);
+    SetErrorMode(mode);
+    inv_line("fact", "volumes", "%u", count);
+}
+
 /* ---- WMI ---- */
+
+/** A provider that hangs must not hang the program: no answer may take longer than OneWait, all together AllWait. */
+enum { OneWait = 30000, AllWait = 180000 };
+static UINT64 wmi_end;
 
 static void wmi_value(const char *key, VARIANT *v)
 {
@@ -608,13 +697,15 @@ static void wmi_value(const char *key, VARIANT *v)
         inv_line("fact", key, "null");
     } else if (v->vt == (VT_ARRAY | VT_I4)) {
         LONG low = 0, high = -1, item;
-        char all[512] = "";
-        int n = 0;
         SafeArrayGetLBound(v->parray, 1, &low);
         SafeArrayGetUBound(v->parray, 1, &high);
-        for (LONG i = low; i <= high && n < 480; ++i)
-            if (SUCCEEDED(SafeArrayGetElement(v->parray, &i, &item))) n += snprintf(all + n, sizeof all - n, ":%ld", item);
+        const size_t room = 12 * (size_t)(high - low + 1) + 1; /* ":-2147483648" */
+        char *all = inv_zalloc(room, 1);
+        int n = 0;
+        for (LONG i = low; i <= high; ++i)
+            if (SUCCEEDED(SafeArrayGetElement(v->parray, &i, &item))) n += snprintf(all + n, room - n, ":%ld", item);
         inv_line("fact", key, "%s", n ? all + 1 : "none");
+        free(all);
     } else {
         VariantInit(&text);
         const HRESULT hr = VariantChangeType(&text, v, VARIANT_ALPHABOOL, VT_BSTR);
@@ -622,6 +713,12 @@ static void wmi_value(const char *key, VARIANT *v)
         else inv_line("fact", key, "%s", text.bstrVal ? inv_utf8(text.bstrVal) : "");
         VariantClear(&text);
     }
+}
+
+static LONG wmi_wait(void)
+{
+    const UINT64 now = GetTickCount64();
+    return now >= wmi_end ? 0 : wmi_end - now < OneWait ? (LONG)(wmi_end - now) : OneWait;
 }
 
 /** One query. @p properties NULL: only the number of instances. */
@@ -636,7 +733,7 @@ static void wmi_class(IWbemServices *services, const wchar_t *class_name, const 
     swprintf(text, _countof(text), L"SELECT * FROM %ls", class_name);
     BSTR query = SysAllocString(text), language = SysAllocString(L"WQL");
     HRESULT hr = IWbemServices_ExecQuery(services, language, query, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, NULL, &found);
-    while (SUCCEEDED(hr) && (hr = IEnumWbemClassObject_Next(found, WBEM_INFINITE, 1, &object, &got)) == WBEM_S_NO_ERROR && got) {
+    while (SUCCEEDED(hr) && (hr = IEnumWbemClassObject_Next(found, wmi_wait(), 1, &object, &got)) == WBEM_S_NO_ERROR && got) {
         for (unsigned i = 0; properties && properties[i]; ++i) {
             VARIANT v;
             VariantInit(&v);
@@ -648,7 +745,7 @@ static void wmi_class(IWbemServices *services, const wchar_t *class_name, const 
         ++count;
     }
     snprintf(key, sizeof key, "wmi.%s", inv_utf8(class_name));
-    if (FAILED(hr)) inv_line("fact", key, "error:%08lX", hr);
+    if (FAILED(hr) || hr == WBEM_S_TIMEDOUT) inv_line("fact", key, "error:%08lX", hr);
     else inv_line("fact", key, "instances:%u", count);
     if (found) IEnumWbemClassObject_Release(found);
     SysFreeString(query);
@@ -661,7 +758,8 @@ static IWbemServices *wmi_connect(IWbemLocator *locator, const wchar_t *space, c
 {
     IWbemServices *services = NULL;
     BSTR name = SysAllocString(space);
-    HRESULT hr = IWbemLocator_ConnectServer(locator, name, NULL, NULL, NULL, 0, NULL, NULL, &services);
+    /* The flag limits the call to two minutes. */
+    HRESULT hr = IWbemLocator_ConnectServer(locator, name, NULL, NULL, NULL, WBEM_FLAG_CONNECT_USE_MAX_WAIT, NULL, NULL, &services);
     SysFreeString(name);
     if (SUCCEEDED(hr))
         hr = CoSetProxyBlanket((IUnknown *)services, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, NULL, RPC_C_AUTHN_LEVEL_CALL,
@@ -670,12 +768,13 @@ static IWbemServices *wmi_connect(IWbemLocator *locator, const wchar_t *space, c
     return FAILED(hr) ? NULL : services;
 }
 
-static void wmi_facts(void)
+static void wmi_facts(int serial)
 {
     /** Classes whose emptiness alone is known to give a virtual machine away. */
     static const wchar_t *const counted[] = {L"Win32_Fan", L"Win32_TemperatureProbe", L"Win32_VoltageProbe", L"Win32_CacheMemory",
                                              L"Win32_PortConnector", L"Win32_MemoryDevice", L"Win32_MemoryArray"};
     IWbemLocator *locator = NULL;
+    wmi_end = GetTickCount64() + AllWait;
     HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     if (SUCCEEDED(hr))
         hr = CoInitializeSecurity(NULL, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, NULL, EOAC_NONE, NULL);
@@ -700,7 +799,7 @@ static void wmi_facts(void)
         wmi_class(s, L"Win32_PhysicalMemory", LIST(L"Capacity", L"DeviceLocator", L"Manufacturer", L"PartNumber", L"Speed"));
         wmi_class(s, L"Win32_VideoController", LIST(L"Name", L"PNPDeviceID", L"AdapterRAM"));
         wmi_class(s, L"Win32_NetworkAdapter", LIST(L"Name", L"PNPDeviceID", L"MACAddress"));
-        wmi_class(s, L"Win32_SerialPort", LIST(L"DeviceID", L"PNPDeviceID", L"MaxBaudRate", L"Status"));
+        if (serial) wmi_class(s, L"Win32_SerialPort", LIST(L"DeviceID", L"PNPDeviceID", L"MaxBaudRate", L"Status"));
         for (unsigned i = 0; i < _countof(counted); ++i) wmi_class(s, counted[i], NULL);
         IWbemServices_Release(s);
     }
@@ -744,7 +843,7 @@ void inv_com_facts(const wchar_t *name)
     CloseHandle(port);
 }
 
-void inv_windows_facts(void)
+void inv_windows_facts(int serial)
 {
     inv_at("features of Windows");
     feature_facts();
@@ -763,6 +862,8 @@ void inv_windows_facts(void)
     event_facts();
     inv_at("devices");
     device_facts();
+    inv_at("volumes");
+    volume_facts();
     inv_at("WMI");
-    wmi_facts();
+    wmi_facts(serial);
 }

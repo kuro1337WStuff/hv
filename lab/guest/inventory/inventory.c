@@ -15,10 +15,14 @@
  * | `fact` | one value, the same on every processor | yes |
  * | `cpu` | one value for each processor, separated by `|` | yes |
  * | `vary` | the value changed between two passes on one processor; the first one is shown | only that it varies |
- * | `time` | a measured cost, see inv_time.c | never as equal |
- * | `meta` | about this run: revision, rights, uptime. The last line is `meta end=complete` | no |
+ * | `time` | a measured cost, see inv_time.c, or the time the firmware took | never as equal |
+ * | `meta` | about this run: revision, rights, logon, uptime. The last line is `meta end=complete` | no |
  *
- * The output holds serial numbers of the machine (SMBIOS, firmware variables). It does not belong into a repository.
+ * The output holds serial numbers of the machine (SMBIOS, firmware variables), and its second line says so. It does not
+ * belong into a repository.
+ *
+ * `meta logon` is `interactive` for a program of somebody at the desktop and `other` for one started over the network or
+ * by a service. Windows refuses the second one WMI and the event logs if it is no administrator.
  *
  * Exit code: 0 the output is complete, 1 it could not be written or the start with other rights failed, 2 usage.
  */
@@ -78,23 +82,25 @@ void inv_line(const char *kind, const char *key, const char *format, ...)
     if (text != small) free(text);
 }
 
+/** Writes the SHA-256 of the bytes as text, or the error of the call. */
+static void hash_text(char to[65], const void *data, size_t size)
+{
+    BYTE hash[32];
+    const NTSTATUS status = BCryptHash(BCRYPT_SHA256_ALG_HANDLE, NULL, 0, (PUCHAR)data, (ULONG)size, hash, sizeof hash);
+    if (status) snprintf(to, 65, "error:%08lX", status);
+    else for (unsigned i = 0; i < sizeof hash; ++i) snprintf(to + 2 * i, 3, "%02X", hash[i]);
+}
+
 void inv_bytes(const char *key, const void *data, size_t size, size_t most)
 {
     const BYTE *p = data;
-    BYTE hash[32];
     if (size > most) {
-        const NTSTATUS status = BCryptHash(BCRYPT_SHA256_ALG_HANDLE, NULL, 0, (PUCHAR)p, (ULONG)size, hash, sizeof hash);
-        if (status) {
-            inv_line("fact", key, "bytes:%zu:sha256:error:%08lX", size, status);
-            return;
-        }
+        char hash[65];
+        hash_text(hash, data, size);
+        inv_line("fact", key, "bytes:%zu:sha256:%s", size, hash);
+        return;
     }
     head("fact", key);
-    if (size > most) {
-        fprintf(out, "bytes:%zu:sha256:", size);
-        p = hash;
-        size = sizeof hash;
-    }
     for (size_t i = 0; i < size; ++i) fprintf(out, "%02X", p[i]);
     fputc('\n', out);
 }
@@ -114,13 +120,17 @@ void inv_emit(const char *key, const InvText *v, unsigned passes)
 
 const char *inv_utf8(const wchar_t *wide)
 {
-    static char ring[8][1024];
+    static char ring[8][InvUtf8Room];
     static unsigned turn;
     char *to = ring[turn++ % 8];
-    size_t n = wcslen(wide);
-    if (n > 340) n = 340; /* one UTF-16 unit is at most three bytes */
+    const size_t all = wcslen(wide), n = all > 340 ? 340 : all; /* one UTF-16 unit is at most three bytes */
     const int got = WideCharToMultiByte(CP_UTF8, 0, wide, (int)n, to, 1023, NULL, NULL);
     to[got] = 0;
+    if (all > n) {
+        char hash[65];
+        hash_text(hash, wide, all * sizeof *wide);
+        snprintf(to + got, (size_t)(InvUtf8Room - got), ":cut:%zu:sha256:%s", all, hash);
+    }
     return to;
 }
 
@@ -159,7 +169,7 @@ static void meta(void)
     DWORD got, level = 0;
     BYTE sid[SECURITY_MAX_SID_SIZE];
     DWORD sid_size = sizeof sid;
-    BOOL member = FALSE;
+    BOOL member = FALSE, desktop = FALSE;
     SYSTEMTIME now;
     if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
         GetTokenInformation(token, TokenElevation, &elevated, sizeof elevated, &got);
@@ -167,10 +177,14 @@ static void meta(void)
         CloseHandle(token);
     }
     if (CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, sid, &sid_size)) CheckTokenMembership(NULL, sid, &member);
+    sid_size = sizeof sid;
+    if (CreateWellKnownSid(WinInteractiveSid, NULL, sid, &sid_size)) CheckTokenMembership(NULL, sid, &desktop);
     GetSystemTime(&now);
     inv_line("meta", "rev", "%s", INVENTORY_REV);
+    inv_line("meta", "warning", "holds serial numbers and addresses that identify this machine; do not publish");
     /* Administrator in both senses: a token of Safer keeps "elevated" while the group and the level are gone. */
     inv_line("meta", "rights", "%s", member && level >= SECURITY_MANDATORY_HIGH_RID ? "admin" : "user");
+    inv_line("meta", "logon", "%s", desktop ? "interactive" : "other");
     inv_line("meta", "token", "elevated:%lu:member:%d:integrity:%04lX", elevated.TokenIsElevated, member, level);
     inv_line("meta", "utc", "%04u-%02u-%02uT%02u:%02u:%02uZ", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute,
              now.wSecond);
@@ -251,7 +265,7 @@ int wmain(int argc, wchar_t **argv)
     settle();
     inv_cpu_facts();
     settle();
-    inv_windows_facts();
+    inv_windows_facts(com != NULL);
     if (com) inv_com_facts(com);
     settle();
     if (times) inv_times();

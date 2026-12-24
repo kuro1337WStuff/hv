@@ -141,6 +141,38 @@ static void offsets(void)
     }
 }
 
+/** MPERF (@p which 0) or APERF (1) as RDPRU gives them to a program. */
+static UINT64 performance(const void *rdpru, UINT64 which, DWORD *error)
+{
+    InvRegs r = {0};
+    r.rcx = which;
+    *error |= inv_try(rdpru, &r);
+    return r.rdx << 32 | (UINT32)r.rax;
+}
+
+/** The time-stamp counter against the two counters of the clock the processor really had, over many times one action. What
+ * a hypervisor takes from one of them and not from the others moves their ratio away from that of an action without exit. */
+static void performance_counters(void)
+{
+    enum { Times = 1000 };
+    static const BYTE code[] = {0x0f, 0x01, 0xfd};
+    static const struct {
+        const char *name;
+        void (*run)(unsigned);
+    } actions[] = {{"rdtsc", do_rdtsc}, {"cpuid", do_cpuid}, {"vmmcall", do_vmmcall}, {"ud2", do_ud2}};
+    const void *rdpru = inv_code(code, sizeof code);
+    for (unsigned a = 0; a < _countof(actions); ++a) {
+        char key[40];
+        DWORD error = 0;
+        const UINT64 a0 = performance(rdpru, 1, &error), m0 = performance(rdpru, 0, &error), t0 = __rdtsc();
+        for (unsigned n = 0; n < Times; ++n) actions[a].run(n);
+        const UINT64 t = __rdtsc() - t0, m = performance(rdpru, 0, &error) - m0, p = performance(rdpru, 1, &error) - a0;
+        snprintf(key, sizeof key, "performance.%s", actions[a].name);
+        if (error) inv_line("time", key, "error:%08lX", error);
+        else inv_line("time", key, "n:%u:tsc:%llu:mperf:%llu:aperf:%llu", (unsigned)Times, t, m, p);
+    }
+}
+
 /** Rate of the time-stamp counter against Windows' clocks, and how often and how long a spinning program was away. */
 static void rates(void)
 {
@@ -196,6 +228,7 @@ void inv_times(void)
         WaitForSingleObject(counter, INFINITE);
         CloseHandle(counter);
     }
+    performance_counters();
     offsets();
     rates();
     VirtualFree(far_page, 0, MEM_RELEASE);
