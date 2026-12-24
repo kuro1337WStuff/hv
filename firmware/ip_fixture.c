@@ -86,8 +86,8 @@ static void apic_x2_on(void)
     int r[4];
     __cpuid(r, 1);
     if (!(r[2] >> 21 & 1)) stop("FIXTURE NO X2APIC");
-    apic_find();
-    if (!apic_x2) __writemsr(0x1b, __readmsr(0x1b) | 0x400);
+    const uint64_t base = __readmsr(0x1b); /* not by apic_find(): apic_x2 may be read elsewhere now */
+    if (!(base >> 10 & 1)) __writemsr(0x1b, base | 0x400);
     apic_find();
     if (!apic_x2) stop("FIXTURE X2APIC");
 #endif
@@ -601,8 +601,10 @@ static void apic_send(uint32_t id, uint32_t low)
         if (ask(IpAskClock) - begin > units(1000)) stop("FIXTURE ICR");
 }
 
-/** What another processor does. Nothing else of the fixture runs until it is done, so the
- * checks may keep their static variables. */
+/** What another processor does. The first one only waits until it is done, so the checks may
+ * keep their static variables. But it sends the second STARTUP while this one runs already, by
+ * apic_x2 and apic_base: apic_x2_on() must not write a mode there that it is about to leave
+ * (trial 438, APIC PAGE IN X2APIC MODE). */
 static void other_main(void)
 {
     const uint32_t me = other_index;
@@ -648,7 +650,7 @@ static void start_others(void)
         apic_send(ids[i], 0x4600 | ip_start_vector(start_page));
         other_wait(OtherHere, 1000, "FIXTURE OTHER START");
         other_wait(OtherDone, 20000, "FIXTURE OTHER CHECKS");
-        apic_find(); /* the other one has written what it found for itself */
+        apic_find(); /* check_timer() of the other one has written what it found for itself */
     }
     if (n + 1 != cpus) stop("FIXTURE OTHER COUNT");
 }
