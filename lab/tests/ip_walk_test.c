@@ -66,11 +66,12 @@ static int check_walk(void)
     /* The PAT bit of a 4 KiB leaf is bit 7; index 4 is WB after a reset. */
     fresh(); memory[4][I1] |= 0x80; CHECK(walk(Linear) == 0x123456789210);
     put(0x668, 0x0007040100070406); CHECK(!walk(Linear));
-    fresh(); memory[1][I4] |= 0x80; CHECK(!walk(Linear));              /* no leaf there */
+    fresh(); memory[1][I4] = 0x87; CHECK(!walk(Linear));               /* no leaf there, whatever its address */
     /* 2 MiB and 1 GiB: the PAT bit is bit 12, and what lies above it must be 0. */
     fresh(); memory[3][I2] = 0x123456600087; CHECK(walk(Linear) == 0x123456643210);
     memory[3][I2] |= 0x1000; CHECK(walk(Linear) == 0x123456643210);
     put(0x668, 0x0007040100070406); CHECK(!walk(Linear));
+    memory[3][I2] &= ~0x1000ull; CHECK(walk(Linear) == 0x123456643210); /* bit 7 is PS there, not PAT */
     for (unsigned bit = 13; bit < 21; ++bit) { fresh(); memory[3][I2] = 0x123456600087 | 1ull << bit; CHECK(!walk(Linear)); }
     fresh(); memory[2][I3] = 0x123440000087; CHECK(walk(Linear) == 0x123475a43210);
     for (unsigned bit = 13; bit < 30; ++bit) { fresh(); memory[2][I3] = 0x123440000087 | 1ull << bit; CHECK(!walk(Linear)); }

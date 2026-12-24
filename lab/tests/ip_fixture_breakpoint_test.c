@@ -63,7 +63,7 @@ static int check_verdict(void)
         if (!p) { printf("no phase %s\n", row[i].phase); return 1; }
         const char *got = bp_verdict(p, &row[i].seen);
         if (row[i].want ? !is(got, row[i].want) : got != 0) {
-            printf("row %u, %s: %s\n", i, row[i].phase, got ? got : "passed");
+            printf("line %d: failed: row %u of %s: %s\n", __LINE__, i, row[i].phase, got ? got : "no name");
             return 1;
         }
     }
