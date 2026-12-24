@@ -405,8 +405,9 @@ static inline const char *ip_smp_event_back(uint8_t *vmcb)
     return 0;
 }
 
-/** For a new start, by its sender before the step to IpSmpStarting. `pending`, `noted` and
- * `sending` stay: other processors may be at work on them. */
+/** For a new start, by the sender that has made the step to IpSmpStarting and before its
+ * STARTUP goes out: of two senders only one gets here, and the target does not run yet.
+ * `pending`, `noted` and `sending` stay: other processors may be at work on them. */
 static inline void ip_smp_fresh(IpSmpCpu *c)
 {
     c->waiting = 0;

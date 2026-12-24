@@ -18,10 +18,19 @@
  *   HV:IP:MSRGP  an MSR access of the guest ended in #GP; the first 32 of them
  *   HV:IP:EXITS  the number of exits is a power of two, from 4096 on: where the guest is
  *   HV:IP:EXIT, HV:IP:KERNEL
- *   HV:IP:APICBASE, HV:IP:MICROCODE, HV:IP:P0, HV:IP:SKINIT, HV:IP:MTRROFF
- *                what the guest did there; the first 32 of them together. MTRROFF: it
- *                cleared MTRRdefType.E, which is held back (ip_msr.h)
- *   HV:IP:STOP=<name>, HV:IP:AT and HV:IP:REGS, HV:STOCK:STOP:<name>
+ *   HV:IP:APICBASE, HV:IP:MICROCODE, HV:IP:P0, HV:IP:SKINIT, HV:IP:MTRROFF,
+ *   HV:IP:STARTUP:WITHOUT:INIT, HV:IP:MESSAGE:NOBODY
+ *                what the guest did there; the first 32 of them together on each processor.
+ *                MTRROFF: it cleared MTRRdefType.E, which is held back (ip_msr.h). The last
+ *                two: a STARTUP that was not sent, a message to an ID the MADT does not have
+ *   HV:IP:JOIN   another processor is about to enter the guest; START counts its starts
+ *   HV:IP:LEAVE  it has taken an INIT, with three registers of its APIC as that left them
+ *   HV:IP:STARTUP:AGAIN, HV:IP:STRAY, HV:IP:INIT:FIRST, HV:IP:NOANSWER
+ *                a STARTUP was sent a second time; a processor arrived that nobody has
+ *                started, and halts; an INIT for processor 0, which resets the machine;
+ *                the processor that a wait of ip_processors.h ended for
+ *   HV:IP:STOP=<name>, HV:IP:ON with several processors: which one, HV:IP:AT and
+ *   HV:IP:REGS, HV:STOCK:STOP:<name>
  * The last one is the line on which the bench tools end a run. No stop line is ever
  * left out. A minute later the hypervisor resets the machine, if its firmware says how. */
 #ifndef HV_IP_HOST_H
@@ -37,74 +46,151 @@
 #include "ip_map.h"
 #include "ip_msr.h"
 #include "ip_port.h"
+#include "ip_smp.h"
 #include "ip_tables.h"
+#include "ip_apic_store.h"
 #include "stock_hypercall.h"
+#include "stock_smp_ipi.h" /* stock_smp_vmcb_init_state, stock_smp_vmcb_sipi_state */
 #pragma intrinsic(_disable)
 
-enum { IpHostStack = 0x8000, IpIstStack = 0x2000, IpHostPool = 64 };
+enum {
+    IpHostStack = 0x8000, IpIstStack = 0x2000,
+    IpHostPool = 64,  /**< pages for its own tables. One maps 2 MiB; too few end in HOST MAP POOL */
+    IpLineMost = 512  /**< longer than any line of the hypervisor, with its zero */
+};
 
-/** All memory of the hypervisor but its code and its two sets of page tables. The
- * members before `gdt` are whole pages. Zeroed by the loader. */
+/** What each processor has of its own. The members before `gdt` are whole pages. Zeroed
+ * by the loader, IP_CPU_BYTES apart. */
 typedef struct {
     uint8_t vmcb[0x1000];
     uint8_t save[0x1000];  /**< for VM_HSAVE_PA: the processor's, never touched here */
     uint8_t host[0x1000];  /**< the host's side of VMSAVE */
-    uint8_t iopm[IpIopmBytes];
-    uint8_t msrpm[StockMsrpmBytes];
-    uint64_t idt[512];
     uint8_t guard[0x1000]; /**< not mapped: a stack that is too deep ends in #DF */
     uint8_t stack[IpHostStack];
     uint8_t ist[IpIstCount][IpIstStack];
-    uint64_t gdt[IpGdtBytes / 8];
+    uint64_t gdt[IpGdtBytes / 8]; /**< its address leads back to this record: ip_cpu() */
     uint8_t tss[(IpTssBytes + 15) & ~15];
     IpBank bank;
     IpStart start;
+    IpMsrGuest guest;
+    uint64_t exits;
+    uint32_t index;        /**< of its IpSmpCpu too; 0 is the one that the loader ran on */
+    uint32_t used;         /**< characters in `line` */
+    uint32_t vector;       /**< of the guest's STARTUP; written by its sender */
+    uint32_t starts;
+    volatile uint32_t nmis; /**< taken by ip_nmi_gate */
+    volatile uint8_t sx;   /**< a redirected INIT was taken: the processor has to leave */
+    uint8_t x2;            /**< its APIC is in x2APIC mode */
+    uint8_t refused;       /**< HV:IP:MSRGP lines so far */
+    uint8_t told;          /**< lines so far that ip_tell() counts */
+    char line[IpLineMost]; /**< goes to the log as a whole, so that no two lines mix */
+} IpCpu;
+_Static_assert(offsetof(IpCpu, gdt) % 0x1000 == 0 && offsetof(IpCpu, bank) % 16 == 0 && offsetof(IpCpu, stack) % 0x1000 == 0,
+               "pages are whole and MOVAPS is aligned");
+#define IP_CPU_BYTES ((sizeof(IpCpu) + 0xfff) & ~(size_t)0xfff)
+/** Whole pages for the IpSmpCpu of `cpus` processors. */
+#define IP_SMP_BYTES(cpus) (((cpus) * sizeof(IpSmpCpu) + 0xfff) & ~(size_t)0xfff)
+
+/** What all processors share. The members before `block` are whole pages. Zeroed by the
+ * loader. */
+typedef struct {
+    uint8_t iopm[IpIopmBytes];
+    uint8_t msrpm[StockMsrpmBytes];
+    uint64_t idt[512];
     uint64_t block, bytes, low;    /**< the hidden block and the hidden page below 1 MiB */
     uint64_t bridge, bridge_bytes; /**< the original's code around MOV CR3 */
+    uint64_t first;                /**< the IpCpu of processor 0 */
+    IpSmpCpu *smp;                 /**< one for each processor, in the same order */
+    uint32_t cpus;                 /**< processors that the MADT enables */
+    uint64_t apic;                 /**< with several: the page of the APIC, the same for all */
+    IpOthers others;               /**< what the start page gives to IpJoin */
+    IpSmpBoard board;
+    volatile long log_lock;        /**< for ip_log with the guest's port, and for the wire's session */
     StockNptPool pool;             /**< the hypervisor's own page tables */
     IpMap map;
     uint32_t fn80000001_edx, fn80000008_eax, fn8000001f_ebx;
     IpAdmit admit;
     IpMsrCpu cpu;
-    IpMsrGuest guest;
     IpClock clock;
-    uint64_t exits;
     uint16_t reset_port;           /**< of ip_acpi_reset_port(), 0 for none */
     uint8_t reset_value;
     uint8_t left, kernel;          /**< boot services have ended; EFER was written after */
     uint8_t keep;                  /**< the requests of ip_call.h stay open after that */
-    uint8_t refused;               /**< HV:IP:MSRGP lines so far */
-    uint8_t told;                  /**< lines so far of the five that ip_tell() counts */
-    uint32_t cpus;                 /**< processors that the MADT enables */
     StockHvSession session;
     StockHvStats stats;
 } IpHv;
-_Static_assert(offsetof(IpHv, gdt) % 0x1000 == 0 && offsetof(IpHv, bank) % 16 == 0 && offsetof(IpHv, stack) % 0x1000 == 0,
-               "pages are whole and MOVAPS is aligned");
+_Static_assert(offsetof(IpHv, block) % 0x1000 == 0, "pages are whole");
 #define IP_HV_BYTES ((sizeof(IpHv) + 0xfff) & ~(size_t)0xfff)
 
 static IpHv *ip_hv;       /* in the block; set before the copy is made */
 static IpLog ip_log;      /* numbers only, so the copy starts with the text so far */
 static uint8_t ip_inside; /* the loader's: it is a guest now and has no port */
 
+static IpCpu *ip_cpu_at(const IpHv *hv, uint32_t index) { return (IpCpu *)(hv->first + index * IP_CPU_BYTES); }
+
+/** The record of the processor this runs on, by the GDT it has loaded. NULL in the loader,
+ * which runs on the firmware's. */
+static IpCpu *ip_cpu(void)
+{
+    uint8_t gdtr[16];
+    if (!ip_hv) return 0;
+    _sgdt(gdtr);
+    const uint64_t at = ip_le64(gdtr + 2) - offsetof(IpCpu, gdt) - ip_hv->first;
+    return at < ip_hv->cpus * IP_CPU_BYTES ? (IpCpu *)(ip_hv->first + at) : 0;
+}
+
+/** Take the log for one line or one access to the guest's port. GIF stays 0 while it is
+ * held: an INIT that made its owner leave would leave the lock behind. After a second,
+ * far longer than a line takes, the caller goes on without it: a line that mixes with
+ * another one says more than none.
+ * @return 1 if ip_log_give() has to follow. */
+static int ip_log_take_lock(void)
+{
+    if (!_InterlockedCompareExchange(&ip_hv->log_lock, 1, 0)) return 1;
+    const uint64_t end = ip_clock_deadline(&ip_hv->clock, IP_CLOCK_UNITS_PER_SECOND);
+    while (_InterlockedCompareExchange(&ip_hv->log_lock, 1, 0)) {
+        if (ip_clock_due(end)) return 0;
+        _mm_pause();
+    }
+    return 1;
+}
+static void ip_log_give(int taken) { if (taken) _InterlockedExchange(&ip_hv->log_lock, 0); }
+
+/** Text for the log. In the hypervisor it waits in the processor's record until its line
+ * is complete. */
 static void ip_out(const char *text)
 {
-    if (ip_inside) ip_say(text); else ip_log_text(&ip_log, text);
+    if (ip_inside) { ip_say(text); return; }
+    IpCpu *c = ip_cpu();
+    if (!c) { ip_log_text(&ip_log, text); return; }
+    for (; *text; ++text) {
+        c->line[c->used++] = *text;
+        if (*text != '\n' && c->used < IpLineMost - 1) continue;
+        c->line[c->used] = 0;
+        c->used = 0;
+        const int taken = ip_log_take_lock();
+        ip_log_text(&ip_log, c->line);
+        ip_log_give(taken);
+    }
 }
 static void ip_field(const char *name, uint64_t value)
 {
+    char digits[17];
+    ip_log_digits(value, digits);
     ip_out(name);
-    if (ip_inside) ip_say_hex(value); else ip_log_hex(&ip_log, value);
+    ip_out(digits);
 }
 
 /** The two lines of a stop. */
 static void ip_stop_lines(const char *name)
 {
+    const IpCpu *c = ip_cpu();
     ip_out("HV:IP:STOP="); ip_out(name); ip_out("\r\n");
-    if (ip_hv && ip_hv->exits) {
-        const uint8_t *v = ip_hv->vmcb;
-        const IpBank *b = &ip_hv->bank;
-        ip_field("HV:IP:AT:EXITS=", ip_hv->exits);
+    if (c && ip_hv->cpus > 1) { ip_field("HV:IP:ON:CPU=", c->index); ip_out("\r\n"); }
+    if (c && c->exits) {
+        const uint8_t *v = c->vmcb;
+        const IpBank *b = &c->bank;
+        ip_field("HV:IP:AT:EXITS=", c->exits);
         ip_field(":CODE=", ip_vmcb64(v, 0x070)); ip_field(":INFO1=", ip_vmcb64(v, 0x078));
         ip_field(":INFO2=", ip_vmcb64(v, 0x080)); ip_field(":INT=", ip_vmcb64(v, 0x088));
         ip_field(":NEXT=", ip_vmcb64(v, 0x0c8)); ip_field(":RIP=", ip_vmcb64(v, 0x578));
@@ -122,11 +208,21 @@ static void ip_stop_lines(const char *name)
     ip_out("HV:STOCK:STOP:"); ip_out(name); ip_out("\r\n");
 }
 
-/** Stop the machine, and reset it after a minute. In the hypervisor GIF is 0, so nothing
- * wakes the HLT. In the loader as a guest the hypervisor prints and stops. */
+/** The end of this processor. In the hypervisor GIF is 0, so nothing wakes the HLT. */
+__declspec(noreturn) static void ip_halt(const IpCpu *c)
+{
+    if (c) ip_smp_stopped(&ip_hv->smp[c->index]);
+    for (;;) { _disable(); __halt(); }
+}
+static void ip_others_stop(IpCpu *c); /* ip_processors.h */
+
+/** Stop the machine, and reset it after a minute. In the loader as a guest the hypervisor
+ * prints and stops. */
 __declspec(noreturn) static void ip_stop(const char *name)
 {
     if (ip_inside) ip_send(IpCallStop, name);
+    IpCpu *c = ip_cpu();
+    if (c) ip_others_stop(c);
     ip_stop_lines(name);
     ip_log_drain(&ip_log);
     if (ip_hv && ip_hv->reset_port) {
@@ -134,8 +230,17 @@ __declspec(noreturn) static void ip_stop(const char *name)
         while (!ip_clock_due(deadline)) _mm_pause();
         __outbyte(ip_hv->reset_port, ip_hv->reset_value);
     }
-    for (;;) { _disable(); __halt(); }
+    ip_halt(c);
 }
+
+/* StockSmpCpuOps of the processor this runs on. */
+static void op_cpuid(void *ctx, uint32_t leaf, uint32_t subleaf, uint32_t out[4])
+{
+    (void)ctx;
+    __cpuidex((int *)out, (int)leaf, (int)subleaf);
+}
+static uint64_t op_rdmsr(void *ctx, uint32_t msr) { (void)ctx; return __readmsr(msr); }
+static void op_wrmsr(void *ctx, uint32_t msr, uint64_t value) { (void)ctx; __writemsr(msr, value); }
 
 /** Read what the processor says about memory types. An MSR it does not have counts as 0.
  * Needs ip_msr_gp_gate in the loaded IDT. */
@@ -150,43 +255,111 @@ static void ip_map_read(IpMapCpu *c, uint32_t fn80000001_edx, uint32_t fn8000000
     }
 }
 
+static IpCpu *ip_cpu_of(IpStart *start) { return (IpCpu *)((uint8_t *)start - offsetof(IpCpu, start)); }
+
+/** Flush the guest's translations at the next entry (Table 15-9, p. 1014). */
+static void ip_flush(IpCpu *c)
+{
+    *(volatile uint8_t *)(c->vmcb + 0x05c) = ip_hv->admit.svm_edx >> 6 & 1 ? 3 : 1;
+}
+
+/** A line about something that the guest may do as often as it likes, with one counter for
+ * all of them: a line takes the UART milliseconds, and the guest waits for it. */
+static void ip_tell(IpCpu *c, const char *name, uint64_t value)
+{
+    if (c->told == 32) return;
+    ++c->told;
+    ip_field(name, value); ip_out("\r\n");
+}
+
+#include "ip_processors.h"
+
 /* ---- before the first VMRUN ---- */
 const char *IpPrepare(IpStart *start)
 {
     IpHv *hv = ip_hv;
-    const char *why = ip_state_fill(hv->vmcb, &start->live, (const uint8_t *)start->live.gdt_base);
+    uint8_t *vmcb = ip_cpu_of(start)->vmcb;
+    const char *why = ip_state_fill(vmcb, &start->live, (const uint8_t *)start->live.gdt_base);
     if (why) return why;
-    ip_state_controls(hv->vmcb, (uint64_t)hv->iopm, (uint64_t)hv->msrpm, hv->map.root, 1, hv->cpus > 1);
-    ip_admit_vmcb(hv->vmcb, &hv->admit);
+    ip_state_controls(vmcb, (uint64_t)hv->iopm, (uint64_t)hv->msrpm, hv->map.root, 1, hv->cpus > 1);
+    ip_admit_vmcb(vmcb, &hv->admit);
     /* WP so that a read-only page is one for us too; no TS or EM, no CD or NW. */
     start->cr0 = (start->live.cr0 | 0x80010001u) & ~UINT64_C(0x6000000c);
     start->cr4 = 0x660; /* PAE, MCE, OSFXSR, OSXMMEXCPT; no global pages (pp. 510-512) */
     start->efer = start->live.efer | IpEferSvme | IpEferNxe;
+    for (uint32_t i = 1; i < hv->cpus; ++i) { /* the others run the hypervisor with the same */
+        ip_cpu_at(hv, i)->start.cr0 = start->cr0;
+        ip_cpu_at(hv, i)->start.cr4 = start->cr4;
+    }
 #if HV_FAULT_IP == 5
-    ip_vmcb_put32(hv->vmcb, IpVmcbInterrupt, IpIntMasking);
+    ip_vmcb_put32(vmcb, IpVmcbInterrupt, IpIntMasking);
 #elif HV_FAULT_IP == 6
     _sgdt(start->gdtr);
 #endif
     why = ip_host_gate(hv->block, hv->bytes, start->gdtr, start->idtr, start->cr3, start->stack);
-    return why ? why : ip_entry_gate(hv->vmcb, start->efer, hv->cpus > 1);
+    return why ? why : ip_entry_gate(vmcb, start->efer, hv->cpus > 1);
 }
 
-void IpHostStart(IpStart *start)
+/** The registers that the hypervisor has for itself on each processor. With several, INIT
+ * becomes #SX from here on (p. 1070). */
+static void ip_own_registers(IpCpu *c)
+{
+    const IpHv *hv = ip_hv;
+    __writemsr(0xc0010117u, (uint64_t)c->save);
+    if (hv->cpu.tsc_ratio && c->guest.tsc_ratio != UINT64_C(1) << 32) __writemsr(0xc0000104u, UINT64_C(1) << 32);
+    if (hv->admit.guest_spec_ctrl) __writemsr(0x48, 0); /* the guest's own is in the VMCB */
+    if (hv->cpus > 1) __writemsr(0xc0010114u, __readmsr(0xc0010114u) | 2);
+}
+
+/** A start of another processor: the state after INIT and a STARTUP with the guest's vector
+ * (pp. 965-967). What INIT keeps comes from the live registers at the first start, and from
+ * the VMCB and the bank at a later one, where the live ones hold the hypervisor's. */
+static int ip_start_other(IpCpu *c)
+{
+    IpSmpCpu *s = &ip_hv->smp[c->index];
+    const char *why = 0;
+    if (s->state != IpSmpStarting) {
+        ip_field("HV:IP:STRAY:CPU=", c->index); ip_field(":STATE=", (uint64_t)s->state); ip_out("\r\n");
+        ip_halt(c);
+    }
+    __writecr0(c->start.cr0);
+    c->start.efer = __readmsr(0xc0000080u);
+    c->x2 = (uint8_t)(__readmsr(0x1b) >> 10 & 1); /* first: a stop sends a message */
+    if (!c->start.begun) why = ip_join(c);
+    if (why) ip_stop(why);
+    ip_own_registers(c);
+    if (!c->start.begun) why = ip_join_map(c);
+    if (why) ip_stop(why);
+    c->start.begun = 1;
+    stock_smp_vmcb_init_state(c->vmcb, &c->bank.rbx, c->start.signature);
+    stock_smp_vmcb_sipi_state(c->vmcb, c->vector);
+    /* An INIT inside the guest's NMI handler leaves it set, and ip_smp_fresh() has forgotten
+     * the handler: the exit at the next IRET would come again and again. */
+    ip_vmcb_put32(c->vmcb, 0x00c, ip_vmcb32(c->vmcb, 0x00c) & ~(uint32_t)IpSmpV3Iret);
+    ip_flush(c); /* the paging mode changes (p. 1013) */
+    ip_field("HV:IP:JOIN:CPU=", c->index); ip_field(":ID=", s->id); ip_field(":VECTOR=", c->vector);
+    ip_field(":START=", ++c->starts); ip_field(":X2APIC=", c->x2); ip_out("\r\n");
+    if (!ip_smp_move(s, IpSmpStarting, IpSmpGuest)) ip_stop("PROCESSOR STATE");
+    return ip_enter(c);
+}
+
+int IpHostStart(IpStart *start)
 {
     IpHv *hv = ip_hv;
+    IpCpu *c = ip_cpu_of(start);
+    if (c->index) return ip_start_other(c);
     for (uint64_t at = 0; at < hv->bridge_bytes; at += 0x1000) {
         ip_host_unmap(&hv->pool, start->cr3, hv->bridge + at);
         __invlpg((void *)(hv->bridge + at));
     }
-    __writemsr(0xc0010117u, (uint64_t)hv->save);
-    if (hv->cpu.tsc_ratio && hv->guest.tsc_ratio != UINT64_C(1) << 32) __writemsr(0xc0000104u, UINT64_C(1) << 32);
-    if (hv->admit.guest_spec_ctrl) __writemsr(0x48, 0); /* the guest's own is in the VMCB */
+    ip_own_registers(c);
     /* #GP: a write of MTRRcap (p. 688), and the GHCB register in host mode (p. 1087). */
     uint64_t ghcb;
     const int write_faulted = ip_msr_write(0xfe, 0), read_faulted = ip_msr_read(0xc0010130u, &ghcb);
     ip_field("HV:IP:HOST:WRITEGP=", (uint64_t)write_faulted); ip_field(":READGP=", (uint64_t)read_faulted);
     ip_field(":CR0=", __readcr0()); ip_field(":CR3=", __readcr3()); ip_field(":CR4=", __readcr4());
     ip_field(":EFER=", __readmsr(0xc0000080u)); ip_out("\r\nHV:STOCK:RUN\r\n");
+    return ip_enter(c);
 }
 
 void IpFault(const IpTrap *trap)
@@ -199,28 +372,23 @@ void IpFault(const IpTrap *trap)
 }
 
 /* ---- exits ---- */
-/** Flush the guest's translations at the next entry (Table 15-9, p. 1014). */
-static void ip_flush(IpHv *hv)
-{
-    *(volatile uint8_t *)(hv->vmcb + 0x05c) = hv->admit.svm_edx >> 6 & 1 ? 3 : 1;
-}
-
 /** ip_exit_done() with the guest's DebugCtl.BTF, which is in the MSR: branch recording is
  * not virtualized here (p. 1025). */
-static const char *ip_done(IpHv *hv, uint64_t next)
+static const char *ip_done(IpCpu *c, uint64_t next)
 {
-    const int tf = (int)(ip_vmcb64(hv->vmcb, 0x570) >> 8 & 1);
-    return ip_exit_done(hv->vmcb, next, tf && (__readmsr(0x1d9) >> 1 & 1));
+    const int tf = (int)(ip_vmcb64(c->vmcb, 0x570) >> 8 & 1);
+    return ip_exit_done(c->vmcb, next, tf && (__readmsr(0x1d9) >> 1 & 1));
 }
 
-static uint64_t ip_answer(const IpHv *hv, uint64_t what)
+static uint64_t ip_answer(const IpCpu *c, uint64_t what)
 {
-    const IpLive *l = &hv->start.live;
+    const IpHv *hv = ip_hv;
+    const IpLive *l = &c->start.live;
     switch (what) {
     case IpAskBlock: return hv->block;
     case IpAskBlockBytes: return hv->bytes;
     case IpAskLow: return hv->low;
-    case IpAskExits: return hv->exits;
+    case IpAskExits: return c->exits;
     case IpAskClock: return ip_clock_now(&hv->clock);
     case IpAskCr0: return l->cr0;
     case IpAskCr3: return l->cr3;
@@ -242,11 +410,13 @@ static uint64_t ip_answer(const IpHv *hv, uint64_t what)
 }
 
 /** A request of ip_call.h. @return 0 if it is none. */
-static int ip_exit_call(IpHv *hv, IpBank *b)
+static int ip_exit_call(IpCpu *c)
 {
+    IpHv *hv = ip_hv;
+    const IpBank *b = &c->bank;
     char text[33];
     const uint64_t part[4] = {b->rdx, b->r8, b->r9, b->r10};
-    if (hv->vmcb[0x4cb] || ip_vmcb64(hv->vmcb, 0x5f8) != IP_CALL_KEY || (hv->left && !hv->keep)) return 0;
+    if (c->vmcb[0x4cb] || ip_vmcb64(c->vmcb, 0x5f8) != IP_CALL_KEY || (hv->left && !hv->keep)) return 0;
     switch (b->rcx) {
     case IpCallText:
     case IpCallStop:
@@ -257,11 +427,11 @@ static int ip_exit_call(IpHv *hv, IpBank *b)
         return 1;
     case IpCallAsk:
         if (part[0] >= IpAskCount) return 0;
-        ip_vmcb_put64(hv->vmcb, 0x5f8, ip_answer(hv, part[0]));
+        ip_vmcb_put64(c->vmcb, 0x5f8, ip_answer(c, part[0]));
         return 1;
     case IpCallLeft:
         hv->left = 1;
-        ip_field("HV:IP:EXIT:EXITS=", hv->exits); ip_out("\r\n");
+        ip_field("HV:IP:EXIT:EXITS=", c->exits); ip_out("\r\n");
         return 1;
     case IpCallKeep:
         if (hv->left) return 0;
@@ -274,47 +444,45 @@ static int ip_exit_call(IpHv *hv, IpBank *b)
 
 /** A request of the diagnostic wire (stock_hypercall.h), with the receipt the board
  * prints. @return 0 if it is none. */
-static int ip_exit_wire(IpHv *hv, IpBank *b)
+static int ip_exit_wire(IpCpu *c)
 {
 #if HV_WIRE
-    UINT64 rax = ip_vmcb64(hv->vmcb, 0x5f8);
-    hv->stats.exits = hv->exits;
-    if (!stock_wire_dispatch(&rax, &b->rcx, &b->rdx, &b->r8, &b->r10, &b->r11, hv->vmcb[0x4cb],
-                             &hv->session, &hv->stats, 0)) return 0;
-    ip_vmcb_put64(hv->vmcb, 0x5f8, rax);
+    IpHv *hv = ip_hv;
+    IpBank *b = &c->bank;
+    UINT64 rax = ip_vmcb64(c->vmcb, 0x5f8);
+    StockWireReceipt receipt = StockWireQuiet;
+    const int taken = ip_log_take_lock();
+    hv->stats.exits = c->exits;
+    const int ours = stock_wire_dispatch(&rax, &b->rcx, &b->rdx, &b->r8, &b->r10, &b->r11, c->vmcb[0x4cb],
+                                         &hv->session, &hv->stats, 0);
     const int accepted = b->r10 == HV_WIRE_ACCEPTED;
-    const StockWireReceipt receipt = stock_wire_receipt(&hv->stats, accepted);
+    const UINT64 last = hv->stats.wire_last_rcx;
+    if (ours) receipt = stock_wire_receipt(&hv->stats, accepted);
+    ip_log_give(taken);
+    if (!ours) return 0;
+    ip_vmcb_put64(c->vmcb, 0x5f8, rax);
     if (receipt == StockWireQuiet) return 1;
-    ip_field("HV:WIRE:RCX=", hv->stats.wire_last_rcx); ip_field(":R10=", b->r10); ip_field(":RAX=", rax);
-    ip_field(":CPL=", hv->vmcb[0x4cb]); ip_field(":CR3=", ip_vmcb64(hv->vmcb, 0x550)); ip_out("\r\n");
+    ip_field("HV:WIRE:RCX=", last); ip_field(":R10=", b->r10); ip_field(":RAX=", rax);
+    ip_field(":CPL=", c->vmcb[0x4cb]); ip_field(":CR3=", ip_vmcb64(c->vmcb, 0x550)); ip_out("\r\n");
     if (receipt == StockWirePrintLast) { ip_field("HV:WIRE:LIMIT:ACCEPTED=", (uint64_t)accepted); ip_out("\r\n"); }
     return 1;
 #else
-    (void)hv; (void)b;
+    (void)c;
     return 0;
 #endif
-}
-
-/** A line about something that the guest may do as often as it likes, with one counter for
- * all of them: a line takes the UART milliseconds, and the guest waits for it. */
-static void ip_tell(IpHv *hv, const char *name, uint64_t value)
-{
-    if (hv->told == 32) return;
-    ++hv->told;
-    ip_field(name, value); ip_out("\r\n");
 }
 
 /** #GP(0) for an MSR access. The first ones get a line: a guest that did not expect the
  * fault ends without saying where.
  * @param value of a write; a read has none. */
-static const char *ip_refuse_msr(IpHv *hv, uint32_t msr, int write, uint64_t value)
+static const char *ip_refuse_msr(IpCpu *c, uint32_t msr, int write, uint64_t value)
 {
-    if (hv->refused < 32) {
-        ++hv->refused;
+    if (c->refused < 32) {
+        ++c->refused;
         ip_field("HV:IP:MSRGP:MSR=", msr); ip_field(":WRITE=", (uint64_t)write);
-        ip_field(":VALUE=", write ? value : 0); ip_field(":RIP=", ip_vmcb64(hv->vmcb, 0x578)); ip_out("\r\n");
+        ip_field(":VALUE=", write ? value : 0); ip_field(":RIP=", ip_vmcb64(c->vmcb, 0x578)); ip_out("\r\n");
     }
-    return ip_exit_fault(hv->vmcb, IP_EVENT_GP0);
+    return ip_exit_fault(c->vmcb, IP_EVENT_GP0);
 }
 
 /** The guest writes a register that decides memory types: split the map first, for the
@@ -323,34 +491,87 @@ static const char *ip_refuse_msr(IpHv *hv, uint32_t msr, int write, uint64_t val
  * a model may ignore the write, as Family 1Ah Model 44h does for these two while
  * HWCR.SmmLock is set (PPR 57896 Rev. 3.00, pp. 27, 204, 213-214). The map follows what
  * the register holds, whatever the reason. A value that takes WB from the hypervisor's own
- * memory stops the machine before it is written. */
-static const char *ip_exit_mtrr(IpHv *hv, uint32_t msr, uint64_t value, uint64_t next)
+ * memory stops the machine before it is written.
+ *
+ * The map lock is held from the first read to the last, for the threads of a core can share
+ * these registers (ip_map.h), and two writers could each fit the map to a set that never
+ * exists. A stop keeps the lock: nobody goes on. */
+static const char *ip_exit_mtrr(IpCpu *c, uint32_t msr, uint64_t value, uint64_t next)
 {
-    IpMapCpu c;
+    IpHv *hv = ip_hv;
+    IpMapCpu m;
     BOOLEAN flush = FALSE;
-    ip_map_read(&c, hv->fn80000001_edx, hv->fn80000008_eax, hv->fn8000001f_ebx);
-    const char *why = ip_map_write(&hv->map, &c, msr, value, &flush);
-    if (!why) why = ip_map_own_type(&hv->map, &c);
+    if (!ip_map_take(c, 1)) return 0;
+    ip_map_read(&m, hv->fn80000001_edx, hv->fn80000008_eax, hv->fn8000001f_ebx);
+    ip_map_hold(c, &m, msr, value);
+    const char *why = ip_map_write(&hv->map, &m, msr, value, &flush);
+    if (!why) why = ip_map_own_type(&hv->map, &m);
     if (why) return why;
     const int faulted = ip_msr_write(msr, value);
     uint64_t held = value;
     if (!faulted && !ip_msr_read(msr, &held) && held != value) {
-        ip_map_cpu_set(&c, msr, held);
-        why = ip_map_fit(&hv->map, &c, &flush);
+        ip_map_hold(c, &m, msr, held);
+        why = ip_map_write(&hv->map, &m, msr, held, &flush);
         if (why) return why;
     }
-    if (flush) ip_flush(hv);
-    if (!faulted && msr == 0x2ff) hv->guest.mtrr_off = 0;
-    return faulted ? ip_refuse_msr(hv, msr, 1, value) : ip_done(hv, next);
+    ip_map_give(flush);
+    if (flush) ip_flush(c);
+    if (!faulted && msr == 0x2ff) c->guest.mtrr_off = 0;
+    return faulted ? ip_refuse_msr(c, msr, 1, value) : ip_done(c, next);
 }
 
-static const char *ip_exit_msr(IpHv *hv, IpBank *b, uint64_t next)
+/** The guest writes APIC_BASE. With several processors the page stays where the nested map
+ * watches it, and the APIC on, or no kick would arrive. */
+static const char *ip_exit_apic_base(IpCpu *c, uint64_t value, uint64_t next)
 {
-    uint8_t *v = hv->vmcb;
+    const IpHv *hv = ip_hv;
+    const uint64_t page = value & UINT64_C(0x000ffffffffff000);
+    if (page - hv->block < hv->bytes || page == hv->low) return "APIC BASE IN BLOCK";
+    if (hv->cpus > 1 && page != hv->apic) return "APIC BASE MOVED";
+    if (hv->cpus > 1 && !(value >> 11 & 1)) return "APIC SWITCHED OFF";
+    if (ip_msr_write(0x1b, value)) return ip_refuse_msr(c, 0x1b, 1, value);
+    c->x2 = (uint8_t)(value >> 10 & 1);
+    ip_tell(c, "HV:IP:APICBASE=", value);
+    return ip_done(c, next);
+}
+
+/** A nested page fault. The guest's own ones cannot occur but at the page of the APIC, which
+ * is read-only with several processors: carry the store out, or the message in it. */
+static const char *ip_exit_store(IpCpu *c)
+{
+    const IpHv *hv = ip_hv;
+    IpApicStore store;
+    int out = 1;
+    if (hv->cpus == 1 || (ip_vmcb64(c->vmcb, 0x080) & ~UINT64_C(0xfff)) != hv->apic) return "NESTED FAULT";
+    if (c->x2) return "APIC PAGE IN X2APIC MODE";
+    const char *why = ip_apic_store(c->vmcb, &c->bank, &store);
+    if (!why && store.offset == IpApicIcrLow) why = ip_message(c, store.value, ip_apic_read(c, IpApicIcrHigh) >> 24, &out);
+    if (why || c->sx) return why;
+    if (out) ip_apic_write(c, store.offset, store.value);
+    return ip_done(c, store.next);
+}
+
+/** Take the NMI that ended the guest: it "is still pending" (Table 15-13, p. 1021). */
+static const char *ip_exit_nmi(IpCpu *c)
+{
+    const uint32_t before = c->nmis;
+    const char *why = ip_smp_event_back(c->vmcb);
+    for (unsigned n = 0; !why && c->nmis == before; ++n) {
+        if (n == IpNmiWindows) return "NMI NOT TAKEN";
+        ip_window();
+    }
+    return why;
+}
+
+static const char *ip_exit_msr(IpCpu *c, uint64_t next)
+{
+    IpHv *hv = ip_hv;
+    IpBank *b = &c->bank;
+    uint8_t *v = c->vmcb;
     const int write = ip_vmcb64(v, 0x078) & 1;
     const uint32_t msr = (uint32_t)b->rcx;
     uint64_t value = (uint64_t)(uint32_t)b->rdx << 32 | (uint32_t)ip_vmcb64(v, 0x5f8);
-    switch (ip_msr_exit(&hv->cpu, &hv->guest, v, msr, write, &value)) {
+    switch (ip_msr_exit(&hv->cpu, &c->guest, v, msr, write, &value)) {
     case IpMsrNext:
         if (!write) {
 #if HV_FAULT_IP == 3
@@ -359,100 +580,116 @@ static const char *ip_exit_msr(IpHv *hv, IpBank *b, uint64_t next)
             ip_vmcb_put64(v, 0x5f8, (uint32_t)value);
             b->rdx = value >> 32;
         }
-        return ip_done(hv, next);
+        return ip_done(c, next);
     case IpMsrGp:
-        return ip_refuse_msr(hv, msr, write, value);
+        return ip_refuse_msr(c, msr, write, value);
     case IpMsrEferSet:
-        ip_flush(hv);
+        ip_flush(c);
         if (hv->left && !hv->kernel) {
             hv->kernel = 1;
             ip_field("HV:IP:KERNEL:EFER=", value); ip_field(":RIP=", ip_vmcb64(v, 0x578)); ip_out("\r\n");
         }
-        return ip_done(hv, next);
+        return ip_done(c, next);
     case IpMsrTscSet:
-        return ip_done(hv, next);
-    case IpMsrApicBase: {
-        const uint64_t page = value & UINT64_C(0x000ffffffffff000);
-        if (page - hv->block < hv->bytes || page == hv->low) return "APIC BASE IN BLOCK";
-        if (ip_msr_write(msr, value)) return ip_refuse_msr(hv, msr, 1, value);
-        ip_tell(hv, "HV:IP:APICBASE=", value);
-        return ip_done(hv, next);
-    }
-    case IpMsrIcr:
+        return ip_done(c, next);
+    case IpMsrApicBase:
+        return ip_exit_apic_base(c, value, next);
+    case IpMsrIcr: {
+        int out = 1;
+        const char *why = hv->cpus > 1 ? ip_message(c, (uint32_t)value, (uint32_t)(value >> 32), &out) : 0;
+        if (why || c->sx) return why;
         _mm_mfence(); /* WRMSR of an x2APIC register does not serialize (p. 1153) */
-        if (ip_msr_write(msr, value)) return ip_refuse_msr(hv, msr, 1, value);
-        hv->guest.icr = value;
-        return ip_done(hv, next);
+        if (out && ip_msr_write(msr, value)) return ip_refuse_msr(c, msr, 1, value);
+        c->guest.icr = value;
+        return ip_done(c, next);
+    }
     case IpMsrMtrr:
-        return ip_exit_mtrr(hv, msr, value, next);
+        return ip_exit_mtrr(c, msr, value, next);
     case IpMsrMtrrOff:
-        ip_flush(hv);
-        ip_tell(hv, "HV:IP:MTRROFF:HELD=", value);
-        return ip_done(hv, next);
+        ip_flush(c);
+        ip_tell(c, "HV:IP:MTRROFF:HELD=", value);
+        return ip_done(c, next);
     case IpMsrMicrocode:
-        ip_tell(hv, "HV:IP:MICROCODE:DROPPED=", value);
-        return ip_done(hv, next);
+        ip_tell(c, "HV:IP:MICROCODE:DROPPED=", value);
+        return ip_done(c, next);
     case IpMsrPState:
-        ip_tell(hv, "HV:IP:P0:WRITTEN=", value);
-        return ip_done(hv, next);
+        ip_tell(c, "HV:IP:P0:WRITTEN=", value);
+        return ip_done(c, next);
     }
     return "MSR RESULT";
 }
 
-/** Every exit form B has. NULL: enter again. */
-static const char *ip_exit_one(IpHv *hv)
+/** Every exit form B has. NULL: enter again, or leave if c->sx is set. */
+static const char *ip_exit_one(IpCpu *c)
 {
-    uint8_t *v = hv->vmcb;
-    IpBank *b = &hv->bank;
+    const IpHv *hv = ip_hv;
+    uint8_t *v = c->vmcb;
     const uint64_t code = ip_vmcb64(v, 0x070), info1 = ip_vmcb64(v, 0x078), next = ip_vmcb64(v, 0x0c8);
     const char *why;
+    if (hv->cpus > 1) switch (code) {
+    case 0x5e: /* #SX: an INIT, which is "no longer pending" (p. 1021) */
+        c->sx = 1;
+        return 0;
+    case 0x61: return ip_exit_nmi(c);
+    case 0x74: return 0; /* the IRET of the guest's NMI handler: ip_smp_nmi_exit() has seen it */
+    }
     switch (code) {
     case 0x76: /* INVD: what the hypervisor has in the caches must not be lost */
         __wbinvd();
-        return ip_done(hv, next);
+        return ip_done(c, next);
     case 0x7b: {
         uint64_t rax = ip_vmcb64(v, 0x5f8);
+        const int taken = ip_log_take_lock();
         why = ip_port_exit(info1, &ip_log.guest, ip_log.base, ip_log.ports, &rax);
+        ip_log_give(taken);
         if (why) return why;
 #if HV_FAULT_IP == 8
         StockIoio io; /* the negative image port-ones: every IN reads ones, as before ip_uart.h */
         if (!stock_ioio_decode(info1, &io) && io.in) rax |= (UINT64_C(1) << 8 * io.bytes) - 1;
 #endif
         ip_vmcb_put64(v, 0x5f8, rax);
-        return ip_done(hv, ip_vmcb64(v, 0x080));
+        return ip_done(c, ip_vmcb64(v, 0x080));
     }
-    case 0x7c: return ip_exit_msr(hv, b, next);
+    case 0x7c: return ip_exit_msr(c, next);
     case 0x7f: return "GUEST SHUTDOWN";
     case 0x81:
-        if (ip_exit_call(hv, b) || ip_exit_wire(hv, b)) return ip_done(hv, next);
+        if (ip_exit_call(c) || ip_exit_wire(c)) return ip_done(c, next);
         return ip_exit_fault(v, IP_EVENT_UD);
-    case 0x400: return "NESTED FAULT";
+    case 0x400: return ip_exit_store(c);
     case ~UINT64_C(0): return "INVALID VMCB";
     }
     switch (ip_exit_svm(code, hv->admit.unlocked)) {
     case IpSvmUd: return ip_exit_fault(v, IP_EVENT_UD);
-    case IpSvmNop: return ip_done(hv, next);
+    case IpSvmNop: return ip_done(c, next);
     case IpSvmSkinit:
-        ip_tell(hv, "HV:IP:SKINIT:RIP=", ip_vmcb64(v, 0x578));
+        ip_tell(c, "HV:IP:SKINIT:RIP=", ip_vmcb64(v, 0x578));
         return ip_exit_fault(v, IP_EVENT_UD);
     case IpSvmNone: break;
     }
     return "UNLISTED EXIT";
 }
 
-void IpExit(IpStart *start)
+int IpExit(IpStart *start)
 {
     IpHv *hv = ip_hv;
-    ++hv->exits;
-    ip_exit_begin(hv->vmcb);
-    /* Not at a VMMCALL: the loader and the fixture send one line of text with several. */
-    if (hv->exits >= 4096 && !(hv->exits & (hv->exits - 1)) && ip_vmcb64(hv->vmcb, 0x070) != 0x81) {
-        ip_field("HV:IP:EXITS=", hv->exits); ip_field(":CODE=", ip_vmcb64(hv->vmcb, 0x070));
-        ip_field(":INFO1=", ip_vmcb64(hv->vmcb, 0x078)); ip_field(":RCX=", hv->bank.rcx);
-        ip_field(":RIP=", ip_vmcb64(hv->vmcb, 0x578)); ip_field(":CR3=", ip_vmcb64(hv->vmcb, 0x550)); ip_out("\r\n");
+    IpCpu *c = ip_cpu_of(start);
+    IpSmpCpu *s = &hv->smp[c->index];
+    uint8_t *v = c->vmcb;
+    if (hv->cpus > 1) {
+        ip_smp_left(s);
+        if (hv->board.stop) ip_halt(c);
+        ip_smp_nmi_exit(s, v);
     }
-    const char *why = ip_exit_one(hv);
-    if (!why) why = ip_entry_gate(hv->vmcb, start->efer, hv->cpus > 1);
+    ++c->exits;
+    ip_exit_begin(v);
+    /* Not at a VMMCALL: the loader and the fixture send one line of text with several. */
+    if (c->exits >= 4096 && !(c->exits & (c->exits - 1)) && ip_vmcb64(v, 0x070) != 0x81) {
+        ip_field("HV:IP:EXITS=", c->exits); ip_field(":CODE=", ip_vmcb64(v, 0x070));
+        ip_field(":INFO1=", ip_vmcb64(v, 0x078)); ip_field(":RCX=", c->bank.rcx);
+        ip_field(":RIP=", ip_vmcb64(v, 0x578)); ip_field(":CR3=", ip_vmcb64(v, 0x550)); ip_out("\r\n");
+    }
+    const char *why = ip_exit_one(c);
     if (why) ip_stop(why);
+    return ip_enter(c);
 }
 #endif

@@ -498,6 +498,19 @@ static inline UINT64 ip_map_suit(IpMap *map, const IpMapCpu *c, UINT64 *table, U
     return pages;
 }
 
+/** Would the map stay as it is for these values, with `value` in `msr`? Then no processor
+ * has to be held for it. Also TRUE for values that ip_map_fit() refuses.
+ * @param msr 0: the values as they are. */
+static inline BOOLEAN ip_map_suits(IpMap *map, IpMapCpu *c, UINT32 msr, UINT64 value)
+{
+    const UINT64 old=ip_map_cpu_get(c,msr);
+    ip_map_cpu_set(c,msr,value);
+    const BOOLEAN suits=ip_map_cpu_refused(c) ||
+                        !ip_map_suit(map,c,stock_npt_pool_at(&map->pool,map->root),0,39,FALSE);
+    ip_map_cpu_set(c,msr,old);
+    return suits;
+}
+
 /** Make the map suit these values as well: for a processor that joins, and for
  * one whose MTRRs are about to change. Splits only. */
 static inline const char *ip_map_fit(IpMap *map, const IpMapCpu *c, BOOLEAN *flush)

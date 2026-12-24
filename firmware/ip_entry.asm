@@ -5,8 +5,10 @@ option casemap:none
 ; AMD APM vol. 2, 24593 Rev. 3.46.
 
 EXTERN IpPrepare:PROC           ; const char *IpPrepare(IpStart *)
-EXTERN IpHostStart:PROC         ; void IpHostStart(IpStart *)
-EXTERN IpExit:PROC              ; void IpExit(IpStart *)
+EXTERN IpHostStart:PROC         ; int IpHostStart(IpStart *)
+EXTERN IpExit:PROC              ; int IpExit(IpStart *)
+EXTERN IpHostNmi:PROC           ; void IpHostNmi(void)
+EXTERN IpHostInit:PROC          ; void IpHostInit(void)
 EXTERN IpFault:PROC             ; void IpFault(const IpTrap *), does not return
 
 ; IpStart (ip_entry.h asserts each offset).
@@ -22,6 +24,14 @@ S_ARRIVE EQU 64
 S_GDTR   EQU 72
 S_IDTR   EQU 88
 S_LIVE   EQU 104
+S_ID     EQU 224
+S_SIGN   EQU 228
+S_BEGUN  EQU 232
+S_BEAT   EQU 240
+; IpOthers (ip_entry.h).
+O_FIRST  EQU 0
+O_STRIDE EQU 8
+O_COUNT  EQU 16
 ; IpLive (ip_state.h), from S_LIVE on.
 L_CR0    EQU S_LIVE+0
 L_CR2    EQU S_LIVE+8
@@ -144,9 +154,75 @@ leave_it:
     ret
 IpTakeOver ENDP
 
-; Entered by the JMP above, in the COPY, never called. RCX = IpStart. GIF = 0, IF = 0,
-; our CR0, CR3 and CR4; still the firmware's descriptor tables, which are not mapped
-; any more. Loads ours, and then runs the guest until C stops the machine.
+; The way in of every other processor: `entry` of the start page (ip_start_page.h), in the
+; COPY, never called. RCX = IpOthers, ESI = EDX and EDI = CR0 as INIT left them. 64-bit
+; mode on our page tables, IF = 0, no stack, no IDT, CR0.WP = 0, EFER.SVME = 0.
+; Finds the IpStart with its own APIC ID, keeps there what C code would change, and goes on
+; as the first processor does.
+;  - SVME comes first: without it CLGI and VMSAVE are #UD (p. 984).
+;  - The APIC ID is CPUID Fn0000_0001_EBX[31:24] (vol. 3, 24594 Rev. 3.39, p. 1956). Eight
+;    bits are enough: the loader refuses an ID above 254.
+;  - CR4.OSFXSR before MOVAPS, which is #UD without it (p. 512).
+;  - INIT changes neither XMM0 to XMM5 nor the MSRs that VMSAVE stores (p. 966), so at the
+;    first start they are the guest's. At a later one the bank and the VMCB have the
+;    guest's, from its last exit, and the registers hold what the hypervisor left there.
+;  - LTR marked the TSS busy at the start before this one (vol. 3, p. 1748), and it is #GP
+;    for a busy one (p. 1749): bit 1 of the type goes back to 0.
+; A processor that is not in the list has no stack to print on. It halts with GIF = 0, and
+; the one that has sent the STARTUP stops the machine by name.
+PUBLIC IpJoin
+IpJoin PROC
+    mov rbp, rcx
+    mov ecx, 0C0000080h
+    rdmsr
+    or eax, 1000h
+    wrmsr
+    clgi
+    mov eax, 1
+    cpuid
+    shr ebx, 24
+    mov rcx, [rbp+O_FIRST]
+    mov rdx, [rbp+O_STRIDE]
+    mov rax, [rbp+O_COUNT]
+look:
+    test rax, rax
+    jz not_ours
+    cmp [rcx+S_ID], ebx
+    je ours
+    add rcx, rdx
+    dec rax
+    jmp look
+ours:
+    mov rax, [rcx+S_CR4]
+    mov cr4, rax
+    mov rax, qword ptr [rcx+S_GDTR+2]
+    and byte ptr [rax+25h], 0FDh
+    mov dword ptr [rcx+S_SIGN], esi
+    mov eax, edi                ; clears the upper half, which is undefined
+    mov [rcx+L_CR0], rax
+    cmp byte ptr [rcx+S_BEGUN], 0
+    jne IpArrive
+    mov rdx, [rcx+S_BANK]
+    movaps [rdx+112], xmm0
+    movaps [rdx+128], xmm1
+    movaps [rdx+144], xmm2
+    movaps [rdx+160], xmm3
+    movaps [rdx+176], xmm4
+    movaps [rdx+192], xmm5
+    mov rax, [rcx+S_VMCB]
+    vmsave rax                  ; before LLDT, LTR and the segment loads of IpArrive
+    jmp IpArrive
+not_ours:
+    cli
+    hlt
+    jmp not_ours
+IpJoin ENDP
+
+; Entered by a JMP from the two above, in the COPY, never called. RCX = IpStart. GIF = 0,
+; IF = 0, our CR3 and CR4, and our CR0 on the first processor; IpHostStart() loads it on the
+; others, once the GDT is one that may be written. Still the descriptor tables of whoever
+; was here before. Loads ours, and then runs the guest until C stops the machine or says
+; that this processor leaves (IpHostStart and IpExit return 1).
 PUBLIC IpArrive
 IpArrive PROC
     mov rsp, [rcx+S_STACK]
@@ -172,6 +248,8 @@ on_our_cs:
     sub rsp, 30h
     mov [rsp+20h], rcx
     call IpHostStart
+    test eax, eax
+    jnz leaving
 run:
     mov rax, [rsp+20h]
     mov rdx, [rax+S_BANK]
@@ -229,8 +307,71 @@ IpVmrunAt LABEL NEAR
     vmload rax
     cld
     call IpExit                 ; C keeps XMM6 to XMM15, which are still the guest's
-    jmp run
+    test eax, eax
+    jz run
+; The processor waits for a real INIT: VM_CR.R_INIT is 0. Here and not in C, where a
+; register that INIT keeps could hold something else than the guest's. It counts, so that
+; processor 0 sees that GIF is 1, and later that the count stands still (ip_smp_taken()).
+leaving:
+    mov rax, [rsp+20h]
+    mov rax, [rax+S_BEAT]
+    stgi
+beating:
+    inc dword ptr [rax]
+    pause
+    jmp beating
 IpArrive ENDP
+
+; void ip_window(void);
+; Lets in what GIF = 0 has held back (p. 1015): an SMI, an NMI for ip_nmi_gate, and an INIT,
+; which R_INIT turns into a #SX for ip_sx_gate (p. 1050). IF is 0, so no interrupt is taken.
+; To its caller it is a function like any other. The only places of the hypervisor with
+; GIF = 1 are this one and the loop above.
+PUBLIC ip_window
+ip_window PROC
+    stgi
+    nop
+    nop
+    nop
+    nop
+    clgi
+    ret
+ip_window ENDP
+
+; The gates of vector 2 and 30 where there are several processors. Both return, and neither
+; has an interrupt stack: the stack is good wherever GIF is 1, and the IRETQ of one ends the
+; masking of NMIs for the other (p. 708), so that a second NMI on the same interrupt stack
+; would overwrite the frame of the first (p. 750). XMM registers are not kept: ip_window is
+; a call, and the loop above has none in use that the bank does not have.
+returning MACRO name, handler, code
+PUBLIC name
+name PROC
+    push r11
+    push r10
+    push r9
+    push r8
+    push rdx
+    push rcx
+    push rax
+    cld
+    sub rsp, 20h + code         ; the frame has five quadwords below a multiple of 16
+    call handler
+    add rsp, 20h + code
+    pop rax
+    pop rcx
+    pop rdx
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    IF code
+    add rsp, 8                  ; the error code
+    ENDIF
+    iretq
+name ENDP
+ENDM
+    returning ip_nmi_gate, IpHostNmi, 0
+    returning ip_sx_gate, IpHostInit, 8
 
 ; One gate for each vector, 16 bytes apart. The stack is made the same for all:
 ; vector, error code (0 where the processor pushes none), then the frame.

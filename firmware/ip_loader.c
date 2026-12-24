@@ -20,6 +20,7 @@
 #include "hv_config.h"
 #include "ip_host.h"
 #include "ip_image.h"
+#include "ip_start_page.h"
 #include "ip_volume.h"
 #include "stock_memory_type.h"
 
@@ -40,13 +41,6 @@ static const uint8_t *acpi_at(void *ctx, uint64_t pa, uint32_t len)
     (void)ctx;
     return !pa || pa >> 47 || len > (UINT64_C(1) << 47) - pa ? 0 : (const uint8_t *)pa;
 }
-static void op_cpuid(void *ctx, uint32_t leaf, uint32_t subleaf, uint32_t out[4])
-{
-    (void)ctx;
-    __cpuidex((int *)out, (int)leaf, (int)subleaf);
-}
-static uint64_t op_rdmsr(void *ctx, uint32_t msr) { (void)ctx; return __readmsr(msr); }
-static void op_wrmsr(void *ctx, uint32_t msr, uint64_t value) { (void)ctx; __writemsr(msr, value); }
 
 /** An IDT for a short time, with interrupts off: the firmware's, but for the #GP gate
  * that ip_msr_read() needs. The firmware's own is not written. */
@@ -226,19 +220,46 @@ static void table_register(uint8_t out[16], uint16_t limit, uint64_t base)
     out[1] = (uint8_t)(limit >> 8);
     ip_put64(out + 2, base);
 }
+/** What one processor has of its own: its tables, and what its entry reads. */
+static const char *cpu_build(IpHv *hv, uint32_t index, uint32_t id, uint64_t root, uint64_t delta)
+{
+    IpCpu *c = ip_cpu_at(hv, index);
+    IpStart *s = &c->start;
+    uint64_t top[IpIstCount];
+    for (unsigned i = 0; i < IpIstCount; ++i) top[i] = (uint64_t)c->ist[i] + IpIstStack;
+    ip_tss_build(c->tss, top);
+    ip_gdt_build(c->gdt, (uint64_t)c->tss);
+    c->index = index;
+    hv->smp[index].id = id;
+    s->vmcb = (uint64_t)c->vmcb;
+    s->host = (uint64_t)c->host;
+    s->bank = &c->bank;
+    s->cr3 = root;
+    s->stack = (uint64_t)c->stack + IpHostStack;
+    s->arrive = (uint64_t)IpArrive + delta;
+    s->id = id;
+    s->beat = &hv->smp[index].beat;
+    table_register(s->gdtr, IpGdtBytes - 1, (uint64_t)c->gdt);
+    table_register(s->idtr, IpIdtBytes - 1, (uint64_t)hv->idt);
+    const char *why = ip_host_map(&hv->pool, root, (uint64_t)c, offsetof(IpCpu, guard), IpMapWrite);
+    return why ? why : ip_host_map(&hv->pool, root, (uint64_t)c->stack, IP_CPU_BYTES - offsetof(IpCpu, stack), IpMapWrite);
+}
 /** Everything that does not change until the entry. The image is copied last, by the
  * caller: whatever is static has its value then.
+ * @param ids   APIC IDs of hv->cpus processors, this one's first.
  * @param delta from the running image to its copy. */
 static const char *host_build(IpHv *hv, const uint8_t *image, const IpImage *im, uint64_t delta, uint64_t pool_at,
-                              uint64_t nested_at, uint64_t nested_bytes)
+                              uint64_t nested_at, uint64_t nested_bytes, const uint32_t *ids)
 {
-    uint64_t top[IpIstCount], root;
+    const int several = hv->cpus > 1;
+    uint64_t root;
     const char *why = 0;
-    for (unsigned i = 0; i < IpIstCount; ++i) top[i] = (uint64_t)hv->ist[i] + IpIstStack;
-    ip_tss_build(hv->tss, top);
-    ip_gdt_build(hv->gdt, (uint64_t)hv->tss);
     ip_idt_build(hv->idt, (uint64_t)IpGates + delta, IP_GATE_BYTES);
     ip_idt_gate(hv->idt, 13, (uint64_t)ip_msr_gp_gate + delta, IpSelCode, 0);
+    if (several) { /* without an interrupt stack: ip_entry.asm says why */
+        ip_idt_gate(hv->idt, 2, (uint64_t)ip_nmi_gate + delta, IpSelCode, 0);
+        ip_idt_gate(hv->idt, 30, (uint64_t)ip_sx_gate + delta, IpSelCode, 0);
+    }
     ip_iopm_build(hv->iopm, ip_log.base, ip_log.ports);
     ip_msrpm_build(hv->msrpm, ip_msr_rows, IpMsrRowCount);
 
@@ -249,25 +270,36 @@ static const char *host_build(IpHv *hv, const uint8_t *image, const IpImage *im,
     if (!stock_npt_pool_take(&hv->pool, &root)) return "HOST MAP POOL";
     for (uint32_t rva = 0; rva < im->bytes && !why; rva += 0x1000)
         why = ip_host_map(&hv->pool, root, hv->block + rva, 0x1000, ip_image_rights(image, im, rva));
-    if (!why) why = ip_host_map(&hv->pool, root, (uint64_t)hv, offsetof(IpHv, guard), IpMapWrite);
-    if (!why) why = ip_host_map(&hv->pool, root, (uint64_t)hv->stack, IP_HV_BYTES - offsetof(IpHv, stack), IpMapWrite);
+    if (!why) why = ip_host_map(&hv->pool, root, (uint64_t)hv, IP_HV_BYTES, IpMapWrite);
+    if (!why) why = ip_host_map(&hv->pool, root, (uint64_t)hv->smp, IP_SMP_BYTES(hv->cpus), IpMapWrite);
     if (!why) why = ip_host_map(&hv->pool, root, pool_at, IpHostPool * 0x1000, IpMapWrite);
     if (!why) why = ip_host_map(&hv->pool, root, nested_at, nested_bytes, IpMapWrite);
     hv->bridge = (uint64_t)IpTakeOver & ~UINT64_C(0xfff);
     hv->bridge_bytes = (((uint64_t)IpArrive - 1) & ~UINT64_C(0xfff)) + 0x1000 - hv->bridge;
     if (!why) why = ip_host_map(&hv->pool, root, hv->bridge, hv->bridge_bytes, IpMapExec);
+    for (uint32_t i = 0; i < hv->cpus && !why; ++i) why = cpu_build(hv, i, ids[i], root, delta);
+    if (why || !several) return why;
+    why = ip_host_map(&hv->pool, root, hv->apic, 0x1000, IpMapWrite | IpMapUncached);
+    if (!why) why = ip_host_map(&hv->pool, root, hv->low, 0x1000, IpMapExec);
     if (why) return why;
+    hv->others.first = &ip_cpu_at(hv, 1)->start;
+    hv->others.stride = IP_CPU_BYTES;
+    hv->others.count = hv->cpus - 1;
+    return ip_start_build((uint8_t *)hv->low, hv->low, root, (uint64_t)IpJoin + delta, (uint64_t)&hv->others);
+}
 
-    IpStart *s = &hv->start;
-    s->vmcb = (uint64_t)hv->vmcb;
-    s->host = (uint64_t)hv->host;
-    s->bank = &hv->bank;
-    s->cr3 = root;
-    s->stack = (uint64_t)hv->stack + IpHostStack;
-    s->arrive = (uint64_t)IpArrive + delta;
-    table_register(s->gdtr, IpGdtBytes - 1, (uint64_t)hv->gdt);
-    table_register(s->idtr, IpIdtBytes - 1, (uint64_t)hv->idt);
-    return 0;
+/** Put the ID of this processor first: it becomes processor 0. The order of the MADT is a
+ * guideline only (ip_acpi.h).
+ * @return NULL, or "PROCESSOR NOT IN MADT". */
+static const char *own_first(uint32_t *ids, uint32_t count, uint32_t own)
+{
+    for (uint32_t i = 0; i < count; ++i)
+        if (ids[i] == own) {
+            ids[i] = ids[0];
+            ids[0] = own;
+            return 0;
+        }
+    return "PROCESSOR NOT IN MADT";
 }
 
 /** From the first look at the machine to the first instruction as a guest. */
@@ -278,6 +310,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     static IpMsrCpu cpu;
     static IpMsrGuest guest;
     static IpClock clock;
+    static uint32_t ids[255]; /* 0 to 254, each one once: ip_acpi_processors() refuses others */
     static EFI_GUID acpi20 = EFI_ACPI_20_TABLE_GUID;
     const StockSmpCpuOps ops = {op_cpuid, op_rdmsr, op_wrmsr, 0};
     const uint8_t *image = loaded->ImageBase, *table = 0;
@@ -298,10 +331,13 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
             rsdp = (uint64_t)system_table->ConfigurationTable[i].VendorTable;
     why = ip_acpi_find(rsdp, acpi_at, 0, "APIC", &table, &len);
     if (why) return why;
-    why = ip_acpi_processors(table, len, 0, 0, &census);
-    if (!why && census.count > 1) why = "MORE THAN ONE PROCESSOR";
+    why = ip_acpi_processors(table, len, ids, sizeof ids / sizeof ids[0], &census);
+    const uint32_t cpus = census.count;
+    const uint64_t apic_base = __readmsr(0x1b);
 
     op_cpuid(0, 1, 0, r1);
+    if (!why && cpus > 1) why = ip_admit_several(&admit, apic_base);
+    if (!why && cpus > 1) why = own_first(ids, cpus, r1[1] >> 24);
     op_cpuid(0, 0x80000000u, 0, extended);
     op_cpuid(0, 0x80000008u, 0, r8);
     if (extended[0] >= 0x8000001fu) op_cpuid(0, 0x8000001fu, 0, r1f);
@@ -315,9 +351,10 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     ip_field("HV:IP:CPU:FMS=", r1[0]); ip_field(":ECX1=", r1[2]); ip_field(":SIZES=", r8[0]);
     ip_field(":SVM=", admit.svm_edx); ip_field(":SVMC=", admit.svm_ecx); ip_field(":UNLOCKED=", admit.unlocked);
     ip_field(":INVLPGB=", admit.invlpgb); ip_field(":RAP=", admit.larger_rap); ip_field(":SPEC=", admit.guest_spec_ctrl);
-    ip_field(":VMCR=", __readmsr(0xc0010114u)); ip_field(":APICBASE=", __readmsr(0x1b));
+    ip_field(":VMCR=", __readmsr(0xc0010114u)); ip_field(":APICBASE=", apic_base);
     ip_field(":HWCR=", guest.hwcr); ip_field(":SMMOPEN=", ip_msr_smm_open(&guest) != 0);
     ip_field(":CPUS=", (uint64_t)census.count + census.unaddressable); ip_field(":OFF=", census.disabled); ip_out("\r\n");
+    if (!why && cpus > 1 && !ip_pat_uncached(memory.pat)) why = "HOST PAT";
     if (why) return why;
 
     why = ip_acpi_find(rsdp, acpi_at, 0, "FACP", &table, &len);
@@ -332,8 +369,9 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     ip_field(":PM=", timer.address); ip_field(":MEMORY=", timer.memory); ip_field(":BITS=", timer.bits);
     ip_field(":RESET=", reset_port); ip_out("\r\n");
 
-    /* [block: image, IpHv, own tables, nested tables][shown for it][shown for the low page] */
-    const uint64_t fixed = im.bytes + IP_HV_BYTES + IpHostPool * 0x1000;
+    /* [block: image, IpHv, IpCpu of each processor, IpSmpCpu of each, own tables, nested
+     * tables][shown for it][shown for the low page] */
+    const uint64_t fixed = im.bytes + IP_HV_BYTES + cpus * IP_CPU_BYTES + IP_SMP_BYTES(cpus) + IpHostPool * 0x1000;
     why = ip_map_pages(&memory, fixed + 0x1000, 2, 16 + IpMapSetPlaces, &nested);
     if (why) return why;
     const uint64_t bytes = fixed + ((uint64_t)nested << 12);
@@ -361,7 +399,9 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     __stosb((unsigned char *)low, 0, 0x1000);
 
     IpHv *hv = (IpHv *)(block + im.bytes);
-    const uint64_t pool_at = (uint64_t)hv + IP_HV_BYTES, nested_at = pool_at + IpHostPool * 0x1000;
+    hv->first = (uint64_t)hv + IP_HV_BYTES;
+    hv->smp = (IpSmpCpu *)(hv->first + cpus * IP_CPU_BYTES);
+    const uint64_t pool_at = (uint64_t)hv->smp + IP_SMP_BYTES(cpus), nested_at = pool_at + IpHostPool * 0x1000;
     hv->block = block;
     hv->bytes = bytes;
     hv->low = low;
@@ -370,15 +410,21 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     hv->fn8000001f_ebx = r1f[1];
     hv->admit = admit;
     hv->cpu = cpu;
-    hv->guest = guest;
     hv->clock = clock;
     hv->reset_port = reset_port;
     hv->reset_value = reset_value;
-    hv->cpus = census.count;
+    hv->cpus = cpus;
+    hv->apic = cpus > 1 ? apic_base & UINT64_C(0x000ffffffffff000) : 0;
+    hv->smp[0].state = IpSmpGuest;
+    IpCpu *c = ip_cpu_at(hv, 0);
+    c->guest = guest;
+    c->x2 = (uint8_t)(apic_base >> 10 & 1);
     const IpMapHidden hidden[2] = {{block, bytes, block + bytes}, {low, 0x1000, block + 2 * bytes}};
     const StockNptPool pool = {(UINT64 *)nested_at, nested_at, nested, 0};
     IpMapSeen seen;
+    BOOLEAN taken = FALSE; /* nobody has used the map yet, so nobody has to flush */
     why = ip_map_build(&hv->map, &memory, hidden, 2, pool);
+    if (!why && cpus > 1) why = ip_map_rights(&hv->map, hv->apic, IpMapR, &taken); /* ip_exit_store() */
     if (!why) why = ip_map_check(&hv->map, &memory, &seen);
     if (why) return why;
     ip_field("HV:IP:NPT:BITS=", ip_map_reach_bits(&memory)); ip_field(":ROOT=", hv->map.root);
@@ -393,17 +439,17 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
         *slot = (*slot & ~STOCK_NPT_FRAME) | block;
     }
 #endif
-    why = host_build(hv, image, &im, block - (uint64_t)image, pool_at, nested_at, (uint64_t)nested << 12);
+    why = host_build(hv, image, &im, block - (uint64_t)image, pool_at, nested_at, (uint64_t)nested << 12, ids);
     if (why) return why;
 
     why = probe_begin(&probe);
     if (why) return why;
     look_at(&look_before, probe.firmware, 1);
     probe_end(&probe);
-    ip_field("HV:IP:ENTER:RIP=", (uint64_t)IpTakeOver); ip_field(":ARRIVE=", hv->start.arrive); ip_out("\r\n");
+    ip_field("HV:IP:ENTER:RIP=", (uint64_t)IpTakeOver); ip_field(":ARRIVE=", c->start.arrive); ip_out("\r\n");
     ip_hv = hv;
     why = ip_image_copy((uint8_t *)block, image, &im, (uint64_t)image, block);
-    if (!why) why = IpTakeOver(&hv->start);
+    if (!why) why = IpTakeOver(&c->start);
     if (why) { ip_hv = 0; return why; }
 
     ip_inside = 1;
