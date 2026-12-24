@@ -1535,6 +1535,37 @@ class Rules(unittest.TestCase):
                            script, re.M)
         self.assertEqual(set(re.findall(r'if not "%SMP_GUEST%"=="(\w+)" ', rule)), {*own, 'stress'})
 
+    def test_no_two_images_share_a_fix_value(self):
+        """hv_config.h: a value of HV_CFG_FIXTURE, the FIX field of the HV:CFG line, names one kind of image."""
+        header = (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8')
+
+        def upto(name, least=1):  # up to the greatest value that the header's own range check admits
+            return range(least, int(re.search(rf'^#if {name} < \d+ \|\| {name} > (\d+)$', header, re.M)[1]) + 1)
+
+        # What a build can give the selector of each expression. An expression that is not here has to be a number.
+        selected = {
+            'HV_EVENT_FIXTURE': FIXTURES.values(),
+            '(0x90 + HV_EVENT_FIXTURE)': (1,),        # HV_FAULT_REG: guest 1 of either kind
+            '(0x93 + HV_SMP_FIXTURE)': (1,),
+            '(3 + HV_SMP_FIXTURE)': (1, 2),           # from 3 on the branch below it
+            '(0x6e + HV_SMP_FIXTURE)': upto('HV_SMP_FIXTURE', 3),
+            '(0x40 + HV_FAULT_SMP)': range(1, 4),     # from 4 on the stress guest only
+            '(0x61 + HV_FAULT_SMP)': upto('HV_FAULT_SMP', 0),
+            '(0x30 + HV_TSC_PROBE)': upto('HV_TSC_PROBE'),
+            '(0x50 + HV_FEXIT_EVENTS)': upto('HV_FEXIT_EVENTS'),
+            '(0xa0 + HV_BREAKPOINTS)': upto('HV_BREAKPOINTS'),
+            '(0xb0 + HV_RESET_FIXTURE)': upto('HV_RESET_FIXTURE'),
+            '(0xd0 + HV_FAULT_IP)': upto('HV_FAULT_IP', 0),
+        }
+        fixes = []
+        for expression in re.findall(r'^#define HV_CFG_FIXTURE (.+)$', header, re.M):
+            if expression in selected:
+                base = re.match(r'\((\w+) \+ ', expression)
+                fixes += [(int(base[1], 0) if base else 0) + value for value in selected[expression]]
+            else:
+                fixes.append(int(expression, 0))
+        self.assertEqual(sorted({fix for fix in fixes if fixes.count(fix) > 1}), [])
+
     def test_sources_agree_on_the_fault_words(self):
         """build.cmd's words, their cl flags and the FIX values in hv_config.h are the ones modelled here."""
         header = (ROOT / 'firmware' / 'hv_config.h').read_text(encoding='utf-8')
