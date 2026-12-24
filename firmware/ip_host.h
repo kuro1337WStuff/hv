@@ -54,7 +54,7 @@
  *                the PC has begun a session by the serial port (ip_order.h), and it is over. The
  *                number is that of the knock; the first 32, then each power of two. OFF alone:
  *                nobody said Hello behind it. LISTENED counts the exits that listening has cost
- *                since the start
+ *                since the start. SILENT=1: it ends here, by order
  *   HV:IP:STARTUP:AGAIN, HV:IP:STRAY, HV:IP:INIT:FIRST, HV:IP:NOANSWER
  *                a STARTUP was sent a second time; a processor arrived that nobody has
  *                started, and halts; an INIT for processor 0, which resets the machine;
@@ -208,8 +208,15 @@ typedef struct {
     IpListen listen;               /**< what its VMCB waits for */
     uint32_t window;               /**< of the answer to Hello */
     uint32_t knocks;
-    uint64_t listened;             /**< exits that were for nothing but the listening */
-    uint64_t look;                 /**< TSC: not before this, while nobody listens */
+    uint64_t look;                 /**< TSC: not before this, while nobody has knocked */
+    struct {
+        uint64_t listened;         /**< exits that were for nothing but the listening */
+        uint64_t looks;            /**< at the port, without a session */
+        uint64_t busy;             /**< looks left out: another processor was at its line */
+        uint64_t gone;             /**< looks at a port that did not answer */
+        uint64_t bytes;            /**< that have come */
+        uint64_t begun;            /**< C0h among them */
+    } heard;                       /**< since the start, for State: why a knock was heard late */
 #endif
 #if HV_IP_ORDERS >= 2 /* IpCallPort: two FIFOs of a UART */
     struct { uint8_t in[16], out[16]; uint32_t in_count, out_count, out_next; } port;
@@ -1116,7 +1123,7 @@ static const char *ip_exit_one(IpCpu *c, uint32_t nmis)
     /* Before the exits of a hit, which has the same 60h: ip_listen_entry() has seen to it that one
      * exit does for both. */
     if (!c->index && ip_listen_exit(v, &ip_hv->listen, code)) {
-        ++ip_hv->listened;
+        ++ip_hv->heard.listened;
         return ip_resume(c);
     }
 #endif

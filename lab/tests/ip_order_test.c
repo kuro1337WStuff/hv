@@ -59,7 +59,7 @@ static const uint64_t word[3] = {0x1234567000, 0x00007ff6b5a43210, 0xfedcba98765
 
 static int check_orders(void)
 {
-    static const struct { uint8_t kind, words; } row[] = {{1, 0}, {2, 0}, {3, 0}, {4, 0}, {5, 1}, {6, 2}, {7, 3}, {8, 0},
+    static const struct { uint8_t kind, words; } row[] = {{1, 0}, {2, 1}, {3, 0}, {4, 0}, {5, 1}, {6, 2}, {7, 3}, {8, 0}, {9, 0},
                                                           {16, 3}, {17, 1}, {18, 1}, {19, 1}, {20, 0}};
     IpSerialReceiver r = {0};
     uint8_t line[256];
@@ -198,8 +198,8 @@ static int check_line(void)
     static IpSerialLine l;
     uint8_t line[256], hurt[256];
     unsigned n = make(line, 16, 1, word, 3);
-    CHECK(!hear(&l, line + 1, n - 1) && !l.session.listens && !ip_serial_waits(&l)); /* without its beginning: no knock */
-    CHECK(!hear(&l, line, n) && l.session.listens && !l.session.on);
+    CHECK(!hear(&l, line + 1, n - 1) && !l.session.open && !ip_serial_waits(&l)); /* without its beginning: no knock */
+    CHECK(!hear(&l, line, n) && l.session.open && !l.session.on);
     CHECK(say(&l) == 1 && frame_said()[0] == 0xff && frame_said()[1] == 1 && frame_said()[4] == 16);
     CHECK(!memcmp(frame_said() + 5, "ORDER ALONE", 11) && !ip_serial_waits(&l));
     CHECK(hear(&l, line, make(line, 1, 2, word, 0)) == 1 && l.session.on);
@@ -292,15 +292,15 @@ static int check_session(void)
     IpSerialSession s = {0};
     CHECK(!ip_serial_over(&s, start, 0) && !ip_serial_over(&s, start + (1ull << 62), 0));
     for (unsigned byte = 0; byte < 256; ++byte)
-        if (byte != 0xc0) CHECK(!ip_serial_knock(&s, (uint8_t)byte, start, Knock) && !s.listens);
+        if (byte != 0xc0) CHECK(!ip_serial_knock(&s, (uint8_t)byte, start, Knock) && !s.open);
     /* A knock, and nobody behind it. */
-    CHECK(ip_serial_knock(&s, 0xc0, start, Knock) && s.listens && !s.on);
+    CHECK(ip_serial_knock(&s, 0xc0, start, Knock) && s.open && !s.on);
     CHECK(ip_serial_turn(&s, &arm, start + 1, Quiet) == IpSerialAlone && !s.on);
     CHECK(ip_serial_turn(&s, &state, start + 1, Quiet) == IpSerialDo && !s.on);
     ip_serial_sent(&s, start + 20, Quiet);                         /* an answer without a session changes nothing */
     CHECK(!ip_serial_over(&s, start + Knock - 1, 0) && is(ip_serial_over(&s, start + Knock, 0), "KNOCK ALONE"));
     ip_serial_close(&s);
-    CHECK(!s.listens && !ip_serial_over(&s, start + 1000, 0));
+    CHECK(!s.open && !ip_serial_over(&s, start + 1000, 0));
     /* A session. Each good order puts its end off, also one that is sent again. */
     CHECK(ip_serial_knock(&s, 0xc0, start, Knock));
     CHECK(ip_serial_turn(&s, &hello, start + 40, Quiet) == IpSerialDo && s.on && s.orders == 1);
@@ -324,6 +324,45 @@ static int check_session(void)
     return 0;
 }
 
+/** What Bye can order: silence, which a knock breaks for its time only and a session for good, and sites
+ * that stay, until the next session. */
+static int check_bye(void)
+{
+    enum { Knock = 50, Quiet = 200 };
+    static const IpSerialOrder hello = {.kind = 1, .number = 1}, resume = {.kind = 9, .number = 1}, state = {.kind = 3, .number = 2},
+                               silence = {.kind = 2, .number = 3, .word = {2}}, keep = {.kind = 2, .number = 3, .word = {1}},
+                               bye = {.kind = 2, .number = 3};
+    const IpSerialOrder *const begin[2] = {&hello, &resume};
+    IpSerialSession s = {0};
+    CHECK(ip_serial_listens(&s));
+    for (unsigned i = 0; i < 2; ++i) {
+        CHECK(ip_serial_knock(&s, 0xc0, 0, Knock) && ip_serial_turn(&s, begin[i], 0, Quiet) == IpSerialDo && s.on);
+        CHECK(ip_serial_turn(&s, &silence, 0, Quiet) == IpSerialDo && ip_serial_listens(&s) && is(ip_serial_over(&s, 1, 0), "BYE"));
+        ip_serial_close(&s);
+        CHECK(!ip_serial_listens(&s) && !s.keeps);
+        CHECK(ip_serial_knock(&s, 0xc0, 0, Knock) && ip_serial_listens(&s) && ip_serial_turn(&s, &state, 0, Quiet) == IpSerialDo);
+        CHECK(is(ip_serial_over(&s, Knock, 0), "KNOCK ALONE"));
+        ip_serial_close(&s);
+        CHECK(!ip_serial_listens(&s));
+        CHECK(ip_serial_knock(&s, 0xc0, 0, Knock) && ip_serial_turn(&s, begin[i], 0, Quiet) == IpSerialDo);
+        CHECK(is(ip_serial_over(&s, Quiet, 0), "SESSION QUIET"));
+        ip_serial_close(&s);
+        CHECK(ip_serial_listens(&s) && !s.keeps);
+
+        CHECK(ip_serial_knock(&s, 0xc0, 0, Knock) && ip_serial_turn(&s, begin[i], 0, Quiet) == IpSerialDo);
+        CHECK(ip_serial_turn(&s, &keep, 0, Quiet) == IpSerialDo && s.keeps);
+        ip_serial_close(&s);
+        CHECK(ip_serial_listens(&s) && s.keeps);
+        CHECK(ip_serial_knock(&s, 0xc0, 0, Knock) && ip_serial_turn(&s, &bye, 0, Quiet) == IpSerialAlone && s.keeps);
+        ip_serial_close(&s);
+        CHECK(s.keeps && ip_serial_knock(&s, 0xc0, 0, Knock) && ip_serial_turn(&s, begin[i], 0, Quiet) == IpSerialDo && !s.keeps);
+        CHECK(ip_serial_turn(&s, &bye, 0, Quiet) == IpSerialDo && !s.keeps);
+        ip_serial_close(&s);
+        CHECK(ip_serial_listens(&s));
+    }
+    return 0;
+}
+
 static int check_processes(void)
 {
     static IpSerialList list;
@@ -342,7 +381,7 @@ static int check_processes(void)
 int main(void)
 {
     if (check_orders() || check_between() || check_damage() || check_long() || check_line() || check_answers() ||
-        check_session() || check_processes()) return 1;
+        check_session() || check_bye() || check_processes()) return 1;
     puts("ip_order: whole orders come through, damaged ones do not, and a session has its end");
     return 0;
 }

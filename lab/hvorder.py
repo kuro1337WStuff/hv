@@ -13,19 +13,27 @@ standard input, one in a line, and the session is kept until its end.
 
     state | processors | processes | registers CPU
     physical ADDRESS BYTES | memory PROCESS ADDRESS BYTES
-    find FILE [SECONDS]        the process that executes this program; looks again until it is met
+    find FILE [SECONDS]        the process that executes this program; looks again until it is met.
+                               Of several it takes the one met last, and names the others
     arm ADDRESS [PROCESS [CPL]] | disarm SITE | again SITE | site SITE
-    records [SECONDS]          those that wait, and those that come in that time
+    records [SECONDS]          those that wait, and those that come in that time. Says at once that a site
+                               of this session is not up any more, paused for example, and fails at the
+                               end for it, which is at once if none is up
     sleep SECONDS              keeps the session
-    leave SECONDS              ends it, reads only the log for that time, and knocks again
+    leave [--keep] SECONDS     ends it, reads only the log for that time, and knocks again. With --keep the
+                               sites go on hitting; 64 records wait, and the rest is counted as lost. If
+                               this program does not come back, they stay until the next one begins
+    quiet                      ends it, and the listening too. The last command
 
 Numbers are hexadecimal with 0x, else decimal; a path with blanks needs double quotes. After `find FILE`
 its name stands for the process, and FILE!export or FILE+offset for an address in it. A file is the
 analyst's own copy: nothing is read from the guest but the memory where a process was met, which is
 compared with the file.
 
-Nobody listens before the first knock, and a knock is seen only at an exit that comes anyway. A quiet
-Windows makes next to none, so start this program before the machine: it knocks for --wait seconds.
+The hypervisor listens all the time, which costs at most two exits for each interrupt of processor 0.
+This program knocks for --wait seconds. Behind `quiet` there is no such exit any more, and a knock is
+heard only at an exit that comes anyway. A quiet Windows makes next to none: then this program may have to
+knock until that machine starts anew.
 
 Lines of the hypervisor's log can come between any two bytes of a frame. They go to --log, or to the
 standard error. --raw keeps every byte that came, which --replay reads again without a hypervisor.
@@ -43,14 +51,17 @@ import time
 import zlib
 
 BEGIN, END, TAKEN = 0xC0, 0xC1, 0xE0
-HELLO, BYE, STATE, PROCESSORS, REGISTERS, PHYSICAL, MEMORY, PROCESSES = range(1, 9)
+HELLO, BYE, STATE, PROCESSORS, REGISTERS, PHYSICAL, MEMORY, PROCESSES, RESUME = range(1, 10)
 ARM, DISARM, AGAIN, SITE, RECORD = range(16, 21)
 REFUSED = 0xFF
-VERSION, PAGE = 1, 0x1000
+KEEP, SILENCE = 1, 2  # of Bye
+VERSION, PAGE = 2, 0x1000
+LONGEST = 8 * (PAGE + 8) // 6  # six-bit values of the longest answer: a page of memory
 NAMES = {HELLO: 'hello', BYE: 'bye', STATE: 'state', PROCESSORS: 'processors', REGISTERS: 'registers', PHYSICAL: 'physical',
-         MEMORY: 'memory', PROCESSES: 'processes', ARM: 'arm', DISARM: 'disarm', AGAIN: 'again', SITE: 'site', RECORD: 'record'}
+         MEMORY: 'memory', PROCESSES: 'processes', RESUME: 'resume', ARM: 'arm', DISARM: 'disarm', AGAIN: 'again', SITE: 'site', RECORD: 'record'}
 STATES = ('foreign', 'inited', 'starting', 'guest', 'leaving', 'ready', 'reset', 'stopped')  # IpSmpState
 DOWN = ('up', 'order', 'paused: breakpoint repeated', 'foreign hits', 'session')             # IpDebugDown
+COUNTS = 'session orders damaged listened looks busy gone bytes begun'.split()               # of State
 GENERAL = 'rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15'.split()
 OTHERS = 'rip rflags cr0 cr2 cr3 cr4 efer dr6 dr7'.split()
 SEGMENTS = 'es cs ss ds fs gs gdtr ldtr idtr tr'.split()
@@ -111,6 +122,9 @@ class Ear:
                 self.six = []
             elif self.six is not None and byte < BEGIN:
                 self.six.append(byte & 63)
+                if len(self.six) > LONGEST:  # its end is lost
+                    self.six = None
+                    self.damaged += 1
             elif self.six is not None and byte == END:
                 whole = unframe(self.six)
                 self.six = None
@@ -136,6 +150,8 @@ class Tcp:
             data = self.socket.recv(4096)
         except BlockingIOError:
             return b''
+        except OSError as error:
+            raise Nobody(f'the line is gone: {error}') from None
         if not data:
             raise Nobody('the other end has closed the line')
         return data
@@ -145,6 +161,8 @@ class Tcp:
             return self.socket.send(data)
         except BlockingIOError:
             return 0
+        except OSError as error:
+            raise Nobody(f'the line is gone: {error}') from None
 
     def close(self):
         self.socket.close()
@@ -220,12 +238,16 @@ class Posix:
             return os.read(self.fd, 4096)
         except BlockingIOError:
             return b''
+        except OSError as error:
+            raise Nobody(f'the line is gone: {error}') from None
 
     def write(self, data):
         try:
             return os.write(self.fd, data)
         except BlockingIOError:
             return 0
+        except OSError as error:
+            raise Nobody(f'the line is gone: {error}') from None
 
     def close(self):
         os.close(self.fd)
@@ -247,6 +269,7 @@ class Session:
         self.link, self.raw, self.ear = link, raw, Ear(text)
         self.window, self.number, self.last = 1, 0, 0.0
         self.version = self.cpus = self.hz = self.tsc = self.exits = None
+        self.on = self.kept = False  # kept: there are sites that wait for the next session
 
     def _hear(self, sent=0):
         data = self.link.read()
@@ -292,36 +315,43 @@ class Session:
             got, number, body = answer
             if got == kind | 0x80:
                 self.last = time.monotonic()
-                return body
+                return checked(kind, body)
             why = body[1:].decode('ascii', 'replace')
             if number:
                 self.last = time.monotonic()
                 raise Refused(f'{NAMES[kind]}: {why}')
         raise Nobody(f'{NAMES[kind]}: {why}, {TRIES} times')
 
-    def begin(self, wait):
-        """Knock until somebody listens, then say Hello."""
+    def begin(self, wait, kind=HELLO):
+        """Say Hello, or Resume, until somebody answers. The first byte of it is the knock."""
         self.wait, self.window = wait, 1
         end = time.monotonic() + wait
         while True:
             self.number = self.number % 255 + 1
-            answer = self._try(frame(HELLO, self.number), self.number, KNOCK if not self.ear.taken else SILENT)
-            if answer and answer[0] == HELLO | 0x80:
+            answer = self._try(frame(kind, self.number), self.number, KNOCK if not self.ear.taken else SILENT)
+            if answer and answer[0] == kind | 0x80:
                 break
             if time.monotonic() > end:
                 raise Nobody(f'nobody has answered for {wait:g} s')
-        self.version, self.window, self.cpus, self.hz, self.tsc, self.exits = struct.unpack('<6Q', answer[2])
+        self.version, self.window, self.cpus, self.hz, self.tsc, self.exits = struct.unpack('<6Q', checked(HELLO, answer[2]))
         self.last = time.monotonic()
         if self.version != VERSION:
             raise Refused(f'the hypervisor has version {self.version} of the orders, this program {VERSION}')
+        self.on, self.kept = True, False
 
     def keep(self):
         if time.monotonic() - self.last > ALIVE:
             self.ask(STATE)
 
-    def bye(self, seconds):
-        """End the session, then send nothing and read the log for so long."""
-        self.ask(BYE)
+    def bye(self, seconds, how=0):
+        """End the session, then send nothing and read the log for so long.
+        `how`: KEEP leaves the sites armed, SILENCE ends the listening."""
+        try:
+            self.ask(BYE, how)
+        except Refused as error:  # the answer to the first one was lost, and the session is over
+            if 'ORDER ALONE' not in str(error):
+                raise
+        self.on, self.kept = False, bool(how & KEEP)
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             if not self._hear()[0]:
@@ -336,6 +366,21 @@ class Session:
 
 
 # ---- answers ----
+# Bytes of a body: so many, and then any number of pieces of the second size.
+FORMS = {HELLO: (48, 0), RESUME: (48, 0), BYE: (0, 0), STATE: (72, 0), PROCESSORS: (0, 24), PROCESSES: (8, 32),
+         REGISTERS: (392, 0), ARM: (16, 0), DISARM: (16, 0), AGAIN: (16, 0), SITE: (40, 48), RECORD: (16, 208)}
+
+
+def checked(kind, body):
+    """The body, if an answer to this order can have its length. A good sum says only that it came as it
+    was sent."""
+    least, piece = FORMS.get(kind, (0, 1))
+    more = len(body) - least
+    if more and (more < 0 or not piece or more % piece):
+        raise Refused(f'{NAMES.get(kind, kind)}: an answer of {len(body)} bytes')
+    return body
+
+
 def words(body):
     return struct.unpack(f'<{len(body) // 8}Q', body[:len(body) // 8 * 8])
 
@@ -356,6 +401,15 @@ def hit(body):
     return Hit(*head[:4], head[4:20], head[20:20 + count], cpu, state, site, cpl, ident)
 
 
+def down_name(down):
+    return DOWN[down] if down < len(DOWN) else str(down)
+
+
+def not_up(body):
+    """{site: why} from an answer to RECORD. A site that was never armed is not in it."""
+    return {site: down_name(down) for site, down in enumerate(body[8:16]) if down}
+
+
 def show(kind, body, address=0, since=None, hz=None):
     """The lines for an answer."""
     if kind == REFUSED:
@@ -365,10 +419,10 @@ def show(kind, body, address=0, since=None, hz=None):
     w = words(body)
     if kind in (PHYSICAL, MEMORY):
         yield from dump(address, body)
-    elif kind == HELLO:
-        yield f'hello version={w[0]} window={w[1]} processors={w[2]} hz={w[3]} tsc={w[4]} exits={w[5]}'
+    elif kind in (HELLO, RESUME):
+        yield f'{NAMES[kind]} version={w[0]} window={w[1]} processors={w[2]} hz={w[3]} tsc={w[4]} exits={w[5]}'
     elif kind == STATE:
-        yield f'state session={w[0]} orders={w[1]} damaged={w[2]} listened={w[3]}'
+        yield 'state ' + ' '.join(f'{name}={value}' for name, value in zip(COUNTS, w))
     elif kind == PROCESSORS:
         for i in range(0, len(w), 3):
             yield f'processor {i // 3} id={w[i]} state={STATES[w[i + 1]] if w[i + 1] < len(STATES) else w[i + 1]} exits={w[i + 2]}'
@@ -389,13 +443,12 @@ def show(kind, body, address=0, since=None, hz=None):
     elif kind in (ARM, DISARM, AGAIN):
         yield f'{NAMES[kind]} site={w[0]} id={w[1]}'
     elif kind == SITE:
-        yield (f'site {DOWN[w[0]] if w[0] < len(DOWN) else w[0]} id={w[1]} process={w[2]:#x} address={w[3]:#x} cpl={w[4]} '
-               f'hits={sum(w[6::6])}')
+        yield f'site {down_name(w[0])} id={w[1]} process={w[2]:#x} address={w[3]:#x} cpl={w[4]} hits={sum(w[6::6])}'
         for i in range(5, len(w), 6):
             yield (f'  processor {i // 6} held={w[i]} hits={w[i + 1]} interrupted={w[i + 2]} foreign={w[i + 3]} waits={w[i + 4]} '
                    f'kicked={w[i + 5]}')
-    elif kind == RECORD and len(body) > 8:
-        r = hit(body[8:])
+    elif kind == RECORD and len(body) > 16:
+        r = hit(body[16:])
         when = f' at={(r.tsc - since) / hz:.6f}' if hz else ''
         flags = ''.join(f' {name}' for bit, name in ((1, 'interrupted'), (2, 'guest-first')) if r.state & bit)
         yield (f'record site={r.site} id={r.id} cpu={r.cpu} tsc={r.tsc}{when} rip={r.rip:#x} cr3={r.cr3:#x} cpl={r.cpl} '
@@ -403,7 +456,7 @@ def show(kind, body, address=0, since=None, hz=None):
         yield '  ' + ' '.join(f'{name}={value:x}' for name, value in zip(GENERAL, r.reg))
         yield '  stack ' + ' '.join(f'{value:x}' for value in r.stack)
     elif kind == RECORD:
-        yield f'record none lost={w[0]}'
+        yield f'record none lost={w[0]}' + ''.join(f', site {site} is not up: {why}' for site, why in not_up(body).items())
     else:
         yield NAMES.get(kind, str(kind))
 
@@ -467,9 +520,15 @@ class Analyst:
     def __init__(self, session, out=print):
         self.s, self.out = session, out
         self.programs = {}  # name: (Program, process, base)
+        self.sites = set()  # armed in this session
 
     def show(self, kind, *order, address=0):
-        for line in show(kind, self.s.ask(kind, *order), address, self.s.tsc, self.s.hz):
+        if kind == DISARM:  # also a paused one, for which the hypervisor refuses it
+            self.sites.discard(order[0])
+        body = self.s.ask(kind, *order)
+        if kind in (ARM, AGAIN):
+            self.sites.add(words(body)[0])
+        for line in show(kind, body, address, self.s.tsc, self.s.hz):
             self.out(line)
 
     def number(self, text):
@@ -491,15 +550,19 @@ class Analyst:
         return self.programs[text][1] if text in self.programs else self.number(text)
 
     def find(self, path, seconds='60'):
-        with open(path, 'rb') as file:
-            program = Program(file.read())
+        try:
+            with open(path, 'rb') as file:
+                program = Program(file.read())
+        except OSError as error:
+            raise Refused(f'find: {error}') from None
         compared = set()  # only for this command: another process can get the CR3 of one that has ended
         end = time.monotonic() + float(seconds)
         while True:
+            found = {}  # the one met last comes first
             for process, first, last, _, _ in sorted(processes(self.s.ask(PROCESSES)), key=lambda p: -p[4]):
                 for rip in {first, last}:
                     at = rip & ~63  # one short answer, and never across a page
-                    if (process, at) in compared:
+                    if process in found or (process, at) in compared:
                         continue
                     try:
                         code = self.s.ask(MEMORY, process, at, 64)
@@ -508,32 +571,55 @@ class Analyst:
                     compared.add((process, at))
                     base = program.base(at, code)
                     if base is not None:
-                        name = os.path.basename(path)
-                        self.programs[name] = program, process, base
-                        self.out(f'found {name} process={process:#x} base={base:#x}')
-                        return
+                        found[process] = base
+            if found:
+                name = os.path.basename(path)
+                (process, base), *others = found.items()
+                self.programs[name] = program, process, base
+                self.out(f'found {name} process={process:#x} base={base:#x}')
+                for process, base in others:
+                    self.out(f'also {name} process={process:#x} base={base:#x}')
+                return
             if time.monotonic() > end:
                 raise Refused(f'find: no process was met in {path}')
             self.s.sleep(0.5)
 
     def records(self, seconds='0'):
-        end = time.monotonic() + float(seconds)
+        """A site that is not up any more is told at once, and Refused behind the last record: the program
+        may have passed it since."""
+        end, told = time.monotonic() + float(seconds), {}
         while True:
             body = self.s.ask(RECORD)
-            if len(body) > 8:
+            if len(body) > 16:
                 for line in show(RECORD, body, 0, self.s.tsc, self.s.hz):
                     self.out(line)
-            elif time.monotonic() >= end:
+            for site, why in not_up(body).items():
+                if site in self.sites and site not in told:
+                    told[site] = f'site {site} is not up: {why}'
+                    self.out(told[site])
+            if len(body) > 16:
+                continue
+            if time.monotonic() >= end or told and len(told) == len(self.sites):
                 self.out(f'records end lost={words(body)[0]}')
+                if told:
+                    raise Refused('records: ' + '; '.join(told.values()))
                 return
-            else:
-                self.s.sleep(0.2)
+            self.s.sleep(0.2)
 
-    def leave(self, seconds):
-        """The machine runs without an exit for us. The sites go down, and the programs stay found."""
-        self.s.bye(float(seconds))
-        self.s.begin(self.s.wait)
+    def leave(self, *rest):
+        """Nobody has a session for that time. The programs stay found, and with --keep the sites armed."""
+        keep = rest[0] == '--keep'
+        seconds, = rest[keep:]
+        self.s.bye(float(seconds), KEEP if keep else 0)
+        if not keep:
+            self.sites.clear()
+        self.s.begin(self.s.wait, RESUME if keep else HELLO)
         self.out(f'session again exits={self.s.exits}')
+
+    def quiet(self):
+        self.out('quiet: from now on the hypervisor hears a knock only at an exit that comes anyway, and a quiet Windows makes next to '
+                 'none, so to come back let this program knock until it is heard, at the latest when that machine starts anew')
+        self.s.bye(LAST, SILENCE)
 
     def arm(self, address, process=None, cpl='3'):
         if process is None:
@@ -555,7 +641,7 @@ class Analyst:
                  'disarm': (DISARM, 1), 'again': (AGAIN, 1), 'site': (SITE, 1)}
         more = {'physical': (self.physical, 2, 2), 'memory': (self.memory, 3, 3), 'find': (self.find, 1, 2),
                 'arm': (self.arm, 1, 3), 'records': (self.records, 0, 1),
-                'sleep': (lambda seconds: self.s.sleep(float(seconds)), 1, 1), 'leave': (self.leave, 1, 1)}
+                'sleep': (lambda seconds: self.s.sleep(float(seconds)), 1, 1), 'leave': (self.leave, 1, 2), 'quiet': (self.quiet, 0, 0)}
         try:
             if name in plain and len(rest) == plain[name][1]:
                 self.show(plain[name][0], *(int(word, 0) for word in rest))
@@ -563,7 +649,7 @@ class Analyst:
                 more[name][0](*rest)
             else:
                 raise Refused(f'no such command: {line}')
-        except (ValueError, struct.error, OSError) as error:
+        except (ValueError, struct.error) as error:
             raise Refused(f'{line}: {error}') from None
 
 
@@ -602,7 +688,13 @@ def replay(path, out=print):
     with open(path, 'rb') as file:
         for line in file.read().splitlines(True):
             for kind, number, body in ear.hear(line):
-                if kind == HELLO | 0x80:
+                try:
+                    body = body if kind == REFUSED else checked(kind & 0x7F, body)
+                except Refused as error:
+                    out(f'#{number} {error}')
+                    ear.damaged += 1
+                    continue
+                if kind in (HELLO | 0x80, RESUME | 0x80):
                     hz, tsc = words(body)[3:5]
                 for shown in show(kind, body, 0, tsc, hz):
                     out(f'#{number} {shown}')
@@ -636,7 +728,9 @@ def main(argv=None):
         return replay(args.replay)
     if not args.link:
         parser.error('LINK is missing')
-    link = log = raw = None
+    if 'quiet' in (command.strip() for command in args.commands[:-1]):
+        parser.error('quiet ends the session: nothing can come behind it')
+    link = log = raw = session = None
     code = 0
 
     def text(data):
@@ -660,12 +754,22 @@ def main(argv=None):
                 code = 1
                 if args.commands:  # the next ones count on this one
                     break
-        session.bye(LAST)
+            if not session.on:  # quiet
+                break
+        if session.on:
+            session.bye(LAST)
     except (Nobody, Refused) as error:
         print(f'hvorder: {error}', file=sys.stderr)
         code = 2 if isinstance(error, Nobody) else 1
     except KeyboardInterrupt:
         code = 1
+        if session and (session.on or session.kept):  # else its sites stay up for 20 s more, or for ever
+            try:
+                if not session.on:
+                    session.begin(SILENT)  # Hello takes them down
+                session.bye(LAST)
+            except (Nobody, Refused, KeyboardInterrupt):
+                pass
     finally:
         if link:
             link.close()

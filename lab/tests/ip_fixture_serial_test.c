@@ -69,10 +69,10 @@ static int check_heard(void)
 
 static int check_exits(void)
 {
-    CHECK(!sf_exits(0, 2 * SfTicks, 0) && !sf_exits(100, 100 + 2 * SfTicks + 2, 100) && !sf_exits(3, 4, 2));
-    CHECK(is(sf_exits(0, 2 * SfTicks, 1), "ORDERS EXITS"));
-    CHECK(is(sf_exits(0, 2 * SfTicks + 3, 0), "ORDERS EXITS"));
-    CHECK(is(sf_exits(5, 5, 5), "ORDERS NOT LISTENED"));
+    CHECK(!sf_exits(0, 2 * SfTicks, 2 * SfTicks + 2) && !sf_exits(0, 1, 1));
+    CHECK(is(sf_exits(1, 2 * SfTicks, 2 * SfTicks), "ORDERS EXITS"));
+    CHECK(is(sf_exits(0, 2 * SfTicks + 3, 1), "ORDERS EXITS") && is(sf_exits(0, 1, 2 * SfTicks + 3), "ORDERS EXITS"));
+    CHECK(is(sf_exits(0, 0, 1), "ORDERS NOT LISTENED") && is(sf_exits(0, 1, 0), "ORDERS NOT LISTENED"));
     return 0;
 }
 

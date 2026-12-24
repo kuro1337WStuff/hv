@@ -1,7 +1,7 @@
 /** @file The guest of ip_fixture_serial.h: processor 0 sends the orders of a PC and compares the answers
  * with what it knows itself; the others run a small program or stand still.
  *
- * The hypervisor moves bytes of a session only at interrupts of processor 0. C code runs with IF = 0
+ * The hypervisor moves bytes only at interrupts of processor 0 while it listens. C code runs with IF = 0
  * here, as the gates of ip_fixture_delivery.asm save no register, so each interrupt is taken in ticks().
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46. */
 #include <Uefi.h>
@@ -176,13 +176,14 @@ static void refused(IpSerialKind kind, uint64_t a, uint64_t b, uint64_t c, const
     talk(0);
     if (!sf_refused(&heard, kind, why) || heard.byte[1] != number) fail(name);
 }
-static void hello(void)
+/** Begin a session. @param kind IpSerialHello or IpSerialResume. */
+static void begin_session(IpSerialKind kind)
 {
-    order(IpSerialHello, 0, 0, 0, 48);
+    order(kind, 0, 0, 0, 48);
     window = (uint32_t)sf_word(&heard, 1);
     if (sf_word(&heard, 0) != IpSerialVersion || window != IpSerialWindow || sf_word(&heard, 2) != cpus) fail("ORDERS ANSWER");
 }
-static uint64_t session_on(void) { order(IpSerialState, 0, 0, 0, 32); return sf_word(&heard, 0); }
+static uint64_t session_on(void) { order(IpSerialState, 0, 0, 0, SfStateBytes); return sf_word(&heard, 0); }
 
 /* ---- the parts ---- */
 static void check_frames(void)
@@ -190,7 +191,7 @@ static void check_frames(void)
     uint64_t site, id;
     if (session_on()) fail("ORDERS SESSION");
     refused(IpSerialProcessors, 0, 0, 0, "ORDER ALONE", "ORDERS ANSWER");
-    hello();
+    begin_session(IpSerialHello);
     /* Bit 1 of the address of the site, whose bits 5:0 are byte 17 of the line. */
     frame_order(IpSerialArm, process, shared(SfProgramAt), 0, 3);
     talk(17);
@@ -209,8 +210,9 @@ static void check_frames(void)
         order(IpSerialSite, s, 0, 0, (int)(8 * (5 + 6 * cpus)));
         if (sf_word(&heard, 1) || sf_word(&heard, 2)) fail("ORDERS SITE");
     }
-    order(IpSerialState, 0, 0, 0, 32);
-    if (sf_word(&heard, 0) != 1 || sf_word(&heard, 2) != 4) fail("ORDERS ANSWER");
+    if (session_on() != 1 || sf_word(&heard, 2) != 4) fail("ORDERS ANSWER");
+    /* Looks without a session, bytes, and frames that have begun. */
+    if (!sf_word(&heard, 4) || sf_word(&heard, 7) <= sf_word(&heard, 8) || !sf_word(&heard, 8)) fail("ORDERS ANSWER");
     /* The answer was lost, and the PC repeats the order: one site, not two. */
     order(IpSerialArm, process, shared(SfProgramAt), 0, 16);
     site = sf_word(&heard, 0); id = sf_word(&heard, 1);
@@ -330,13 +332,15 @@ static uint64_t take_records(uint64_t site, uint64_t id, uint64_t *lost)
     for (uint64_t n = 0;; ++n) {
         order(IpSerialRecord, 0, 0, 0, -1);
         *lost = sf_word(&heard, 0);
-        if (sf_body(&heard) == 8) return n;
-        if (sf_body(&heard) != 8 + sizeof r) fail("ORDERS RECORD");
-        __movsb((unsigned char *)&r, heard.byte + 12, sizeof r);
+        if (sf_body(&heard) == SfRecordAt) return n;
+        if (sf_body(&heard) != SfRecordAt + sizeof r) fail("ORDERS RECORD");
+        __movsb((unsigned char *)&r, heard.byte + 4 + SfRecordAt, sizeof r);
         if (id && (r.rip != shared(SfProgramAt) || r.cr3 != process || r.cpl || r.site != site || (uint64_t)r.id != id ||
                    r.cpu >= cpus || r.words != IpDebugWords || !(r.state & IpDebugWhole))) fail("ORDERS RECORD");
     }
 }
+/** What the last answer to Record says of a site. */
+static IpDebugDown told(uint64_t site) { return (IpDebugDown)(sf_word(&heard, 1) >> 8 * site & 0xff); }
 /** Ask for a site, and compare it. @return hits of all processors. */
 static uint64_t site_state(uint64_t site, uint64_t id, IpDebugDown down)
 {
@@ -353,7 +357,7 @@ static uint64_t site_state(uint64_t site, uint64_t id, IpDebugDown down)
 static void check_sites(void)
 {
     uint64_t lost, before, site, id;
-    order(IpSerialRecord, 0, 0, 0, 8);
+    order(IpSerialRecord, 0, 0, 0, SfRecordAt);
     before = sf_word(&heard, 0);
     order(IpSerialArm, process, shared(SfProgramAt), 0, 16);
     site = sf_word(&heard, 0); id = sf_word(&heard, 1);
@@ -361,7 +365,7 @@ static void check_sites(void)
     for (uint32_t i = 0; i < cpus; ++i) if (cpu_of(i)->passes != SfPasses) fail("ORDERS SITE");
     if (site_state(site, id, IpDebugUp) != (uint64_t)SfPasses * cpus) fail("ORDERS SITE");
     const uint64_t records = take_records(site, id, &lost);
-    if (records + lost - before != (uint64_t)SfPasses * cpus) fail("ORDERS RECORD");
+    if (records + lost - before != (uint64_t)SfPasses * cpus || told(site) != IpDebugUp) fail("ORDERS RECORD");
     passed("SITE");
 
     /* Nothing but hits, with the same registers: the site is paused, and the program goes on. */
@@ -373,41 +377,79 @@ static void check_sites(void)
     const uint64_t hits = site_state(site, id, IpDebugDownRepeated);
     if (hits < IpDebugSameMost || hits >= SfRepeats + (uint64_t)(SfPasses + 0x1000) * cpus) fail("ORDERS PAUSE");
     (void)take_records(site, 0, &lost);
+    if (told(site) != IpDebugDownRepeated) fail("ORDERS PAUSE");
     order(IpSerialAgain, site, 0, 0, 16);
     if (sf_word(&heard, 0) != site || sf_word(&heard, 1) == id) fail("ORDERS PAUSE");
     id = sf_word(&heard, 1);
     run_all(SfPasses);
     if (site_state(site, id, IpDebugUp) != (uint64_t)SfPasses * cpus) fail("ORDERS PAUSE");
     (void)take_records(site, id, &lost);
+    if (told(site) != IpDebugUp) fail("ORDERS PAUSE");
     order(IpSerialDisarm, site, 0, 0, 16);
     run_all(SfPasses);
     if (site_state(site, id, IpDebugDownOrder) != (uint64_t)SfPasses * cpus) fail("ORDERS SITE");
     passed("PAUSE");
 }
 
-/** Behind the end of a session: nobody has one, and its site is down for that reason. */
-static void session_over(uint64_t site, uint64_t id)
+/** Behind the end of a session: nobody has one, and its site is down for that reason.
+ * @param hits that it had before. */
+static void session_over(uint64_t site, uint64_t id, uint64_t hits)
 {
     if (session_on()) fail("ORDERS SESSION");
     run_all(SfPasses);
-    hello();
-    if (site_state(site, id, IpDebugDownSession)) fail("ORDERS SESSION");
+    begin_session(IpSerialHello);
+    if (site_state(site, id, IpDebugDownSession) != hits) fail("ORDERS SESSION");
 }
-static void check_end(void)
+/** @return the exits in silence. */
+static uint64_t check_end(void)
 {
+    const uint64_t all = (uint64_t)SfPasses * cpus;
+    uint64_t lost;
     order(IpSerialArm, process, shared(SfProgramAt), 0, 16);
     uint64_t site = sf_word(&heard, 0), id = sf_word(&heard, 1);
+    /* The PC begins anew in the middle: neither the site nor the records of before are there. */
+    run_all(SfPasses);
+    begin_session(IpSerialHello);
+    if (site_state(site, id, IpDebugDownSession) != all) fail("ORDERS SESSION");
+    order(IpSerialRecord, 0, 0, 0, SfRecordAt);
+    order(IpSerialArm, process, shared(SfProgramAt), 0, 16);
+    site = sf_word(&heard, 0); id = sf_word(&heard, 1);
     order(IpSerialBye, 0, 0, 0, 0);
-    session_over(site, id);
+    session_over(site, id, 0);
     order(IpSerialArm, process, shared(SfProgramAt), 0, 16);
     site = sf_word(&heard, 0); id = sf_word(&heard, 1);
     ticks_for(IP_SERIAL_QUIET + ms(2000)); /* the PC says nothing more */
-    session_over(site, id);
-    order(IpSerialBye, 0, 0, 0, 0);
-    (void)ip_call(IpCallPort, IpSerialBegin, 1, 0, 0); /* a knock, and no more */
+    session_over(site, id, 0);
+    passed("END");
+
+    /* A site that is kept hits while nobody is there, and a knock without Hello leaves it alone. */
+    order(IpSerialRecord, 0, 0, 0, SfRecordAt);
+    const uint64_t before = sf_word(&heard, 0);
+    order(IpSerialArm, process, shared(SfProgramAt), 0, 16);
+    site = sf_word(&heard, 0); id = sf_word(&heard, 1);
+    order(IpSerialBye, IpSerialKeep, 0, 0, 0);
+    (void)ip_call(IpCallPort, IpSerialBegin, 1, 0, 0);
     ticks_for(IP_SERIAL_KNOCK + ms(2000));
     (void)ip_call(IpCallPort, 0, 0, 0, 0);
-    passed("END");
+    run_all(SfPasses);
+    if (session_on()) fail("ORDERS SESSION");
+    begin_session(IpSerialResume);
+    if (site_state(site, id, IpDebugUp) != all) fail("ORDERS SESSION");
+    if (take_records(site, id, &lost) + lost - before != all) fail("ORDERS RECORD");
+    passed("KEPT");
+
+    /* Silence. The knock comes at an exit of the port's call, and without Hello it changes nothing. */
+    order(IpSerialBye, IpSerialSilence, 0, 0, 0);
+    const uint64_t silent = exits();
+    (void)ip_call(IpCallPort, IpSerialBegin, 1, 0, 0);
+    ticks_for(IP_SERIAL_KNOCK + ms(2000));
+    (void)ip_call(IpCallPort, 0, 0, 0, 0);
+    if (exits()) stop("ORDERS EXITS");
+    session_over(site, id, all);
+    order(IpSerialBye, 0, 0, 0, 0);
+    if (!exits()) stop("ORDERS NOT LISTENED");
+    passed("SILENCE");
+    return silent;
 }
 
 void ip_fixture_serial(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_t low))
@@ -435,20 +477,18 @@ void ip_fixture_serial(const IpFixtureSmp *with, void (*send)(uint32_t id, uint3
     apic_write(0x3e0, 0xb);
     apic_write(0x320, DlVector);
 
-    const uint64_t before = exits();
+    const uint64_t listening = exits();
     check_frames();
     const uint64_t in_session = exits();
     check_processors(with);
     check_memory();
     check_processes();
     check_sites();
-    order(IpSerialState, 0, 0, 0, 32);
-    const uint64_t listened = sf_word(&heard, 3);
-    check_end();
-    const uint64_t after = exits();
-    field("IP:ORDERS:EXITS:BEFORE=", before); field(":WITH=", in_session); field(":AFTER=", after);
+    order(IpSerialState, 0, 0, 0, SfStateBytes);
+    const uint64_t listened = sf_word(&heard, 3), silent = check_end();
+    field("IP:ORDERS:EXITS:SILENT=", silent); field(":LISTENING=", listening); field(":SESSION=", in_session);
     field(":TICKS=", SfTicks); field(":LISTENED=", listened); ip_say("\r\n");
-    const char *why = sf_exits(before, in_session, after);
+    const char *why = sf_exits(silent, listening, in_session);
     if (why) stop(why);
     apic_write(0x320, 0x10000 | DlVector);
     sg_load(gdtr, idtr, 0);

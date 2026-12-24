@@ -461,7 +461,8 @@ rem dbg-hit-norf, dbg-b-intr, dbg-shadow-raw and dbg-smp-init are its negatives;
 rem the last one needs two processors.
 rem serial takes its orders by the serial port and none from the guest (HV_WIRE=0,
 rem HV_IP_ORDERS=1): lab\hvorder.py is the other end. It is alone on its medium,
-rem build\hv-inplace-serial.iso, and starts the system on the disk.
+rem build\hv-inplace-serial.iso, and starts the system on the disk. It listens from
+rem the start: at most two exits for each interrupt of processor 0 (ip_order.h).
 rem orders is its fixture on a medium of its own, which is the PC at the other end
 rem too: ip_fixture_serial.c. order-hidden and order-sum are its negatives.
 rem The word hide-<class> is for a test on a machine without the serial card: the

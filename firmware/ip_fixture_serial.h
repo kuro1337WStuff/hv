@@ -1,7 +1,8 @@
 /** @file The guest that shows what ip_order.h and ip_serial.h promise. It is the PC at the other end of
  * the line as well: IpCallPort hands bytes over in the place of the UART, whose own registers
- * lab/tests/ip_log_test.c has. While somebody listens the hypervisor does not look at the exits of these
- * calls, so every byte of a session moves at an exit that ip_listen.h has made.
+ * lab/tests/ip_log_test.c has. While the hypervisor listens it does not look at the exits of these
+ * calls, so every byte moves at an exit that ip_listen.h has made. In silence they are the exits that
+ * come anyway.
  *
  * This header has the parts without a machine: the program that waits, the PC's ear and the verdict on
  * the exits.
@@ -18,19 +19,19 @@
  * machine as that does. Lines:
  *
  *   IP:ORDERS:<part>            that part has passed
- *   IP:ORDERS:EXITS:BEFORE=:WITH=:AFTER=:TICKS=:LISTENED=
- *                               exits of processor 0 in SfTicks interrupts of its timer: before anybody
- *                               has knocked, in a session, and behind the last one
+ *   IP:ORDERS:EXITS:SILENT=:LISTENING=:SESSION=:TICKS=:LISTENED=
+ *                               exits of processor 0 in SfTicks interrupts of its timer: in silence, before
+ *                               anybody has knocked, and in a session
  *   IP:ORDERS:FAIL:KIND=:GOT=:BYTES=:WORD=[:WHY=]
  *                               the last order and its answer, before a stop; WHY if it was refused
  *
  * Stops: "ORDER DAMAGED" (one with a wrong bit was carried out), "HIDDEN PAGE READ" (memory of the
- * hypervisor came back), "ORDERS EXITS" (more behind a session than before, or more than two for an
- * interrupt in one), "ORDERS NOT LISTENED" (none in a session), "ORDERS NO ANSWER", "ORDERS ANSWER"
+ * hypervisor came back), "ORDERS EXITS" (one in silence, or more than two for an interrupt else),
+ * "ORDERS NOT LISTENED" (none where there have to be some), "ORDERS NO ANSWER", "ORDERS ANSWER"
  * (another one than there should be), "ORDERS REFUSED", "ORDERS MEMORY" (other bytes, or a page table
  * was written), "ORDERS REGISTERS", "ORDERS PROCESSES", "ORDERS SITE", "ORDERS RECORD", "ORDERS PAUSE",
- * "ORDERS SESSION" (it did not end, or a site was left), "ORDERS TRAP", "ORDERS STUCK", "ORDERS NOT
- * STARTED", "ORDERS ROOM", or a name of ip_start_build().
+ * "ORDERS SESSION" (it did not end, or a site was left, or not kept), "ORDERS TRAP", "ORDERS STUCK",
+ * "ORDERS NOT STARTED", "ORDERS ROOM", or a name of ip_start_build().
  * @param send one message: the APIC ID and the low half of the ICR. */
 void ip_fixture_serial(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_t low));
 
@@ -41,6 +42,8 @@ enum {
     SfUserPasses = 0x10000,               /**< at CPL 3, again and again for SfUserMs */
     SfUserMs = 100,                       /**< many interrupts, whatever the timer's rate */
     SfAnswerMost = IpSerialFrame + IpSerialBodyMost,
+    SfStateBytes = 72,                    /**< of the answer to State */
+    SfRecordAt = 16,                      /**< of the answer to Record, before the record */
     SfRegisterWords = 49, SfCr3 = 23, SfGdtBase = 41 /**< of ip_serial_registers() */
 };
 
@@ -114,13 +117,14 @@ static inline int sf_refused(const SfHeard *h, unsigned kind, const char *why)
 }
 
 /* ---- the exits ---- */
-/** @param before,with,after exits in SfTicks interrupts: before the first session, in one, behind it.
+/** @param silent,listening,session exits in SfTicks interrupts: behind the order of silence, without a
+ *        session, in one.
  * @return NULL or the name of a stop. */
-static inline const char *sf_exits(uint64_t before, uint64_t with, uint64_t after)
+static inline const char *sf_exits(uint64_t silent, uint64_t listening, uint64_t session)
 {
-    if (after > before) return "ORDERS EXITS";
-    if (with <= before) return "ORDERS NOT LISTENED";
     /* One step can be left from before, and one can begin behind the last interrupt. */
-    return with - before > 2 * SfTicks + 2 ? "ORDERS EXITS" : 0;
+    const uint64_t most = 2 * SfTicks + 2;
+    if (silent || listening > most || session > most) return "ORDERS EXITS";
+    return listening && session ? 0 : "ORDERS NOT LISTENED";
 }
 #endif

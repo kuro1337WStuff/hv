@@ -1,6 +1,6 @@
 /** @file How one processor listens to the serial port while its guest runs: it exits at the guest's
- * interrupts, looks, and lets them in. Only during a session (ip_order.h). Without one nothing of
- * this is in the VMCB, and no exit comes from here.
+ * interrupts, looks, and lets them in: from its first exit on, until the PC orders silence (ip_order.h).
+ * Then nothing of this is in the VMCB, and no exit comes from here.
  *
  * Two steps take turns:
  *

@@ -8,7 +8,7 @@
  *
  *   00h-7Fh  text of the log; from the PC: ignored
  *   80h-BFh  six bits of a frame
- *   C0h      a frame begins. From the PC, while nobody listens, it is the knock
+ *   C0h      a frame begins. From the PC, behind the end of a session, it is the knock
  *   C1h      it ends
  *   E0h-EFh  from the hypervisor: so many bytes of the frame have arrived, C0h and C1h with them,
  *            modulo 16
@@ -33,16 +33,23 @@
  *   FFh                 refused, and nothing has changed: the kind of the order (1), then the reason in
  *                       ASCII. Number and kind are 0 if the frame was damaged: they may be wrong
  *
- * A session. Nobody listens at first: the port is looked at only at exits that come anyway. A knock
- * there makes the hypervisor listen (ip_listen.h) for IP_SERIAL_KNOCK, and Hello within that time
- * begins the session. It ends by Bye, or when for IP_SERIAL_QUIET no good order has come and no byte
- * of an answer has gone out: the PC is gone. A PC that has nothing to ask sends State. Sites go down
- * with the session, so without one there is no exit that the machine would not make anyway. The time
- * is looked at when the processor exits, so an idle one ends late, at its next interrupt.
+ * Listening. The hypervisor listens from the start: processor 0 exits at its interrupts (ip_listen.h)
+ * and looks at the port. That costs at most two exits for each interrupt of processor 0, all the time,
+ * with a session or without one. What it costs Windows in time has not been measured.
  *
- * What comes anyway is little: a Windows with nothing to do was seen to exit about once in ten
- * thousand calls of a program or less (trial 464), but it makes some thousands of exits while it
- * starts. So the PC knocks from before the start until somebody answers.
+ * A session. Hello within IP_SERIAL_KNOCK behind the knock begins it. It ends by Bye, or when for
+ * IP_SERIAL_QUIET no good order has come and no byte of an answer has gone out: the PC is gone. A PC
+ * that has nothing to ask sends State. The time is looked at when the processor exits, so an idle one
+ * ends late, at its next interrupt. The listening goes on behind it. Sites go down with the session,
+ * unless Bye says IpSerialKeep: then they hit while nobody is there, the ring keeps IpDebugRecords
+ * records, and those behind them are counted as lost. Hello begins with nothing, also in the middle of
+ * a session: sites go down, and records that nobody has taken are dropped. Resume leaves both alone.
+ *
+ * Silence. With IpSerialSilence Bye ends the listening too. Then there is no exit that the machine
+ * would not make anyway, and the port is looked at only at those. They are few: a Windows with nothing
+ * to do was seen to exit about once in ten thousand calls of a program or less (trial 464), and one did
+ * not hear a PC that knocked for twelve minutes (trial 466; both observed on VMware nested SVM). A knock
+ * that is heard is answered as ever. A session ends the silence, and so does a new start of the machine.
  *
  * Speed, calculated and not measured. Three bytes are four on the line, at 87 us each with 115,200
  * baud. The hypervisor looks once for each interrupt of the listening processor, at least, and never
@@ -63,7 +70,7 @@
 
 enum { IpSerialBegin = 0xc0, IpSerialEnd = 0xc1, IpSerialTaken = 0xe0 };
 enum {
-    IpSerialVersion = 1,
+    IpSerialVersion = 2,
     IpSerialWindow = 15,       /**< the 16 bytes of a FIFO, less one: 16 would look like 0 */
     IpSerialWords = 3,         /**< of an order at most */
     IpSerialFrame = 4 + 4,     /**< what a frame has beside its body */
@@ -78,41 +85,56 @@ enum {
                                               *   64 interrupts a second or fewer */
 #define IP_SERIAL_QUIET UINT64_C(200000000)  /**< 20 s */
 
+/** Bits of the word of Bye. */
+enum {
+    IpSerialKeep = 1,   /**< the sites stay armed */
+    IpSerialSilence = 2 /**< the listening ends */
+};
 /** The orders, their words, and the body of the answer: words of eight bytes where nothing else is
- * said. Only Hello and State are taken without a session. A process is its CR3 without bits 11:0. */
+ * said. Only Hello, Resume and State are taken without a session. A process is its CR3 without bits
+ * 11:0. */
 typedef enum {
     IpSerialHello = 1,  /**< -: version; window; processors; ticks of the TSC in a second; the guest's
                          *   TSC now; exits of processor 0 */
-    IpSerialBye,        /**< -: nothing */
+    IpSerialBye,        /**< IpSerialKeep and IpSerialSilence: nothing */
     IpSerialState,      /**< -: 1 if a session is on; good orders in it; damaged frames since the
-                         *   start; exits that listening has cost since the start */
+                         *   start; then IpHv.heard, since the start as well: exits that listening has
+                         *   cost; looks at the port without a session; looks left out for another
+                         *   processor's line; looks at a port that did not answer; bytes that have
+                         *   come; C0h among them */
     IpSerialProcessors, /**< -: for each: APIC ID; IpSmpState; exits */
     IpSerialRegisters,  /**< processor: ip_serial_registers() in ip_serial.h */
     IpSerialPhysical,   /**< address, bytes: the bytes, up to the end of the page */
     IpSerialMemory,     /**< process, address, bytes: the same for a linear address */
     IpSerialProcesses,  /**< -: how many have lost their place, then IpSerialProcess. Every processor
                          *   leaves the guest for it, and what runs there at CPL 3 is met */
+    IpSerialResume,     /**< -: as Hello, but the sites and records of before stay */
     IpSerialArm = 16,   /**< process, address, privilege level: site; its ID */
     IpSerialDisarm,     /**< site: site; its ID */
     IpSerialAgain,      /**< a site that is paused: site; its ID */
     IpSerialSite,       /**< site: IpDebugDown; ID; process; address; privilege level; then for each
                          *   processor: 1 if it has the site in a register; hits; interrupted; foreign;
                          *   waits; kicked (IpDebugCount) */
-    IpSerialRecord      /**< -: records lost so far, then the oldest IpDebugRecord if there is one */
+    IpSerialRecord      /**< -: records lost so far; the IpDebugDown of each site, a byte each, that of
+                         *   site 0 the lowest: so whoever reads records sees at once that a site is
+                         *   paused; then the oldest IpDebugRecord if there is one */
 } IpSerialKind;
 
 /** @return the words of an order; -1: there is no such order. */
 static inline int ip_serial_words(unsigned kind)
 {
     switch (kind) {
-    case IpSerialHello: case IpSerialBye: case IpSerialState: case IpSerialProcessors: case IpSerialProcesses:
+    case IpSerialHello: case IpSerialResume: case IpSerialState: case IpSerialProcessors: case IpSerialProcesses:
     case IpSerialRecord: return 0;
-    case IpSerialRegisters: case IpSerialDisarm: case IpSerialAgain: case IpSerialSite: return 1;
+    case IpSerialBye: case IpSerialRegisters: case IpSerialDisarm: case IpSerialAgain: case IpSerialSite: return 1;
     case IpSerialPhysical: return 2;
     case IpSerialMemory: case IpSerialArm: return 3;
     default: return -1;
     }
 }
+
+/** Does this order begin a session? */
+static inline int ip_serial_begins(unsigned kind) { return kind == IpSerialHello || kind == IpSerialResume; }
 
 /** CRC-32 as zlib has it. */
 static inline uint32_t ip_serial_sum(const uint8_t *bytes, uint32_t count)
@@ -264,14 +286,16 @@ static inline uint8_t ip_answer_next(IpSerialAnswer *a)
 }
 
 /* ---- the session ---- */
-/** Zeroed: nobody listens. Times are values of the TSC. */
+/** Zeroed: nobody has knocked. Times are values of the TSC. */
 typedef struct {
-    uint64_t end;      /**< of the listening, unless a good order comes before */
+    uint64_t end;      /**< it closes then, unless a good order comes before */
     uint32_t orders;   /**< good ones in this session */
     uint32_t damaged;  /**< frames that ip_serial_open() has refused */
-    uint8_t listens;   /**< also between a knock and Hello */
+    uint8_t open;      /**< from the knock to the end of the session, or until nobody has said Hello */
     uint8_t on;        /**< a session */
     uint8_t leaves;    /**< Bye has come: the end is behind its answer */
+    uint8_t keeps;     /**< it said IpSerialKeep; until the next session */
+    uint8_t silent;    /**< it said IpSerialSilence; until the next session */
     uint8_t number;    /**< of the last order that has an answer */
     uint8_t answered;  /**< there is one in this session */
 } IpSerialSession;
@@ -281,25 +305,27 @@ typedef enum {
     IpSerialAlone   /**< refuse it: there is no session */
 } IpSerialTurn;
 
-/** A byte has come while nobody listens.
- * @return 1: it was a knock, and somebody does now. */
+/** Does processor 0 have to exit at its interrupts? */
+static inline int ip_serial_listens(const IpSerialSession *s) { return s->open || !s->silent; }
+/** A byte has come behind the end of a session, or before the first.
+ * @return 1: it was a knock. */
 static inline int ip_serial_knock(IpSerialSession *s, uint8_t byte, uint64_t now, uint64_t knock)
 {
     if (byte != IpSerialBegin) return 0;
     s->on = s->answered = s->leaves = 0;
     s->end = now + knock;
-    s->listens = 1;
+    s->open = 1;
     return 1;
 }
-/** A good order. Hello begins a session, also in the middle of one: a PC that has begun anew knows
- * nothing of the numbers before. State keeps nobody listening who has no session.
+/** A good order. Hello and Resume begin a session, also in the middle of one: a PC that has begun anew
+ * knows nothing of the numbers before. State without a session puts no end off.
  * @param quiet ticks of IP_SERIAL_QUIET. */
 static inline IpSerialTurn ip_serial_turn(IpSerialSession *s, const IpSerialOrder *order, uint64_t now, uint64_t quiet)
 {
-    if (order->kind == IpSerialHello) {
+    if (ip_serial_begins(order->kind)) {
         s->on = 1;
         s->orders = 0;
-        s->leaves = 0;
+        s->keeps = s->silent = 0;
     } else if (!s->on) return order->kind == IpSerialState ? IpSerialDo : IpSerialAlone;
     else if (s->answered && s->number == order->number) {
         s->end = now + quiet;
@@ -309,6 +335,10 @@ static inline IpSerialTurn ip_serial_turn(IpSerialSession *s, const IpSerialOrde
     s->number = order->number;
     s->answered = 1;
     s->leaves = order->kind == IpSerialBye;
+    if (s->leaves) {
+        s->keeps = (order->word[0] & IpSerialKeep) != 0;
+        s->silent = (order->word[0] & IpSerialSilence) != 0;
+    }
     ++s->orders;
     return IpSerialDo;
 }
@@ -318,20 +348,20 @@ static inline void ip_serial_sent(IpSerialSession *s, uint64_t now, uint64_t qui
 {
     if (s->on) s->end = now + quiet;
 }
-/** Has the listening to end now?
+/** Has the session, or the wait for Hello, to end now?
  * @param waits bytes still have to go out.
  * @return NULL, or "BYE", "KNOCK ALONE" or "SESSION QUIET". */
 static inline const char *ip_serial_over(const IpSerialSession *s, uint64_t now, int waits)
 {
-    if (!s->listens) return 0;
+    if (!s->open) return 0;
     if (s->leaves && !waits) return "BYE";
     if ((int64_t)(now - s->end) < 0) return 0;
     return s->on ? "SESSION QUIET" : "KNOCK ALONE";
 }
-static inline void ip_serial_close(IpSerialSession *s) { s->listens = s->on = s->answered = s->leaves = 0; }
+static inline void ip_serial_close(IpSerialSession *s) { s->open = s->on = s->answered = s->leaves = 0; }
 
 /* ---- the line ---- */
-/** The hypervisor's end of the line. Zeroed: nobody listens. */
+/** The hypervisor's end of the line. Zeroed: nobody has knocked. */
 typedef struct {
     IpSerialSession session;
     IpSerialReceiver from;
@@ -347,7 +377,7 @@ typedef struct {
  * @return 1: a frame has ended, and ip_serial_frame() has to follow. */
 static inline int ip_serial_byte(IpSerialLine *l, uint8_t byte, uint64_t now, uint64_t knock)
 {
-    if (!l->session.listens) {
+    if (!l->session.open) {
         if (!ip_serial_knock(&l->session, byte, now, knock)) return 0;
         l->answer.line = l->answer.next = 0;
         l->refuses = 0;

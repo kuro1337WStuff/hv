@@ -46,6 +46,7 @@ class Board:
         self.window, self.lose, self.mute, self.noise = window, set(lose), set(mute), noise
         self.out, self.six, self.taken, self.count, self.frames = bytearray(), None, 0, 0, 0
         self.on, self.last, self.done, self.room = False, None, [], 1
+        self.down = 0  # why its site is not up
         self.records = []
 
     def write(self, data):
@@ -80,27 +81,27 @@ class Board:
         self.frames += 1
         if whole is None:
             answer = h.frame(h.REFUSED, 0, b'\0ORDER DAMAGED')
-        elif self.last and self.last[0] == whole[1] and whole[0] != h.HELLO:
+        elif self.on and self.last and self.last[0] == whole[1] and whole[0] not in (h.HELLO, h.RESUME):
             answer = self.last[1]
         else:
             kind, number, body = whole
             words = struct.unpack(f'<{len(body) // 8}Q', body)
             self.done.append((kind, *words))
-            got = self._answer(kind, words)
+            got = self._answer(kind, words) if self.on or kind in (h.HELLO, h.RESUME, h.STATE) else 'ORDER ALONE'
             answer = h.frame(h.REFUSED, number, bytes([kind]) + got.encode()) if isinstance(got, str) else h.frame(kind | 0x80, number, got)
             self.last = number, answer
         if self.frames not in self.mute:
             self.out += answer
 
     def _answer(self, kind, words):
-        if kind == h.HELLO:
+        if kind in (h.HELLO, h.RESUME):
             self.on, self.room = True, self.window
-            return struct.pack('<6Q', 1, self.window, 2, 1000, 5000, 77)
+            return struct.pack('<6Q', 2, self.window, 2, 1000, 5000, 77)
         if kind == h.BYE:
             self.on = False
             return b''
         if kind == h.STATE:
-            return struct.pack('<4Q', 1, len(self.done), 0, 9)
+            return struct.pack('<9Q', 1, len(self.done), 0, 9, 10, 11, 12, 13, 14)
         if kind == h.PROCESSES:
             return struct.pack('<Q', 0) + struct.pack('<QQQII', 0x5000, 0x10, 0x20, 3, 1) + struct.pack('<QQQII', PROCESS, BASE + 0x1090, BASE + 0x1005, 9, 2)
         if kind == h.MEMORY:
@@ -110,8 +111,10 @@ class Board:
             return CODE.ljust(0x1000, b'\0')[address - BASE - 0x1000:][:size]
         if kind == h.ARM:
             return struct.pack('<2Q', 0, 4)
+        if kind == h.SITE:
+            return struct.pack('<11Q', self.down, 4, PROCESS, BASE + 0x1080, 3, not self.down, 70000, 0, 0, 0, 0)
         if kind == h.RECORD:
-            return struct.pack('<Q', 6) + (self.records.pop(0) if self.records else b'')
+            return struct.pack('<2Q', 6, self.down) + (self.records.pop(0) if self.records else b'')
         return 'ORDER UNKNOWN'
 
 
@@ -132,6 +135,12 @@ class HvOrderTest(unittest.TestCase):
         session = h.Session(board, self.log.extend)
         session.begin(2)
         return session
+
+    def main(self, board, *commands):
+        out = io.StringIO()
+        with mock.patch.object(h, 'open_link', lambda name: board), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = h.main(['x', '--wait', '2', '--log', os.devnull, *commands])
+        return code, out.getvalue().splitlines()
 
     def test_frames(self):
         self.assertEqual(h.frame(h.HELLO, 1), HELLO_LINE)
@@ -242,11 +251,51 @@ class HvOrderTest(unittest.TestCase):
         self.assertEqual([kind for kind, *_ in board.done], [h.HELLO, h.BYE, h.HELLO])
         self.assertEqual((board.sent, bytes(self.log), self.lines), (0, b'HV:IP:SESSION:OFF=BYE\r\n', ['session again exits=77']))
 
+    def test_leave_and_keep(self):
+        """The sites stay, on both sides. Without --keep neither side has them any more."""
+        board = Board()
+        analyst = h.Analyst(self.session(board), self.lines.append)
+        analyst.do('arm 0x1000 0x2000')
+        analyst.do('leave --keep 0')
+        self.assertEqual((board.done[-2:], analyst.sites), ([(h.BYE, h.KEEP), (h.RESUME,)], {0}))
+        analyst.do('leave 0')
+        self.assertEqual((board.done[-2:], analyst.sites), ([(h.BYE, 0), (h.HELLO,)], set()))
+        for wrong in ('leave --keep', 'leave 1 2', 'leave --keep 1 2', 'leave'):
+            with self.assertRaises(h.Refused, msg=wrong):
+                analyst.do(wrong)
+        self.assertTrue(board.on)
+
+    def test_interrupted_with_kept_sites(self):
+        """Nobody has a session while Ctrl+C comes, but the sites are up: Hello takes them down."""
+        board = Board()
+        sleep = h.time.sleep
+
+        def interrupt(seconds):
+            if board.done[-1:] == [(h.BYE, h.KEEP)]:
+                board.done.append('Ctrl+C')
+                raise KeyboardInterrupt
+            sleep(seconds)
+
+        with mock.patch.object(h.time, 'sleep', interrupt):
+            self.assertEqual(self.main(board, 'leave --keep 5')[0], 1)
+        self.assertEqual(board.done[-3:], ['Ctrl+C', (h.HELLO,), (h.BYE, 0)])
+
+    def test_quiet(self):
+        """The warning comes before the order, and nothing is sent behind it: that would be a knock."""
+        board = Board()
+        code, lines = self.main(board, 'state', 'quiet')
+        self.assertEqual((code, board.done), (0, [(h.HELLO,), (h.STATE,), (h.BYE, h.SILENCE)]))
+        self.assertTrue(lines[-1].startswith('quiet: ') and 'to come back' in lines[-1])
+        with mock.patch.object(h, 'typed', lambda session: iter(['quiet', 'state'])):
+            self.assertEqual(self.main(Board())[0], 0)
+        with self.assertRaises(SystemExit):
+            self.main(Board(), 'quiet', 'state')
+
     def test_replay(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, 'raw')
-            hello = h.frame(h.HELLO | 0x80, 1, struct.pack('<6Q', 1, 15, 2, 1000, 5000, 77))
-            hit = h.frame(h.RECORD | 0x80, 2, struct.pack('<Q', 0) + record())
+            hello = h.frame(h.HELLO | 0x80, 1, struct.pack('<6Q', 2, 15, 2, 1000, 5000, 77))
+            hit = h.frame(h.RECORD | 0x80, 2, struct.pack('<2Q', 0, 0) + record())
             for damage, code in ((0, 0), (4, 1)):
                 with open(path, 'wb') as file:
                     file.write(b'HV:IP:HOST\r\n' + hello + hit[:50] + b'\nHV:IP:EXITS=1\r\n' + bytes([hit[50] ^ damage]) + hit[51:])
@@ -284,6 +333,133 @@ class HvOrderTest(unittest.TestCase):
         silent = Board(lose=range(1, 100000))
         with mock.patch.object(h, 'open_link', lambda name: silent), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(h.main(['x', '--wait', '0.1', '--log', os.devnull, 'state']), 2)
+
+    def test_lost_answer_to_bye(self):
+        """The second Bye meets no session any more, and that is what the first one was for."""
+        board = Board(mute=(3,))
+        self.assertEqual((self.main(board, 'state')[0], board.on), (0, False))
+
+    def test_paused_site_is_told(self):
+        arm = f'arm {BASE + 0x1080} {PROCESS}'
+        board = Board()
+        self.assertEqual(self.main(board, arm, 'records')[0], 0)
+        board.down = 2
+        code, lines = self.main(board, arm, 'records', 'state')
+        self.assertEqual((code, lines[-1]), (1, 'refused records: site 0 is not up: paused: breakpoint repeated'))
+
+    def test_paused_site_is_told_at_once(self):
+        """Between the records, not behind them, and `records` ends early only when no site is up."""
+        board = Board()
+        board.records = [record() for _ in range(3)]
+        analyst = h.Analyst(self.session(board), self.lines.append)
+        analyst.sites = {0}
+        board.down = 2
+        begin = h.time.monotonic()
+        with self.assertRaises(h.Refused):
+            analyst.do('records 60')
+        self.assertLess(h.time.monotonic() - begin, 30)
+        told = 'site 0 is not up: paused: breakpoint repeated'
+        self.assertEqual((self.lines[3], self.lines.count(told), len(self.lines)), (told, 1, 11))
+        analyst.sites = {0, 1}
+        begin = h.time.monotonic()
+        with self.assertRaises(h.Refused):
+            analyst.do('records 0.5')
+        self.assertGreaterEqual(h.time.monotonic() - begin, 0.5)
+        analyst.sites = {1}  # the other one is not of this session
+        analyst.do('records')
+
+    def test_paused_site_is_given_up(self):
+        """The hypervisor has nothing to take down, and `records` must not fail for it any more."""
+        class Paused(Board):
+            def _answer(self, kind, words):
+                return 'SITE NOT ARMED' if kind == h.DISARM else super()._answer(kind, words)
+
+        board = Paused()
+        analyst = h.Analyst(self.session(board), self.lines.append)
+        analyst.sites, board.down = {0}, 2
+        with self.assertRaises(h.Refused):
+            analyst.do('disarm 0')
+        analyst.do('records')
+
+    def test_line_is_gone(self):
+        link = h.Tcp.__new__(h.Tcp)
+        link.socket = mock.Mock(recv=mock.Mock(side_effect=ConnectionResetError('reset')), send=mock.Mock(side_effect=ConnectionResetError('reset')))
+        for gone in (link.read, lambda: link.write(b'x')):
+            with self.assertRaises(h.Nobody):
+                gone()
+        with self.assertRaises(h.Refused):
+            h.Analyst(self.session(Board()), self.lines.append).do('find no-such-file.exe')
+
+    def test_short_answers(self):
+        """A frame with a good sum whose body is no answer to the order."""
+        class Short(Board):
+            def _answer(self, kind, words):
+                return b'' if kind == self.short else super()._answer(kind, words)
+
+        for short, command in ((h.HELLO, 'state'), (h.STATE, 'state'), (h.ARM, 'arm 1 2'), (h.SITE, 'site 0'), (h.RECORD, 'records')):
+            board = Short()
+            board.short = short
+            self.assertEqual(self.main(board, command)[0], 1)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'raw')
+            with open(path, 'wb') as file:
+                file.write(h.frame(h.STATE | 0x80, 1))
+            self.assertEqual(h.replay(path, self.lines.append), 1)
+
+    def test_interrupted(self):
+        """Ctrl+C ends the session too, or the next run would find its sites."""
+        board = Board()
+        with mock.patch.object(h.Analyst, 'do', side_effect=KeyboardInterrupt):
+            self.assertEqual(self.main(board, 'state')[0], 1)
+        self.assertEqual((board.on, board.done[-1]), (False, (h.BYE, 0)))
+
+    def test_ear(self):
+        """An acknowledgement of more than is out belongs to the try before. A frame without an end is dropped."""
+        ear = h.Ear(self.log.extend)
+        ear.hear(bytes([h.TAKEN | 5]), 1)
+        self.assertEqual(ear.taken, 0)
+        ear.hear(bytes([h.TAKEN | 1]), 1)
+        self.assertEqual(ear.taken, 1)
+        ear.hear(bytes([h.BEGIN]) + bytes([0x80]) * 100000)
+        self.assertEqual((ear.six, ear.damaged), (None, 1))
+        self.assertEqual(ear.hear(h.frame(0x86, 9, bytes(h.PAGE))), [(0x86, 9, bytes(h.PAGE))])
+
+    def test_numbers(self):
+        """0 is the number of a damaged frame, so 1 comes behind 255."""
+        board = Board()
+        session = self.session(board)
+        session.number = 254
+        seen = []
+        for _ in range(3):
+            session.ask(h.STATE)
+            seen.append(board.last[0])
+        session.number = 255
+        session.begin(2)
+        self.assertEqual((seen, board.last[0]), ([255, 1, 2], 1))
+
+    def test_code_in_two_places(self):
+        found = h.Program(program())
+        self.assertEqual(found.base(BASE + 0x1000, CODE[:64]), BASE)
+        found.sections = [(0x1000, CODE.ljust(0x10000, b'\0') + CODE, True)]  # two bases that a program could have
+        self.assertIsNone(found.base(BASE + 0x1000, CODE[:64]))
+
+    def test_two_processes_of_one_program(self):
+        class Two(Board):
+            def _answer(self, kind, words):
+                if kind == h.PROCESSES:
+                    return super()._answer(kind, words) + struct.pack('<QQQII', 0x2CD000, BASE + 0x1005, BASE + 0x1005, 9, 1)
+                return super()._answer(kind, (PROCESS, *words[1:]) if kind == h.MEMORY and words[0] == 0x2CD000 else words)
+
+        board = Two()
+        analyst = h.Analyst(self.session(board), self.lines.append)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'calls.exe')
+            with open(path, 'wb') as file:
+                file.write(program())
+            analyst.do(f'find "{path}" 0')
+        self.assertEqual(self.lines, [f'found calls.exe process={PROCESS:#x} base={BASE:#x}', f'also calls.exe process=0x2cd000 base={BASE:#x}'])
+        analyst.do('arm calls.exe!target')
+        self.assertEqual(board.done[-1], (h.ARM, PROCESS, BASE + 0x1080, 3))
 
     def test_log_file(self):
         """The log of the last machine can be deleted until this one is there, and the last line is in it."""

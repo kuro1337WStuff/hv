@@ -632,7 +632,8 @@
 #endif
 
 /** The in-place hypervisor that takes orders by the serial port (ip_order.h, ip_serial.h) and none
- * from its guest. 1: for the system on the disk. 2: beneath the guest of ip_fixture_serial.h, which
+ * from its guest. It listens from the start, at the price of at most two exits for each interrupt of
+ * processor 0. 1: for the system on the disk. 2: beneath the guest of ip_fixture_serial.h, which
  * is the PC at the other end as well. The negatives, each with the stop that it has to end in:
  *   3  order-hidden  the hypervisor's own memory is read for an order: HIDDEN PAGE READ
  *   4  order-sum     the checksum of a frame is not compared: ORDER DAMAGED */

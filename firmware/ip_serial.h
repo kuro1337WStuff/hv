@@ -2,12 +2,14 @@
  * out, and ends the session. Included by ip_host.h only, and only with HV_IP_ORDERS.
  *
  * Processor 0 does all of it, as it never leaves for an INIT of the guest, so nothing here but the port
- * has a second user. It looks behind the work of an exit: without a session only at exits that come
- * anyway and at most once in IP_SERIAL_LOOK, in one also at those that ip_listen.h makes.
+ * has a second user. It looks behind the work of an exit, those of the listening (ip_listen.h) and those
+ * that come anyway: at each in a session, without one at most once in IP_SERIAL_LOOK. The listening
+ * begins at the first exit of all and ends only by order (IpSerialSilence).
  *
- * A look never waits: not for the port, and not for another processor's line, for which it is left out.
- * An order may have to wait for the other processors: ip_map_take() and ip_map_close(), whose waits have
- * their bounds and their names there.
+ * A look is left out while another processor has the port for its line, and it does not wait for the
+ * port, but for one case: a port that has come back is set up again, and the line about it, some 40
+ * characters, goes out as any text does (ip_log_in()). An order may have to wait for the other
+ * processors: ip_map_take() and ip_map_close(), whose waits have their bounds and their names there.
  *
  * Reasons why an order is refused, beside those of ip_order.h and ip_debug.h:
  *   ORDER PROCESSOR         there is no processor with this number
@@ -90,7 +92,15 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
     const char *why = 0;
     ip_answer_open(a, o->kind | 0x80u, o->number);
     switch (o->kind) {
-    case IpSerialHello:
+    case IpSerialHello: {
+        /* No site of the session before stays armed, and none of its records waits, whether it has ended
+         * or this is the middle of it. A processor that was at a hit just now can still add one record,
+         * with the ID of the old site. A paused site can still be set again. */
+        IpDebugRecord old;
+        if (!ip_sites_end(c)) return;
+        for (unsigned i = 0; i < IpDebugRecords && ip_debug_take(&hv->hits, &old); ++i) {}
+    } /* fall through */
+    case IpSerialResume:
         ip_answer_word(a, IpSerialVersion);
         ip_answer_word(a, hv->window);
         ip_answer_word(a, hv->cpus);
@@ -102,7 +112,12 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
         ip_answer_word(a, s->on);
         ip_answer_word(a, s->orders);
         ip_answer_word(a, s->damaged);
-        ip_answer_word(a, hv->listened);
+        ip_answer_word(a, hv->heard.listened);
+        ip_answer_word(a, hv->heard.looks);
+        ip_answer_word(a, hv->heard.busy);
+        ip_answer_word(a, hv->heard.gone);
+        ip_answer_word(a, hv->heard.bytes);
+        ip_answer_word(a, hv->heard.begun);
         break;
     case IpSerialProcessors:
         for (uint32_t i = 0; i < hv->cpus; ++i) {
@@ -181,7 +196,10 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
     }
     case IpSerialRecord: {
         IpDebugRecord record;
+        uint64_t down = 0;
+        for (unsigned i = 0; i < IpDebugSites; ++i) down |= (uint64_t)hv->sites.site[i].down << 8 * i;
         ip_answer_word(a, (uint64_t)hv->hits.lost);
+        ip_answer_word(a, down);
         if (!ip_debug_take(&hv->hits, &record)) break;
         uint8_t *to = ip_answer_room(a, sizeof record);
         if (to) __movsb(to, (const unsigned char *)&record, sizeof record);
@@ -192,20 +210,20 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
     else ip_answer_close(a);
 }
 
-/** The listening ends, and with it every site and every exit that somebody has asked for. Tried again
- * at the next exit if an INIT comes first. */
+/** The session ends, or the wait for Hello, and with it every site that is not kept. Tried again at the
+ * next exit if an INIT comes first. */
 static void ip_serial_end(IpCpu *c, const char *why)
 {
     IpHv *hv = ip_hv;
     const IpSerialSession *s = &hv->line.session;
-    if (!ip_sites_end(c)) return;
+    if (!s->keeps && !ip_sites_end(c)) return;
     if (ip_gets_line(hv->knocks)) {
         ip_out("HV:IP:SESSION:OFF="); ip_out(why); ip_field(":N=", hv->knocks);
         ip_field(":ORDERS=", s->on ? s->orders : 0); ip_field(":DAMAGED=", s->damaged);
-        ip_field(":LISTENED=", hv->listened); ip_field(":EXITS=", c->exits); ip_out("\r\n");
+        ip_field(":LISTENED=", hv->heard.listened); ip_field(":EXITS=", c->exits);
+        ip_field(":SILENT=", s->silent); ip_out("\r\n");
     }
     ip_serial_close(&hv->line.session);
-    ip_listen_set(c->vmcb, &hv->listen, IpListenNo);
 }
 
 /** Take the log for bytes, if nobody has it. @return 1: ip_log_give() has to follow. */
@@ -238,35 +256,35 @@ static void ip_serial_look(IpCpu *c)
     IpHv *hv = ip_hv;
     IpSerialLine *l = &hv->line;
     IpSerialSession *s = &l->session;
-    const uint64_t now = __rdtsc();
+    const uint64_t now = __rdtsc(), code = ip_vmcb64(c->vmcb, 0x070);
     /* Not at a hit, which never touches the port. Not in the middle of a line that the loader or the
      * fixture sends in pieces: an order can have a line of its own. */
-    if (c->sx || c->used || ip_vmcb64(c->vmcb, 0x070) == 0x41) return;
-    if (!s->listens && (int64_t)(now - hv->look) < 0) return;
+    if (c->sx || c->used || code == 0x41) return;
+    if (!s->open && (int64_t)(now - hv->look) < 0) return;
 #if HV_IP_ORDERS >= 2 /* the calls of the fixture must not do the work of the listening */
-    if (s->listens && ip_vmcb64(c->vmcb, 0x070) == 0x81) return;
+    if (hv->listen != IpListenNo && code == 0x81) return;
 #endif
     hv->look = now + ip_clock_ticks(&hv->clock, IP_SERIAL_LOOK);
-    if (s->on) ip_serial_met(c);
     const uint64_t quiet = ip_clock_ticks(&hv->clock, IP_SERIAL_QUIET);
-    const int on = s->on;
+    const int open = s->open, on = s->on;
     IpSerialOrder order;
     int carry = 0;
+    if (on) ip_serial_met(c);
+    else ++hv->heard.looks;
     if (ip_serial_port()) {
         const uint64_t knock = ip_clock_ticks(&hv->clock, IP_SERIAL_KNOCK);
         uint8_t in[16];
         const unsigned n = ip_serial_in(in, sizeof in);
+        hv->heard.gone += ip_log.gone;
+        hv->heard.bytes += n;
+        for (unsigned i = 0; i < n; ++i) hv->heard.begun += in[i] == IpSerialBegin;
         /* What comes behind an order in the same look is lost: the PC waits for the answer. */
         for (unsigned i = 0; i < n && !carry; ++i)
             carry = ip_serial_byte(l, in[i], now, knock) && ip_serial_frame(l, &order, now, quiet);
-        if (carry && order.kind == IpSerialHello) hv->window = ip_serial_places() > 1 ? IpSerialWindow : 1;
+        if (carry && ip_serial_begins(order.kind)) hv->window = ip_serial_places() > 1 ? IpSerialWindow : 1;
         ip_log_give(1);
-    }
-    if (!s->listens) return;
-    if (hv->listen == IpListenNo) {
-        ++hv->knocks;
-        ip_listen_set(c->vmcb, &hv->listen, IpListenIntr);
-    }
+    } else ++hv->heard.busy;
+    hv->knocks += s->open && !open;
     if (s->on && !on && ip_gets_line(hv->knocks)) {
         ip_field("HV:IP:SESSION:ON=", hv->knocks); ip_field(":WINDOW=", hv->window); ip_field(":EXITS=", c->exits); ip_out("\r\n");
     }
@@ -282,5 +300,7 @@ static void ip_serial_look(IpCpu *c)
     }
     const char *why = ip_serial_over(s, __rdtsc(), ip_serial_waits(l));
     if (why) ip_serial_end(c, why);
+    const int listens = ip_serial_listens(s);
+    if (listens != (hv->listen != IpListenNo)) ip_listen_set(c->vmcb, &hv->listen, listens ? IpListenIntr : IpListenNo);
 }
 #endif

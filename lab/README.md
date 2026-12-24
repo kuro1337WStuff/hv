@@ -864,7 +864,7 @@ A `PASS` says that every call was hit exactly once and that the same calls cost 
 python lab\hvorder.py COM3 --log hv.log "find hvcalls.exe" "arm hvcalls.exe!target" "records 60" "site 0"
 ```
 
-Start it before the machine that it watches. The hypervisor looks at the port only at exits that come anyway until somebody has knocked, and a Windows with nothing to do makes next to none. With the end of `hvorder.py`, or 20 s after its last order, the sites are gone and so are the exits.
+The hypervisor listens from the start, so `hvorder.py` can come and go. The price is at most two exits for each interrupt of processor 0, all the time; what that costs Windows has not been measured. With the end of `hvorder.py`, or 20 s after its last order, the sites are gone; `leave --keep` leaves them armed for a while without a session. `quiet` ends the listening and with it these exits. After that a knock is heard only at an exit that comes anyway, and a Windows with nothing to do makes next to none: only a new start of that machine brings the listening back for certain.
 
 The port has to be one that carries bytes both ways: a serial cable, `tcp:host:port`, or the named pipe of a virtual machine. A virtual port that writes to a file only shows the log.
 
