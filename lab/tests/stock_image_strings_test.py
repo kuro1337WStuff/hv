@@ -1558,7 +1558,7 @@ class Rules(unittest.TestCase):
             '(0xd0 + HV_FAULT_IP)': upto('HV_FAULT_IP', 0),
         }
         fixes = []
-        for expression in re.findall(r'^#define HV_CFG_FIXTURE (.+)$', header, re.M):
+        for expression in re.findall(r'^#define HV_CFG_FIXTURE (\([^)\n]*\)|\w+)', header, re.M):
             if expression in selected:
                 base = re.match(r'\((\w+) \+ ', expression)
                 fixes += [(int(base[1], 0) if base else 0) + value for value in selected[expression]]
