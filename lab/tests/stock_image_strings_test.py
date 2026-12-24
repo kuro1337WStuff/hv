@@ -811,6 +811,8 @@ HOST_CASES = (
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_ORDERS=4 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xcb /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_VIEW=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xcc /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_VIEW=2 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xcd /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_VIEW=4 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xcf /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_VIEW=5 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc2 /DEXPECT_RESET=0'),
 )
 # Defines hv_config.h must refuse to compile, with the start of its #error text.
 INVALID_CASES = (
@@ -900,10 +902,11 @@ INVALID_CASES = (
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_ORDERS=1 /DHV_IP_DELIVERY=1', 'hv_config.h: HV_IP_ORDERS is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_ORDERS=1', 'hv_config.h: HV_IP_ORDERS is built with HV_WIRE = 0'),
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_ORDERS=1 /DHV_IP_COST=1', 'hv_config.h: HV_IP_COST is built with HV_INPLACE = 1'),
-    ('/DHV_INPLACE=1 /DHV_IP_VIEW=3', 'hv_config.h: HV_IP_VIEW is 0 to 2'),
+    ('/DHV_INPLACE=1 /DHV_IP_VIEW=6', 'hv_config.h: HV_IP_VIEW is 0 to 5'),
     ('/DHV_IP_VIEW=1', 'hv_config.h: HV_IP_VIEW is built with HV_INPLACE = 1 and no other variant'),
     ('/DHV_INPLACE=1 /DHV_IP_VIEW=1 /DHV_IP_BREAKPOINT=1', 'hv_config.h: HV_IP_VIEW is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_VIEW=1 /DHV_IP_COST=1', 'hv_config.h: HV_IP_COST is built with HV_INPLACE = 1'),
+    ('/DHV_INPLACE=1 /DHV_IP_VIEW=1 /DHV_WIRE=0', 'hv_config.h: HV_IP_VIEW needs HV_WIRE = 1'),
 )
 
 
@@ -1577,7 +1580,7 @@ class Rules(unittest.TestCase):
             '(0xb0 + HV_RESET_FIXTURE)': upto('HV_RESET_FIXTURE'),
             '(0xc2 + HV_IP_BREAKPOINT)': upto('HV_IP_BREAKPOINT'),
             '(0xc7 + HV_IP_ORDERS)': upto('HV_IP_ORDERS'),
-            '(0xcb + HV_IP_VIEW)': upto('HV_IP_VIEW'),
+            '(0xcb + HV_IP_VIEW)': range(1, 5),       # 5 has a line of its own
             '(0xd0 + HV_FAULT_IP)': range(17),        # from 17 on the branch below it
             '(0xea + HV_FAULT_IP)': upto('HV_FAULT_IP', 17),
             '(0xe2 + HV_FAULT_GUEST)': upto('HV_FAULT_GUEST', 0),

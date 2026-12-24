@@ -257,7 +257,7 @@ static void ip_map_close(IpCpu *c)
 static void ip_map_give(int changed)
 {
     IpSmpBoard *b = &ip_hv->board;
-#if HV_VIEWS
+#if HV_VIEWS && HV_IP_VIEW != 5 /* view-old: ip_watch() does it, and nobody else */
     ip_view_sync(&ip_hv->map, &ip_hv->view);
 #endif
     if (b->closed || changed) ip_smp_open(b, changed);

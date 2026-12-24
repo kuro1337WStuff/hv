@@ -28,9 +28,11 @@
  *   top table of another process, that one is watched from then on: nobody here can tell the two apart.
  *
  * Both roots have the same ASID, and that is all that tells translations of a guest apart (p. 1013).
- * The manual names no flush for another N_CR3. From W to O rights are taken away under one ASID, and
- * for that it asks for TLB command 011b or 001b (p. 1014). So the caller flushes all translations of
- * the guest, the global ones too, at each change of the root: 03h in Table 15-9 (p. 1014).
+ * The manual names no flush that comes by itself with another N_CR3: it makes the VMM "responsible for
+ * explicitly invalidating any guest translations that may be affected by its actions" (p. 1013). From W
+ * to O rights are taken away under one ASID, and for that it asks for TLB command 011b or 001b
+ * (p. 1014). So the caller flushes all translations of the guest, the global ones too, at each change
+ * of the root: 03h in Table 15-9 (p. 1014).
  *
  * W has the tables on the way to the watched frames for itself, four for one, and shares every other
  * one with O. A change below a shared table is one of both roots. Of its own ones ip_view_sync() makes

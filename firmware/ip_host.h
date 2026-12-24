@@ -160,6 +160,8 @@ typedef struct {
 #endif
 #if HV_IP_DELIVERY
     uint32_t back[IpBackCount]; /**< events that ip_resume() has taken back, by IpBack */
+#endif
+#if HV_IP_DELIVERY || HV_IP_VIEW
     uint64_t armed;        /**< the page of the last IpCallArm, 0 for none */
 #endif
 #if HV_VIEWS
@@ -716,7 +718,7 @@ static uint64_t ip_answer(const IpCpu *c, uint64_t what)
     }
 }
 
-#if HV_IP_DELIVERY
+#if HV_IP_DELIVERY || HV_IP_VIEW
 /** IpCallArm: take rights of a page of the guest away until this processor touches it. The page
  * before gets its own back. Every other processor leaves the guest for it, needed or not: that
  * is the stream of kicks of the fixture.
@@ -769,7 +771,7 @@ static int ip_exit_call(IpCpu *c)
         if (hv->left) return 0;
         hv->keep = 1;
         return 1;
-#if HV_IP_DELIVERY
+#if HV_IP_DELIVERY || HV_IP_VIEW
     case IpCallArm: {
         const char *why = ip_arm(c, part[0], (unsigned)part[1]);
         if (why) ip_stop(why);
@@ -1049,7 +1051,7 @@ static const char *ip_exit_store(IpCpu *c)
     const IpHv *hv = ip_hv;
     IpApicStore store;
     int out = 1;
-#if HV_IP_DELIVERY
+#if HV_IP_DELIVERY || HV_IP_VIEW
     if (c->armed && (ip_vmcb64(c->vmcb, 0x080) & ~UINT64_C(0xfff)) == c->armed) {
         const char *gone = ip_arm(c, 0, 0);
         return gone ? gone : ip_resume(c);
@@ -1058,7 +1060,9 @@ static const char *ip_exit_store(IpCpu *c)
 #if HV_VIEWS
     switch (ip_view_fault(c->vmcb, &hv->map, &hv->view, &c->view)) {
     case IpViewGoes:
+#if HV_IP_VIEW != 3 /* view-no-flush */
         ip_flush(c);
+#endif
         if (ip_view_many(&c->view)) (void)ip_watch(c, 0, IpViewOverOutside); /* tried again if an INIT comes first */
         return ip_resume(c);
     case IpViewStale: return "VIEW FAULT IN W";

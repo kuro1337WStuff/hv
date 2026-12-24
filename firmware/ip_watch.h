@@ -32,6 +32,9 @@ static const char *ip_watch(IpCpu *c, const uint64_t top[IpViewTops], IpViewOver
     if (!top && !why) gone = ip_view_disarm(&hv->sites);
     const uint32_t id = hv->view.id, pages = hv->view.pages;
     __movsb((unsigned char *)was, (const unsigned char *)hv->sites.site, sizeof was);
+#if HV_IP_VIEW == 5
+    ip_view_sync(&hv->map, &hv->view);
+#endif
     ip_map_give(flush);
     if (flush) ip_flush(c);
     if (why) return why;

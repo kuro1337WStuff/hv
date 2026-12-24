@@ -655,18 +655,24 @@
 
 /** The in-place hypervisor with a second nested root for one process (ip_view.h), beneath the guest
  * of ip_fixture_view.h, which names the process itself. VMMCALL at CPL 3 is no #UD in this image: it
- * counts in which root it ran. 1: as it is. The negative, with the stop that it has to end in:
- *   2  view-open  the process's top table stays writable for all others: VIEW MISSED */
+ * counts in which root it ran. 1: as it is. The negatives, each with the stop that it has to end in:
+ *   2  view-open      the process's top table stays writable for all others: VIEW MISSED
+ *   3  view-no-flush  no flush at the change to the second root: VIEW STALE
+ *   4  view-kept      a write of CR3 does not leave the second root: VIEW NOT LEFT
+ *   5  view-old       the second root gets no change of the first one during a watch: VIEW DIFFERS */
 #ifndef HV_IP_VIEW
 #define HV_IP_VIEW 0
 #endif
-#if HV_IP_VIEW < 0 || HV_IP_VIEW > 2
-#error hv_config.h: HV_IP_VIEW is 0 to 2
+#if HV_IP_VIEW < 0 || HV_IP_VIEW > 5
+#error hv_config.h: HV_IP_VIEW is 0 to 5
 #endif
 #if HV_IP_VIEW && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                    HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
                    HV_IP_ORDERS)
 #error hv_config.h: HV_IP_VIEW is built with HV_INPLACE = 1 and no other variant
+#endif
+#if HV_IP_VIEW && !HV_WIRE
+#error hv_config.h: HV_IP_VIEW needs HV_WIRE = 1, its guest sends orders
 #endif
 /** The second root is in the image: somebody can begin a watch. Each such image has HV_SITES. */
 #define HV_VIEWS (HV_IP_VIEW || HV_IP_ORDERS)
@@ -792,7 +798,7 @@ enum {
  * pause (HV_IP_STARVE); C3h the in-place hypervisor with hidden breakpoints armed by its guest, C4h
  * to C7h its negatives (HV_IP_BREAKPOINT 1 to 5); C8h the one that takes orders by the serial port,
  * C9h the same beneath its fixture, CAh and CBh the negatives (HV_IP_ORDERS 1 to 4); CCh the one
- * with a second nested root, CDh its negative (HV_IP_VIEW 1 and 2). */
+ * with a second nested root, CDh to CFh and C2h its negatives (HV_IP_VIEW 1 to 5). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -852,6 +858,8 @@ enum {
 #define HV_CFG_FIXTURE (0xc2 + HV_IP_BREAKPOINT)
 #elif HV_IP_ORDERS
 #define HV_CFG_FIXTURE (0xc7 + HV_IP_ORDERS)
+#elif HV_IP_VIEW == 5
+#define HV_CFG_FIXTURE 0xc2
 #elif HV_IP_VIEW
 #define HV_CFG_FIXTURE (0xcb + HV_IP_VIEW)
 #elif HV_IP_COST

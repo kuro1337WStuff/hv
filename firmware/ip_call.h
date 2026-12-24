@@ -23,7 +23,7 @@ typedef enum {
     IpCallKeep,     /**< answer after that too; refused once they have ended */
     IpCallArm,      /**< a: a page of the guest that loses rights until this processor touches it,
                      *   0 for none any more; b: those it keeps, 1 (read) or 0. Every other
-                     *   processor leaves the guest for a moment. HV_IP_DELIVERY only */
+                     *   processor leaves the guest for a moment. HV_IP_DELIVERY and HV_IP_VIEW only */
     IpCallPort,     /**< the guest is the other end of the serial line (ip_serial.h). a: bytes that it
                      *   sends, the lowest first; b: how many, at most 8. The answer: up to 7 that
                      *   have come, and their number in bits 63:56. HV_IP_ORDERS 2 to 4 and
