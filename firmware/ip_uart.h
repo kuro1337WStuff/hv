@@ -15,6 +15,10 @@
  *   and the timeout are not modelled: one waiting byte is enough.
  * - A looped byte keeps its 8 bits, whatever word length LCR selects.
  * - Leaving loopback sets no delta bit: outside of it MSR reads 0.
+ * - No time passes: a byte is gone at once at any divisor. A guest that uses the
+ *   transmitter as a character timer (p. 20) sees that.
+ * - INS and OUTS at the port are not carried out: ip_port_exit() stops the machine with
+ *   "PORT STRING".
  *
  * Pure: no port access and no loop. Host test: lab/tests/ip_uart_test.c. */
 #ifndef HV_IP_UART_H

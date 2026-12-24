@@ -51,7 +51,9 @@ typedef struct {
     uint8_t found;     /**< IpLogFound */
     uint8_t stuck;     /**< the transmitter did not take the last character */
     uint8_t gone;      /**< LSR read FFh or LCR had changed, and the port has not been set up since */
-    uint32_t lost;     /**< characters that did not reach the port */
+    /** Characters that did not reach the port, at least: a set-up clears the transmit FIFO
+     * (p. 22), and a character still in it is not counted. */
+    uint32_t lost;
     uint32_t written;  /**< characters ever put into the ring; its next place, modulo its size */
     IpUart guest;      /**< what the guest finds at these ports */
     char ring[IpLogRing];
@@ -78,9 +80,10 @@ static inline int ip_log_uart(uint16_t base)
     return answers;
 }
 
-/** Set the port up: 115200 baud, divisor 1 of 16 x the rate at 1.8432 MHz (p. 17),
- * eight bits, no parity, one stop bit (p. 20), no interrupts (p. 23), FIFOs on and empty
- * (p. 22), DTR and RTS on (p. 23). */
+/** Set the port up: 115200 baud, divisor 1 by the formula of p. 17 at 1.8432 MHz, eight
+ * bits, no parity, one stop bit (p. 20), no interrupts (p. 23), FIFOs on and empty
+ * (p. 22), DTR and RTS on (p. 23). Divisor 1 is outside the sheet: p. 17 names divisors
+ * from 2 and Table 4 (p. 19) has no 115200. Not tried on a real UART. */
 static inline void ip_log_setup(uint16_t base)
 {
     IP_LOG_OUT((uint16_t)(base + IpUartLcr), 0x03);
