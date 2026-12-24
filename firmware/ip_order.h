@@ -268,7 +268,7 @@ typedef struct {
     uint64_t end;      /**< of the listening, unless a good order comes before */
     uint32_t orders;   /**< good ones in this session */
     uint32_t damaged;  /**< frames that ip_serial_open() has refused */
-    volatile uint8_t listens; /**< also between a knock and Hello */
+    uint8_t listens;   /**< also between a knock and Hello */
     uint8_t on;        /**< a session */
     uint8_t leaves;    /**< Bye has come: the end is behind its answer */
     uint8_t number;    /**< of the last order that has an answer */
@@ -287,7 +287,7 @@ static inline int ip_serial_knock(IpSerialSession *s, uint8_t byte, uint64_t now
     if (byte != IpSerialBegin) return 0;
     s->on = s->answered = s->leaves = 0;
     s->end = now + knock;
-    s->listens = 1; /* last: another processor may begin to listen by it */
+    s->listens = 1;
     return 1;
 }
 /** A good order. Hello begins a session, also in the middle of one: a PC that has begun anew knows
@@ -328,6 +328,64 @@ static inline const char *ip_serial_over(const IpSerialSession *s, uint64_t now,
     return s->on ? "SESSION QUIET" : "KNOCK ALONE";
 }
 static inline void ip_serial_close(IpSerialSession *s) { s->listens = s->on = s->answered = s->leaves = 0; }
+
+/* ---- the line ---- */
+/** The hypervisor's end of the line. Zeroed: nobody listens. */
+typedef struct {
+    IpSerialSession session;
+    IpSerialReceiver from;
+    IpSerialAnswer answer;  /**< to the last good order. It stays, to be sent again */
+    IpSerialAnswer refusal; /**< of a frame that holds no order, or of an order without a session. It
+                             *   has a place of its own, or it would cost the PC the answer that it
+                             *   asks for again */
+    uint8_t refuses;        /**< the refusal is what goes out */
+    uint8_t owes;           /**< an acknowledgement */
+} IpSerialLine;
+
+/** A byte has come.
+ * @return 1: a frame has ended, and ip_serial_frame() has to follow. */
+static inline int ip_serial_byte(IpSerialLine *l, uint8_t byte, uint64_t now, uint64_t knock)
+{
+    if (!l->session.listens) {
+        if (!ip_serial_knock(&l->session, byte, now, knock)) return 0;
+        l->answer.line = l->answer.next = 0;
+        l->refuses = 0;
+    }
+    const IpSerialTook took = ip_serial_take(&l->from, byte);
+    if (took != IpSerialNone) l->owes = 1;
+    return took == IpSerialWhole;
+}
+/** @return 1: `order` has to be carried out, and its answer goes into l->answer. 0: the line has
+ *         already what goes out. The reason of a good order without a session is "ORDER ALONE". */
+static inline int ip_serial_frame(IpSerialLine *l, IpSerialOrder *order, uint64_t now, uint64_t quiet)
+{
+    const char *why = ip_serial_open(&l->from, order);
+    if (why) ++l->session.damaged;
+    else {
+        const IpSerialTurn turn = ip_serial_turn(&l->session, order, now, quiet);
+        if (turn != IpSerialAlone) {
+            l->refuses = 0;
+            l->answer.next = 0;
+            return turn == IpSerialDo;
+        }
+        why = "ORDER ALONE";
+    }
+    ip_answer_refuse(&l->refusal, order, why);
+    l->refuses = 1;
+    return 0;
+}
+static inline int ip_serial_waits(const IpSerialLine *l)
+{
+    return l->owes || ip_answer_waits(l->refuses ? &l->refusal : &l->answer);
+}
+/** The next byte to go out, only while ip_serial_waits(). An acknowledgement goes first, also in the
+ * middle of an answer: it is no byte of a frame. */
+static inline uint8_t ip_serial_next(IpSerialLine *l)
+{
+    if (!l->owes) return ip_answer_next(l->refuses ? &l->refusal : &l->answer);
+    l->owes = 0;
+    return ip_serial_taken(&l->from);
+}
 
 /* ---- processes ---- */
 /** A process that has been met at CPL 3. The PC tells by the memory at these addresses which one it

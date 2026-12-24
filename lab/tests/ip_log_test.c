@@ -14,6 +14,8 @@ static unsigned gone;                  /* every read gives ones, a write does no
 static unsigned zeros;                 /* every read gives zeros, a write does nothing */
 static unsigned shifting;              /* reads of LSR with THRE set and TEMT still clear */
 static uint8_t fifo_error;             /* LSR bit 7 (p. 22) */
+static uint8_t came[64];               /* what has come from the other side, in the FIFO */
+static unsigned in_count, in_next, plain; /* plain: no FIFO, so IIR bits 7:6 are 0 (p. 17) */
 static char line[40000];
 
 static uint8_t in8(uint16_t port)
@@ -25,15 +27,15 @@ static uint8_t in8(uint16_t port)
     if (zeros) return 0;
     if (kind==Echo) return last;
     switch (reg) {
-    case 0: return line_control&0x80 ? dll : 0;
+    case 0: return line_control&0x80 ? dll : in_next<in_count ? came[in_next++] : 0;
     case 1: return line_control&0x80 ? dlm : ier;
-    case 2: return fcr&1 ? 0xc1 : 0x01;
+    case 2: return fcr&1 && !plain ? 0xc1 : 0x01;
     case 3: return line_control;
     case 4: return mcr;
     case 5:
-        if (busy) { --busy; return 0; }
+        if (busy) { --busy; return in_next<in_count; }
         if (shifting) { --shifting; return 0x20; }
-        return (uint8_t)(0x60 | fifo_error);
+        return (uint8_t)(0x60 | fifo_error | (in_next<in_count));
     case 6: return 0;
     default: return kind==NoScratch ? 0 : scratch;
     }
@@ -69,7 +71,7 @@ static IpLog text;
 static void fresh(Kind k)
 {
     kind=k; dll=12; dlm=0x11; ier=5;    /* a divisor that is no IER: bits 7:4 set */ line_control=0x9b; mcr=0; fcr=0; scratch=0x3c; last=0;
-    busy=busy_for=early=foreign=sent=reads=die_at=gone=zeros=shifting=0; fifo_error=0;
+    busy=busy_for=early=foreign=sent=reads=die_at=gone=zeros=shifting=0; fifo_error=0; in_count=in_next=plain=0;
     memset(line,0,sizeof line); memset(&text,0,sizeof text);
 }
 
@@ -204,9 +206,43 @@ static int check_reset(void)
     return 0;
 }
 
+/* Bytes that are no text. No call of these waits: the reads are counted. */
+static int check_bytes(void)
+{
+    uint8_t got[16];
+    fresh(Uart);
+    CHECK(!ip_log_in(&text,got,16) && !ip_log_room(&text) && !reads);                  /* no port */
+    CHECK(!ip_log_open(&text,0x3f8,1,IpUartPorts));
+    reads=0; CHECK(!ip_log_in(&text,got,16) && reads==2);                              /* nothing has come: LCR and LSR */
+    for (unsigned i=0;i<20;++i) came[i]=(uint8_t)(0xc0+i);
+    in_count=20;
+    CHECK(ip_log_in(&text,got,16)==16 && got[0]==0xc0 && got[15]==0xcf && ip_log_in(&text,got,16)==4 && got[3]==0xd3);
+    CHECK(!ip_log_in(&text,got,16) && !sent && !text.written);
+    CHECK(ip_log_room(&text)==16); plain=1; CHECK(ip_log_room(&text)==1);
+    busy=1; reads=0; CHECK(!ip_log_room(&text) && reads==1 && ip_log_room(&text)==1);  /* not empty yet */
+    /* Bytes stay out of the ring, and the next text begins a line. */
+    ip_log_put(&text,0xe5); ip_log_put(&text,0x80);
+    CHECK(sent==2 && !text.written);
+    ip_log_text(&text,"HV:"); ip_log_text(&text,"A\r\n");
+    CHECK(!strcmp(line,"\xe5\x80\r\nHV:A\r\n") && !memcmp(text.ring,"\r\nHV:A\r\n",8) && text.written==8);
+    /* Gone: no byte either way. Back again: set up first, and what it said before is not taken. */
+    gone=1; reads=0;
+    CHECK(!ip_log_in(&text,got,16) && text.gone && !ip_log_room(&text) && reads==2);
+    forget(); gone=0; in_next=0; in_count=3; sent=0; memset(line,0,sizeof line);
+    CHECK(!ip_log_in(&text,got,16) && set_up() && !strcmp(line,BACK("0000000000000000")) && ip_log_in(&text,got,16)==3);
+    line_control=0;                                                                     /* reset in between */
+    in_next=0;
+    CHECK(!ip_log_in(&text,got,16) && set_up() && ip_log_in(&text,got,16)==3);
+    gone=1; CHECK(!ip_log_room(&text) && text.gone);
+    /* Who opens the way to a card sets it up, not this. */
+    text.by_way=1; gone=0; reads=0; CHECK(!ip_log_in(&text,got,16) && !reads && text.gone);
+    CHECK(!foreign);
+    return 0;
+}
+
 int main(void)
 {
-    if (check_find() || check_text() || check_stuck() || check_gone() || check_reset()) return 1;
+    if (check_find() || check_text() || check_stuck() || check_gone() || check_reset() || check_bytes()) return 1;
     puts("ip_log: port found and refused, text, ring, a stuck transmitter, a port that goes and one that is reset passed");
     return 0;
 }

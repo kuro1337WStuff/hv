@@ -8,9 +8,11 @@
  *                  "is left pending" (p. 992).
  *   IpListenReady  INTR is not intercepted, so at the next entry the guest takes it, before the
  *                  virtual interrupt that the hypervisor has made pending: a physical one has the
- *                  priority (p. 1019). The virtual one stays pending while the guest can take none,
- *                  and exits "just before" it would be taken (64h, p. 1008). That is when the guest
- *                  can take the next interrupt, and INTR is intercepted again.
+ *                  priority (p. 1019). The virtual one stays pending while the guest can take none:
+ *                  with IF = 0, in an interrupt shadow (p. 1019), or with a virtual GIF of 0
+ *                  (p. 1075), which the guest does not have here. It exits "just before" it would
+ *                  be taken (64h, pp. 1008, 1019-1020). That is when the guest can take the next
+ *                  interrupt, and INTR is intercepted again.
  *
  * So an interrupt costs at most two exits on this processor, and none is lost or late by more than
  * those. One that arrives while the handler of the last one runs gets in without an exit.

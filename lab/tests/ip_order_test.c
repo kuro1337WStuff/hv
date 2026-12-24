@@ -159,6 +159,68 @@ static int check_long(void)
     return 0;
 }
 
+/** Feed the line of the hypervisor. @return orders to be carried out. */
+static unsigned hear(IpSerialLine *l, const uint8_t *line, unsigned bytes)
+{
+    unsigned carry = 0;
+    for (unsigned i = 0; i < bytes; ++i)
+        if (ip_serial_byte(l, line[i], 1000, 50) && ip_serial_frame(l, &order, 1000, 200)) ++carry;
+    return carry;
+}
+/** Everything that goes out, without the acknowledgements. @return how many of those. */
+static uint8_t said[8192];
+static unsigned said_bytes;
+static unsigned say(IpSerialLine *l)
+{
+    unsigned taken = 0;
+    for (said_bytes = 0; ip_serial_waits(l) && said_bytes < sizeof said;) {
+        const uint8_t byte = ip_serial_next(l);
+        if ((byte & 0xf0) == 0xe0) ++taken; else said[said_bytes++] = byte;
+    }
+    return taken;
+}
+/** The first `n` bytes of the frame in `said`. */
+static const uint8_t *frame_said(void)
+{
+    static uint8_t frame[8192];
+    memset(frame, 0, sizeof frame);
+    for (unsigned i = 1; i + 1 < said_bytes; ++i)
+        for (unsigned b = 0; b < 6; ++b) frame[(6 * (i - 1) + b) / 8] |= (said[i] >> b & 1) << (6 * (i - 1) + b) % 8;
+    return frame;
+}
+/** The order of things on the line: who is answered, with what, and what a repeated order gets. */
+static int check_line(void)
+{
+    static IpSerialLine l;
+    uint8_t line[256], hurt[256];
+    unsigned n = make(line, 16, 1, word, 3);
+    CHECK(!hear(&l, line + 1, n - 1) && !l.session.listens && !ip_serial_waits(&l)); /* without its beginning: no knock */
+    CHECK(!hear(&l, line, n) && l.session.listens && !l.session.on);
+    CHECK(say(&l) == 1 && frame_said()[0] == 0xff && frame_said()[1] == 1 && frame_said()[4] == 16);
+    CHECK(!memcmp(frame_said() + 5, "ORDER ALONE", 11) && !ip_serial_waits(&l));
+    CHECK(hear(&l, line, make(line, 1, 2, word, 0)) == 1 && l.session.on);
+    ip_answer_open(&l.answer, 0x81, 2);
+    ip_answer_word(&l.answer, word[0]);
+    ip_answer_close(&l.answer);
+    CHECK(say(&l) == 1 && frame_said()[0] == 0x81 && !memcmp(frame_said() + 4, &word[0], 8));
+    n = make(line, 16, 3, word, 3);
+    CHECK(hear(&l, line, n) == 1);
+    ip_answer_open(&l.answer, 0x90, 3);
+    ip_answer_word(&l.answer, word[2]);
+    ip_answer_close(&l.answer);
+    for (unsigned i = 0; i < 5; ++i) (void)ip_serial_next(&l);   /* the PC has lost some of it */
+    memcpy(hurt, line, n);
+    hurt[9] ^= 4;
+    CHECK(!hear(&l, hurt, n) && l.session.damaged == 1);        /* and its next try is damaged */
+    CHECK(say(&l) == 1 && frame_said()[0] == 0xff && !frame_said()[1] && !memcmp(frame_said() + 5, "ORDER DAMAGED", 13));
+    CHECK(!hear(&l, line, n));                                 /* the same number: not carried out again */
+    CHECK(say(&l) == 1 && frame_said()[0] == 0x90 && frame_said()[1] == 3 && !memcmp(frame_said() + 4, &word[2], 8));
+    /* An acknowledgement in the middle of an answer. */
+    CHECK(!hear(&l, line, n) && ip_serial_next(&l) >= 0xe0 && ip_serial_next(&l) == 0xc0);
+    CHECK(!hear(&l, line, 3) && ip_serial_next(&l) == 0xe3 && ip_serial_next(&l) < 0xc0 && ip_serial_waits(&l));
+    return 0;
+}
+
 static uint8_t body[8192];
 /** Read an answer from the line as the PC does. @return bytes of its body; -1: it is damaged. */
 static int read_answer(IpSerialAnswer *a, unsigned *kind, unsigned *number)
@@ -274,8 +336,8 @@ static int check_processes(void)
 
 int main(void)
 {
-    if (check_orders() || check_between() || check_damage() || check_long() || check_answers() || check_session() ||
-        check_processes()) return 1;
+    if (check_orders() || check_between() || check_damage() || check_long() || check_line() || check_answers() ||
+        check_session() || check_processes()) return 1;
     puts("ip_order: whole orders come through, damaged ones do not, and a session has its end");
     return 0;
 }
