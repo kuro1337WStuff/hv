@@ -167,7 +167,8 @@ typedef struct {
 /* ---- the list ---- */
 static inline void ip_debug_change(IpDebugList *list) { list->number = list->number == 0x7fffffff ? 1 : list->number + 1; }
 
-/** @param which written on success: the site.
+/** @param which written on success: the site. A paused one keeps its place as long as there is
+ *         another, for ip_debug_rearm().
  * @return NULL; "SITE ADDRESS": not canonical with 48 bits; "SITE PROCESS": 0 or not a multiple of
  *         4 KiB within 52 bits; "SITE PRIVILEGE"; "SITE TWICE"; "SITE LIST FULL". */
 static inline const char *ip_debug_arm(IpDebugList *list, uint64_t process, unsigned cpl, uint64_t address, unsigned *which)
@@ -178,8 +179,9 @@ static inline const char *ip_debug_arm(IpDebugList *list, uint64_t process, unsi
     if (cpl > 3) return "SITE PRIVILEGE";
     for (unsigned s = IpDebugSites; s-- > 0;) {
         const IpDebugSite *site = &list->site[s];
-        if (!site->armed) free = s;
-        else if (site->process == process && site->cpl == cpl && site->address == address) return "SITE TWICE";
+        if (!site->armed) {
+            if (free == IpDebugSites || site->down != IpDebugDownRepeated || list->site[free].down == IpDebugDownRepeated) free = s;
+        } else if (site->process == process && site->cpl == cpl && site->address == address) return "SITE TWICE";
     }
     if (free == IpDebugSites) return "SITE LIST FULL";
     list->site[free].process = process;

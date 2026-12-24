@@ -65,12 +65,16 @@ static int check_list(void)
     CHECK(list.site[1].armed && list.site[1].down == IpDebugUp && list.number == 9 && list.site[1].id == 9);
     CHECK(list.site[1].address == 0x00007fffffffffff && list.site[1].process == Process && list.site[1].cpl == 3);
     CHECK(ip_debug_disarm(&list, 1, IpDebugDownRepeated));
+    /* It loses its place only when there is no other. */
+    CHECK(!ip_debug_arm(&list, Other, 3, 0x2000, &at) && at == 2 && list.site[1].down == IpDebugDownRepeated);
     CHECK(!ip_debug_arm(&list, Other, 3, 0x1000, &at) && at == 1 && is(ip_debug_rearm(&list, 1), "SITE NOT PAUSED"));
     CHECK(ip_debug_disarm(&list, 0, IpDebugDownRepeated));
     list.site[1].process = Process; list.site[1].address = Site; /* as if another had taken the place in the program */
     CHECK(is(ip_debug_rearm(&list, 0), "SITE TWICE") && !list.site[0].armed && list.site[0].down == IpDebugDownRepeated);
     list.site[1].address = 0x1000;
     CHECK(!ip_debug_rearm(&list, 0));
+    CHECK(ip_debug_disarm(&list, 0, IpDebugDownRepeated) && ip_debug_disarm(&list, 1, IpDebugDownRepeated));
+    CHECK(!ip_debug_arm(&list, Other, 3, 0x3000, &at) && at == 0 && !ip_debug_rearm(&list, 1));
     list.number = 0x7fffffff;
     CHECK(ip_debug_disarm(&list, 0, IpDebugDownOrder) && list.number == 1); /* never 0: nothing was ever armed */
     return 0;
@@ -714,14 +718,13 @@ static int check_row(void)
     IpDebugList list = armed(1);
     IpDebugCpu d = {0};
     IpDebugReal real = {{0}, {0}};
-    unsigned at;
     fresh();
     (void)ip_debug_load(&d, &list, 0x400, &real);
     CHECK(down_at(&d, reg) == 0x10001);
     CHECK(ip_debug_disarm(&list, 0, IpDebugDownRepeated));
     (void)ip_debug_exit(vmcb, &d, 0x61, 2);
     (void)ip_debug_load(&d, &list, 0x400, &real);
-    CHECK(!ip_debug_arm(&list, Process, 3, Site, &at) && at == 0);
+    CHECK(!ip_debug_rearm(&list, 0));
     (void)ip_debug_exit(vmcb, &d, 0x61, 2);
     (void)ip_debug_load(&d, &list, 0x400, &real);
     CHECK(down_at(&d, reg) == 0x10001);
