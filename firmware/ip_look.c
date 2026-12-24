@@ -469,6 +469,8 @@ static void look_way(NetPort *p)
  * about the nearest bridge; BESIDE of each WAY line counts what else is behind that one. */
 static void look_net(void)
 {
+    const char *why = cf8_stop();
+    if (why) { said("HV:LOOK:NET:STOP=", why); return; } /* no function was read: that is not "none" */
     for (uint32_t i = 0; i < functions.count; ++i) {
         const IpNetFunction *f = &functions.f[i];
         if (!ip_net_is(f)) continue;
@@ -528,7 +530,10 @@ static void look_iommu(void)
     const uint8_t *table = 0;
     uint32_t len = 0;
     ivrs_stop = ip_acpi_find(rsdp, acpi_at, &memory_map, "IVRS", &table, &len);
-    text("HV:LOOK:IOMMU:IVRS="); text(ivrs_stop ? ivrs_stop : "OK"); field(":LENGTH=", len); field(":UNITS=", units); end();
+    text("HV:LOOK:IOMMU:IVRS="); text(ivrs_stop ? ivrs_stop : "OK"); field(":LENGTH=", len);
+    if (cf8_stop()) text(":UNITS=NOT READ");
+    else field(":UNITS=", units);
+    end();
     for (uint32_t i = 0; i < units && i < LookUnits; ++i) {
         const char *on = unit_on(&unit[i].block);
         units_on += on[0] == '1';
@@ -951,15 +956,23 @@ static void look_link(void)
     uint32_t len = 0, answered = 0, same = 0;
     static IpPciHide config; /* only for ip_pci_mcfg(): no device, so the first entry of segment 0 */
     uint64_t value = 0;
-    small("HV:LOOK:LINK:PORTS=", nets); small(":1D6A=", nets_1d6a);
-    if (!nets_1d6a) text(":NO PORT OF VENDOR 1D6A");
-    end();
+    const char *unread = cf8_stop();
+    if (unread) said("HV:LOOK:LINK:PORTS=NOT READ:", unread);
+    else {
+        small("HV:LOOK:LINK:PORTS=", nets); small(":1D6A=", nets_1d6a);
+        if (functions.lost) text(":LIST CUT");
+        else if (!nets_1d6a) text(":NO PORT OF VENDOR 1D6A");
+        end();
+    }
     for (uint32_t i = 0; i < nets && i < LookPorts; ++i) {
         const NetPort *p = &net[i];
         field("HV:LOOK:LINK:AT=", p->f->at); field(":ID=", p->f->id); text(":ALONE="); text(p->alone ? "1" : "0");
         small(":SMB=", p->named); small(":BOOT=", p->boots); end();
     }
-    text("HV:LOOK:LINK:IOMMU:IVRS="); text(ivrs_stop ? ivrs_stop : "OK"); small(":UNITS=", units); small(":ON=", units_on); end();
+    text("HV:LOOK:LINK:IOMMU:IVRS="); text(ivrs_stop ? ivrs_stop : "OK");
+    if (unread) text(":UNITS=NOT READ");
+    else { small(":UNITS=", units); small(":ON=", units_on); }
+    end();
     const char *why = ip_acpi_find(rsdp, acpi_at, &memory_map, "MCFG", &table, &len);
     if (!why) why = ip_pci_mcfg(table, len, &config);
     field("HV:LOOK:LINK:MCFG=", config.memory); text(":"); text(why ? why : "OK"); end();
