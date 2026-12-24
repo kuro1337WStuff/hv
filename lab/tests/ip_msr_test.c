@@ -116,17 +116,18 @@ static const struct { uint32_t msr; unsigned exits; } expected[]={
     {0x00000010u,3},                                     /* TSC, p. 1218 */
     {0x0000001bu,2},                                     /* APIC_BASE, p. 1218 */
     {0x0000003bu,3},                                     /* TSC_ADJUST, PPR p. 121 */
-    {0x200,2},{0x201,2},{0x202,2},{0x203,2},{0x204,2},{0x205,2},{0x206,2},{0x207,2},
-    {0x208,2},{0x209,2},{0x20a,2},{0x20b,2},{0x20c,2},{0x20d,2},{0x20e,2},{0x20f,2}, /* variable MTRRs, p. 1219 */
+    /* The MTRRs are read too, for values held back. */
+    {0x200,3},{0x201,3},{0x202,3},{0x203,3},{0x204,3},{0x205,3},{0x206,3},{0x207,3},
+    {0x208,3},{0x209,3},{0x20a,3},{0x20b,3},{0x20c,3},{0x20d,3},{0x20e,3},{0x20f,3}, /* variable MTRRs, p. 1219 */
     /* MTRRcap may report more (p. 689): up to the 32 pairs the map records. */
-    {0x210,2},{0x211,2},{0x212,2},{0x213,2},{0x214,2},{0x215,2},{0x216,2},{0x217,2},
-    {0x218,2},{0x219,2},{0x21a,2},{0x21b,2},{0x21c,2},{0x21d,2},{0x21e,2},{0x21f,2},
-    {0x220,2},{0x221,2},{0x222,2},{0x223,2},{0x224,2},{0x225,2},{0x226,2},{0x227,2},
-    {0x228,2},{0x229,2},{0x22a,2},{0x22b,2},{0x22c,2},{0x22d,2},{0x22e,2},{0x22f,2},
-    {0x230,2},{0x231,2},{0x232,2},{0x233,2},{0x234,2},{0x235,2},{0x236,2},{0x237,2},
-    {0x238,2},{0x239,2},{0x23a,2},{0x23b,2},{0x23c,2},{0x23d,2},{0x23e,2},{0x23f,2},
-    {0x250,2},{0x258,2},{0x259,2},                       /* fixed MTRRs 64K and 16K, p. 1220 */
-    {0x268,2},{0x269,2},{0x26a,2},{0x26b,2},{0x26c,2},{0x26d,2},{0x26e,2},{0x26f,2}, /* fixed 4K */
+    {0x210,3},{0x211,3},{0x212,3},{0x213,3},{0x214,3},{0x215,3},{0x216,3},{0x217,3},
+    {0x218,3},{0x219,3},{0x21a,3},{0x21b,3},{0x21c,3},{0x21d,3},{0x21e,3},{0x21f,3},
+    {0x220,3},{0x221,3},{0x222,3},{0x223,3},{0x224,3},{0x225,3},{0x226,3},{0x227,3},
+    {0x228,3},{0x229,3},{0x22a,3},{0x22b,3},{0x22c,3},{0x22d,3},{0x22e,3},{0x22f,3},
+    {0x230,3},{0x231,3},{0x232,3},{0x233,3},{0x234,3},{0x235,3},{0x236,3},{0x237,3},
+    {0x238,3},{0x239,3},{0x23a,3},{0x23b,3},{0x23c,3},{0x23d,3},{0x23e,3},{0x23f,3},
+    {0x250,3},{0x258,3},{0x259,3},                       /* fixed MTRRs 64K and 16K, p. 1220 */
+    {0x268,3},{0x269,3},{0x26a,3},{0x26b,3},{0x26c,3},{0x26d,3},{0x26e,3},{0x26f,3}, /* fixed 4K */
     {0x2ff,3},                                           /* MTRRdefType, p. 1220; read for a value held back */
     {0x830,3},                                           /* x2APIC ICR, p. 1151 */
     {0xc0000080u,3},                                     /* EFER, p. 1221 */
@@ -350,13 +351,13 @@ static void check_memory_types(void)
         refused(fixed[i],0x0000000300000000ull);
     }
     /* p. 688: E is bit 11, FE bit 10, the type 7:0. With E set the caller writes. */
-    left_to_caller(0x2ff,0xc06,IpMsrMtrr);
-    left_to_caller(0x2ff,0x800,IpMsrMtrr);
+    left_to_caller(0x2ff,0xc06,IpMsrMtrrOn);
+    left_to_caller(0x2ff,0x800,IpMsrMtrrOn);
     refused(0x2ff,0xc07);
     for (unsigned bit=0;bit<64;++bit) {
         const uint64_t v=0x800|1ull<<bit;
         if ((~0xcffull|0x02|0xf8)>>bit&1 && bit!=11) refused(0x2ff,v);
-        else left_to_caller(0x2ff,v,IpMsrMtrr);
+        else left_to_caller(0x2ff,v,IpMsrMtrrOn);
     }
     each_bit(0xc0010010u,~0x07fc0000ull,IpMsrMtrr);                   /* p. 524 */
     /* pp. 699-701: the reserved bits of these are ignored. */
@@ -474,12 +475,73 @@ static void check_mtrr_off(void)
         refused(0x2ff,0x402); refused(0x2ff,0x407); /* no type */
         CHECK(rd(0x2ff)==IpMsrNext && value==off[i]);
     }
-    left_to_caller(0x2ff,0xc05,IpMsrMtrr);
+    left_to_caller(0x2ff,0xc05,IpMsrMtrrOn);
     CHECK(rd(0x2ff)==IpMsrNext && value==0x400);      /* until the caller has written */
     guest.mtrr_off=0; *held(0x2ff)=0xc05;
     CHECK(rd(0x2ff)==IpMsrNext && value==0xc05);
     faulting=0x2ff;
     CHECK(rd(0x2ff)==IpMsrGp && value==0xfeedfacefeedfaceull);
+}
+
+enum { Ranges=64+11 };
+/** The MSR of range i, and a value for it that no other range gets. The fixed ones keep
+ * RdMem and WrMem (bits 4:3 of each type, p. 696) set, as the register has them here. */
+static uint32_t range_msr(unsigned i)
+{
+    static const uint32_t fixed[]={0x250,0x258,0x259,0x268,0x269,0x26a,0x26b,0x26c,0x26d,0x26e,0x26f};
+    return i<64 ? 0x200+i : fixed[i-64];
+}
+#define FIXED_WB 0x1e1e1e1e1e1e1e1eull
+static uint64_t range_live(unsigned i) { return i>=64 ? FIXED_WB : i&1 ? 0xffc0000800ull : 0x40000006ull; }
+static uint64_t range_mine(unsigned i)
+{
+    if (i<64) return (uint64_t)(i+1)<<20|(i&1 ? 0x800 : 4);
+    const unsigned at=8*((i-64)%8);
+    return (FIXED_WB&~(7ull<<at))|(i-64<8 ? 0ull : 4ull)<<at;
+}
+
+/** A range written while E is clear: the guest reads its own value, the register keeps the
+ * old one, and the caller gets every held value when E is set. */
+static void check_ranges_held(void)
+{
+    start(0,0,0); *held(0x2ff)=0xc06;
+    for (unsigned i=0;i<Ranges;++i) *held(range_msr(i))=range_live(i);
+    CHECK(wr(0x2ff,0)==IpMsrMtrrOff);
+    for (unsigned i=0;i<Ranges;++i) CHECK(rd(range_msr(i))==IpMsrNext && value==range_live(i));
+    for (unsigned i=0;i<Ranges;++i) CHECK(wr(range_msr(i),range_mine(i))==IpMsrNext);
+    CHECK(wr(0x2ff,0x400)==IpMsrMtrrOff);             /* E clear once more: they stay held */
+    refused(0x200,0x100002); refused(0x201,1); refused(0x250,7);
+    left_to_caller(0x2ff,0xc06,IpMsrMtrrOn);
+    for (unsigned i=0;i<Ranges;++i) {
+        const uint32_t msr=range_msr(i);
+        CHECK(rd(msr)==IpMsrNext && value==range_mine(i) && *held(msr)==range_live(i));
+        CHECK(ip_msr_range_value(&guest,msr,range_live(i))==range_mine(i));
+    }
+    CHECK(!writes);
+    /* No range: what the register holds. */
+    CHECK(ip_msr_range_value(&guest,0xfe,7)==7 && ip_msr_range_value(&guest,0xc0010010u,7)==7 &&
+          ip_msr_range_value(&guest,0x2ff,7)==7);
+
+    /* RdMem and WrMem work without E (p. 688): such a write is the caller's, and what was
+     * held for this range is over. The neighbour's value stays. */
+    left_to_caller(0x258,0x0606060606060606ull,IpMsrMtrr);
+    *held(0x258)=0x0606060606060606ull;
+    ip_msr_range_written(&guest,0x258);
+    CHECK(rd(0x258)==IpMsrNext && value==0x0606060606060606ull);
+    CHECK(rd(0x259)==IpMsrNext && value==range_mine(66));
+    CHECK(wr(0x258,0)==IpMsrNext && !writes && rd(0x258)==IpMsrNext && !value);
+    *held(0x258)=FIXED_WB;                            /* another thread of the core set them */
+    CHECK(rd(0x258)==IpMsrNext && value==0x1818181818181818ull);
+    faulting=0x201;
+    CHECK(rd(0x201)==IpMsrGp && wr(0x201,0x800)==IpMsrGp);
+    faulting=0xffffffffu;
+
+    /* The caller is done: the registers again, also when E is cleared the next time. */
+    guest.mtrr_off=0;
+    for (unsigned i=0;i<Ranges;++i) CHECK(rd(range_msr(i))==IpMsrNext && value==range_live(i));
+    CHECK(wr(0x2ff,0)==IpMsrMtrrOff);
+    for (unsigned i=0;i<Ranges;++i) CHECK(rd(range_msr(i))==IpMsrNext && value==range_live(i));
+    CHECK(!writes);
 }
 
 static void check_unlisted(void)
@@ -517,6 +579,7 @@ static void check_exits(Exit exit)
     check_not_offered();
     check_start();
     check_mtrr_off();
+    check_ranges_held();
     check_unlisted();
     check_reads_never_write();
 }

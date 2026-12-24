@@ -550,8 +550,71 @@ static const char *ip_exit_mtrr(IpCpu *c, uint32_t msr, uint64_t value, uint64_t
     }
     ip_map_give(flush);
     if (flush) ip_flush(c);
-    if (!faulted && msr == 0x2ff) c->guest.mtrr_off = 0;
+    if (!faulted) ip_msr_range_written(&c->guest, msr);
     return faulted ? ip_refuse_msr(c, msr, 1, value) : ip_done(c, next);
+}
+
+/** The guest writes MTRRdefType with E set: the ranges that were held back count with it
+ * (ip_msr.h). The map is made to suit the whole new set first. Then the registers that differ
+ * are written in the order of ip_map_step(), with every processor out of the guest, for a
+ * thread that shares them would run on a set in between. The caches are emptied before, as
+ * a change from a cacheable type asks (Table 7-12, p. 696): with E clear the guest's accesses
+ * would have left nothing in them. Usually nothing differs, and nothing is written.
+ *
+ * A #GP at the first write is the guest's, and everything stays held back. The map lock is
+ * held as in ip_exit_mtrr().
+ * @return also "MTRR NO ORDER" of ip_map_step(), and "MTRR HALF WRITTEN": a later write
+ *         faulted, and the registers hold a set that nobody asked for. */
+static const char *ip_exit_mtrr_on(IpCpu *c, uint64_t value, uint64_t next)
+{
+    IpHv *hv = ip_hv;
+    IpMapCpu now, want;
+    IpMapStep step;
+    BOOLEAN flush = FALSE;
+    uint32_t msr;
+    int written = 0, faulted = 0;
+    if (!ip_map_take(c, 1)) return 0;
+    ip_map_read(&now, hv->fn80000001_edx, hv->fn80000008_eax, hv->fn8000001f_ebx);
+    ip_map_read(&want, hv->fn80000001_edx, hv->fn80000008_eax, hv->fn8000001f_ebx);
+    for (unsigned i = 0; (msr = ip_map_cpu_msr(&want, i)) != 0; ++i)
+        ip_map_cpu_set(&want, msr, ip_msr_range_value(&c->guest, msr, ip_map_cpu_get(&want, msr)));
+    ip_map_cpu_set(&want, 0x2ff, value);
+    ip_map_hold(c, &want, 0, 0);
+    const char *why = ip_map_fit(&hv->map, &want, &flush);
+    if (!why) why = ip_map_own_type(&hv->map, &want);
+    while (!why) {
+        why = ip_map_step(&hv->map, &now, &want, &step);
+        if (why || !step.msr) break;
+        if (!written) {
+            if (hv->cpus > 1 && !hv->board.closed) ip_map_close(c);
+            __wbinvd();
+        }
+        if (ip_msr_write(step.msr, step.value)) {
+            if (written) return "MTRR HALF WRITTEN";
+            faulted = 1;
+            break;
+        }
+        written = 1;
+        uint64_t held = step.value;
+        (void)ip_msr_read(step.msr, &held);
+        ip_map_cpu_set(&now, step.msr, held);
+        if (held == step.value) continue;
+        /* The register has the last word, as in ip_exit_mtrr(). What it changed of this value
+         * it changes of the wanted one, which has V set where the step had it clear. */
+        ip_map_cpu_set(&want, step.msr, ip_map_cpu_get(&want, step.msr) ^ step.value ^ held);
+        ip_map_hold(c, &want, 0, 0);
+        why = ip_map_fit(&hv->map, &want, &flush);
+        if (!why) why = ip_map_own_type(&hv->map, &now);
+    }
+    if (why) return why;
+    ip_map_give(flush);
+    if (faulted) {
+        if (flush) ip_flush(c);
+        return ip_refuse_msr(c, 0x2ff, 1, value);
+    }
+    c->guest.mtrr_off = 0;
+    ip_flush(c); /* as the write does on the machine (p. 1014) */
+    return ip_done(c, next);
 }
 
 /** The guest writes APIC_BASE. With several processors the page stays where the nested map
@@ -639,6 +702,8 @@ static const char *ip_exit_msr(IpCpu *c, uint64_t next)
     }
     case IpMsrMtrr:
         return ip_exit_mtrr(c, msr, value, next);
+    case IpMsrMtrrOn:
+        return ip_exit_mtrr_on(c, value, next);
     case IpMsrMtrrOff:
         ip_flush(c);
         ip_tell(c, "HV:IP:MTRROFF:HELD=", value);

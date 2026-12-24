@@ -281,6 +281,23 @@ static void write_default(uint64_t value)
     __writemsr(0x2ff, value);
     compare("FIXTURE MTRR DEFAULT", 0x2ff, value, __readmsr(0x2ff));
 }
+/** With E clear no range counts (p. 688), so an operating system may clear all of them, the
+ * one over the hypervisor's memory among them, and write them again before it sets E. */
+static void ranges_away(uint32_t pairs)
+{
+    uint64_t mask[32];
+    if (pairs > 32) pairs = 32;
+    for (uint32_t i = 0; i < pairs; ++i) {
+        mask[i] = __readmsr(0x201 + 2 * i);
+        __writemsr(0x201 + 2 * i, 0);
+    }
+    for (uint32_t i = 0; i < pairs; ++i) compare("FIXTURE MTRR VALUE", 0x201 + 2 * i, 0, __readmsr(0x201 + 2 * i));
+    check_area();
+    for (uint32_t i = 0; i < pairs; ++i) {
+        __writemsr(0x201 + 2 * i, mask[i]);
+        compare("FIXTURE MTRR VALUE", 0x201 + 2 * i, mask[i], __readmsr(0x201 + 2 * i));
+    }
+}
 /** One page becomes UC inside 2 MiB that had one type, with the MTRRs switched off around
  * the change, as an operating system may do it: E, FE and Type all clear. The hypervisor
  * has to split its leaf before the write counts (p. 690), and the memory has to be the same
@@ -298,6 +315,7 @@ static void check_mtrr(void)
     for (uint64_t at = area; at < area + 0x8000; at += 0x1000) fill_page(at);
     const uint64_t before = ask(IpAskMapTables), standard = __readmsr(0x2ff);
     write_default(0);
+    ranges_away(pairs);
     write_pair(pair, HV_FAULT_IP == 10 ? block : area + 0x3000, field_bits | 0x800);
     check_area();
     write_default(standard);

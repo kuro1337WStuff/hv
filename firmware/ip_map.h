@@ -560,6 +560,44 @@ static inline const char *ip_map_own_type(const IpMap *map, const IpMapCpu *c)
     return NULL;
 }
 
+/** One write on the way from one set of MTRRs to another. */
+typedef struct { UINT32 msr; UINT64 value; } IpMapStep;
+
+/** The next WRMSR on the way from `now` to `want`, with E set all the time. After each of
+ * them the hidden ranges are WB. A pair of which both registers change is off while its base
+ * is written (V, p. 686); MTRRdefType comes last if it can. The sets in between suit no map:
+ * no processor that shares the registers may be in guest mode.
+ * @param now  what the registers hold; the same again on return.
+ * @param step msr is 0 when there is nothing left to write.
+ * @return NULL; "MTRR NO ORDER": each write that is left would take WB from a hidden range. */
+static inline const char *ip_map_step(const IpMap *map, IpMapCpu *now, IpMapCpu *want, IpMapStep *step)
+{
+    BOOLEAN left=FALSE;
+    UINT32 msr;
+    step->msr=0; step->value=0;
+    for (int last=0;last<2;++last)
+        for (unsigned i=0;(msr=ip_map_cpu_msr(now,i))!=0;++i) {
+            const UINT64 old=ip_map_cpu_get(now,msr);
+            UINT64 value=ip_map_cpu_get(want,msr);
+            if (value==old || (msr==0x2ff)!=last) continue;
+            left=TRUE;
+            if (msr>=0x200 && msr<0x200+2*STOCK_MTRR_MAX_VARIABLE) {
+                const UINT32 other=msr^1;
+                const BOOLEAN both=ip_map_cpu_get(now,other)!=ip_map_cpu_get(want,other);
+                const UINT32 on=(UINT32)(ip_map_cpu_get(now,msr|1)>>11)&1;
+                if (both && (msr&1)!=on) continue; /* the other one first */
+                if (both && on) value&=~0x800ull;
+            }
+            ip_map_cpu_set(now,msr,value);
+            const BOOLEAN kept=!ip_map_own_type(map,now);
+            ip_map_cpu_set(now,msr,old);
+            if (!kept) continue;
+            step->msr=msr; step->value=value;
+            return NULL;
+        }
+    return left ? "MTRR NO ORDER" : NULL;
+}
+
 /** The entry of the 4 KiB leaf at gpa. Larger leaves on the way are split. */
 static inline const char *ip_map_leaf(IpMap *map, UINT64 gpa, UINT64 **slot, BOOLEAN *flush)
 {
