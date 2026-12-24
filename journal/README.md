@@ -8,6 +8,10 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[460 · The measuring image shows its result on one screen](trials/460.md) — `feature/inplace-cost-2` at `5c0e2fa0`.** Four boots as declared, one judged by pictures.
+
+**[459 · Which steps of a kernel's entry get slower, one by one](trials/459.md) — `feature/inplace-cost-2` at `343b7080`.** Exceptions about 60 times, reads of a model register about 28 times, without an exit of ours.
+
 **[458 · What the open interrupt page changes, a cohort on four processors](trials/458.md) — none, `55db2a24`, `738d7003`.** The exits are gone. The times change little on this bench: kernel entries stay 13.6 times as long, without an exit of ours.
 
 **[457 · Half an hour of load and three restarts with the open page](trials/457.md) — `feature/inplace-apic-page` at `738d7003`.** 5,825 exits behind the load, where it was 5.9 million.
