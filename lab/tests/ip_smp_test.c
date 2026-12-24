@@ -1,0 +1,608 @@
+/* Host test of firmware/ip_smp.h.
+ *
+ * First the tables and the pure parts, one row for each rule. Offsets, bits and message
+ * formats are written here from AMD APM vol. 2 (24593 Rev. 3.46), physical pp. 993-994,
+ * 1016-1017, 1136-1140, 1154-1156, 1241-1249, and MP Specification 1.4, PDF p. 78, not
+ * taken from the header.
+ *
+ * Then the shared words: two or three processors run the functions against each other in
+ * every order of their shared accesses. Each processor is a fiber, IP_SMP_STEP() gives the
+ * turn back, and the driver goes through all choices. It does not go on from a state it has
+ * been in: shared words, registers and stacks, known by a hash of 64 bits. A state that
+ * comes back within one order is a wait without an end, and fails. An access counts as done
+ * at once, so a store that a processor still holds back is not modelled.
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_smp_test.c */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <intrin.h>
+#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static void step(void);
+#define IP_SMP_STEP() step()
+#include "../../firmware/ip_smp.h"
+
+static const char *scene="tables";
+#define CHECK(x) do { if (!(x)) { printf("line %d: failed: %s (%s)\n",__LINE__,#x,scene); exit(1); } } while (0)
+
+enum { Most=3, Deep=1000, Slots=1<<22 };
+static __declspec(align(4096)) uint8_t vmcb[Most][4096];
+static void put(unsigned at, uint64_t v) { memcpy(vmcb[0]+at,&v,8); }
+static uint64_t get(unsigned at) { uint64_t v; memcpy(&v,vmcb[0]+at,8); return v; }
+
+/* ---- the driver ---- */
+/** Everything that more than one processor sees. */
+typedef struct {
+    IpSmpBoard b;
+    IpSmpCpu c[Most];
+    long map;         /* version of the nested map */
+    long tlb[Most];   /* the version this processor's TLB holds */
+    long guest[Most]; /* in guest mode */
+    long latch[Most]; /* an NMI is held; a second one merges with it, which is assumed here */
+    long sx[Most];    /* a redirected INIT has arrived */
+    long init[Most];  /* in the INIT state */
+    long over[Most];  /* this processor's program has nothing more to ask */
+    long given;       /* NMIs the guest got */
+} World;
+static World w;
+_Static_assert(sizeof(World)%8==0,"hashed in whole words");
+static void *driver, *fiber[Most];
+static void (*program[Most])(void);
+static int exploring, abandon, who, begun[Most], ended[Most], blocked[Most], news[Most];
+static uint64_t image[Most]; /* registers and stack at the last turn; 0 before the first */
+static uint8_t *base[Most];
+static jmp_buf home[Most];
+
+static uint64_t mix(uint64_t h, const void *from, size_t bytes)
+{
+    const uint64_t *p=from;
+    for (size_t i=0;i<bytes/8;++i) { h=(h^p[i])*UINT64_C(0x9e3779b97f4a7c15); h^=h>>32; }
+    return h;
+}
+/** Give the turn back. What the fiber will do next depends on its registers that survive a
+ * call and on its stack; the 32 bytes at RSP belong to the functions called here. */
+static __declspec(noinline) void turn(void)
+{
+    static CONTEXT x;
+    RtlCaptureContext(&x);
+    uint64_t h=mix(1,&x.Rbx,5*8); /* RBX, RSP, RBP, RSI, RDI */
+    h=mix(h,&x.R12,4*8);
+    h=mix(h,&x.Xmm6,10*16);
+    image[who]=mix(h,(const void *)(x.Rsp+32),(size_t)(base[who]-(uint8_t *)x.Rsp-32));
+    SwitchToFiber(driver);
+    if (abandon) longjmp(home[who],1);
+}
+static void step(void) { if (exploring) turn(); }
+/* A wait: poll_begin(), look, poll_wait(). It goes on once another processor has changed
+ * something since poll_begin(). */
+static void poll_begin(void) { news[who]=0; }
+static void poll_wait(void) { blocked[who]=1; turn(); }
+
+/** What an earlier run left on the stack would make equal states look different. */
+static __declspec(noinline) void wipe(void) { uint8_t old[3072]; __stosb(old,0,sizeof old); }
+
+static void __stdcall body(void *arg)
+{
+    const int i=(int)(intptr_t)arg;
+    base[i]=_AddressOfReturnAddress();
+    for (;;) {
+        if (!_setjmp(home[i])) {
+            ((_JUMP_BUFFER *)home[i])->Frame=0; /* nothing to unwind on the way back */
+            wipe();
+            program[i]();
+            ended[i]=1;
+        }
+        SwitchToFiber(driver);
+    }
+}
+
+static uint64_t seen[Slots];
+static unsigned long states_seen;
+/** @return 1 if the driver has not been here before. */
+static int is_new(uint64_t key)
+{
+    size_t at=(size_t)(key>>40)&(Slots-1);
+    for (;seen[at];at=(at+1)&(Slots-1)) if (seen[at]==key) return 0;
+    seen[at]=key;
+    CHECK(++states_seen<Slots/2 && "room for the states");
+    return 1;
+}
+static uint64_t state_key(void)
+{
+    uint64_t h=mix(2,&w,sizeof w);
+    for (int i=0;i<Most;++i) {
+        const uint64_t own[2]={image[i],(uint64_t)(begun[i]|ended[i]<<1|blocked[i]<<2|news[i]<<3)};
+        h=mix(mix(h,vmcb[i],0x100),own,sizeof own);
+    }
+    return h|1;
+}
+
+static void explore(const char *name, const World *from, int count,
+                    void (*a)(void), void (*b)(void), void (*c)(void), void (*after)(void))
+{
+    static World before;
+    static uint64_t way[Deep];
+    static uint8_t pick[Deep], choices[Deep];
+    int known=0, longest=0;
+    unsigned long long ends=0;
+    scene=name;
+    states_seen=0;
+    memset(seen,0,sizeof seen);
+    program[0]=a; program[1]=b; program[2]=c;
+    for (;;) {
+        int at=0, open;
+        w=*from;
+        for (int i=0;i<Most;++i) {
+            memset(vmcb[i],0,0x100);
+            image[i]=0;
+            begun[i]=blocked[i]=news[i]=0;
+            ended[i]=i>=count;
+        }
+        exploring=1;
+        for (;;) {
+            int able[Most], n=0;
+            open=0;
+            for (int i=0;i<count;++i) if (!ended[i]) { ++open; if (!blocked[i] || news[i]) able[n++]=i; }
+            if (!open) break;
+            CHECK(n && "somebody can go on");
+            CHECK(at<Deep);
+            if (at==known) {
+                const uint64_t key=state_key();
+                if (!is_new(key)) {
+                    for (int k=0;k<at;++k) CHECK(way[k]!=key && "the waits end");
+                    break;
+                }
+                way[at]=key; pick[at]=0; choices[at]=(uint8_t)n; ++known;
+            }
+            who=able[pick[at++]];
+            before=w;
+            blocked[who]=0;
+            begun[who]=1;
+            SwitchToFiber(fiber[who]);
+            if (memcmp(&before,&w,sizeof w)) for (int i=0;i<count;++i) if (i!=who) news[i]=1;
+        }
+        exploring=0;
+        if (at>longest) longest=at;
+        if (!open) { after(); ++ends; }
+        abandon=1;
+        for (int i=0;i<count;++i) if (begun[i] && !ended[i]) { who=i; SwitchToFiber(fiber[i]); }
+        abandon=0;
+        while (known && pick[known-1]+1==choices[known-1]) --known;
+        if (!known) break;
+        ++pick[known-1];
+    }
+    CHECK(ends);
+    printf("ip_smp: %s: %lu states, %llu ways to the end, at most %d steps\n",name,states_seen,ends,longest);
+}
+
+/* ---- the machine around the functions ---- */
+static void kick_out(int i) { step(); CHECK(!w.init[i]); CHECK(!w.latch[i]); w.latch[i]=1; }
+static void guest_nmi_out(int i) { step(); CHECK(!w.init[i]); w.latch[i]=1; }
+
+/** A moment with GIF = 1 in the host: the NMI gate. */
+static void window(int i)
+{
+    step();
+    if (!w.latch[i]) return;
+    w.latch[i]=0;
+    if (!ip_smp_nmi_ours(&w.c[i])) w.c[i].waiting=1;
+}
+/** One try to enter. @return 0: held. */
+static int enter(int i)
+{
+    long epoch;
+    const IpSmpEnter e=ip_smp_enter(&w.b,&w.c[i],&epoch);
+    if (e==IpSmpEnterHeld) return 0;
+    vmcb[i][0x5c]=e==IpSmpEnterFlush;
+    CHECK(!ip_smp_entry_gate(&w.c[i],vmcb[i],epoch));
+    step();
+    if (vmcb[i][0x5c]) w.tlb[i]=w.map;
+    w.guest[i]=1;
+    CHECK(w.tlb[i]==w.map);
+    return 1;
+}
+static void enter_wait(int i) { for (;;) { poll_begin(); if (enter(i)) return; window(i); poll_wait(); } }
+/** In the guest until an NMI or an INIT is there, or all the others are at their end. */
+static void stay(int i, int count)
+{
+    for (;;) {
+        int others=0;
+        poll_begin();
+        step();
+        CHECK(w.tlb[i]==w.map);
+        for (int k=0;k<count;++k) others+=k!=i && w.over[k];
+        if (w.latch[i] || w.sx[i]) return;
+        if (others==count-1) {
+            CHECK(!w.c[i].noted); /* nobody is left to take it out of the guest for it */
+            return;
+        }
+        poll_wait();
+    }
+}
+static void leave(int i) { step(); w.guest[i]=0; ip_smp_left(&w.c[i]); }
+static void drain(int i) { for (;;) { poll_begin(); window(i); if (ip_smp_kicks_done(&w.c[i])) return; poll_wait(); } }
+static void over(int i) { step(); w.over[i]=1; }
+
+/* ---- a change of the map against an entry ---- */
+static void change_target(void)
+{
+    for (int n=0;n<2;++n) { enter_wait(0); stay(0,2); leave(0); window(0); }
+    drain(0);
+}
+static void maker(int me)
+{
+    for (;;) { poll_begin(); if (ip_smp_lock(&w.b,(uint32_t)me)) break; poll_wait(); }
+    ip_smp_close(&w.b);
+    for (;;) {
+        poll_begin();
+        const uint32_t i=ip_smp_inside(w.c,2);
+        if (i==2) break;
+        if (ip_smp_kick(&w.c[i])) kick_out((int)i);
+        poll_wait();
+    }
+    step();
+    CHECK(!w.guest[0]);
+    ++w.map;
+    ip_smp_open(&w.b,1);
+    ip_smp_unlock(&w.b);
+    over(me);
+}
+static void change_maker(void) { maker(1); }
+static void change_after(void)
+{
+    CHECK(!w.b.lock && !w.b.closed && w.b.epoch==1);
+    CHECK(!w.latch[0] && !w.c[0].pending && !w.c[0].inside);
+    CHECK(!w.c[0].waiting); /* no kick was taken for the guest's */
+}
+
+/* ---- two that want the same processor out ---- */
+static void kicked_target(void)
+{
+    stay(0,3); leave(0); window(0);
+    enter_wait(0); stay(0,3); leave(0); window(0);
+    drain(0);
+}
+static void kicker(int me)
+{
+    for (;;) {
+        poll_begin();
+        step();
+        if (!w.c[0].inside) break;
+        if (ip_smp_kick(&w.c[0])) kick_out(0);
+        poll_wait();
+    }
+    over(me);
+}
+static void kicker1(void) { kicker(1); }
+static void kicker2(void) { kicker(2); }
+static void kicked_after(void) { CHECK(!w.latch[0] && !w.c[0].pending && !w.c[0].waiting); }
+
+/* ---- an NMI of the guest against the first entry of its target ---- */
+static void guest_nmi_to(int target)
+{
+    for (;;) {
+        ip_smp_send_begin(&w.c[target]);
+        step();
+        const IpSmpAct act=ip_smp_judge(IpSmpNmi,(IpSmpState)w.c[target].state,0);
+        int done=1;
+        CHECK(act==IpSmpSend || act==IpSmpNote);
+        if (act==IpSmpSend) guest_nmi_out(target);
+        else done=ip_smp_note(&w.c[target]);
+        ip_smp_send_end(&w.c[target]);
+        if (done) return;
+    }
+}
+static void first_entry_target(void)
+{
+    CHECK(ip_smp_move(&w.c[0],IpSmpStarting,IpSmpGuest));
+    for (;;) {
+        ip_smp_nmi_entry(&w.c[0],vmcb[0]);
+        if (get(0x0a8)) { ++w.given; put(0x0a8,0); }
+        enter_wait(0);
+        stay(0,2);
+        leave(0);
+        window(0);
+        step();
+        if (w.over[1] && !w.latch[0] && !w.c[0].noted && !w.c[0].waiting) return;
+    }
+}
+static void first_entry_sender(void) { guest_nmi_to(0); over(1); }
+static void first_entry_after(void) { CHECK(w.given==1 && !w.c[0].sending); }
+
+/* ---- an NMI of the guest against an INIT that is a real one ---- */
+static void init_sender(void)
+{
+    CHECK(ip_smp_move(&w.c[2],IpSmpForeign,ip_smp_after_init(IpSmpForeign)));
+    for (;;) { poll_begin(); step(); if (!w.c[2].sending) break; poll_wait(); }
+    step();
+    w.init[2]=1;
+}
+static void init_nmi_sender(void) { guest_nmi_to(2); }
+static void init_after(void) { CHECK(w.latch[2]+w.c[2].noted==1 && !w.c[2].sending); }
+
+/* ---- a map change against a processor on its way to the INIT state ---- */
+static void leaving_target(void)
+{
+    for (;;) {
+        stay(0,3);
+        leave(0);
+        window(0);
+        step();
+        if (w.sx[0]) break; /* only the #SX makes it leave for good, a kick does not */
+        enter_wait(0);
+    }
+    drain(0);
+    CHECK(ip_smp_move(&w.c[0],IpSmpLeaving,IpSmpReady));
+    for (;;) { poll_begin(); step(); if (w.init[0]) return; poll_wait(); }
+}
+static void leaving_first(void)
+{
+    CHECK(ip_smp_move(&w.c[0],IpSmpGuest,ip_smp_after_init(IpSmpGuest)));
+    step();
+    w.sx[0]=1;
+    for (;;) { poll_begin(); if (ip_smp_find(w.c,1,IpSmpReady)==0) break; poll_wait(); }
+    CHECK(ip_smp_move(&w.c[0],IpSmpReady,IpSmpReset));
+    step();
+    CHECK(!w.latch[0]); /* it would be held in the INIT state */
+    w.init[0]=1;
+    over(1);
+}
+static void leaving_maker(void) { maker(2); }
+static void leaving_after(void) { CHECK(!w.c[0].pending && !w.c[0].waiting && !w.latch[0]); }
+
+/* ---- a ready processor against the entry of processor 0 ---- */
+static void ready_first(void)
+{
+    for (;;) {
+        enter_wait(0);
+        const int found=ip_smp_find(w.c,2,IpSmpReady)==1;
+        if (!found) stay(0,2);
+        leave(0);
+        window(0);
+        if (found) break;
+    }
+    CHECK(ip_smp_move(&w.c[1],IpSmpReady,IpSmpReset));
+    drain(0);
+}
+static void ready_target(void)
+{
+    CHECK(ip_smp_move(&w.c[1],IpSmpLeaving,IpSmpReady));
+    for (;;) {
+        poll_begin();
+        step();
+        if (w.c[1].state==IpSmpReset) break;
+        if (ip_smp_kick(&w.c[0])) kick_out(0);
+        poll_wait();
+    }
+}
+static void ready_after(void) { CHECK(!w.latch[0] && !w.c[0].pending && !w.c[0].waiting); }
+
+static void orders(void)
+{
+    static World from;
+    driver=ConvertThreadToFiber(0);
+    CHECK(driver);
+    for (int i=0;i<Most;++i) { fiber[i]=CreateFiber(0,body,(void *)(intptr_t)i); CHECK(fiber[i]); }
+
+    memset(&from,0,sizeof from);
+    from.c[0].state=IpSmpGuest;
+    explore("map change against entry",&from,2,change_target,change_maker,0,change_after);
+
+    from.c[0].inside=from.guest[0]=1;
+    explore("two kickers",&from,3,kicked_target,kicker1,kicker2,kicked_after);
+    explore("map change against leaving",&from,3,leaving_target,leaving_first,leaving_maker,leaving_after);
+
+    memset(&from,0,sizeof from);
+    from.c[0].state=IpSmpStarting;
+    explore("NMI against first entry",&from,2,first_entry_target,first_entry_sender,0,first_entry_after);
+
+    memset(&from,0,sizeof from);
+    explore("NMI against real INIT",&from,2,init_nmi_sender,init_sender,0,init_after);
+
+    from.c[0].state=IpSmpGuest;
+    from.c[1].state=IpSmpLeaving;
+    explore("ready against processor 0",&from,2,ready_first,ready_target,0,ready_after);
+    scene="tables";
+}
+
+/* ---- tables ---- */
+static void states(void)
+{
+    /* foreign, inited, starting, guest, leaving, ready, reset, stopped */
+    static const char *const step_to[8]={"1","2","3","4","5","6","1",""};
+    for (int from=0;from<8;++from) for (int to=0;to<8;++to) for (int is=0;is<8;++is) {
+        IpSmpCpu c={0};
+        const int may=strchr(step_to[from],'0'+to)!=0 && to;
+        c.state=is;
+        CHECK(ip_smp_move(&c,(IpSmpState)from,(IpSmpState)to)==(may && is==from));
+        CHECK(c.state==(may && is==from ? to : is));
+    }
+    IpSmpCpu c={0};
+    c.state=3;
+    ip_smp_stopped(&c);
+    CHECK(c.state==7);
+    CHECK(ip_smp_after_init(IpSmpGuest)==IpSmpLeaving && ip_smp_after_init(IpSmpForeign)==IpSmpInited);
+}
+
+static void messages(void)
+{
+    static const char letter[]="SDTGNWR"; /* send, drop, tell, start, note, wait, restart */
+    static const char *const want[3]={"SDWSDDDD","TGDDWWWD","SNNSNNND"};
+    for (int kind=0;kind<3;++kind) for (int s=0;s<8;++s) {
+        CHECK(letter[ip_smp_judge((IpSmpKind)kind,(IpSmpState)s,0)]==want[kind][s]);
+        CHECK(letter[ip_smp_judge((IpSmpKind)kind,(IpSmpState)s,1)]==(kind==0 && s!=7 ? 'R' : want[kind][s]));
+    }
+
+    enum { No, Yes, Maybe };
+    static const struct { int line; uint32_t low, dest; int x2; uint32_t self, id; int kind, hit; const char *name; } row[]={
+        /* physical: the ID alone; all ones is everybody */
+        {__LINE__,0x4500,3,0,0,3,IpSmpInit,Yes,0}, {__LINE__,0x4500,3,0,0,2,IpSmpInit,No,0},
+        {__LINE__,0x0601,3,0,0,3,IpSmpStartup,Yes,0}, {__LINE__,0x4601,3,0,0,3,IpSmpStartup,Yes,0},
+        {__LINE__,0x4400,3,0,0,3,IpSmpNmi,Yes,0}, {__LINE__,0x4400,0xff,0,0,3,IpSmpNmi,Yes,0},
+        {__LINE__,0x4400,0xff,1,0,3,IpSmpNmi,No,0}, {__LINE__,0x4400,UINT32_MAX,1,0,3,IpSmpNmi,Yes,0},
+        {__LINE__,0x4400,0x103,1,0,3,IpSmpNmi,No,0}, {__LINE__,0x4400,0x103,1,0,0x103,IpSmpNmi,Yes,0},
+        /* shorthands: self, all, all but self; the destination does not count */
+        {__LINE__,0x44400,9,0,2,2,IpSmpNmi,Yes,0}, {__LINE__,0x44400,9,0,2,9,IpSmpNmi,No,0},
+        {__LINE__,0x84400,9,0,2,2,IpSmpNmi,Yes,0}, {__LINE__,0x84400,9,0,2,3,IpSmpNmi,Yes,0},
+        {__LINE__,0xc4500,9,0,2,2,IpSmpInit,No,0}, {__LINE__,0xc4500,9,0,2,3,IpSmpInit,Yes,0},
+        {__LINE__,0xc4601,9,0,2,3,IpSmpStartup,Yes,0},
+        /* with all or all but self the mode is ignored and physical is used */
+        {__LINE__,0xc4d00,9,0,2,3,IpSmpInit,Yes,0}, {__LINE__,0xc4e01,9,0,2,3,IpSmpStartup,Yes,0},
+        /* logical: xAPIC needs the LDR, x2APIC is cluster and bit */
+        {__LINE__,0x4c00,1,0,0,0,IpSmpNmi,Maybe,0}, {__LINE__,0x4c00,0xff,0,0,5,IpSmpNmi,Yes,0},
+        {__LINE__,0x4c00,0x00000008,1,0,3,IpSmpNmi,Yes,0}, {__LINE__,0x4c00,0x00000008,1,0,2,IpSmpNmi,No,0},
+        {__LINE__,0x4c00,0x00010008,1,0,0x13,IpSmpNmi,Yes,0}, {__LINE__,0x4c00,0x00010008,1,0,3,IpSmpNmi,No,0},
+        {__LINE__,0x4c00,UINT32_MAX,1,0,0x13,IpSmpNmi,Yes,0},
+        /* refused */
+        {__LINE__,0x4d00,2,0,0,1,IpSmpInit,Maybe,"LOGICAL INIT"}, {__LINE__,0x4e01,2,0,0,1,IpSmpStartup,Maybe,"LOGICAL STARTUP"},
+        {__LINE__,0x4500,2,0,2,2,IpSmpInit,Yes,"INIT TO ITSELF"}, {__LINE__,0x4500,0xff,0,2,1,IpSmpInit,Yes,"INIT TO ITSELF"},
+        {__LINE__,0x44500,1,0,2,2,IpSmpInit,Yes,"INIT TO ITSELF"}, {__LINE__,0x84500,1,0,2,1,IpSmpInit,Yes,"INIT TO ITSELF"},
+        /* level: assert is an INIT, de-assert is none, to whomever it goes */
+        {__LINE__,0xc500,3,0,0,3,IpSmpInit,Yes,0}, {__LINE__,0x8500,3,0,0,3,IpSmpOther,Yes,0},
+        {__LINE__,0x88500,3,0,0,3,IpSmpOther,Yes,0}, {__LINE__,0x0500,3,0,0,3,IpSmpInit,Yes,0},
+        /* the others: fixed, lowest priority, SMI */
+        {__LINE__,0x4040,3,0,0,3,IpSmpOther,Yes,0}, {__LINE__,0x4140,3,0,0,3,IpSmpOther,Yes,0},
+        {__LINE__,0x4200,3,0,0,3,IpSmpOther,Yes,0},
+    };
+    for (unsigned i=0;i<sizeof row/sizeof row[0];++i) {
+        IpSmpMessage m;
+        const char *name=ip_smp_parse(row[i].low,row[i].dest,row[i].x2,row[i].self,&m);
+        const int right=(name && row[i].name) ? !strcmp(name,row[i].name) : name==row[i].name;
+        if (!right || m.kind!=row[i].kind || m.low!=row[i].low || m.dest!=row[i].dest ||
+            (int)ip_smp_addressed(&m,row[i].id,row[i].self)!=row[i].hit) {
+            printf("line %d: failed: message %08X to %08X: %s, kind %d\n",row[i].line,row[i].low,row[i].dest,name?name:"taken",m.kind);
+            exit(1);
+        }
+    }
+}
+
+static void board(void)
+{
+    IpSmpBoard b={0};
+    IpSmpCpu c={0};
+    long epoch=-1, last=0;
+    uint32_t still=0;
+    CHECK(ip_smp_lock(&b,0) && b.lock==1 && !ip_smp_lock(&b,1) && !ip_smp_lock(&b,0));
+    ip_smp_unlock(&b);
+    CHECK(ip_smp_lock(&b,1) && b.lock==2);
+    ip_smp_close(&b);
+    CHECK(ip_smp_enter(&b,&c,&epoch)==IpSmpEnterHeld && !c.inside);
+    ip_smp_open(&b,0);
+    CHECK(!b.closed && b.epoch==0 && ip_smp_enter(&b,&c,&epoch)==IpSmpEnterGo && c.inside==1 && epoch==0);
+    ip_smp_left(&c);
+    ip_smp_close(&b);
+    ip_smp_open(&b,1);
+    CHECK(b.epoch==1 && ip_smp_enter(&b,&c,&epoch)==IpSmpEnterFlush && epoch==1);
+    vmcb[0][0x5c]=0;
+    const char *stale=ip_smp_entry_gate(&c,vmcb[0],epoch);
+    CHECK(stale && !strcmp(stale,"ENTRY STALE MAP") && c.seen==0);
+    vmcb[0][0x5c]=1;
+    CHECK(!ip_smp_entry_gate(&c,vmcb[0],epoch) && c.seen==1);
+    vmcb[0][0x5c]=0;
+    CHECK(!ip_smp_entry_gate(&c,vmcb[0],epoch));
+    ip_smp_left(&c);
+    /* A flush that no VMRUN followed is still owed. */
+    b.epoch=2;
+    CHECK(ip_smp_enter(&b,&c,&epoch)==IpSmpEnterFlush);
+    ip_smp_left(&c);
+    CHECK(ip_smp_enter(&b,&c,&epoch)==IpSmpEnterFlush);
+    ip_smp_left(&c);
+    b.stop=1;
+    CHECK(ip_smp_enter(&b,&c,&epoch)==IpSmpEnterHeld && !c.inside);
+
+    /* The real INIT is taken once the count stands still for three readings. */
+    c.beat=5;
+    CHECK(!ip_smp_taken(&c,&last,&still,3));
+    CHECK(!ip_smp_taken(&c,&last,&still,3) && !ip_smp_taken(&c,&last,&still,3));
+    c.beat=6;
+    CHECK(!ip_smp_taken(&c,&last,&still,3));
+    CHECK(!ip_smp_taken(&c,&last,&still,3) && !ip_smp_taken(&c,&last,&still,3) && ip_smp_taken(&c,&last,&still,3));
+}
+
+/* 00Ch: intercepts, IRET is bit 20; 070h EXITCODE, 74h = IRET; 088h EXITINTINFO; 0A8h
+ * EVENTINJ; 578h RIP. */
+static void guest_nmi(void)
+{
+    const uint32_t kept=1u<<1|1u<<28|1u<<31;
+    IpSmpCpu c={0};
+    memset(vmcb[0],0,sizeof vmcb[0]);
+    put(0x00c,kept);
+    ip_smp_nmi_entry(&c,vmcb[0]);
+    CHECK(!get(0x0a8) && (uint32_t)get(0x00c)==kept);
+
+    /* Another event goes first, then the NMI, once. */
+    c.waiting=1;
+    put(0x0a8,0x80000b0d);
+    ip_smp_nmi_entry(&c,vmcb[0]);
+    CHECK(get(0x0a8)==0x80000b0d && c.waiting);
+    put(0x0a8,0);
+    ip_smp_nmi_entry(&c,vmcb[0]);
+    CHECK((get(0x0a8)&~UINT64_C(0xff))==0x80000200 && !c.waiting && (uint32_t)get(0x00c)==(kept|1u<<20));
+
+    /* A second one waits for the end of the handler: an exit in it, then the IRET, an exit
+     * at the IRET that comes before it has executed, and one behind it. */
+    put(0x0a8,0);
+    c.noted=1;
+    put(0x070,0x72); put(0x578,0x1000);
+    ip_smp_nmi_exit(&c,vmcb[0]);
+    ip_smp_nmi_entry(&c,vmcb[0]);
+    CHECK(!get(0x0a8) && c.waiting && !c.noted);
+    put(0x070,0x74); put(0x578,0x2000);
+    ip_smp_nmi_exit(&c,vmcb[0]);
+    CHECK((uint32_t)get(0x00c)==kept);
+    ip_smp_nmi_entry(&c,vmcb[0]);
+    CHECK(!get(0x0a8) && c.waiting);
+    put(0x070,0x61);
+    ip_smp_nmi_exit(&c,vmcb[0]);
+    ip_smp_nmi_entry(&c,vmcb[0]);
+    CHECK(!get(0x0a8) && c.waiting);
+    put(0x578,0x2002);
+    ip_smp_nmi_exit(&c,vmcb[0]);
+    ip_smp_nmi_entry(&c,vmcb[0]);
+    CHECK((get(0x0a8)&~UINT64_C(0xff))==0x80000200 && !c.waiting && (uint32_t)get(0x00c)==(kept|1u<<20));
+
+    /* A new start forgets the handler, but nothing that others write. */
+    c.waiting=1; c.noted=c.pending=c.sending=1;
+    ip_smp_fresh(&c);
+    CHECK(!c.waiting && !c.masked && c.noted==1 && c.pending==1 && c.sending==1);
+}
+
+static void interrupted(void)
+{
+    static const struct { int line; uint64_t info, back; const char *name; } row[]={
+        {__LINE__,0,0,0},
+        {__LINE__,0x00000b0d,0,0},                                         /* V clear */
+        {__LINE__,0x80000041,0x80000041,0},                               /* an interrupt */
+        {__LINE__,0x80000001,0x80000001,0},                               /* vector 1 as an interrupt is no #DB */
+        {__LINE__,0x80000202,0x80000202,0},                               /* NMI */
+        {__LINE__,UINT64_C(0x1280000b0e),UINT64_C(0x1280000b0e),0},       /* #PF with its error code */
+        {__LINE__,0x80000306,0x80000306,0},                               /* #UD */
+        {__LINE__,0x800f1041,0x80000041,0},                               /* reserved bits are SBZ in EVENTINJ */
+        {__LINE__,0x80000480,0,"EXIT IN SOFTWARE INTERRUPT"},             /* INTn */
+        {__LINE__,0x80000303,0,"EXIT IN SOFTWARE INTERRUPT"},             /* INT3 */
+        {__LINE__,0x80000304,0,"EXIT IN SOFTWARE INTERRUPT"},             /* INTO */
+        {__LINE__,0x80000301,0,"EXIT IN DEBUG EXCEPTION"},                /* a #DB, or INT1 */
+    };
+    for (unsigned i=0;i<sizeof row/sizeof row[0];++i) {
+        memset(vmcb[0],0,sizeof vmcb[0]);
+        put(0x088,row[i].info);
+        const char *name=ip_smp_event_back(vmcb[0]);
+        if (((name && row[i].name) ? strcmp(name,row[i].name)!=0 : name!=row[i].name) || get(0x0a8)!=row[i].back) {
+            printf("line %d: failed: event %llX: %s, back %llX\n",row[i].line,row[i].info,name?name:"taken",get(0x0a8));
+            exit(1);
+        }
+    }
+}
+
+int main(void)
+{
+    states();
+    messages();
+    board();
+    guest_nmi();
+    interrupted();
+    orders();
+    puts("ip_smp: tables, messages, gate, NMI and every order of the shared accesses");
+    return 0;
+}
