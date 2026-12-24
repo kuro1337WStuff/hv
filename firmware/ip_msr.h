@@ -24,11 +24,12 @@
  * back, not E alone: FE and Type have no effect without E (p. 688), but would have
  * one in a register that keeps it. With CR0.CD set in the guest the difference is
  * small: its accesses go to main memory either way, as CD instead of UC (pp. 661,
- * 672), and the hypervisor's stay WB, for each side has a CD of its own (p. 1039).
+ * 672) and with a probe of all caches (p. 1040), and the hypervisor's stay WB, for
+ * each side has a CD of its own (p. 1039).
  * A guest that leaves E clear for good and CD clear runs on cached memory where the
  * machine would have none: the ranges in the registers count on. It can measure
- * that. Threads that share the register (PPR 57896 Rev. 3.00, pp. 43, 173) each
- * read E as they wrote it themselves.
+ * that. Where the threads of a core share the register, as on Family 1Ah Model 44h
+ * (PPR 57896 Rev. 3.00, pp. 43, 173), each still reads E as it wrote it itself.
  *
  * A row that is there for a feature counts only where the processor offers it
  * (ip_msr_offered()). Without the feature the access is carried out as one that
