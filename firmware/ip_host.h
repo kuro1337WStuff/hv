@@ -26,6 +26,10 @@
  *   HV:IP:JOIN   another processor is about to enter the guest; START counts its starts
  *   HV:IP:LEAVE  it has taken an INIT, with three registers of its APIC as that left them.
  *                Both for the first IpStartsTold starts of each processor
+ *   HV:IP:RERUN  an exit has interrupted the delivery of INT n, INT3, INTO or INT1, and the
+ *                instruction at RIP runs again (ip_event.h); the first IpRerunsTold of all
+ *                processors together. A processor that leaves RIP behind the instruction
+ *                loses the event there, and nothing but this line would show it
  *   HV:IP:STARTUP:AGAIN, HV:IP:STRAY, HV:IP:INIT:FIRST, HV:IP:NOANSWER
  *                a STARTUP was sent a second time; a processor arrived that nobody has
  *                started, and halts; an INIT for processor 0, which resets the machine;
@@ -62,7 +66,8 @@ enum {
     IpHostStack = 0x8000, IpIstStack = 0x2000,
     IpHostPool = 64,  /**< pages for its own tables. One maps 2 MiB; too few end in HOST MAP POOL */
     IpLineMost = 512, /**< longer than any line of the hypervisor, with its zero */
-    IpStartsTold = 8  /**< a guest may restart a processor as often as it likes */
+    IpStartsTold = 8, /**< a guest may restart a processor as often as it likes */
+    IpRerunsTold = 8  /**< HV:IP:RERUN lines in one run */
 };
 
 /** What each processor has of its own. The members before `gdt` are whole pages. Zeroed
@@ -118,6 +123,7 @@ typedef struct {
     IpOthers others;               /**< what the start page gives to IpJoin */
     IpSmpBoard board;
     volatile long log_lock;        /**< for ip_log with the guest's port, and for the wire's session */
+    volatile long reruns;          /**< HV:IP:RERUN lines so far; ends a little above IpRerunsTold */
     StockNptPool pool;             /**< the hypervisor's own page tables */
     IpMap map;
     uint32_t fn80000001_edx, fn80000008_eax, fn8000001f_ebx;
@@ -725,7 +731,13 @@ static const char *ip_resume(IpCpu *c)
 #endif
 #if HV_IP_DELIVERY == 2 /* the negative image delivery-stop: as it was before ip_event.h */
     if (way == IpEventRerun) return (event & 0xff) == 1 ? "EXIT IN DEBUG EXCEPTION" : "EXIT IN SOFTWARE INTERRUPT";
-#elif HV_IP_DELIVERY == 3 /* delivery-twice: as an interrupt (p. 1017), and then the instruction */
+#endif
+    if (way == IpEventRerun && ip_hv->reruns < IpRerunsTold && _InterlockedIncrement(&ip_hv->reruns) <= IpRerunsTold) {
+        ip_field("HV:IP:RERUN:CPU=", c->index); ip_field(":CODE=", ip_vmcb64(v, 0x070));
+        ip_field(":INT=", ip_vmcb64(v, 0x088)); ip_field(":RIP=", ip_vmcb64(v, 0x578));
+        ip_field(":NEXT=", ip_vmcb64(v, 0x0c8)); ip_out("\r\n");
+    }
+#if HV_IP_DELIVERY == 3 /* delivery-twice: as an interrupt (p. 1017), and then the instruction */
     if (way == IpEventRerun) ip_vmcb_put64(v, 0x0a8, 0x80000000u | (event & 0xff));
 #elif HV_IP_DELIVERY == 4 /* delivery-lost: behind the instruction, and no event */
     if (way == IpEventRerun) ip_vmcb_put64(v, 0x578, ip_vmcb64(v, 0x578) + ((event >> 8 & 7) == 4 ? 2 : 1));
