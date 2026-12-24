@@ -211,6 +211,8 @@ static int check_judge(void)
         {__LINE__, 0x1ad000, 3, 0xffff8ff0, 0xffff0ff0, 0, 0, 1, 0xffff8ff0}, /* a task switch */
         {__LINE__, 0x1ad000, 3, 0xffff07f0, 0xffff0ff0, 0, 0, 1, 0xffff07f0}, /* a bus lock */
         {__LINE__, 0x1ad000, 3, 0xffff4ff0, 0xffff07f0, 0, 0, 1, 0xffff47f0}, /* and an old one */
+        {__LINE__, 0x1ad000, 3, 0xffff07f8, 0xffff0ff0, 1, 0, 1, 0xffff07f0}, /* beside a hit */
+        {__LINE__, 0x2be000, 3, 0xffff07f8, 0xffff0ff0, 0, 1, 1, 0xffff07f0},
         {__LINE__, 0x1ad000, 3, 0xffff0ff0, 0xffff0ff0, 0, 0, 1, 0xffff0ff0}, /* no cause */
     };
     const IpDebugList list = armed(1);
