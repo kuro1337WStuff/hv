@@ -23,7 +23,13 @@
 #define HV_IP_PROCESSORS_H
 
 /** Bounds, in units of the clock. Starting values, not measured: a second is meant to be
- * longer than any stay in SMM. A wait that contains others is longer than they are. */
+ * longer than any stay in SMM. A wait that contains others is longer than they are.
+ *
+ * What grows with the number of processors is a queue for the log or for processor 0. Calculated
+ * for an INIT to 31 others: their HV:IP:LEAVE lines take 31 * 13 ms, and processor 0 needs
+ * IpBeatPolls, 1 ms or a little more, for each real INIT. The last one is ready for its STARTUP
+ * within a second. IP_WAIT_STATE does not cover 31 real INITs that are all lost once and sent
+ * again after IP_WAIT_AGAIN: that ends in INIT LOST. */
 #define IP_WAIT_ICR   IP_CLOCK_UNITS_PER_SECOND
 #define IP_WAIT_AGAIN IP_CLOCK_UNITS_PER_SECOND        /**< then an INIT or a STARTUP is sent once more */
 #define IP_WAIT_KICK  (2 * IP_CLOCK_UNITS_PER_SECOND)
