@@ -10,7 +10,9 @@
  *
  * Lines, in this order: HV:CFG, HV:IP:START, HV:IP:CPU, HV:IP:CLOCK, HV:IP:MEM,
  * HV:IP:NPT, HV:IP:ENTER, HV:IP:HOST (the hypervisor's), HV:IP:GUEST, HV:IP:SAME,
- * HV:IP:CONNECT, HV:IP:BOOTMGR, HV:IP:EXIT (the hypervisor's, on a call from here). */
+ * HV:IP:CONNECT, HV:IP:BOOTMGR, HV:IP:EXIT (the hypervisor's, on a call from here).
+ * With HV_IP_COST nothing is started: behind HV:IP:SAME come the lines of ip_cost_run.h
+ * and the stop COST DONE. */
 #include <Uefi.h>
 #include <Guid/Acpi.h>
 #include <Protocol/DevicePath.h>
@@ -22,6 +24,9 @@
 #include "ip_image.h"
 #include "ip_volume.h"
 #include "stock_memory_type.h"
+#if HV_IP_COST
+#include "ip_cost_run.h"
+#endif
 
 static EFI_BOOT_SERVICES *bs;
 static EFI_SYSTEM_TABLE *system_table;
@@ -398,6 +403,9 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     if (why) return why;
     look_at(&look_before, probe.firmware, 1);
     probe_end(&probe);
+#if HV_IP_COST
+    ip_cost_before(timer.memory ? 0 : (uint16_t)timer.address);
+#endif
     ip_field("HV:IP:ENTER:RIP=", (uint64_t)IpTakeOver); ip_field(":ARRIVE=", hv->start.arrive); ip_out("\r\n");
     ip_hv = hv;
     why = ip_image_copy((uint8_t *)block, image, &im, (uint64_t)image, block);
@@ -538,7 +546,12 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         ip_field("HV:IP:START:IMAGE=", (uint64_t)loaded->ImageBase); ip_field(":BYTES=", loaded->ImageSize);
         ip_field(":PORT=", ip_log.base); ip_field(":PORTS=", ip_log.ports); ip_field(":FOUND=", ip_log.found); ip_out("\r\n");
         why = take_over(loaded);
+#if HV_IP_COST
+        (void)boot;
+        if (!why) why = ip_cost_behind();
+#else
         if (!why) why = boot(image, loaded);
+#endif
     }
     if (ip_inside) ip_stop(why);
     refuse(why);

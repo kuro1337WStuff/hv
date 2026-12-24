@@ -22,6 +22,7 @@ set "STOCK_EXTRA_ASM="
 set "OPT=/O1"
 set "EXTRA_OBJ_PREFIX=build\pkg_"
 set "IP_FAULT="
+set "IP_COST="
 set "BOOT_MANAGER="
 rem inplace: the in-place hypervisor and its fixture (:inplace_config below).
 if /i "%~1"=="inplace" (call :inplace_config %* || exit /b 1)
@@ -205,6 +206,7 @@ if /i "%~1"=="l2" (
 ) else if defined IP_FAULT (
   set "SRC=ip_loader"
   set "EXTRA_ASM=ip_entry ip_msr_access ip_call"
+  if defined IP_COST set "EXTRA_ASM=ip_entry ip_msr_access ip_call ip_cost"
   set "EXTRA_OBJ_PREFIX=build\ipl_"
 ) else if defined LINUX_MEDIA (
   set "SRC=l1_handoff"
@@ -407,15 +409,18 @@ exit /b 0
 ml64 /nologo /c %EXTRA_ASM_FLAGS% /I"%~dp0." /Fo"%EXTRA_OBJ_PREFIX%%1.obj" "firmware\%1.asm" || exit /b 1
 set "EXTRA_OBJS=%EXTRA_OBJS% %EXTRA_OBJ_PREFIX%%1.obj"
 exit /b 0
-rem ---- inplace [fixture | <negative>] (firmware\ip_loader.c, HV_INPLACE=1) ----
+rem ---- inplace [fixture | cost | <negative>] (firmware\ip_loader.c, HV_INPLACE=1) ----
 rem Without a second word the medium holds the loader alone, which starts the
 rem boot manager of the disk: build\hv-inplace.iso. With one it also holds
 rem ip_fixture.c in the boot manager's place, and the loader prefers the volume
 rem it came from: build\hv-inplace-fixture[-<negative>].iso. The loader is the
 rem same file in both. The negatives are the values of HV_FAULT_IP
 rem (hv_config.h), each of which has to end in the stop named there.
+rem cost: the loader starts nothing, times single instructions before and behind
+rem the entry and stops with COST DONE (ip_cost_run.h): build\hv-inplace-cost.iso.
 :inplace_config
 if not "%~3"=="" (echo Unexpected inplace firmware build argument: %3 & exit /b 1)
+if /i "%~2"=="cost" goto :inplace_cost
 if "%~2"=="" set "IP_FAULT=0"
 if /i "%~2"=="fixture" set "IP_FAULT=0"
 if /i "%~2"=="loader-data" set "IP_FAULT=1"
@@ -432,6 +437,13 @@ if not "%~2"=="" set "ISO=hv-inplace-fixture"
 if not "%IP_FAULT%"=="0" set "ISO=hv-inplace-fixture-%~2"
 if not "%~2"=="" set "BOOT_MANAGER=build\IPFIX%IP_FAULT%.EFI"
 set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=%IP_FAULT% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+exit /b 0
+:inplace_cost
+set "IP_FAULT=0"
+set "IP_COST=1"
+set "EFI=IPCOST"
+set "ISO=hv-inplace-cost"
+set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_COST=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
 exit /b 0
 :inplace_fixture
 ml64 /nologo /c /Fo"build\ipx_gates.obj" firmware\ip_fixture_gates.asm || exit /b 1

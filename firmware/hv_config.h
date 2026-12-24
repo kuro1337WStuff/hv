@@ -457,6 +457,17 @@
 #if HV_FAULT_IP && !HV_INPLACE
 #error hv_config.h: HV_FAULT_IP is built with HV_INPLACE = 1 only
 #endif
+/** 1 in the image of `build.cmd inplace cost`: its loader starts nothing, times single
+ * instructions before and behind the entry and stops (ip_cost_run.h). */
+#ifndef HV_IP_COST
+#define HV_IP_COST 0
+#endif
+#if HV_IP_COST != 0 && HV_IP_COST != 1
+#error hv_config.h: HV_IP_COST is 0 or 1
+#endif
+#if HV_IP_COST && (!HV_INPLACE || HV_FAULT_IP)
+#error hv_config.h: HV_IP_COST is built with HV_INPLACE = 1 and HV_FAULT_IP = 0 only
+#endif
 
 /** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
  * board that starts at the reset vector, 0 with a guest of our own, a probe or
@@ -553,7 +564,8 @@ enum {
  * with HV_FAULT_REG, 90h more than without it; A1h the breakpoint guest and A2h
  * its negative (HV_BREAKPOINTS); B1h to B5h the reset fixture
  * (HV_RESET_FIXTURE 1 to 5); D0h the in-place hypervisor and D1h to D7h its
- * negatives (HV_FAULT_IP 1 to 7). */
+ * negatives (HV_FAULT_IP 1 to 7); D8h the image that times instructions
+ * (HV_IP_COST). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -589,6 +601,8 @@ enum {
 #define HV_CFG_FIXTURE (0xb0 + HV_RESET_FIXTURE)
 #elif HV_APSTART_OBSERVE
 #define HV_CFG_FIXTURE 0x70
+#elif HV_IP_COST
+#define HV_CFG_FIXTURE 0xd8
 #elif HV_INPLACE
 #define HV_CFG_FIXTURE (0xd0 + HV_FAULT_IP)
 #else
