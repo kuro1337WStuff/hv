@@ -111,6 +111,31 @@ static int check_processors(void)
     return 0;
 }
 
+static const char *later(uint32_t present) { return ip_acpi_later(mem+Madt,end,mem+Fadt,276,2,present); }
+static void version(uint8_t madt, uint8_t major, uint8_t minor) { mem[Madt+8]=madt; mem[Fadt+8]=major; mem[Fadt+131]=minor; }
+static int check_later(void)
+{
+    static const char old[]="TABLES BEFORE ACPI 6.3";
+    make(); end=44; other(1,12); lapic(0,1); lapic(1,1);
+    CHECK(!later(0));                                    /* none is off: nothing else is asked */
+    lapic(2,0);
+    version(5,6,3); CHECK(!later(2) && !later(1));
+    CHECK(is(later(3),"PROCESSOR COUNT") && is(later(0),"PROCESSOR COUNT"));
+    CHECK(is(ip_acpi_later(mem+Madt,end,mem+Fadt,131,2,2),old)); /* ends before the minor version */
+    CHECK(!ip_acpi_later(mem+Madt,end,mem+Fadt,132,2,2));
+    version(5,6,2);    CHECK(is(later(2),old));          /* 6.2 Errata B: the same MADT revision */
+    version(5,6,0x32); CHECK(is(later(2),old));          /* bits 7:4 are the errata */
+    version(5,6,0x13); CHECK(!later(2));
+    version(5,5,15);   CHECK(is(later(2),old));
+    version(7,7,0);    CHECK(!later(2));
+    version(4,6,3);    CHECK(is(later(2),old));
+    version(5,6,3);
+    lapic(3,2); CHECK(is(later(2),"ONLINE CAPABLE"));
+    end-=8; x2apic(300); put32(Madt+end-8,0); CHECK(!later(2));
+    put32(Madt+end-8,2); CHECK(is(later(2),"ONLINE CAPABLE"));
+    return 0;
+}
+
 static int check_reset(void)
 {
     uint8_t value=0x11;
@@ -133,7 +158,7 @@ static int check_reset(void)
 
 int main(void)
 {
-    if (check_find() || check_refusals() || check_processors() || check_reset()) return 1;
-    puts("ip_acpi: finder, refusals, the processors and the reset port passed");
+    if (check_find() || check_refusals() || check_processors() || check_later() || check_reset()) return 1;
+    puts("ip_acpi: finder, refusals, the processors, those that may come later and the reset port passed");
     return 0;
 }

@@ -79,6 +79,39 @@ static inline const char *ip_acpi_processors(const uint8_t *madt, uint32_t len, 
     return census->unaddressable ? "PROCESSOR ID" : 0;
 }
 
+/** Can the guest start a processor later that ip_acpi_processors() has not named? Asked
+ * before the guest may write the xAPIC page itself, where nobody sees its STARTUP.
+ *
+ * An entry with Enabled = 0 is one that can be enabled later if Online Capable, bit 1 of its
+ * flags, is set (p. 207). Before ACPI 6.3 that bit is reserved, so a 0 says nothing (6.2
+ * Errata B, p. 201; 6.3, p. 207). The revision of the MADT alone does not tell: it is 5 in
+ * both (6.2 Errata B, p. 198; 6.3, p. 204). The FADT has the version of the specification,
+ * major at 8 (p. 182) and minor in bits 3:0 at 131 (p. 188).
+ *
+ * Not covered: a kernel that starts such an ID against its tables.
+ * @param madt    one that ip_acpi_processors() has accepted.
+ * @param fadt    from ip_acpi_find(..., "FACP", ...).
+ * @param known   processors that the hypervisor takes along.
+ * @param present processors that the firmware counts, enabled or not; 0 if it does not say.
+ * @return NULL: no. Else the reason: "ONLINE CAPABLE"; "TABLES BEFORE ACPI 6.3"; "PROCESSOR
+ *         COUNT": the firmware counts more than `known`, or does not say. */
+static inline const char *ip_acpi_later(const uint8_t *madt, uint32_t len, const uint8_t *fadt, uint32_t fadt_len,
+                                        uint32_t known, uint32_t present)
+{
+    uint32_t disabled = 0, capable = 0;
+    for (uint32_t off = 44; off < len; off += madt[off + 1]) {
+        if (madt[off] != 0 && madt[off] != 9) continue;
+        const uint32_t flags = stock_smp_le32(madt + off + (madt[off] ? 8 : 4));
+        if (flags & 1) continue;
+        disabled = 1;
+        capable |= flags >> 1 & 1;
+    }
+    if (!disabled) return 0;
+    if (capable) return "ONLINE CAPABLE";
+    if (madt[8] < 5 || fadt_len < 132 || (fadt[8] << 8 | (fadt[131] & 15)) < 0x603) return "TABLES BEFORE ACPI 6.3";
+    return !present || present > known ? "PROCESSOR COUNT" : 0;
+}
+
 /** The port whose write resets the machine: RESET_REG, a Generic Address Structure at
  * 116, and RESET_VALUE at 128 (p. 187), valid with bit 10 of the flags at 112 (p. 192).
  * It is one byte wide (p. 157). A register in memory or in PCI configuration space is
