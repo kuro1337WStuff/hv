@@ -54,6 +54,8 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 419 · Half an hour of load and three restarts on four processors](trials/419.md).** Windows runs on two ([408](trials/408.md)), four ([409](trials/409.md)) and eight ([412](trials/412.md)) processors beneath the in-place form. The fixture with a guest for all processors: [411](trials/411.md), [420](trials/420.md). Not merged yet: the review of the joined code has found faults in rare orders, which are being repaired. The exits are back with several processors, and nearly all of them are one page.
+
 **[Trial 404 · The repaired look program in front of Windows](trials/404.md).** The program for the real PC after its review ([402](trials/402.md)), with Windows behind it. Windows on the image that goes with it: [406](trials/406.md).
 
 **[Trial 395 · Windows restarts itself, works for half an hour and switches off](trials/395.md).** On one processor beneath the in-place form, without an exit but our own requests. Next are all processors: [396](trials/396.md) shows on the bench that a caught INIT can be given back. And the real PC: a program that only looks and returns to the firmware, [397](trials/397.md) to [401](trials/401.md).

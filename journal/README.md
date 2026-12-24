@@ -8,6 +8,34 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[420 · The guest for all processors beneath the hypervisor](trials/420.md) — `feature/inplace-smp` at `e623c378`.** Two, four and eight processors, and two faults that stop by name.
+
+**[419 · Half an hour of load and three restarts on four processors](trials/419.md) — `feature/inplace-smp` at `778666ac`.** Windows, as declared. The exits of the interrupt controller's page are the next step.
+
+**[418 · The page check bites now](trials/418.md) — `feature/inplace-fixture-smp` at `538a3096`.** Asked through memory, the old page is there; the image without INVLPG is caught.
+
+**[417 · Two processors write memory types at the same time](trials/417.md) — `feature/inplace-fixture-smp` at `b0b72901`.** Three boots as declared.
+
+**[416 · One page of another memory type, under load](trials/416.md) — `feature/inplace-fixture-smp` at `d25e1e41`.** Three boots as declared.
+
+**[415 · Shared memory and a silent end, and a check that did not bite](trials/415.md) — `feature/inplace-fixture-smp` at `20a1bc75`. Not as declared.** The missing INVLPG was not noticed.
+
+**[414 · A guest that starts all processors and lets them talk, alone first](trials/414.md) — `feature/inplace-fixture-smp` at `dfe0a6a3`.** The test guest passes without the hypervisor, so that a failure beneath it is the hypervisor's.
+
+**[413 · 27 rounds of load on four processors, and a bench that asked at the wrong door](trials/413.md) — `feature/inplace-smp` at `778666ac`. Not as declared.** Windows was fine; the bench took an old address.
+
+**[412 · Windows on eight processors](trials/412.md) — `feature/inplace-smp` at `778666ac`.** Eight cores of one package. With eight packages Windows uses four, also without the hypervisor.
+
+**[411 · Eight processors, a second start of each, and four faults that stop by name](trials/411.md) — `feature/inplace-smp` at `89231ac9`.** Eight boots as declared.
+
+**[410 · Windows uses four of eight processors](trials/410.md) — `feature/inplace-smp` at `778666ac`. Not as declared.** Each virtual processor was a package of its own; nothing stopped.
+
+**[409 · Windows on four processors](trials/409.md) — `feature/inplace-smp` at `778666ac`.** As declared.
+
+**[408 · Windows on two processors beneath the in-place form](trials/408.md) — `feature/inplace-smp` at `778666ac`.** At the first boot. Windows clears the enable bit of the MTRRs on the way, as foreseen.
+
+**[407 · A second processor beneath the in-place form](trials/407.md) — `feature/inplace-smp` at `778666ac`.** At the first boot.
+
 **[406 · Windows on one processor, on the changed image](trials/406.md) — `feature/inplace-look` at `e24c80ea`.** Two boots as declared.
 
 **[405 · No boot: the preparation hung](trials/405.md) — `feature/inplace-look` at `e24c80ea`. Not as declared.** A copy over the network took too long; nothing was started.
