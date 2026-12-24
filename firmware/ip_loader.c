@@ -2,8 +2,9 @@
  * reserves memory, builds everything the hypervisor needs, takes the processor into guest
  * mode where it stands, and then starts the boot manager as if nothing had happened.
  *
- * Until IpTakeOver() every refusal leaves the machine as it was: a line with the name,
- * and the firmware's boot watchdog, which stays on, resets the machine.
+ * Until IpTakeOver() every refusal leaves the machine as it was: the name on the screen and in
+ * the log, the memory back, and the program returns, so that the firmware starts the operating
+ * system without a hypervisor (refuse()).
  *
  * Page numbers are physical pages of UEFI 2.11 where they say so, else of AMD APM vol. 2,
  * 24593 Rev. 3.46.
@@ -15,8 +16,10 @@
  * HV:IP:NPT, HV:IP:ENTER, HV:IP:HOST (the hypervisor's), HV:IP:GUEST, HV:IP:SAME,
  * HV:IP:CONNECT, HV:IP:BOOTMGR, HV:IP:EXIT (the hypervisor's, on a call from here). Behind
  * START comes HV:IP:LOG:CARD if the machine has a serial card, or the search was not possible;
- * behind NPT comes HV:IP:HIDE if a device is hidden, and before it HV:IP:TRAPS if the firmware
- * has I/O accesses raise an SMI. */
+ * behind CPU comes HV:IP:CPUS, what the other processors answered (ip_ask.h); behind NPT comes
+ * HV:IP:HIDE if a device is hidden, and before it HV:IP:TRAPS if the firmware has I/O accesses
+ * raise an SMI. A refusal can have a line of its own before its name: HV:IP:CPUS:REFUSED,
+ * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:VOLUME, HV:IP:DIFFERS. */
 #include <Uefi.h>
 #include <Guid/Acpi.h>
 #include <Pi/PiMultiPhase.h> /* EFI_AP_PROCEDURE, which MpService.h does not include */
@@ -26,13 +29,21 @@
 #include <Protocol/SimpleFileSystem.h>
 #include <intrin.h>
 #include "hv_config.h"
+#include "ip_firmware.h"
 #include "ip_host.h"
 #include "ip_image.h"
 #include "ip_log_card.h"
 #include "ip_look.h" /* ip_look_choose, ip_look_same */
 #include "ip_start_page.h"
-#include "ip_volume.h"
 #include "stock_memory_type.h"
+#define ASK_HEAD "HV:IP:"
+#define ASK_TEXT(text) ip_out(text)
+#define ASK_FIELD(name, value) ip_field(name, value)
+#define ASK_END() ip_out("\r\n")
+#include "ip_ask.h"
+#include "ip_same.h"
+_Static_assert(IP_HV_BYTES + 0x1000 <= IpLookShared && IP_CPU_BYTES + sizeof(IpSmpCpu) <= IpLookEach &&
+               IpHostPool * 0x1000 <= IpLookTables, "the look program judges no less memory than is taken here");
 
 static EFI_BOOT_SERVICES *bs;
 static EFI_SYSTEM_TABLE *system_table;
@@ -45,52 +56,31 @@ static int same_guid(const EFI_GUID *a, const EFI_GUID *b)
 }
 static void copy_bytes(void *to, const void *from, uint64_t bytes) { __movsb(to, from, (size_t)bytes); }
 
-/* ---- the machine ---- */
-static const uint8_t *acpi_at(void *ctx, uint64_t pa, uint32_t len)
+/** Text on the firmware's console, which may be all there is. Not after boot services. */
+static void screen(const char *text)
 {
-    (void)ctx;
-    return !pa || pa >> 47 || len > (UINT64_C(1) << 47) - pa ? 0 : (const uint8_t *)pa;
+    CHAR16 one[2] = {0, 0};
+    if (!system_table->ConOut) return;
+    for (; *text; ++text) {
+        one[0] = (CHAR16)(uint8_t)*text;
+        system_table->ConOut->OutputString(system_table->ConOut, one);
+    }
 }
 
-/** An IDT for a short time, with interrupts off: the firmware's, but for the #GP gate
- * that ip_msr_read() needs. The firmware's own is not written. */
-typedef struct { uint8_t firmware[16]; uint64_t flags; } Probe;
-static uint64_t probe_idt[512];
-static const char *probe_begin(Probe *p)
-{
-    uint8_t own[16];
-    uint16_t selector[8];
-    p->flags = __readeflags();
-    _disable();
-    __sidt(p->firmware);
-    const uint16_t limit = ip_le16(p->firmware);
-    if (limit < 14 * 16 - 1 || limit >= sizeof probe_idt) {
-        __writeeflags(p->flags);
-        return "FIRMWARE IDT";
-    }
-    copy_bytes(probe_idt, (const void *)ip_le64(p->firmware + 2), limit + 1u);
-    ip_selectors(selector);
-    ip_idt_gate(probe_idt, 13, (uint64_t)ip_msr_gp_gate, selector[1], 0);
-    copy_bytes(own, p->firmware, 2);
-    ip_put64(own + 2, (uint64_t)probe_idt);
-    __lidt(own);
-    return 0;
-}
-static void probe_end(const Probe *p)
-{
-    __lidt((void *)p->firmware);
-    __writeeflags(p->flags);
-}
+static FirmwareMap memory_map;
+/* What refuse() gives back; 0 pages: not allocated. */
+static struct { EFI_PHYSICAL_ADDRESS at; UINTN pages; } own_block, own_low;
 
 /* ---- the log's port ---- */
 static IpLogPci card; /* zeros stay where the finder writes nothing */
 
 /** Take the card or the UART at 3F8h. A card whose I/O decode is off is switched on by the
  * firmware; one whose ports a bridge does not pass on is not taken.
+ * After a refusal of the card (ip_look_refused()) the name still goes to a UART at 3F8h.
  * @param found the finder's answer, or why it was not asked: "FIRMWARE IDT", or "CF8 FAULTS"
- *              with HWCR bit 20, IoCfgGpFault (PPR 57896 Rev. 3.00 p. 203).
- * @return NULL. Without a port: the finder's stop, if there is a card; "LOG CARD CLOSED": there
- *         is one that was not taken; else "NO LOG PORT". */
+ *              with HWCR bit 20, IoCfgGpFault (PPR 57896 Rev. 3.00 p. 203, for Family 1Ah
+ *              Model 44h only; that another model means the same by it is assumed).
+ * @return as ip_look_refused(). */
 static const char *log_open(const char **found)
 {
     Probe probe;
@@ -106,146 +96,35 @@ static const char *log_open(const char **found)
         (void)ip_card_enable(bs, &card); /* what came of it is DECODE of the second look */
         stop = ip_log_pci_find(ip_card_read, 0, &card);
     }
+#if HV_IP_REFUSE == 7
+    stop = 0; /* a card, and by the zeros of its record no way to it */
+#endif
     const IpLookPort choice = ip_look_choose(stop, &card);
     const char *why = ip_log_open(&ip_log, choice.base, choice.divisor, choice.ports);
     *found = stop;
     if (!why && choice.on_card) ip_log.found = IpLogCard;
-    if (!why || choice.on_card) return why;
-    return !stop ? "LOG CARD CLOSED" : ip_look_same(stop, "NO LOG CARD") ? why : stop;
-}
-
-/* ---- the comparison before and after ---- */
-typedef enum { LookCpuid, LookMsr, LookFault, LookRegister, LookKinds } LookKind;
-static const char *const look_name[LookKinds] = {"CPUID", "MSR", "MSR FAULT", "REGISTER"};
-enum { LookMost = 640 };
-typedef struct {
-    uint64_t value[LookMost];
-    uint32_t id[LookMost];
-    uint8_t kind[LookMost], part[LookMost];
-    uint32_t count, of[LookKinds];
-} Look;
-static Look look_before, look_after;
-
-static void look_add(Look *l, LookKind kind, uint32_t id, unsigned part, uint64_t value)
-{
-    ++l->of[kind];
-    if (l->count == LookMost) return;
-    l->value[l->count] = value;
-    l->id[l->count] = id;
-    l->kind[l->count] = (uint8_t)kind;
-    l->part[l->count++] = (uint8_t)part;
-}
-static void look_leaves(Look *l, uint32_t first, uint32_t most, unsigned subleaves)
-{
-    int r[4];
-    __cpuid(r, (int)first);
-    uint32_t last = (uint32_t)r[0];
-    if (last < first || last > first + most) last = last < first ? first : first + most;
-    for (uint32_t leaf = first; leaf <= last; ++leaf)
-        for (unsigned sub = 0; sub < subleaves; ++sub) {
-            __cpuidex(r, (int)leaf, (int)sub);
-            look_add(l, LookCpuid, leaf, 2 * sub, (uint64_t)(uint32_t)r[1] << 32 | (uint32_t)r[0]);
-            look_add(l, LookCpuid, leaf, 2 * sub + 1, (uint64_t)(uint32_t)r[3] << 32 | (uint32_t)r[2]);
-        }
-}
-/** A sum of bytes that moves with each of them and with their order (FNV-1a). */
-static uint64_t look_sum(uint64_t at, uint32_t bytes)
-{
-    uint64_t sum = UINT64_C(0xcbf29ce484222325);
-    for (uint32_t i = 0; i < bytes; ++i) sum = (sum ^ ((const volatile uint8_t *)at)[i]) * UINT64_C(0x100000001b3);
-    return sum;
-}
-/** Record what this processor shows. Between probe_begin() and probe_end().
- * @param idtr   the firmware's: the loaded one is the probe's.
- * @param before the look that the other one is measured by. VM_CR is the one register
- *               that is meant to change: SVM reads as switched off (pp. 1070-1071). */
-static void look_at(Look *l, const uint8_t *idtr, int before)
-{
-    static const struct { uint32_t first, last; } msr[] = {
-        {0x1b, 0x1b}, {0x3b, 0x3b}, {0x48, 0x48}, {0x8b, 0x8b}, {0xfe, 0xfe}, {0x174, 0x176}, {0x1d9, 0x1d9}, {0x200, 0x23f},
-        {0x250, 0x250}, {0x258, 0x259}, {0x268, 0x26f}, {0x277, 0x277}, {0x2ff, 0x2ff}, {0x830, 0x830}, {0xc0000080u, 0xc0000084u},
-        {0xc0000100u, 0xc0000104u}, {0xc0010010u, 0xc0010010u}, {0xc0010015u, 0xc001001au}, {0xc001001du, 0xc001001du},
-        {0xc0010064u, 0xc0010064u}, {0xc0010112u, 0xc0010114u}, {0xc0010117u, 0xc0010118u}, {0xc0010130u, 0xc0010130u}};
-    uint16_t selector[8];
-    uint8_t gdtr[16];
-    look_leaves(l, 0, 0x1f, 2);
-    look_leaves(l, 0x80000000u, 0x3f, 1);
-    for (unsigned r = 0; r < sizeof msr / sizeof msr[0]; ++r)
-        for (uint32_t n = msr[r].first; n <= msr[r].last; ++n) {
-            uint64_t value = 0;
-            const int faulted = ip_msr_read(n, &value);
-            if (n == 0xc0010114u && before && !faulted) value = (value & 7) | 0x18;
-            look_add(l, faulted ? LookFault : LookMsr, n, 0, faulted ? 0 : value);
-        }
-    _sgdt(gdtr);
-    ip_selectors(selector);
-    look_add(l, LookRegister, 0, 0, __readcr0());
-    look_add(l, LookRegister, 3, 0, __readcr3());
-    look_add(l, LookRegister, 4, 0, __readcr4());
-    look_add(l, LookRegister, 8, 0, __readcr8());
-    look_add(l, LookRegister, 0xd6, 0, __readdr(6));
-    look_add(l, LookRegister, 0xd7, 0, __readdr(7));
-    look_add(l, LookRegister, 0x60, 0, ip_le64(gdtr + 2));
-    look_add(l, LookRegister, 0x61, 0, ip_le16(gdtr));
-    look_add(l, LookRegister, 0x62, 0, ip_le64(idtr + 2));
-    look_add(l, LookRegister, 0x63, 0, ip_le16(idtr));
-    look_add(l, LookRegister, 0x64, 0, look_sum(ip_le64(gdtr + 2), ip_le16(gdtr) + 1u));
-    look_add(l, LookRegister, 0x65, 0, look_sum(ip_le64(idtr + 2), ip_le16(idtr) + 1u));
-    for (unsigned i = 0; i < 8; ++i) look_add(l, LookRegister, 0x70 + i, 0, selector[i]);
-}
-/** @return NULL with the line of what was compared, or "SAME" with the first eight
- *          differences. */
-static const char *look_compare(void)
-{
-    const Look *a = &look_before, *b = &look_after;
-    const char *why = a->count != b->count || a->count == LookMost ? "SAME" : 0;
-    unsigned shown = 0;
-    for (uint32_t i = 0; i < a->count && i < b->count && shown < 8; ++i) {
-        if (a->value[i] == b->value[i] && a->id[i] == b->id[i] && a->kind[i] == b->kind[i]) continue;
-        ip_out("HV:IP:DIFFERS:WHAT="); ip_out(look_name[a->kind[i]]);
-        ip_field(":ID=", a->id[i]); ip_field(":PART=", a->part[i]);
-        ip_field(":BEFORE=", a->value[i]); ip_out(":AFTER:WHAT="); ip_out(look_name[b->kind[i]]);
-        ip_field(":VALUE=", b->value[i]); ip_out("\r\n");
-        why = "SAME";
-        ++shown;
-    }
-    if (why) return why;
-    ip_field("HV:IP:SAME:CPUID=", a->of[LookCpuid]); ip_field(":MSR=", a->of[LookMsr]);
-    ip_field(":FAULTS=", a->of[LookFault]); ip_field(":REGISTERS=", a->of[LookRegister]); ip_out("\r\n");
-    return 0;
+    return ip_look_refused(stop, &choice, why);
 }
 
 /* ---- memory ---- */
-/** What the firmware's own map says about [at, at + bytes) after the allocation.
+/** What `memory_map`, read after the allocation, says about [at, at + bytes).
  * @return NULL, or "MEMORY TYPE": some of it is not runtime services data, and the
- *         operating system would use it (UEFI p. 237); "MEMORY MAP" when there is none. */
+ *         operating system would use it (UEFI p. 237). */
 static const char *memory_checked(uint64_t at, uint64_t bytes, uint32_t *type)
 {
-    UINTN size = 0, key = 0, stride = 0;
-    UINT32 version = 0;
-    uint8_t *map = 0;
-    const uint64_t end = at + bytes;
-    const char *why = "MEMORY MAP";
-    (void)bs->GetMemoryMap(&size, 0, &key, &stride, &version);
-    size += 8 * (stride ? stride : sizeof(EFI_MEMORY_DESCRIPTOR));
-    if (bs->AllocatePool(EfiLoaderData, size, (void **)&map) != EFI_SUCCESS) return why;
-    if (bs->GetMemoryMap(&size, (EFI_MEMORY_DESCRIPTOR *)map, &key, &stride, &version) == EFI_SUCCESS && stride) {
-        why = 0;
-        while (at < end && !why) {
-            uint64_t next = 0;
-            for (UINTN i = 0; i + stride <= size; i += stride) {
-                const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(map + i);
-                if (at < d->PhysicalStart || (at - d->PhysicalStart) >> 12 >= d->NumberOfPages) continue;
-                *type = d->Type;
-                if (d->Type == EfiRuntimeServicesData) next = d->PhysicalStart + (d->NumberOfPages << 12);
-                break;
-            }
-            if (!next) why = "MEMORY TYPE";
-            at = next;
+    for (const uint64_t end = at + bytes; at < end;) {
+        uint64_t next = 0;
+        for (UINTN i = 0; i + memory_map.stride <= memory_map.bytes; i += memory_map.stride) {
+            const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(memory_map.at + i);
+            if (at < d->PhysicalStart || (at - d->PhysicalStart) >> 12 >= d->NumberOfPages) continue;
+            *type = d->Type;
+            if (d->Type == EfiRuntimeServicesData) next = d->PhysicalStart + (d->NumberOfPages << 12);
+            break;
         }
+        if (!next) return "MEMORY TYPE";
+        at = next;
     }
-    bs->FreePool(map);
-    return why;
+    return 0;
 }
 
 static uint64_t table_entry(void *ctx, uint64_t table_pa, unsigned index)
@@ -255,52 +134,22 @@ static uint64_t table_entry(void *ctx, uint64_t table_pa, unsigned index)
 }
 
 /* ---- what the guest does not find ---- */
-/** @return NULL; "FIRMWARE IDT"; "CF8 TRAPS" (ip_pci_traps()). */
-static const char *hide_traps(void)
-{
-    static const char *const name[] = {"HV:IP:TRAPS:C0010050=", ":C0010051=", ":C0010052=", ":C0010053=", ":C0010054="};
-    uint64_t trap[5];
-    Probe probe;
-    const char *why = probe_begin(&probe);
-    if (why) return why;
-    why = ip_pci_traps(trap);
-    probe_end(&probe);
-    if (!(trap[4] >> 15 & 1)) return why;
-    for (unsigned n = 0; n < 5; ++n) ip_field(name[n], trap[n]);
-    ip_out("\r\n");
-    return why;
-}
-/** Choose the devices, find their pages and lead them to the page of ones. After
- * ip_map_check(), which knows none of this, and before host_build().
+/** The devices of ask_hide(), and their pages lead to the page of ones. After ip_map_check(),
+ * which knows none of this, and before host_build(). ask_processors() has judged the I/O traps
+ * of every processor by then.
  * @param view the firmware's own page tables: it reads configuration space through them.
- * @return NULL; a name of ip_pci_hide.h, ip_pci_way.h or ip_map_leaf(); "FIRMWARE IDT"; "CF8 FAULTS"; "PCI NO MCFG";
- *         "PCI MCFG NOT MAPPED"; "PCI MCFG DIFFERS": a register read by memory is not the one
- *         read by port; "ADMIT NO DECODE ASSISTS": a lost write could not be told from another
- *         (ip_mov_store.h); "HOST PAT". */
+ * @return NULL; a name of ask_hide() or ip_map_leaf(). */
 static const char *hide_build(IpHv *hv, const IpMapCpu *memory, const StockMemoryView *view, uint64_t rsdp, uint64_t hwcr)
 {
+    static const char *const name[] = {"HV:IP:TRAPS:C0010050=", ":C0010051=", ":C0010052=", ":C0010053=", ":C0010054="};
     IpPciHide *h = &hv->hide;
-    const uint8_t *table = 0;
-    uint32_t len = 0;
-    const char *why = 0;
-    if (ip_log.found == IpLogCard) ip_pci_hide_card(ip_card_read, 0, &card, h);
-#if HV_IP_HIDE_CLASS
-    else why = hwcr >> 20 & 1 ? "CF8 FAULTS" : ip_pci_hide_class(ip_card_read, 0, HV_IP_HIDE_CLASS, h);
-#else
-    (void)hwcr;
-#endif
+    const uint64_t *trap = &ask_first.msr[IpAlikeTrap];
+    const char *why = ask_hide(ip_log.found == IpLogCard ? &card : 0, hv->admit.svm_edx, memory->pat, hwcr, view, rsdp,
+                               &memory_map, h, &hv->way);
     if (why || !h->devices) return why;
-    if (!(hv->admit.svm_edx >> 7 & 1)) return "ADMIT NO DECODE ASSISTS";
-    if (!ip_pat_uncached(memory->pat)) return "HOST PAT";
-    why = hide_traps();
-    if (why) return why;
-    if (ip_acpi_find(rsdp, acpi_at, 0, "MCFG", &table, &len)) return "PCI NO MCFG";
-    why = ip_pci_mcfg(table, len, h);
-    if (why) return why;
-    for (uint32_t i = 0; i < h->devices; ++i) {
-        const uint64_t page = ip_pci_page(h, h->device[i]);
-        if (stock_memory_pat_index(view, page) < 0) return "PCI MCFG NOT MAPPED";
-        if (ip_mmcfg_read(page) != ip_card_read(0, (uint32_t)h->device[i] << 8)) return "PCI MCFG DIFFERS";
+    if (trap[4] >> 15 & 1) {
+        for (unsigned n = 0; n < 5; ++n) ip_field(name[n], trap[n]);
+        ip_out("\r\n");
     }
     ip_field("HV:IP:HIDE:DEVICES=", h->devices); ip_field(":AT=", h->device[0]); ip_field(":BRIDGE=", h->device[1]);
     ip_field(":MEMORY=", h->memory); ip_field(":PORT=", h->port); ip_field(":PORTS=", h->ports); ip_out("\r\n");
@@ -315,14 +164,7 @@ static const char *hide_build(IpHv *hv, const IpMapCpu *memory, const StockMemor
         *slot = (uint64_t)hv->ones | 0x25 | STOCK_NPT_NX; /* P, U/S, A: read-only, no code */
     }
 #endif
-    if (ip_log.found != IpLogCard) return 0;
-    why = ip_way_record(ip_card_read, 0, &card, h, &hv->way);
-    for (uint32_t i = 0, at; !why && (at = ip_way_place(&hv->way, i)) != ~0u; ++i) {
-        const uint64_t page = ip_pci_page(h, at);
-        if (stock_memory_pat_index(view, page) < 0) return "PCI MCFG NOT MAPPED";
-        if (ip_mmcfg_read(page) != ip_card_read(0, at << 8)) return "PCI MCFG DIFFERS";
-    }
-    return why;
+    return 0;
 }
 
 /* ---- the hypervisor's memory, filled ---- */
@@ -406,20 +248,6 @@ static const char *host_build(IpHv *hv, const uint8_t *image, const IpImage *im,
     return ip_start_build((uint8_t *)hv->low, hv->low, root, (uint64_t)IpJoin + delta, (uint64_t)&hv->others);
 }
 
-/** Put the ID of this processor first: it becomes processor 0. The order of the MADT is a
- * guideline only (ip_acpi.h).
- * @return NULL, or "PROCESSOR NOT IN MADT". */
-static const char *own_first(uint32_t *ids, uint32_t count, uint32_t own)
-{
-    for (uint32_t i = 0; i < count; ++i)
-        if (ids[i] == own) {
-            ids[i] = ids[0];
-            ids[0] = own;
-            return 0;
-        }
-    return "PROCESSOR NOT IN MADT";
-}
-
 /** Processors that the firmware counts, enabled or not; 0 if it does not say. */
 static uint32_t processors_present(void)
 {
@@ -439,7 +267,8 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     static IpMsrCpu cpu;
     static IpMsrGuest guest;
     static IpClock clock;
-    static uint32_t ids[255]; /* 0 to 254, each one once: ip_acpi_processors() refuses others */
+    static uint32_t ids[AskCpus]; /* 0 to 254, each one once: ip_acpi_processors() refuses others */
+    static Volumes volumes;
     static EFI_GUID acpi20 = EFI_ACPI_20_TABLE_GUID;
     const StockSmpCpuOps ops = {op_cpuid, op_rdmsr, op_wrmsr, 0};
     const uint8_t *image = loaded->ImageBase, *table = 0;
@@ -458,7 +287,8 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     for (UINTN i = 0; i < system_table->NumberOfTableEntries; ++i)
         if (same_guid(&system_table->ConfigurationTable[i].VendorGuid, &acpi20))
             rsdp = (uint64_t)system_table->ConfigurationTable[i].VendorTable;
-    why = ip_acpi_find(rsdp, acpi_at, 0, "APIC", &table, &len);
+    why = map_read(bs, &memory_map);
+    if (!why) why = ip_acpi_find(rsdp, acpi_at, &memory_map, "APIC", &table, &len);
     if (why) return why;
     why = ip_acpi_processors(table, len, ids, sizeof ids / sizeof ids[0], &census);
     const uint8_t *madt = table;
@@ -466,8 +296,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     const uint64_t apic_base = __readmsr(0x1b);
 
     op_cpuid(0, 1, 0, r1);
-    if (!why && cpus > 1) why = ip_admit_several(&admit, apic_base);
-    if (!why && cpus > 1) why = own_first(ids, cpus, r1[1] >> 24);
+    if (!why) why = ip_alike_first(ids, cpus, r1[1] >> 24);
     op_cpuid(0, 0x80000000u, 0, extended);
     op_cpuid(0, 0x80000008u, 0, r8);
     if (extended[0] >= 0x8000001fu) op_cpuid(0, 0x8000001fu, 0, r1f);
@@ -484,10 +313,12 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     ip_field(":VMCR=", __readmsr(0xc0010114u)); ip_field(":APICBASE=", apic_base);
     ip_field(":HWCR=", guest.hwcr); ip_field(":SMMOPEN=", ip_msr_smm_open(&guest) != 0);
     ip_field(":CPUS=", (uint64_t)census.count + census.unaddressable); ip_field(":OFF=", census.disabled); ip_out("\r\n");
-    if (!why && cpus > 1 && !ip_pat_uncached(memory.pat)) why = "HOST PAT";
+    if (!why) why = ask_processors(bs, &memory, ids, cpus, HV_IP_HIDE_CLASS || ip_log.found == IpLogCard);
+    if (!why) why = volumes_ask(bs, loaded->DeviceHandle, 1, 0, &volumes);
+    if (!why) why = look_at(&look_before, 1); /* look_steady() is behind the clock, 1/4 s later or more */
     if (why) return why;
 
-    why = ip_acpi_find(rsdp, acpi_at, 0, "FACP", &table, &len);
+    why = ip_acpi_find(rsdp, acpi_at, &memory_map, "FACP", &table, &len);
     if (!why) why = ip_pm_timer_from_fadt(table, len, &timer);
     if (!why) why = ip_clock_measure(&timer, &clock);
     if (why) return why;
@@ -509,11 +340,16 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     const uint64_t bytes = fixed + ((uint64_t)nested << 12);
     EFI_PHYSICAL_ADDRESS block = 0xffffffffu, low = 0xfffff;
     const EFI_MEMORY_TYPE want = HV_FAULT_IP == 1 ? EfiLoaderData : EfiRuntimeServicesData;
-    if (bs->AllocatePages(AllocateMaxAddress, want, (UINTN)((2 * bytes + 0x1000) >> 12), &block) != EFI_SUCCESS)
-        return "NO MEMORY BELOW 4 GIB";
-    if (bs->AllocatePages(AllocateMaxAddress, EfiRuntimeServicesData, 1, &low) != EFI_SUCCESS || !low)
-        return "NO PAGE BELOW 1 MIB";
-    why = memory_checked(low, 0x1000, &type);
+    const UINTN pages = (UINTN)((2 * bytes + 0x1000) >> 12);
+    if (bs->AllocatePages(AllocateMaxAddress, want, pages, &block) != EFI_SUCCESS) return "NO MEMORY BELOW 4 GIB";
+    own_block.at = block;
+    own_block.pages = pages;
+    if (bs->AllocatePages(AllocateMaxAddress, EfiRuntimeServicesData, 1, &low) != EFI_SUCCESS) return "NO PAGE BELOW 1 MIB";
+    own_low.at = low;
+    own_low.pages = 1;
+    if (!low) return "NO PAGE BELOW 1 MIB"; /* page 0: an address of 0 means none here */
+    why = map_read(bs, &memory_map);
+    if (!why) why = memory_checked(low, 0x1000, &type);
     if (!why) why = memory_checked(block, 2 * bytes + 0x1000, &type);
     ip_field("HV:IP:MEM:BLOCK=", block); ip_field(":BYTES=", bytes); ip_field(":SHOWN=", block + bytes);
     ip_field(":LOW=", low); ip_field(":TYPE=", type); ip_field(":IMAGE=", im.bytes);
@@ -577,10 +413,9 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     why = host_build(hv, image, &im, block - (uint64_t)image, pool_at, nested_at, (uint64_t)nested << 12, ids);
     if (why) return why;
 
-    why = probe_begin(&probe);
+    why = look_steady();
     if (why) return why;
-    look_at(&look_before, probe.firmware, 1);
-    probe_end(&probe);
+    screen("HV:IP: taking over the machine\r\n");
     ip_field("HV:IP:ENTER:RIP=", (uint64_t)IpTakeOver); ip_field(":ARRIVE=", c->start.arrive); ip_out("\r\n");
     ip_hv = hv;
     why = ip_image_copy((uint8_t *)block, image, &im, (uint64_t)image, block);
@@ -589,28 +424,15 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 
     ip_inside = 1;
     ip_field("HV:IP:GUEST:EXITS=", ip_call(IpCallAsk, IpAskExits, 0, 0, 0)); ip_out("\r\n");
-    why = probe_begin(&probe);
+    why = look_at(&look_after, 0);
+    if (!why) why = look_compare("SAME");
     if (why) return why;
-    look_at(&look_after, probe.firmware, 0);
-    probe_end(&probe);
-    return look_compare();
+    ip_field("HV:IP:SAME:CPUID=", look_before.of[LookCpuid]); ip_field(":MSR=", look_before.of[LookMsr]);
+    ip_field(":FAULTS=", look_before.of[LookFault]); ip_field(":REGISTERS=", look_before.of[LookRegister]); ip_out("\r\n");
+    return 0;
 }
 
 /* ---- the boot manager ---- */
-static CHAR16 boot_path[] = L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
-
-static int volume_has(EFI_HANDLE handle, EFI_GUID *file_system)
-{
-    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs = 0;
-    EFI_FILE_PROTOCOL *root = 0, *file = 0;
-    if (bs->HandleProtocol(handle, file_system, (void **)&fs) != EFI_SUCCESS || !fs ||
-        fs->OpenVolume(fs, &root) != EFI_SUCCESS || !root) return 0;
-    const int has = root->Open(root, &file, boot_path, EFI_FILE_MODE_READ, 0) == EFI_SUCCESS && file;
-    if (has) file->Close(file);
-    root->Close(root);
-    return has;
-}
-
 /** The device path of the volume with the file behind it: a File Path node (UEFI p. 380),
  * then the end of the path. */
 static EFI_DEVICE_PATH_PROTOCOL *file_on(EFI_HANDLE handle)
@@ -660,26 +482,16 @@ static void connect_all(void)
 /** Start the operating system's boot manager by the rule of ip_volume.h. */
 static const char *boot(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL *loaded)
 {
-    static EFI_GUID file_system = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
-    static IpVolume volume[64];
-    EFI_HANDLE *handles = 0, child = 0;
+    static Volumes volumes;
+    EFI_HANDLE child = 0;
     EFI_EVENT event = 0;
-    UINTN count = 0, with = 0;
-    unsigned pick = 0;
     connect_all();
-    if (bs->LocateHandleBuffer(ByProtocol, &file_system, 0, &count, &handles) != EFI_SUCCESS) return "NO VOLUMES";
-    if (count > sizeof volume / sizeof volume[0]) return "TOO MANY VOLUMES";
-    for (UINTN i = 0; i < count; ++i) {
-        volume[i].own = handles[i] == loaded->DeviceHandle;
-        volume[i].has = (uint8_t)volume_has(handles[i], &file_system);
-        with += volume[i].has;
-    }
-    const char *why = ip_volume_pick(volume, (unsigned)count, &pick);
-    ip_field("HV:IP:BOOTMGR:VOLUMES=", count); ip_field(":WITH=", with);
-    if (!why) { ip_field(":PICK=", pick); ip_field(":OWN=", volume[pick].own); }
+    const char *why = volumes_ask(bs, loaded->DeviceHandle, 0, 0, &volumes);
+    ip_field("HV:IP:BOOTMGR:VOLUMES=", volumes.count); ip_field(":WITH=", volumes.with);
+    if (!why) { ip_field(":PICK=", volumes.index); ip_field(":OWN=", volumes.own); }
     ip_out("\r\n");
     if (why) return why;
-    EFI_DEVICE_PATH_PROTOCOL *path = file_on(handles[pick]);
+    EFI_DEVICE_PATH_PROTOCOL *path = file_on(volumes.pick);
     if (!path) return "BOOT MANAGER PATH";
     EFI_STATUS status = bs->LoadImage(FALSE, image, path, 0, 0, &child);
     if (status != EFI_SUCCESS) {
@@ -693,17 +505,22 @@ static const char *boot(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL *loaded)
     return "BOOT MANAGER RETURNED";
 }
 
-/** A stop before the entry: also on the firmware's console, which may be all there is. */
-__declspec(noreturn) static void refuse(const char *name)
+static void screen_stop(const char *name) { screen("\r\nHV:IP:STOP="); screen(name); screen("\r\n"); }
+
+/** A stop before the entry: the hypervisor does not start, and the machine goes on without it.
+ * @return for EfiMain(). Not EFI_SUCCESS: after another status the boot manager goes on in
+ *         BootOrder, and with EFI_SUCCESS it may stop at its menu (UEFI p. 153). */
+static EFI_STATUS refuse(const char *name)
 {
-    CHAR16 one[2] = {0, 0};
-    static const char head[] = "\r\nHV:IP:STOP=";
-    if (system_table->ConOut) {
-        for (const char *t = head; *t; ++t) { one[0] = (CHAR16)*t; system_table->ConOut->OutputString(system_table->ConOut, one); }
-        for (const char *t = name; *t; ++t) { one[0] = (CHAR16)*t; system_table->ConOut->OutputString(system_table->ConOut, one); }
-    }
+    screen_stop(name);
     ip_stop_lines(name);
-    for (;;) bs->Stall(1000000); /* the firmware's watchdog ends this (UEFI p. 289) */
+    ip_log_drain(&ip_log);
+    if (own_low.pages) bs->FreePages(own_low.at, own_low.pages);
+    if (own_block.pages) bs->FreePages(own_block.at, own_block.pages);
+    map_drop(bs, &memory_map);
+    screen("The hypervisor did not start. Windows starts next: a key, or 20 seconds.\r\n");
+    wait_for_key(system_table);
+    return EFI_ABORTED;
 }
 
 EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
@@ -728,8 +545,12 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
             ip_out("\r\n");
         }
         why = take_over(loaded);
-        if (!why) why = boot(image, loaded);
+        if (!why) {
+            screen("HV:IP: the hypervisor runs, Windows starts next\r\n");
+            why = boot(image, loaded);
+        }
     }
-    if (ip_inside) ip_stop(why);
-    refuse(why);
+    if (!ip_inside) return refuse(why);
+    screen_stop(why);
+    ip_stop(why);
 }

@@ -516,6 +516,23 @@
 #if HV_IP_HIDE_OPEN && !HV_IP_HIDE_CLASS
 #error hv_config.h: HV_IP_HIDE_OPEN is built with HV_IP_HIDE_CLASS only
 #endif
+/** Non-zero only in a negative image of the loader (`build.cmd inplace refuse-<word>`), in which
+ * one answer of the machine is false. It has to refuse by name before it takes anything, and
+ * the firmware then starts the operating system: 1 memory encryption is on (MEMORY ENCRYPTION
+ * ON), 4 a value moves between two looks (VALUE MOVES BY ITSELF), 6 two volumes have a boot
+ * manager and neither is our own (BOOT MANAGER ON TWO VOLUMES), 7 there is a
+ * serial card that cannot be reached (LOG CARD CLOSED). With two processors or more: 2 the
+ * second one has other memory types (PROCESSOR MEMORY TYPES), 3 its TSC is ahead (PROCESSOR
+ * TSC), 5 one of them did not run (PROCESSORS NOT ALL HERE). */
+#ifndef HV_IP_REFUSE
+#define HV_IP_REFUSE 0
+#endif
+#if HV_IP_REFUSE < 0 || HV_IP_REFUSE > 7
+#error hv_config.h: HV_IP_REFUSE is 0 to 7
+#endif
+#if HV_IP_REFUSE && (!HV_INPLACE || HV_FAULT_IP || HV_IP_HIDE_CLASS || HV_IP_X2APIC || HV_IP_PAGE_FAULT)
+#error hv_config.h: HV_IP_REFUSE is built with HV_INPLACE = 1 and no other negative
+#endif
 
 /** 1 in the look program of the same machine (`build.cmd inplace look`, ip_look.c),
  * which takes nothing: it reads, prints and returns. */
@@ -653,8 +670,9 @@ enum {
  * negatives (HV_FAULT_IP 1 to 16); E1h the look program (HV_IP_LOOK); E2h the guest for all
  * processors alone (HV_GUEST_ALONE), E3h to E7h its negatives (HV_FAULT_GUEST 1 to 5); E8h the
  * in-place hypervisor with a hidden PCI device (HV_IP_HIDE_CLASS), E9h and EAh its negatives
- * (HV_IP_HIDE_OPEN 1 and 2); F0h the in-place fixture in x2APIC mode (HV_IP_X2APIC), F1h and
- * F2h the negatives of the xAPIC page (HV_IP_PAGE_FAULT 1 and 2). */
+ * (HV_IP_HIDE_OPEN 1 and 2); F1h to F7h the loader that refuses (HV_IP_REFUSE 1 to 7); F8h the
+ * in-place fixture in x2APIC mode (HV_IP_X2APIC), F9h and FAh the negatives of the xAPIC page
+ * (HV_IP_PAGE_FAULT 1 and 2). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -690,14 +708,16 @@ enum {
 #define HV_CFG_FIXTURE (0xb0 + HV_RESET_FIXTURE)
 #elif HV_APSTART_OBSERVE
 #define HV_CFG_FIXTURE 0x70
+#elif HV_IP_REFUSE
+#define HV_CFG_FIXTURE (0xf0 + HV_IP_REFUSE)
 #elif HV_IP_LOOK
 #define HV_CFG_FIXTURE 0xe1
 #elif HV_GUEST_ALONE
 #define HV_CFG_FIXTURE (0xe2 + HV_FAULT_GUEST)
 #elif HV_IP_X2APIC
-#define HV_CFG_FIXTURE 0xf0
+#define HV_CFG_FIXTURE 0xf8
 #elif HV_IP_PAGE_FAULT
-#define HV_CFG_FIXTURE (0xf0 + HV_IP_PAGE_FAULT)
+#define HV_CFG_FIXTURE (0xf8 + HV_IP_PAGE_FAULT)
 #elif HV_IP_HIDE_CLASS
 #define HV_CFG_FIXTURE (0xe8 + HV_IP_HIDE_OPEN)
 #elif HV_INPLACE

@@ -111,6 +111,8 @@ static void check_msrs(void)
 }
 
 /* ---- the serial port ---- */
+/** Is this the name? A missing one is a failed check and no crash. */
+static int is(const char *got, const char *name) { return got && !strcmp(got, name); }
 static void check_choice(void)
 {
     IpLogPci card;
@@ -125,7 +127,18 @@ static void check_choice(void)
     card.decode = 0;
     CHECK(ip_look_choose(0, &card).base == 0x3f8);
     card.decode = 1; card.window = 0;
-    CHECK(ip_look_choose(0, &card).base == 0x3f8);
+    p = ip_look_choose(0, &card);
+    CHECK(p.base == 0x3f8);
+    /* What the loader makes of it. A UART at 3F8h that answers does not stand in for a card. */
+    CHECK(is(ip_look_refused(0, &p, 0), "LOG CARD CLOSED"));
+    CHECK(is(ip_look_refused("LOG CARD BAR", &p, 0), "LOG CARD BAR"));
+    CHECK(is(ip_look_refused("CF8 FAULTS", &p, "NO LOG PORT"), "CF8 FAULTS"));
+    CHECK(!ip_look_refused("NO LOG CARD", &p, 0));
+    CHECK(is(ip_look_refused("NO LOG CARD", &p, "NO LOG PORT"), "NO LOG PORT"));
+    card.window = 1;
+    p = ip_look_choose(0, &card);
+    CHECK(!ip_look_refused(0, &p, 0) && is(ip_look_refused(0, &p, "NO LOG PORT"), "NO LOG PORT"));
+    CHECK(ip_look_block(32) - ip_look_block(1) == 31ull * IpLookEach && ip_look_block(1) > IpLookImage + IpLookTables);
 }
 
 /* ---- lines ---- */
@@ -338,26 +351,31 @@ static unsigned times(const char *text, const char *word)
     for (const char *p = text; (p = strstr(p, word)) != 0; ++p) ++n;
     return n;
 }
-/** Names that the program's source must not hold, and why. */
-static const struct { const char *word, *what; } never[] = {
+/** Names that the program's source must not hold, and why. `asked`: ip_ask.h may, which looks
+ * whether a file is there; check_ask() holds it to that. */
+static const struct { const char *word, *what; int asked; } never[] = {
     {"__writemsr", "writes an MSR"}, {"ip_msr_write", "writes an MSR"}, {"IP_MSR_WRITE", "writes an MSR"},
     {"ip_msr_exit", "writes MSRs for a guest"}, {"__svm_", "an SVM instruction: VMRUN, VMMCALL, SKINIT and the rest"},
     {"ip_call", "VMMCALL"}, {"__asm", "an instruction outside this list"}, {"__wbinvd", "WBINVD"}, {"__invd", "INVD"},
     {"__writecr", "writes a control register"}, {"__writedr", "writes a debug register"},
     {"ExitBootServices", "ends boot services"}, {"SetVariable", "writes a variable"}, {"ResetSystem", "resets"},
-    {"EFI_BLOCK_IO", "a disk"}, {"EFI_DISK_IO", "a disk"}, {"EFI_SIMPLE_FILE_SYSTEM", "a file system"},
-    {"EFI_FILE", "a file"}, {"ReadBlocks", "a disk"}, {"WriteBlocks", "a disk"}, {"OpenVolume", "a file system"},
+    {"EFI_BLOCK_IO", "a disk", 1}, {"EFI_DISK_IO", "a disk"}, {"EFI_SIMPLE_FILE_SYSTEM", "a file system", 1},
+    {"EFI_FILE", "a file", 1}, {"ReadBlocks", "a disk"}, {"WriteBlocks", "a disk"}, {"OpenVolume", "a file system", 1},
+    {"ip_mmcfg_write", "a configuration write"}, {"IP_WAY_WRITE", "a configuration write"},
+    {"ip_way_back", "configuration writes"}, {"ip_pci_log_way", "configuration writes"},
+    {"IP_PCI_OUT", "a port write"}, {"ip_pci_out", "a port write"}, {"ip_pci_port(", "port writes for a guest"},
+    {"AllocatePages", "takes memory for good"}, {"ConnectController", "starts drivers"},
     {"LoadImage", "starts an image"}, {"StartImage", "starts an image"}, {"EFI_PCI_ROOT_BRIDGE", "configuration writes"},
     {"Pci.Write", "a configuration write"}, {"Io.Write", "a port write"}, {"Mem.Write", "a memory write"},
     {"Smbios", "serial numbers"}, {"SMBIOS", "serial numbers"}, {"SerialNumber", "serial numbers"},
     {"__outbyte", "a port write"}, {"__outword", "a port write"}, {"__outbytestring", "a port write"},
     {"__outwordstring", "a port write"}, {"__outdwordstring", "a port write"}, {"IP_LOG_OUT", "a port write"},
 };
-static void check_source(const char *path)
+static void check_source(const char *path, int asks)
 {
     const char *text = source(path, 1);
     for (unsigned i = 0; i < sizeof never / sizeof never[0]; ++i)
-        if (strstr(text, never[i].word)) {
+        if (!(asks && never[i].asked) && strstr(text, never[i].word)) {
             printf("FAIL: %s holds %s: %s\n", path, never[i].word, never[i].what);
             ++failures;
         }
@@ -375,7 +393,9 @@ static const struct { const char *code, *what; } stays[] = {
     {"if (slot < IpLookCpus) processor_read(&others[slot]);", "no processor writes behind the table"},
     {"msr_known(0xc0010015u, &hwcr) && (hwcr >> 20 & 1) ? \"CF8 FAULTS\"", "HWCR bit 20 is IoCfgGpFault"},
     {"    for (unsigned i = 0; i < 200; ++i) {\n        if (in && in->ReadKeyStroke(in, &key) == EFI_SUCCESS) return;\n"
-     "        bs->Stall(100000);\n    }", "the wait for a key ends after 20 seconds"},
+     "        st->BootServices->Stall(100000);\n    }", "the wait for a key ends after 20 seconds"},
+    {"return ip_acpi_readable(m->at, m->bytes, m->stride, pa, len) ? (const uint8_t *)pa : 0;",
+     "no table is read outside the firmware's memory map"},
     {"have >> i & 1 ? __readmsr(ip_look_value_msr[i]) : 0;", "another processor reads only what the first read"},
     {"if (ip_look_value_msr[i] && msr_known(ip_look_value_msr[i], &ignored)) have |= 1u << i;",
      "what the first processor read is what it read without fault"},
@@ -384,24 +404,48 @@ static const struct { const char *code, *what; } stays[] = {
     {"bs->SetWatchdogTimer(300, 0x10000, 0, 0)", "the watchdog gets 5 minutes"},
     {"    watchdog();\n    look();\n    if (port_stop || !choice.on_card) {",
      "each group starts the watchdog, and waits unless the card takes the log"},
-    {"    watchdog();\n    look_log();\n    const uint64_t lines", "the choice of the port is said again at the end"},
-    {"    watchdog();\n    wait_for_key();\n", "the last wait starts the watchdog"},
+    {"    watchdog();\n    look_log();\n    said(\"HV:LOOK:WOULD:GO=\", go);\n    const uint64_t lines",
+     "the choice of the port and the loader's answer are said at the end"},
+    {"if (ask_have >> i & 1) p->msr[i] = __readmsr(ip_alike_msr[i]);", "another processor reads only what the first read"},
+    {"        if (ip_msr_read(msr, &value)) continue;\n        ask_types.msr[ask_types.count] = msr;",
+     "another processor reads no memory type register that faulted"},
+    {"mp->StartupThisAP(mp, ask_record_there, i, 0, 1000000, &ask_other, 0)", "another processor gets one second"},
+    {"mp->StartupThisAP(mp, ask_tsc_there, i, 0, 1000000, &there, 0)", "the same for its TSC"},
+    {"    said(head, why);\n    if (!go) go = why;\n", "the first refusal is the answer, not the last"},
+    {"    watchdog();\n    wait_for_key(system_table);\n", "the last wait starts the watchdog"},
 };
+/** The questions to the file systems open one file for reading and close it again. */
+static void check_ask(void)
+{
+    const char *ask = source("firmware/ip_ask.h", 1);
+    CHECK(times(ask, "->Open(") == 1 && strstr(ask, "root->Open(root, &file, boot_path, EFI_FILE_MODE_READ, 0)"));
+    CHECK(times(ask, "EFI_FILE_MODE_") == 1 && times(ask, "->OpenVolume(") == 1);
+    CHECK(strstr(ask, "if (has) file->Close(file);") && strstr(ask, "root->Close(root);\n    return has;"));
+    static const char *const writes[] = {"->Write", "->Delete", "->SetInfo", "->Flush", "->Read", "->Reset", "->SetPosition"};
+    for (unsigned i = 0; i < sizeof writes / sizeof writes[0]; ++i) CHECK(!strstr(ask, writes[i]));
+}
 static void check_never(void)
 {
-    const char *program = source("firmware/ip_look.c", 1), *shared = source("firmware/ip_log_card.h", 1);
-    for (unsigned i = 0; i < sizeof stays / sizeof stays[0]; ++i)
-        if (!strstr(program, stays[i].code) && !strstr(shared, stays[i].code)) {
-            printf("FAIL: ip_look.c: %s: the code is gone\n", stays[i].what);
-            ++failures;
-        }
-    check_source("firmware/ip_look.c");
-    check_source("firmware/ip_look.h");
-    check_source("firmware/ip_log_card.h"); /* shared with ip_loader.c */
+    static const char *const holds[] = {"firmware/ip_look.c", "firmware/ip_log_card.h", "firmware/ip_firmware.h", "firmware/ip_ask.h"};
+    for (unsigned i = 0; i < sizeof stays / sizeof stays[0]; ++i) {
+        unsigned h = 0;
+        while (h < 4 && !strstr(source(holds[h], 1), stays[i].code)) ++h;
+        if (h < 4) continue;
+        printf("FAIL: ip_look.c: %s: the code is gone\n", stays[i].what);
+        ++failures;
+    }
+    check_source("firmware/ip_look.c", 0);
+    check_source("firmware/ip_look.h", 0);
+    check_source("firmware/ip_log_card.h", 0); /* shared with ip_loader.c, as the next three */
+    check_source("firmware/ip_firmware.h", 0);
+    check_source("firmware/ip_same.h", 0);
+    check_source("firmware/ip_ask.h", 1);
+    check_ask();
     /* The headers it takes code from: inline functions there write no register either. */
     static const char *const headers[] = {
-        "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_clock.h", "firmware/ip_log_pci.h",
-        "firmware/ip_map.h", "firmware/ip_msr.h", "firmware/ip_state.h", "firmware/ip_tables.h", "firmware/stock_memory_type.h"};
+        "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_alike.h", "firmware/ip_ask.h", "firmware/ip_clock.h",
+        "firmware/ip_firmware.h", "firmware/ip_log_pci.h", "firmware/ip_map.h", "firmware/ip_msr.h", "firmware/ip_same.h",
+        "firmware/ip_state.h", "firmware/ip_tables.h", "firmware/ip_volume.h", "firmware/stock_memory_type.h"};
     static const char *const writes[] = {"__writemsr", "__writecr", "__wbinvd", "__invd", "__svm_", "__out"};
     for (unsigned h = 0; h < sizeof headers / sizeof headers[0]; ++h) {
         const char *text = source(headers[h], 1);
@@ -421,9 +465,10 @@ static void check_never(void)
           times(card, "Attributes(io, EfiPciIoAttributeOperationEnable, EFI_PCI_IO_ATTRIBUTE_IO, 0)") == 1);
     /* MSVC's __cpuid and __readmsr read only; nothing else reaches the processor. */
     CHECK(strstr(c, "return EFI_ABORTED;") && !strstr(c, "return EFI_SUCCESS;"));
-    /* The build links the MSR access routines and nothing else. */
+    /* The build links the access routines and nothing else. ip_pci_hide.h and ip_pci_way.h hold
+     * writes as well: that none is used shows in the names above and in check_object(). */
     const char *build = source("firmware/build.cmd", 0);
-    CHECK(strstr(build, ") else if defined IP_LOOK (\n  set \"SRC=ip_look\"\n  set \"EXTRA_ASM=ip_msr_access ip_selectors\"\n"
+    CHECK(strstr(build, ") else if defined IP_LOOK (\n  set \"SRC=ip_look\"\n  set \"EXTRA_ASM=ip_msr_access ip_selectors ip_pci_access\"\n"
                         "  set \"EXTRA_OBJ_PREFIX=build\\ipk_\"\n) else"));
 }
 
@@ -442,7 +487,8 @@ static uint8_t *file(const char *path, size_t *size)
 static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
 /** What the object asks another one for: the two names of ip_msr_access.asm that read,
- * ip_selectors, and __ImageBase, which is the linker's own and no code (jump tables). */
+ * ip_selectors, the one name of ip_pci_access.asm that reads, and __ImageBase, which is the
+ * linker's own and no code (jump tables). */
 static void check_object(const uint8_t *obj, size_t size)
 {
     const uint32_t symbols = le32(obj + 8), count = le32(obj + 12);
@@ -459,12 +505,13 @@ static void check_object(const uint8_t *obj, size_t size)
         else snprintf(name, sizeof name, "%s", strings + le32(s + 4));
         if (!strcmp(name, "__ImageBase")) continue;
         ++imports;
-        if (strcmp(name, "ip_msr_read") && strcmp(name, "ip_msr_gp_gate") && strcmp(name, "ip_selectors")) {
+        if (strcmp(name, "ip_msr_read") && strcmp(name, "ip_msr_gp_gate") && strcmp(name, "ip_selectors") &&
+            strcmp(name, "ip_mmcfg_read")) {
             printf("FAIL: the object imports %s\n", name);
             ++failures;
         }
     }
-    CHECK(imports == 3);
+    CHECK(imports == 4);
 }
 
 /** Instructions that the image must not hold. WRMSR stands once: ip_msr_write(), which
@@ -509,6 +556,9 @@ int main(void)
         check_object(obj, obj_size);
         check_image(efi, efi_size);
     } else printf("not run: the object and image checks (no build\\IPLOOK.obj and .EFI)\n");
+    size_t loader_size = 0;
+    const uint8_t *loader = file("build/IPLOAD0.EFI", &loader_size); /* SizeOfImage is what the loader copies */
+    if (loader) CHECK(le32(loader + le32(loader + 0x3c) + 24 + 56) <= IpLookImage);
     if (failures) { printf("ip_look_test: %d FAILED\n", failures); return 1; }
     printf("ip_look_test: ok%s\n", obj && efi ? " with object and image" : "");
     return 0;

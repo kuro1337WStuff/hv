@@ -1,0 +1,320 @@
+/** @file What has to be asked of the machine through its firmware before the hypervisor takes it:
+ * every processor, the devices to hide, the volumes with a boot manager. The loader (ip_loader.c)
+ * refuses by these answers, and the look program (ip_look.c) prints them, so both say the same.
+ *
+ * Nothing here changes the machine: reads, and calls of the firmware that read. Files are opened
+ * for reading, to see whether they are there.
+ *
+ * The includer defines before this file:
+ *   ASK_HEAD             the start of a line, a string literal
+ *   ASK_TEXT(text)       print
+ *   ASK_FIELD(name, n)   print a name and 16 hexadecimal digits
+ *   ASK_END()            end the line
+ * and has op_cpuid(), op_rdmsr() and op_wrmsr() for StockSmpCpuOps.
+ *
+ * "p." is a physical page of UEFI 2.11 where it says so. The MP services are described by the PI
+ * specification, which is not at hand: EDK II's MpService.h was read. */
+#ifndef HV_IP_ASK_H
+#define HV_IP_ASK_H
+#include <Uefi.h>
+#include <Guid/FileSystemInfo.h>
+#include <Pi/PiMultiPhase.h> /* EFI_AP_PROCEDURE, which MpService.h does not include */
+#include <Protocol/BlockIo.h>
+#include <Protocol/DevicePath.h>
+#include <Protocol/MpService.h>
+#include <Protocol/SimpleFileSystem.h>
+#include <intrin.h>
+#include "ip_alike.h"
+#include "ip_clock.h"
+#include "ip_firmware.h"
+#include "ip_log_card.h"
+#include "ip_map.h"
+#include "ip_pci_hide.h"
+#include "ip_pci_way.h"
+#include "ip_volume.h"
+#include "stock_memory_type.h"
+
+/* ---- the processors ---- */
+enum { AskCpus = 255, AskTypes = 64 };
+static IpAlike ask_first, ask_other;
+static uint32_t ask_have; /* bit i: the first processor read ip_alike_msr[i] without a fault */
+static struct { uint64_t value[AskTypes]; uint32_t msr[AskTypes], count; } ask_types; /* the first one's */
+
+/** Fill the record of the processor this runs on. On another one no IDT of ours is loaded, so it
+ * makes only RDMSRs that the first one made without a fault, or that its CPUID promises. */
+static void ask_record(IpAlike *p)
+{
+    const StockSmpCpuOps ops = {op_cpuid, op_rdmsr, op_wrmsr, 0};
+    uint32_t r[4];
+    __stosb((unsigned char *)p, 0, sizeof *p);
+    p->refused = ip_admit(&ops, &p->admit);
+    ip_msr_cpu_read(&p->cpu);
+    op_cpuid(0, 1, 0, r); p->apic = r[1] >> 24;
+    op_cpuid(0, 0x80000001u, 0, r); p->edx1 = r[3];
+    op_cpuid(0, 0x80000008u, 0, r); p->eax8 = r[0];
+    op_cpuid(0, 0x80000000u, 0, r);
+    if (r[0] >= 0x8000001fu) { op_cpuid(0, 0x8000001fu, 0, r); p->ebx1f = r[1]; }
+    p->facts = ip_tsc_facts();
+    for (unsigned i = 0; i < IpAlikeMsrs; ++i) if (ask_have >> i & 1) p->msr[i] = __readmsr(ip_alike_msr[i]);
+    for (uint32_t i = 0; i < ask_types.count && !p->type_msr; ++i) {
+        const uint64_t value = __readmsr(ask_types.msr[i]);
+        if (value == ask_types.value[i]) continue;
+        p->type_msr = ask_types.msr[i];
+        p->type_value = value;
+    }
+}
+static uint64_t ask_tsc(void)
+{
+    _mm_lfence();
+    const uint64_t now = __rdtsc();
+    _mm_lfence();
+    return now;
+}
+static VOID EFIAPI ask_record_there(VOID *record) { ask_record(record); }
+static VOID EFIAPI ask_tsc_there(VOID *at) { *(volatile uint64_t *)at = ask_tsc(); }
+
+/** @param hides a PCI device is to be hidden: then no access to its ports may raise an SMI. */
+static const char *ask_judge(const IpAlike *p, int several, int hides)
+{
+    const char *why = ip_alike_alone(p, several);
+    if (!why && hides) why = ip_pci_trapped(&p->msr[IpAlikeTrap]);
+    if (!why && p != &ask_first) why = ip_alike_same(p, &ask_first);
+    if (!why) return 0;
+    ASK_FIELD(ASK_HEAD "CPUS:REFUSED:APIC=", p->apic); ASK_FIELD(":TYPES=", p->type_msr); ASK_FIELD(":VALUE=", p->type_value);
+    for (unsigned i = 0; i < IpAlikeMsrs; ++i) { ASK_FIELD(":MSR=", ip_alike_msr[i]); ASK_FIELD("=", p->msr[i]); }
+    ASK_END();
+    return why;
+}
+
+/** Ask every processor, one after the other, and hold the ones that ran against the MADT.
+ * @param m     what ip_map_read() or its like has recorded of this processor: names the MSRs
+ *              that decide memory types.
+ * @param ids   of the MADT, `count` of them, at most AskCpus.
+ * @param hides as for ask_judge().
+ * @return NULL; a name of probe_begin() or ip_alike.h; "CF8 TRAPS"; "MAP WITHOUT MTRR"; "NO MP
+ *         SERVICES": several processors, and nobody to run them; "PROCESSOR NO ANSWER": one did
+ *         not come back within a second, and the firmware has ended it. */
+static const char *ask_processors(EFI_BOOT_SERVICES *bs, const IpMapCpu *m, const uint32_t *ids, uint32_t count, int hides)
+{
+    static EFI_GUID guid = EFI_MP_SERVICES_PROTOCOL_GUID;
+    static uint32_t answered[AskCpus];
+    EFI_MP_SERVICES_PROTOCOL *mp = 0;
+    UINTN total = 0, enabled = 0, self = 0;
+    uint64_t longest = 0, value;
+    uint32_t ran = 1, msr;
+    Probe probe;
+    const char *why = probe_begin(&probe);
+    if (why) return why;
+    ask_have = 0;
+    ask_types.count = 0;
+    for (unsigned i = 0; i < IpAlikeMsrs; ++i) if (!ip_msr_read(ip_alike_msr[i], &value)) ask_have |= 1u << i;
+    for (unsigned i = 0; (msr = ip_map_cpu_msr(m, i)) != 0 && ask_types.count < AskTypes; ++i) {
+        if (ip_msr_read(msr, &value)) continue;
+        ask_types.msr[ask_types.count] = msr;
+        ask_types.value[ask_types.count++] = value;
+    }
+    ask_record(&ask_first);
+#if HV_IP_REFUSE == 1
+    ask_first.msr[IpAlikeSyscfg] |= 1u << 23;
+#endif
+    probe_end(&probe);
+    if (!ask_types.count || ask_types.msr[0] != 0xfe) return "MAP WITHOUT MTRR"; /* the others read it too */
+    why = ask_judge(&ask_first, count > 1, hides);
+    if (why) return why;
+    answered[0] = ask_first.apic;
+
+    if (bs->LocateProtocol(&guid, 0, (void **)&mp) != EFI_SUCCESS || !mp ||
+        mp->GetNumberOfProcessors(mp, &total, &enabled) != EFI_SUCCESS || mp->WhoAmI(mp, &self) != EFI_SUCCESS) {
+        if (count > 1) return "NO MP SERVICES";
+        total = 0;
+    }
+    for (UINTN i = 0; i < total; ++i) {
+        static EFI_PROCESSOR_INFORMATION info;
+        static uint64_t there;
+        if (i == self || mp->GetProcessorInfo(mp, i, &info) != EFI_SUCCESS || !(info.StatusFlag & PROCESSOR_ENABLED_BIT)) continue;
+        if (ran == AskCpus) return "PROCESSORS NOT ALL HERE";
+        EFI_STATUS status = mp->StartupThisAP(mp, ask_record_there, i, 0, 1000000, &ask_other, 0);
+        const uint64_t before = ask_tsc();
+        if (status == EFI_SUCCESS) status = mp->StartupThisAP(mp, ask_tsc_there, i, 0, 1000000, &there, 0);
+        const uint64_t after = ask_tsc();
+        if (status != EFI_SUCCESS) {
+            ASK_FIELD(ASK_HEAD "CPUS:NOANSWER:APIC=", info.ProcessorId); ASK_FIELD(":STATUS=", status); ASK_END();
+            return "PROCESSOR NO ANSWER";
+        }
+#if HV_IP_REFUSE == 2
+        ask_other.type_msr = 0x2ff;
+#elif HV_IP_REFUSE == 3
+        there += UINT64_C(1) << 40;
+#endif
+        why = ask_judge(&ask_other, count > 1, hides);
+        if (why) return why;
+        why = ip_alike_tsc(before, there, after);
+        if (why) {
+            ASK_FIELD(ASK_HEAD "CPUS:TSC:APIC=", ask_other.apic); ASK_FIELD(":BEFORE=", before);
+            ASK_FIELD(":THERE=", there); ASK_FIELD(":AFTER=", after); ASK_END();
+            return why;
+        }
+        if (after - before > longest) longest = after - before;
+        answered[ran++] = ask_other.apic;
+    }
+#if HV_IP_REFUSE == 5
+    --ran;
+#endif
+    ASK_FIELD(ASK_HEAD "CPUS:MADT=", count); ASK_FIELD(":RAN=", ran); ASK_FIELD(":TYPES=", ask_types.count);
+    ASK_FIELD(":TSCWITHIN=", longest); ASK_END();
+    return ip_alike_roster(ids, count, answered, ran);
+}
+
+/* ---- what the guest does not find ---- */
+/** Do both ways to configuration space lead to the function at this place?
+ * @param view the firmware's own page tables: it reads configuration space through them. */
+static const char *ask_both_ways(const StockMemoryView *view, const IpPciHide *h, uint32_t at)
+{
+    const uint64_t page = ip_pci_page(h, at);
+    if (stock_memory_pat_index(view, page) < 0) return "PCI MCFG NOT MAPPED";
+    return ip_mmcfg_read(page) != ip_card_read(0, at << 8) ? "PCI MCFG DIFFERS" : 0;
+}
+/** Choose the devices and find their pages. The I/O traps are ask_processors()'s.
+ * @param on   the card, if the log goes to it; else NULL.
+ * @param pat  of this processor. @param hwcr as well; bit 20 is IoCfgGpFault.
+ * @param h, w zeroed. Without `devices` nothing is to be hidden.
+ * @return NULL; a name of ip_pci_hide.h or ip_pci_way.h; "CF8 FAULTS"; "PCI NO MCFG"; "PCI MCFG
+ *         NOT MAPPED"; "PCI MCFG DIFFERS": a register read by memory is not the one read by
+ *         port; "ADMIT NO DECODE ASSISTS": a lost write could not be told from another
+ *         (ip_mov_store.h); "HOST PAT": the pages would not be UC. */
+static const char *ask_hide(const IpLogPci *on, uint32_t svm_edx, uint64_t pat, uint64_t hwcr, const StockMemoryView *view,
+                            uint64_t rsdp, FirmwareMap *map, IpPciHide *h, IpPciWay *w)
+{
+    const uint8_t *table = 0;
+    uint32_t len = 0;
+    const char *why = 0;
+    if (on) ip_pci_hide_card(ip_card_read, 0, on, h);
+#if HV_IP_HIDE_CLASS
+    else why = hwcr >> 20 & 1 ? "CF8 FAULTS" : ip_pci_hide_class(ip_card_read, 0, HV_IP_HIDE_CLASS, h);
+#else
+    (void)hwcr;
+#endif
+    if (why || !h->devices) return why;
+    if (!(svm_edx >> 7 & 1)) return "ADMIT NO DECODE ASSISTS";
+    if (pat >> 24 & 7) return "HOST PAT";
+    if (ip_acpi_find(rsdp, acpi_at, map, "MCFG", &table, &len)) return "PCI NO MCFG";
+    why = ip_pci_mcfg(table, len, h);
+    for (uint32_t i = 0; i < h->devices && !why; ++i) why = ask_both_ways(view, h, h->device[i]);
+    if (why || !on) return why;
+    why = ip_way_record(ip_card_read, 0, on, h, w);
+    for (uint32_t i = 0, at; !why && (at = ip_way_place(w, i)) != ~0u; ++i) why = ask_both_ways(view, h, at);
+    return why;
+}
+
+/* ---- the volumes ---- */
+static CHAR16 boot_path[] = L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
+enum { AskVolumes = 64 };
+/** What volumes_ask() found. */
+typedef struct { EFI_HANDLE pick; UINTN count, with; unsigned index; uint8_t own; } Volumes;
+
+/** Size of the disk under a volume, 0 if the firmware does not say: the device path without its
+ * Hard Drive node leads to it. */
+static uint64_t volume_disk(EFI_BOOT_SERVICES *bs, const uint8_t *path, uint32_t used)
+{
+    static EFI_GUID block = EFI_BLOCK_IO_PROTOCOL_GUID;
+    static uint8_t disk[512];
+    static const uint8_t last[4] = {0x7f, 0xff, 4, 0};
+    EFI_DEVICE_PATH_PROTOCOL *rest = (EFI_DEVICE_PATH_PROTOCOL *)disk;
+    EFI_BLOCK_IO_PROTOCOL *io = 0;
+    EFI_HANDLE handle = 0;
+    if (used + 4 > sizeof disk) return 0;
+    __movsb(disk, path, used);
+    __movsb(disk + used, last, 4);
+    if (bs->LocateDevicePath(&block, &rest, &handle) != EFI_SUCCESS || rest->Type != 0x7f ||
+        bs->HandleProtocol(handle, &block, (void **)&io) != EFI_SUCCESS || !io || !io->Media) return 0;
+    return (io->Media->LastBlock + 1) * io->Media->BlockSize;
+}
+/** Say which disk a volume is on, so that a person can find it: the PCI devices on the way, NVMe,
+ * SATA or USB, the sizes and the label. Not the numbers that name one device among all, which
+ * the same nodes hold: EUI-64 and partition signature.
+ * Nodes: PCI p. 346 (1, 1), USB p. 354 (3, 5), SATA p. 355 (3, 18), NVMe p. 372 (3, 23), Hard
+ * Drive p. 379 (4, 1); label and size p. 571, all of UEFI 2.11. */
+static void volume_say(EFI_BOOT_SERVICES *bs, EFI_HANDLE volume, EFI_FILE_PROTOCOL *root, UINTN index, int own)
+{
+    static EFI_GUID guid = EFI_DEVICE_PATH_PROTOCOL_GUID, about = EFI_FILE_SYSTEM_INFO_ID;
+    static union { EFI_FILE_SYSTEM_INFO info; uint8_t bytes[512]; } u;
+    const uint8_t *path = 0;
+    UINTN size = sizeof u;
+    uint32_t used = 0;
+    ASK_FIELD(ASK_HEAD "VOLUME:N=", index); ASK_FIELD(":OWN=", (uint64_t)own);
+    if (bs->HandleProtocol(volume, &guid, (void **)&path) == EFI_SUCCESS && path)
+        for (const uint8_t *n = path; n[0] != 0x7f && ip_le16(n + 2) >= 4 && used < 4096; n = path + used) {
+            const unsigned kind = n[0] << 8 | n[1];
+            if (kind == 0x101) ASK_FIELD(":PCI=", (uint64_t)n[5] << 8 | n[4]);
+            else if (kind == 0x305) ASK_FIELD(":USB=", n[4]);
+            else if (kind == 0x312) ASK_FIELD(":SATA=", ip_le16(n + 4));
+            else if (kind == 0x317) ASK_FIELD(":NVME=", ip_le32(n + 4));
+            else if (kind == 0x401) {
+                ASK_FIELD(":DISKBYTES=", volume_disk(bs, path, used));
+                ASK_FIELD(":PARTITION=", ip_le32(n + 4));
+            }
+            used += ip_le16(n + 2);
+        }
+    if (root->GetInfo(root, &about, &size, &u) == EFI_SUCCESS) {
+        ASK_FIELD(":BYTES=", u.info.VolumeSize);
+        ASK_TEXT(":LABEL=");
+        for (const CHAR16 *c = u.info.VolumeLabel; (const uint8_t *)(c + 1) <= u.bytes + size && *c; ++c) {
+            const char one[2] = {*c > 0x20 && *c < 0x7f ? (char)*c : '.', 0};
+            ASK_TEXT(one);
+        }
+    }
+    ASK_END();
+}
+/** Is the boot manager on this volume? Prints a line about it if so and `say`. */
+static int volume_has(EFI_BOOT_SERVICES *bs, EFI_HANDLE volume, UINTN index, int own, int say)
+{
+    static EFI_GUID file_system = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
+    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs = 0;
+    EFI_FILE_PROTOCOL *root = 0, *file = 0;
+    if (bs->HandleProtocol(volume, &file_system, (void **)&fs) != EFI_SUCCESS || !fs ||
+        fs->OpenVolume(fs, &root) != EFI_SUCCESS || !root) return 0;
+    const int has = root->Open(root, &file, boot_path, EFI_FILE_MODE_READ, 0) == EFI_SUCCESS && file;
+    if (has) file->Close(file);
+    if (has && say) volume_say(bs, volume, root, index, own);
+    root->Close(root);
+    return has;
+}
+/** Look for the boot manager on the volumes that the firmware has now.
+ * @param own    the volume this program came from.
+ * @param before no driver was started yet that the firmware had left out: more volumes can come,
+ *               so only what more of them cannot change is a refusal (ip_volume_before()).
+ * @param say    a line for each volume with the file; at two that nobody chooses between there
+ *               are lines in any case.
+ * @return NULL; "TOO MANY VOLUMES"; a name of ip_volume.h; without `before` also "NO VOLUMES". */
+static const char *volumes_ask(EFI_BOOT_SERVICES *bs, EFI_HANDLE own, int before, int say, Volumes *v)
+{
+    static EFI_GUID file_system = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
+    static IpVolume volume[AskVolumes];
+    EFI_HANDLE *handles = 0;
+    const char *why = 0;
+    v->count = v->with = 0;
+    if (bs->LocateHandleBuffer(ByProtocol, &file_system, 0, &v->count, &handles) != EFI_SUCCESS) {
+        v->count = 0;
+        return before ? 0 : "NO VOLUMES";
+    }
+    if (v->count > AskVolumes) why = "TOO MANY VOLUMES";
+    for (UINTN i = 0; i < v->count && !why; ++i) {
+        volume[i].own = handles[i] == own;
+        volume[i].has = (uint8_t)volume_has(bs, handles[i], i, volume[i].own, say);
+        v->with += volume[i].has;
+    }
+#if HV_IP_REFUSE == 6
+    if (before) { /* two that nobody chooses between, however many the firmware has connected */
+        volume[0].own = volume[1].own = 0;
+        volume[0].has = volume[1].has = 1;
+        why = ip_volume_before(volume, 2);
+    }
+#endif
+    if (!why) why = before ? ip_volume_before(volume, (unsigned)v->count) : ip_volume_pick(volume, (unsigned)v->count, &v->index);
+    if (!why && !before) { v->pick = handles[v->index]; v->own = volume[v->index].own; }
+    if (why && v->with > 1 && !say)
+        for (UINTN i = 0; i < v->count; ++i) if (volume[i].has) (void)volume_has(bs, handles[i], i, volume[i].own, 1);
+    bs->FreePool(handles);
+    return why;
+}
+#endif

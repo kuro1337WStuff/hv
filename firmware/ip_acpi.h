@@ -11,6 +11,31 @@
 #include <stdint.h>
 #include "stock_smp_roster.h" /* StockSmpAcpiMap, stock_smp_roster_scan, byte helpers */
 
+/** May these bytes be read as a table? All of them have to lie in ranges that the firmware's
+ * memory map describes, for only those are sure to be mapped (UEFI 2.11 p. 112), and of a type
+ * that can hold a table: 0 reserved, 3 to 6 boot and runtime services, 9 and 10 ACPI (p. 239).
+ * Not free memory, what a loader has put there, unusable memory or a device's registers.
+ * @param map    descriptors `stride` bytes apart: type at 0, start at 8, pages at 24 (p. 241).
+ * @return 1 or 0. */
+static inline int ip_acpi_readable(const uint8_t *map, uint64_t bytes, uint64_t stride, uint64_t pa, uint64_t len)
+{
+    if (!map || stride < 40 || !pa || !len || pa >> 47 || len > (UINT64_C(1) << 47) - pa) return 0;
+    for (const uint64_t end = pa + len; pa < end;) {
+        uint64_t next = 0;
+        for (uint64_t i = 0; i + stride <= bytes; i += stride) {
+            const uint32_t type = stock_smp_le32(map + i);
+            const uint64_t start = stock_smp_le64(map + i + 8), pages = stock_smp_le64(map + i + 24);
+            if (pa < start || (pa - start) >> 12 >= pages) continue;
+            if (type > 10 || !(0x679u >> type & 1)) return 0;
+            next = start + (pages << 12);
+            break;
+        }
+        if (next <= pa) return 0;
+        pa = next;
+    }
+    return 1;
+}
+
 /** Find the first table with this signature and check all of it.
  * The RSDP's extended checksum covers "the entire table", so it is taken over its
  * Length field (p. 175). An XSDT entry that the mapper refuses is passed over.

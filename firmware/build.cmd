@@ -28,6 +28,7 @@ set "HIDE_WORD="
 set "HIDE_OPEN="
 set "IP_LOOK="
 set "GUEST_FAULT="
+set "IP_REFUSE="
 set "BOOT_MANAGER="
 rem inplace: the in-place hypervisor and its fixture (:inplace_config below).
 if /i "%~1"=="inplace" (call :inplace_config %* || exit /b 1)
@@ -210,7 +211,7 @@ if /i "%~1"=="l2" (
   set "EXTRA_ASM=vcpu_gpr power_guest"
 ) else if defined IP_LOOK (
   set "SRC=ip_look"
-  set "EXTRA_ASM=ip_msr_access ip_selectors"
+  set "EXTRA_ASM=ip_msr_access ip_selectors ip_pci_access"
   set "EXTRA_OBJ_PREFIX=build\ipk_"
 ) else if defined GUEST_FAULT (
   set "SRC=ip_guest_alone"
@@ -450,6 +451,9 @@ rem first PCI device of this class and subclass, four hexadecimal digits, is
 rem hidden from the guest (HV_IP_HIDE_CLASS). Alone it is build\hv-inplace-hide-
 rem <class>.iso, behind fixture build\hv-inplace-fixture-hide-<class>.iso. After
 rem that open-memory or open-port gives a negative (HV_IP_HIDE_OPEN).
+rem A word refuse-<what> gives a loader that gets one false answer and has to
+rem refuse before it takes the machine (HV_IP_REFUSE). It is alone on its medium,
+rem build\hv-inplace-refuse-<what>.iso: the system on the disk starts afterwards.
 :inplace_config
 rem The dash in front keeps the variable defined: a substring of none is no syntax.
 set "HIDE_WORD=-%~2"
@@ -473,6 +477,21 @@ if defined GUEST_FAULT (
   set "EFI=IPGUEST%GUEST_FAULT%"
   set "ISO=hv-inplace-%~2"
   set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_GUEST_ALONE=1 /DHV_FAULT_GUEST=%GUEST_FAULT% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+  exit /b 0
+)
+if /i "%~2"=="refuse-encryption" set "IP_REFUSE=1"
+if /i "%~2"=="refuse-types" set "IP_REFUSE=2"
+if /i "%~2"=="refuse-tsc" set "IP_REFUSE=3"
+if /i "%~2"=="refuse-moves" set "IP_REFUSE=4"
+if /i "%~2"=="refuse-missing" set "IP_REFUSE=5"
+if /i "%~2"=="refuse-volumes" set "IP_REFUSE=6"
+if /i "%~2"=="refuse-card" set "IP_REFUSE=7"
+if defined IP_REFUSE (
+  set "IP_FAULT=0"
+  set "IP_TAG=R%IP_REFUSE%"
+  set "EFI=IPLOADR%IP_REFUSE%"
+  set "ISO=hv-inplace-%~2"
+  set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_REFUSE=%IP_REFUSE% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
   exit /b 0
 )
 if "%~2"=="" set "IP_FAULT=0"
