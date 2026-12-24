@@ -26,7 +26,10 @@
  * behind CPU come two lines HV:IP:CPUS, what the other processors answered (ip_ask.h); behind
  * NPT comes HV:IP:HIDE if a device is hidden, and before it HV:IP:TRAPS if the firmware has I/O
  * accesses raise an SMI. A refusal can have a line of its own before its name: HV:IP:CPUS:REFUSED,
- * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:VOLUME, HV:IP:DIFFERS. */
+ * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:VOLUME, HV:IP:DIFFERS.
+ *
+ * With HV_IP_COST nothing is started: behind HV:IP:SAME come the lines of ip_cost_run.h
+ * and the stop COST DONE. */
 #include <Uefi.h>
 #include <Guid/Acpi.h>
 #include <Pi/PiMultiPhase.h> /* EFI_AP_PROCEDURE, which MpService.h does not include */
@@ -51,6 +54,9 @@
 #include "ip_same.h"
 _Static_assert(IP_HV_BYTES + 0x1000 <= IpLookShared && IP_CPU_BYTES + sizeof(IpSmpCpu) <= IpLookEach &&
                IpHostPool * 0x1000 <= IpLookTables, "the look program judges no less memory than is taken here");
+#if HV_IP_COST
+#include "ip_cost_run.h"
+#endif
 
 static EFI_BOOT_SERVICES *bs;
 static EFI_SYSTEM_TABLE *system_table;
@@ -428,6 +434,9 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #endif
     why = host_build(hv, image, &im, block - (uint64_t)image, pool_at, nested_at, (uint64_t)nested << 12, ids);
     if (why) return why;
+#if HV_IP_COST
+    ip_cost_before(timer.memory ? 0 : (uint16_t)timer.address);
+#endif
     screen("HV:IP: taking over the machine\r\n");
     ip_field("HV:IP:ENTER:RIP=", (uint64_t)IpTakeOver); ip_field(":ARRIVE=", c->start.arrive); ip_out("\r\n");
     ip_hv = hv;
@@ -560,10 +569,15 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
             ip_out("\r\n");
         }
         why = take_over(loaded);
+#if HV_IP_COST
+        (void)boot;
+        if (!why) why = ip_cost_behind();
+#else
         if (!why) {
             screen("HV:IP: the hypervisor runs, Windows starts next\r\n");
             why = boot(image, loaded);
         }
+#endif
     }
     if (!ip_inside) return refuse(why);
     screen_stop(why);
