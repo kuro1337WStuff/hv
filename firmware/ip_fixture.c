@@ -201,7 +201,32 @@ static void check_firmware_timer(void)
     ip_say("IP:FIXTURE:FIRMWARETIMER:PASS\r\n");
 }
 
-/** What a machine shows whose firmware has switched SVM off, and a port without a UART. */
+/** The log port is the model of ip_uart.h: the scratch register keeps two values, a byte
+ * comes back in loopback, LSR is 60h outside of it (PC16550D data sheet SNLS378C, pp. 22-24).
+ * The last line goes to THR and must not be in the log of a run: nothing is attached to
+ * the guest's port. LCR, MCR and the scratch register are put back. */
+static void check_log_port(void)
+{
+    const uint8_t lcr = __inbyte(0x3fb), mcr = __inbyte(0x3fc), scratch = __inbyte(0x3ff);
+    for (unsigned i = 0; i < 2; ++i) {
+        const uint8_t value = i ? 0x55 : 0xaa;
+        __outbyte(0x3ff, value);
+        if (__inbyte(0x3ff) != value) stop("FIXTURE LOG PORT");
+    }
+    __outbyte(0x3fb, 0x03); /* DLAB clear: offset 0 is RBR and THR */
+    __outbyte(0x3fc, 0x10); /* loopback */
+    __outbyte(0x3f8, 0xa5);
+    if (!(__inbyte(0x3fd) & 1) || __inbyte(0x3f8) != 0xa5) stop("FIXTURE LOG PORT");
+    __outbyte(0x3fc, 0x00);
+    if (__inbyte(0x3fd) != 0x60) stop("FIXTURE LOG PORT");
+    for (const char *t = "IP:FIXTURE:THR:LEAKED\r\n"; *t; ++t) __outbyte(0x3f8, (uint8_t)*t);
+    __outbyte(0x3fc, mcr);
+    __outbyte(0x3fb, lcr);
+    __outbyte(0x3ff, scratch);
+}
+
+/** What a machine shows whose firmware has switched SVM off, and a serial port with
+ * nothing attached. */
 static void check_instructions(void)
 {
     int r[4];
@@ -220,9 +245,7 @@ static void check_instructions(void)
         stop("FIXTURE INSTRUCTION");
     }
     if ((__readmsr(0xc0010114u) & 0x18) != 0x18) stop("FIXTURE VM CR");
-    __outbyte(0x3ff, 0x55);
-    for (uint16_t port = 0x3f8; port < 0x400; ++port) if (__inbyte(port) != 0xff) stop("FIXTURE LOG PORT");
-    if (__indword(0x3f8) != 0xffffffffu) stop("FIXTURE LOG PORT");
+    check_log_port();
     field("IP:FIXTURE:INSTRUCTIONS:UNLOCKED=", (uint64_t)unlocked); ip_say("\r\n");
 }
 

@@ -447,12 +447,13 @@
  * 1 the block is loader data (MEMORY TYPE), 2 its first page is visible to the guest
  * (HV MEMORY VISIBLE), 3 EFER reads with SVME (SAME), 4 the clock's rate is wrong by an
  * eighth (CLOCK), 5 V_INTR_MASKING is set (ENTRY INTR MASKING), 6 the firmware's GDT is
- * kept (HOST GDT), 7 the fixture shuts its processor down (GUEST SHUTDOWN). */
+ * kept (HOST GDT), 7 the fixture shuts its processor down (GUEST SHUTDOWN), 8 the hidden
+ * ports answer IN with ones (FIXTURE LOG PORT). */
 #ifndef HV_FAULT_IP
 #define HV_FAULT_IP 0
 #endif
-#if HV_FAULT_IP < 0 || HV_FAULT_IP > 7
-#error hv_config.h: HV_FAULT_IP is 0 to 7
+#if HV_FAULT_IP < 0 || HV_FAULT_IP > 8
+#error hv_config.h: HV_FAULT_IP is 0 to 8
 #endif
 #if HV_FAULT_IP && !HV_INPLACE
 #error hv_config.h: HV_FAULT_IP is built with HV_INPLACE = 1 only
@@ -563,8 +564,8 @@ enum {
  * (HV_SMP_FIXTURE 7); 91h the event fixture and 94h the multiprocessor fixture
  * with HV_FAULT_REG, 90h more than without it; A1h the breakpoint guest and A2h
  * its negative (HV_BREAKPOINTS); B1h to B5h the reset fixture
- * (HV_RESET_FIXTURE 1 to 5); D0h the in-place hypervisor and D1h to D7h its
- * negatives (HV_FAULT_IP 1 to 7); D8h the image that times instructions
+ * (HV_RESET_FIXTURE 1 to 5); D0h the in-place hypervisor and D1h to D8h its
+ * negatives (HV_FAULT_IP 1 to 8); E0h the image that times instructions
  * (HV_IP_COST). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
@@ -602,7 +603,7 @@ enum {
 #elif HV_APSTART_OBSERVE
 #define HV_CFG_FIXTURE 0x70
 #elif HV_IP_COST
-#define HV_CFG_FIXTURE 0xd8
+#define HV_CFG_FIXTURE 0xe0
 #elif HV_INPLACE
 #define HV_CFG_FIXTURE (0xd0 + HV_FAULT_IP)
 #else

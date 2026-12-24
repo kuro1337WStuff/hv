@@ -430,6 +430,7 @@ if /i "%~2"=="clock" set "IP_FAULT=4"
 if /i "%~2"=="masking" set "IP_FAULT=5"
 if /i "%~2"=="gdt" set "IP_FAULT=6"
 if /i "%~2"=="shutdown" set "IP_FAULT=7"
+if /i "%~2"=="port-ones" set "IP_FAULT=8"
 if not defined IP_FAULT (echo Unexpected inplace firmware build argument: %2 & exit /b 1)
 set "EFI=IPLOAD%IP_FAULT%"
 set "ISO=hv-inplace"

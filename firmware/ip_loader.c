@@ -470,8 +470,8 @@ static VOID EFIAPI boot_services_end(EFI_EVENT event, VOID *context)
  * it needed to load this program (UEFI p. 142), and then the disk with the operating system
  * has no volume yet, while the rule of ip_volume.h has to see all of them. A handle that is
  * no controller is refused by the firmware, which does no harm. Called behind the entry, so
- * that a driver for serial ports does not find the log port and set it up anew. The line
- * comes first: a driver that hangs is then seen as such. */
+ * that a driver for serial ports meets the model of ip_uart.h and does not set up the real
+ * log port anew. The line comes first: a driver that hangs is then seen as such. */
 static void connect_all(void)
 {
     EFI_HANDLE *handles = 0;
