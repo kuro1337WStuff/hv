@@ -109,7 +109,7 @@ class Board:
             if process != PROCESS:
                 return 'MEMORY NOT PRESENT'
             return CODE.ljust(0x1000, b'\0')[address - BASE - 0x1000:][:size]
-        if kind == h.ARM:
+        if kind in (h.ARM, h.DISARM):
             return struct.pack('<2Q', 0, 4)
         if kind == h.SITE:
             return struct.pack('<11Q', self.down, 4, PROCESS, BASE + 0x1080, 3, not self.down, 70000, 0, 0, 0, 0)
@@ -257,13 +257,41 @@ class HvOrderTest(unittest.TestCase):
         analyst = h.Analyst(self.session(board), self.lines.append)
         analyst.do('arm 0x1000 0x2000')
         analyst.do('leave --keep 0')
-        self.assertEqual((board.done[-2:], analyst.sites), ([(h.BYE, h.KEEP), (h.RESUME,)], {0}))
+        self.assertEqual((board.done[-3:], analyst.sites), ([(h.BYE, h.KEEP), (h.RESUME,), (h.SITE, 0)], {0: 4}))
         analyst.do('leave 0')
-        self.assertEqual((board.done[-2:], analyst.sites), ([(h.BYE, 0), (h.HELLO,)], set()))
+        self.assertEqual((board.done[-2:], analyst.sites), ([(h.BYE, 0), (h.HELLO,)], {}))
         for wrong in ('leave --keep', 'leave 1 2', 'leave --keep 1 2', 'leave'):
             with self.assertRaises(h.Refused, msg=wrong):
                 analyst.do(wrong)
         self.assertTrue(board.on)
+
+    def test_kept_site_is_gone(self):
+        """That machine has started anew: Resume succeeds there too, but its list of sites is empty. Or
+        somebody else has said Hello: then the ID is the same, and the site is down. A pause is not that."""
+        class Anew(Board):
+            def _answer(self, kind, words):
+                return bytes(88) if kind == h.SITE else super()._answer(kind, words)
+
+        code, lines = self.main(Anew(), 'arm 0x1000 0x2000', 'leave --keep 0', 'records')
+        self.assertEqual((code, lines[-2]), (1, 'session again exits=77'))
+        self.assertTrue(lines[-1].startswith('refused leave: gone: site 0.'), lines[-1])
+        for down, code in ((h.DOWN.index('session'), 1), (2, 0)):
+            board = Board()
+            board.down = down
+            self.assertEqual(self.main(board, 'arm 0x1000 0x2000', 'leave --keep 0')[0], code)
+
+    def test_interrupted_before_the_answer_to_keep(self):
+        """The hypervisor has kept the sites already, so a Bye alone would leave them armed."""
+        class Cut(Board):
+            def _answer(self, kind, words):
+                answer = super()._answer(kind, words)
+                if (kind, *words) == (h.BYE, h.KEEP):
+                    raise KeyboardInterrupt
+                return answer
+
+        board = Cut()
+        self.assertEqual(self.main(board, 'leave --keep 5')[0], 1)
+        self.assertEqual(board.done[-3:], [(h.BYE, h.KEEP), (h.HELLO,), (h.BYE, 0)])
 
     def test_interrupted_with_kept_sites(self):
         """Nobody has a session while Ctrl+C comes, but the sites are up: Hello takes them down."""
@@ -291,6 +319,35 @@ class HvOrderTest(unittest.TestCase):
             self.assertEqual((self.main(board)[0], board.done), (0, [(h.HELLO,), (h.BYE, h.SILENCE)]))
         with self.assertRaises(SystemExit):
             self.main(Board(), 'quiet', 'state')
+
+    def test_lost_answer_to_quiet(self):
+        """Behind it nobody listens, so the order cannot be asked for again. Only an order that was taken to
+        its end counts, and only for `quiet`."""
+        class Silent(Board):
+            def _take(self, byte):
+                if self.on or not self.done:
+                    super()._take(byte)
+
+        code, lines = self.main(Silent(mute=(2,)), 'quiet')
+        self.assertEqual(code, 0)
+        self.assertIn('the answer was lost', lines[-1])
+        self.assertEqual(self.main(Silent(mute=(3,)), 'state')[0], 2)
+        self.assertEqual(self.main(Board(lose=range(20, 100000)), 'quiet')[0], 2)
+
+    def test_full_disk(self):
+        """The error is told, and the session ends all the same, though the disk stays full."""
+        for option in ('--log', '--raw'):
+            board = Board(noise=b'HV:IP:X\r\n')
+
+            def write(data):
+                if (h.STATE,) in board.done:
+                    raise OSError(28, 'No space left on device')
+
+            full = mock.Mock()
+            full.write.side_effect, full.close.side_effect = write, OSError(28, 'No space left on device')
+            with mock.patch.object(h, 'open', lambda path, *rest, **more: full if path == 'FULL' else open(path, *rest, **more), create=True):
+                code = self.main(board, option, 'FULL', 'state', 'processors')[0]
+            self.assertEqual((code, board.on, board.done), (2, False, [(h.HELLO,), (h.STATE,), (h.BYE, 0)]), option)
 
     def test_replay(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -353,7 +410,7 @@ class HvOrderTest(unittest.TestCase):
         board = Board()
         board.records = [record() for _ in range(3)]
         analyst = h.Analyst(self.session(board), self.lines.append)
-        analyst.sites = {0}
+        analyst.sites = {0: 4}
         board.down = 2
         begin = h.time.monotonic()
         with self.assertRaises(h.Refused):
@@ -361,12 +418,12 @@ class HvOrderTest(unittest.TestCase):
         self.assertLess(h.time.monotonic() - begin, 30)
         told = 'site 0 is not up: paused: breakpoint repeated'
         self.assertEqual((self.lines[3], self.lines.count(told), len(self.lines)), (told, 1, 11))
-        analyst.sites = {0, 1}
+        analyst.sites = {0: 4, 1: 5}
         begin = h.time.monotonic()
         with self.assertRaises(h.Refused):
             analyst.do('records 0.5')
         self.assertGreaterEqual(h.time.monotonic() - begin, 0.5)
-        analyst.sites = {1}  # the other one is not of this session
+        analyst.sites = {1: 5}  # the other one is not of this session
         analyst.do('records')
 
     def test_paused_site_is_given_up(self):
@@ -377,10 +434,32 @@ class HvOrderTest(unittest.TestCase):
 
         board = Paused()
         analyst = h.Analyst(self.session(board), self.lines.append)
-        analyst.sites, board.down = {0}, 2
+        analyst.sites, board.down = {0: 4}, 2
         with self.assertRaises(h.Refused):
             analyst.do('disarm 0')
         analyst.do('records')
+
+    def test_site_hit_faster_than_the_line(self):
+        """There is always one more record. Behind its time `records` takes those that can have waited, and
+        before it any number."""
+        class Hot(Board):
+            def _answer(self, kind, words):
+                if kind == h.RECORD:
+                    assert self.done.count((h.RECORD,)) <= h.WAITING, 'no end'
+                    self.records = [record()]
+                return super()._answer(kind, words)
+
+        board = Hot()
+        code, lines = self.main(board, 'arm 0x1000 0x2000', 'records', 'disarm 0')
+        self.assertEqual((code, board.done.count((h.RECORD,)), board.done[-2:]), (0, h.WAITING, [(h.DISARM, 0), (h.BYE, 0)]))
+        self.assertIn('records end lost=6, and more may wait', lines)
+        board = Board()
+        board.records, board.down = [record() for _ in range(h.WAITING + 6)], 2
+        analyst = h.Analyst(self.session(board), self.lines.append)
+        analyst.sites = {0: 4}
+        with self.assertRaises(h.Refused):
+            analyst.do('records 60')
+        self.assertEqual((sum(line.startswith('record ') for line in self.lines), self.lines[-1]), (h.WAITING + 6, 'records end lost=6'))
 
     def test_line_is_gone(self):
         link = h.Tcp.__new__(h.Tcp)
