@@ -314,13 +314,15 @@ static void ip_message_to(IpCpu *c, const IpSmpMessage *m, uint32_t which)
         ip_smp_send_begin(s);
         const IpSmpState state = (IpSmpState)s->state;
         const IpSmpAct act = ip_smp_judge((IpSmpKind)m->kind, state, !which, m->x2);
-        if (act == IpSmpSend && m->kind == IpSmpNmi) ip_apic_send(c, m->low & IpIcrForm, s->id);
+        const int inside = act == IpSmpSend && ip_smp_send_inside((IpSmpKind)m->kind, state);
+        const int goes = inside && (m->kind == IpSmpNmi || ip_smp_init_step(s, state));
+        if (goes) ip_apic_send(c, m->low & IpIcrForm, s->id);
         ip_smp_send_end(s);
+        if (goes) return;
         switch (act) {
         case IpSmpSend:
-            if (m->kind == IpSmpNmi) return;
-            if (!ip_smp_init_step(s, state)) break;
-            if (state == IpSmpForeign) ip_senders_done(which);
+            if (inside || !ip_smp_init_step(s, state)) break;
+            ip_senders_done(which);
             ip_apic_send(c, m->low & IpIcrForm, s->id);
             return;
         case IpSmpDrop:

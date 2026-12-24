@@ -261,6 +261,13 @@ static inline int ip_smp_init_step(IpSmpCpu *c, IpSmpState from)
 static inline void ip_smp_send_begin(IpSmpCpu *c) { IP_SMP_STEP(); _InterlockedIncrement(&c->sending); }
 static inline void ip_smp_send_end(IpSmpCpu *c) { IP_SMP_STEP(); _InterlockedDecrement(&c->sending); }
 
+/** Must a message that goes out have left before ip_smp_send_end()? An NMI, see there. An INIT
+ * for a processor in the guest as well, with its step of the state: another INIT, of a device
+ * or of SMM, can make the target leave in between, and the one that is still to come would find
+ * R_INIT = 0 and be a real one that processor 0 has not sent. An INIT for a foreign processor
+ * goes out behind ip_smp_send_end(), for its sender waits until `sending` is 0. */
+static inline int ip_smp_send_inside(IpSmpKind kind, IpSmpState state) { return kind == IpSmpNmi || state == IpSmpGuest; }
+
 /** May an NMI with a logical destination go out as the guest wrote it, as far as this processor
  * is concerned? Nobody knows whether it is a target, so it cannot be left in `noted`. Asked
  * between ip_smp_send_begin() and ip_smp_send_end(), with the message in between as well. */

@@ -42,6 +42,7 @@ typedef struct {
     long latch[Most]; /* an NMI is held, bit 0 a kick, bit 1 the guest's; two merge, which is assumed here */
     long sx[Most];    /* a redirected INIT has arrived */
     long init[Most];  /* in the INIT state */
+    long real[Most];  /* R_INIT is 0: the next INIT is a real one */
     long over[Most];  /* this processor's program has nothing more to ask */
     long given;       /* NMIs the guest got */
     long merged;      /* NMIs that found another one in the latch */
@@ -197,6 +198,13 @@ static int kick(int i)
     else kick_arrives(i);
     ip_smp_send_end(&w.c[i]);
     return 1;
+}
+/** An INIT that processor 0 has not sent. */
+static void guest_init_out(int i)
+{
+    step();
+    CHECK(!w.real[i] && !w.init[i]);
+    w.sx[i]=1;
 }
 static void guest_nmi_out(int i)
 {
@@ -450,6 +458,39 @@ static void logical_sender(void)
     ip_smp_send_end(&w.c[0]);
     over(2);
 }
+/** An INIT of the guest, as ip_message_to() sends it to a processor that is not foreign. */
+static void guest_init_to(int target)
+{
+    for (;;) {
+        ip_smp_send_begin(&w.c[target]);
+        step();
+        const IpSmpState s=(IpSmpState)w.c[target].state;
+        const IpSmpAct act=ip_smp_judge(IpSmpInit,s,0,0);
+        CHECK(act==IpSmpDrop || s==IpSmpGuest);
+        const int inside=act==IpSmpSend && ip_smp_send_inside(IpSmpInit,s);
+        if (!inside) ip_smp_send_end(&w.c[target]);
+        const int goes=act==IpSmpSend && ip_smp_init_step(&w.c[target],s);
+        if (goes) guest_init_out(target);
+        if (inside) ip_smp_send_end(&w.c[target]);
+        if (goes || act==IpSmpDrop) return;
+    }
+}
+static void init_message_sender(void) { guest_init_to(0); over(1); }
+/** As ip_leave() to its end. The INIT of a device has arrived before the first step; one that
+ * a device sends behind R_INIT = 0 is a real one, and nothing here can hold it back. */
+static void init_leaving_target(void)
+{
+    leave(0);
+    w.sx[0]=0;
+    (void)ip_smp_init_step(&w.c[0],IpSmpGuest);
+    drain(0);
+    w.sx[0]=0; /* the last window takes another one as well */
+    step();
+    CHECK(!w.sx[0]); /* held with GIF = 0, it would be a real one from here on */
+    w.real[0]=1;
+    CHECK(ip_smp_get_ready(&w.b,&w.c[0]));
+}
+static void init_message_after(void) { CHECK(w.real[0] && !w.c[0].sending && w.c[0].state==IpSmpReady); }
 /** What carries the kicks when `late` is set. */
 static void carrier(void)
 {
@@ -530,6 +571,9 @@ static void orders(void)
     explore("NMI message, then the INIT of a device",&from,2,leaving_target,leaving_device_first,0,leaving_after);
     explore("NMI message beside a map change",&from,3,given_target,message_sender,given_maker,message_after);
     explore("logical NMI against leaving",&from,3,leaving_target,leaving_first,logical_sender,leaving_after);
+    from.sx[0]=1;
+    explore("INIT message against the INIT of a device",&from,2,init_leaving_target,init_message_sender,0,init_message_after);
+    from.sx[0]=0;
     from.late=1;
     explore("x2APIC: NMI message against leaving",&from,3,leaving_target,leaving_nmi_first,carrier,leaving_after);
     from.late=0;
