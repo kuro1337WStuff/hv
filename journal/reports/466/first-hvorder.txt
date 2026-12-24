@@ -1,0 +1,115 @@
+session version=1 window=15 processors=4 hz=4300059197
+found hvcalls.exe process=0x197414000 base=0x7ff6a8e30000
+arm site=0 id=1
+record site=0 id=1 cpu=1 tsc=135360104391 at=28.874229 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x202 lost=0
+  rax=7ff6a8e31000 rcx=2 rdx=cff rbx=fa1 rsp=13d9f5fa08 rbp=7d0 rsi=0 rdi=2 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 f9f 1754 7d0
+record site=0 id=1 cpu=3 tsc=143962736838 at=30.874813 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x202 lost=0
+  rax=7ff6a8e31000 rcx=3 rdx=23d0 rbx=1771 rsp=13d9f5fa08 rbp=7d0 rsi=0 rdi=3 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 176f 1754 7d0
+record site=0 id=1 cpu=1 tsc=152560751498 at=32.874324 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x202 lost=0
+  rax=7ff6a8e31000 rcx=4 rdx=104e rbx=1f41 rsp=13d9f5fa08 rbp=7d0 rsi=0 rdi=4 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 1f3f 1754 7d0
+record site=0 id=1 cpu=3 tsc=161155944665 at=34.873179 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x246 lost=0
+  rax=7ff6a8e31000 rcx=5 rdx=afc rbx=2710 rsp=13d9f5fa08 rbp=7d0 rsi=0 rdi=5 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 270e 1754 7d0
+record site=0 id=1 cpu=1 tsc=169756500797 at=36.873280 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x246 lost=0
+  rax=7ff6a8e31000 rcx=6 rdx=ef6 rbx=2ee0 rsp=13d9f5fa08 rbp=7d0 rsi=2710 rdi=6 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 2ede 6 7ff6a8e55f83
+record site=0 id=1 cpu=3 tsc=178358529202 at=38.873725 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x246 lost=0
+  rax=7ff6a8e31000 rcx=7 rdx=204f rbx=36b0 rsp=13d9f5fa08 rbp=7d0 rsi=2710 rdi=7 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 36ae 6 7ff6a8e55f83
+record site=0 id=1 cpu=0 tsc=186960266188 at=40.874101 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x202 lost=0
+  rax=7ff6a8e31000 rcx=8 rdx=80b rbx=3e81 rsp=13d9f5fa08 rbp=7d0 rsi=2710 rdi=8 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 3e7f 6 7ff6a8e55f83
+record site=0 id=1 cpu=3 tsc=195559703058 at=42.873943 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x202 lost=0
+  rax=7ff6a8e31000 rcx=9 rdx=1bf rbx=4651 rsp=13d9f5fa08 rbp=7d0 rsi=2710 rdi=9 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 464f 6 7ff6a8e55f83
+record site=0 id=1 cpu=1 tsc=204158699688 at=44.873682 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x246 lost=0
+  rax=7ff6a8e31000 rcx=a rdx=1e8b rbx=4e20 rsp=13d9f5fa08 rbp=7d0 rsi=2710 rdi=a r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 4e1e 6 7ff6a8e55f83
+record site=0 id=1 cpu=2 tsc=212760085121 at=46.873976 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x202 lost=0
+  rax=7ff6a8e31000 rcx=b rdx=2f2 rbx=55f1 rsp=13d9f5fa08 rbp=7d0 rsi=4e20 rdi=b r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 55ef b 7ff6a8e55f83
+record site=0 id=1 cpu=3 tsc=221356268605 at=48.873061 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x246 lost=0
+  rax=7ff6a8e31000 rcx=c rdx=64d rbx=5dc0 rsp=13d9f5fa08 rbp=7d0 rsi=4e20 rdi=c r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 5dbe b 7ff6a8e55f83
+record site=0 id=1 cpu=2 tsc=229963093659 at=50.874621 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x202 lost=0
+  rax=7ff6a8e31000 rcx=d rdx=1c26 rbx=6591 rsp=13d9f5fa08 rbp=7d0 rsi=4e20 rdi=d r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 658f b 7ff6a8e55f83
+record site=0 id=1 cpu=2 tsc=238563340070 at=52.874651 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x202 lost=0
+  rax=7ff6a8e31000 rcx=e rdx=1d3b rbx=6d61 rsp=13d9f5fa08 rbp=7d0 rsi=4e20 rdi=e r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 6d5f b 7ff6a8e55f83
+record site=0 id=1 cpu=1 tsc=247163935798 at=54.874762 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x202 lost=0
+  rax=7ff6a8e31000 rcx=f rdx=2186 rbx=7531 rsp=13d9f5fa08 rbp=7d0 rsi=4e20 rdi=f r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 752f b 7ff6a8e55f83
+record site=0 id=1 cpu=2 tsc=255758900687 at=56.873563 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x246 lost=0
+  rax=7ff6a8e31000 rcx=10 rdx=19e4 rbx=7d00 rsp=13d9f5fa08 rbp=7d0 rsi=7531 rdi=10 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 7cfe 10 7ff6a8e55f83
+record site=0 id=1 cpu=1 tsc=264363525084 at=58.874611 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x202 lost=0
+  rax=7ff6a8e31000 rcx=11 rdx=1bbe rbx=84d1 rsp=13d9f5fa08 rbp=7d0 rsi=7531 rdi=11 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 84cf 10 7ff6a8e55f83
+record site=0 id=1 cpu=3 tsc=272958989086 at=60.873529 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x246 lost=0
+  rax=7ff6a8e31000 rcx=12 rdx=1889 rbx=8ca0 rsp=13d9f5fa08 rbp=7d0 rsi=7531 rdi=12 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 8c9e 10 7ff6a8e55f83
+record site=0 id=1 cpu=2 tsc=281556509735 at=62.872925 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x246 lost=0
+  rax=7ff6a8e31000 rcx=13 rdx=e7 rbx=9470 rsp=13d9f5fa08 rbp=7d0 rsi=7531 rdi=13 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 946e 10 7ff6a8e55f83
+record site=0 id=1 cpu=1 tsc=290163911588 at=64.874618 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x202 lost=0
+  rax=7ff6a8e31000 rcx=14 rdx=1c04 rbx=9c41 rsp=13d9f5fa08 rbp=7d0 rsi=7531 rdi=14 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 9c3f 10 7ff6a8e55f83
+record site=0 id=1 cpu=1 tsc=298763879768 at=66.874583 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x202 lost=0
+  rax=7ff6a8e31000 rcx=15 rdx=1a86 rbx=a411 rsp=13d9f5fa08 rbp=7d0 rsi=9c41 rdi=15 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 a40f 15 7ff6a8e55f83
+record site=0 id=1 cpu=1 tsc=307358498190 at=68.873304 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x246 lost=0
+  rax=7ff6a8e31000 rcx=16 rdx=fbf rbx=abe0 rsp=13d9f5fa08 rbp=7d0 rsi=9c41 rdi=16 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 abde 15 7ff6a8e55f83
+record site=0 id=1 cpu=0 tsc=315962308323 at=70.874163 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x202 lost=0
+  rax=7ff6a8e31000 rcx=17 rdx=a52 rbx=b3b1 rsp=13d9f5fa08 rbp=7d0 rsi=9c41 rdi=17 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 b3ae 15 7ff6a8e55f83
+record site=0 id=1 cpu=2 tsc=324558698500 at=72.873296 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x246 lost=0
+  rax=7ff6a8e31000 rcx=18 rdx=f40 rbx=bb80 rsp=13d9f5fa08 rbp=7d0 rsi=9c41 rdi=18 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 bb7e 15 7ff6a8e55f83
+record site=0 id=1 cpu=2 tsc=333162185392 at=74.874079 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x202 lost=0
+  rax=7ff6a8e31000 rcx=19 rdx=6ea rbx=c351 rsp=13d9f5fa08 rbp=7d0 rsi=9c41 rdi=19 r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 c34f 15 7ff6a8e55f83
+record site=0 id=1 cpu=1 tsc=341757907929 at=76.873057 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x246 lost=0
+  rax=7ff6a8e31000 rcx=1a rdx=600 rbx=cb20 rsp=13d9f5fa08 rbp=7d0 rsi=c351 rdi=1a r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 cb1e 1a 7ff6a8e55f83
+record site=0 id=1 cpu=1 tsc=350357397131 at=78.872911 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x246 lost=0
+  rax=7ff6a8e31000 rcx=1b rdx=48 rbx=d2f0 rsp=13d9f5fa08 rbp=7d0 rsi=c351 rdi=1b r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 d2ee 1a 7ff6a8e55f83
+record site=0 id=1 cpu=3 tsc=358963779072 at=80.874367 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x202 lost=0
+  rax=7ff6a8e31000 rcx=1c rdx=122a rbx=dac1 rsp=13d9f5fa08 rbp=7d0 rsi=c351 rdi=1c r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 dabf 1a 7ff6a8e55f83
+record site=0 id=1 cpu=2 tsc=367561132106 at=82.873724 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x246 lost=0
+  rax=7ff6a8e31000 rcx=1d rdx=2015 rbx=e290 rsp=13d9f5fa08 rbp=7d0 rsi=c351 rdi=1d r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 e28e 1a 7ff6a8e55f83
+record site=0 id=1 cpu=2 tsc=376164245952 at=84.874421 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x202 lost=0
+  rax=7ff6a8e31000 rcx=1e rdx=143a rbx=ea61 rsp=13d9f5fa08 rbp=7d0 rsi=c351 rdi=1e r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 ea5f 1a 7ff6a8e55f83
+record site=0 id=1 cpu=0 tsc=384764771643 at=86.874516 rip=0x7ff6a8e31000 cr3=0x197414000 cpl=3 rflags=0x202 lost=0
+  rax=7ff6a8e31000 rcx=1f rdx=1809 rbx=f231 rsp=13d9f5fa08 rbp=7d0 rsi=ea61 rdi=1f r8=7ff6a8e55f83 r9=7ffef000 r10=546c6148 r11=fffffffffe07a5f7 r12=5e6c r13=7d0 r14=2710 r15=61a80
+  stack 7ff6a8e31246 f22f 1f 7ff6a8e55f83
+records end lost=0
+site up id=1 process=0x197414000 address=0x7ff6a8e31000 cpl=3 hits=30
+  processor 0 held=1 hits=3 interrupted=0 foreign=0 waits=0 kicked=0
+  processor 1 held=1 hits=11 interrupted=0 foreign=0 waits=0 kicked=0
+  processor 2 held=1 hits=9 interrupted=0 foreign=0 waits=0 kicked=0
+  processor 3 held=1 hits=7 interrupted=0 foreign=0 waits=0 kicked=0
+disarm site=0 id=1
+records end lost=0
+site order id=1 process=0x197414000 address=0x7ff6a8e31000 cpl=3 hits=30
+  processor 0 held=0 hits=3 interrupted=0 foreign=0 waits=0 kicked=0
+  processor 1 held=0 hits=11 interrupted=0 foreign=0 waits=0 kicked=0
+  processor 2 held=0 hits=9 interrupted=0 foreign=0 waits=0 kicked=0
+  processor 3 held=0 hits=7 interrupted=0 foreign=0 waits=0 kicked=0
+processor 0 id=0 state=guest exits=163573
+processor 1 id=1 state=guest exits=1167
+processor 2 id=2 state=guest exits=1131
+processor 3 id=3 state=guest exits=1138
+processor 0 id=0 state=guest exits=187483
+processor 1 id=1 state=guest exits=1167
+processor 2 id=2 state=guest exits=1131
+processor 3 id=3 state=guest exits=1138
+state session=1 orders=441 damaged=0 listened=167549

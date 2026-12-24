@@ -8,6 +8,10 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[466 · A program in Windows, watched from another machine's end of the line](trials/466.md) — `feature/inplace-orders` at `3ed6f2f7`. Not as declared.** Found, breakpoint set, records read, in both boots. In one the second session never began.
+
+**[465 · Orders to the hypervisor over a serial line](trials/465.md) — `feature/inplace-orders` at `3ed6f2f7`.** Seven boots as declared.
+
 **[464 · The breakpoint in a Windows program, after the review](trials/464.md) — `feature/inplace-breakpoint` at `6de760e2`.** The state that was merged. Two boots as declared.
 
 **[463 · The breakpoint after its review, with requests in the middle](trials/463.md) — `feature/inplace-breakpoint` at `6de760e2`.** Seven boots as declared.
