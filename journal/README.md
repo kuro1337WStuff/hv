@@ -8,6 +8,18 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[426 · The same image with one processor](trials/426.md) — `feature/inplace-smp` at `76cd682f`.** Windows, as declared.
+
+**[425 · Windows on four processors, on its own disk](trials/425.md) — `feature/inplace-smp` at `76cd682f`.** The state that was merged. Two boots as declared.
+
+**[424 · The repaired code for all processors](trials/424.md) — `feature/inplace-smp` at `76cd682f`.** One to eight processors, and fourteen faults that stop by name.
+
+**[423 · Windows does not find the hidden device](trials/423.md) — `feature/inplace-card` at `c36243d9`.** Its device list lacks the sound device and nothing else.
+
+**[422 · A device that the guest cannot find](trials/422.md) — `feature/inplace-card` at `c36243d9`.** Preparation for the serial card of the real test PC.
+
+**[421 · Ten starts of Windows on four processors](trials/421.md) — `feature/inplace-smp` at `e623c378`.** Ten of ten as declared.
+
 **[420 · The guest for all processors beneath the hypervisor](trials/420.md) — `feature/inplace-smp` at `e623c378`.** Two, four and eight processors, and two faults that stop by name.
 
 **[419 · Half an hour of load and three restarts on four processors](trials/419.md) — `feature/inplace-smp` at `778666ac`.** Windows, as declared. The exits of the interrupt controller's page are the next step.
