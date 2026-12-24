@@ -23,6 +23,7 @@ set "STOCK_EXTRA_ASM="
 set "OPT=/O1"
 set "EXTRA_OBJ_PREFIX=build\pkg_"
 set "IP_FAULT="
+set "IP_NAME="
 set "IP_LOOK="
 set "GUEST_FAULT="
 set "BOOT_MANAGER="
@@ -426,7 +427,7 @@ rem A second C file of the image; its object is beside that of an ASM file of th
 cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fo"%EXTRA_OBJ_PREFIX%c_%1.obj" "firmware\%1.c" || exit /b 1
 set "EXTRA_OBJS=%EXTRA_OBJS% %EXTRA_OBJ_PREFIX%c_%1.obj"
 exit /b 0
-rem ---- inplace [fixture | <negative> | look] (firmware\ip_loader.c, HV_INPLACE=1) ----
+rem ---- inplace [fixture | x2apic | <negative> | look] (firmware\ip_loader.c, HV_INPLACE=1) ----
 rem With the word look it is another program, ip_look.c, which only reads the
 rem machine, prints and returns: build\hv-inplace-look.iso (HV_IP_LOOK=1).
 rem With guest-alone it is the guest for all processors (ip_fixture_smp.c) without
@@ -440,6 +441,7 @@ rem ip_fixture.c in the boot manager's place, and the loader prefers the volume
 rem it came from: build\hv-inplace-fixture[-<negative>].iso. The loader is the
 rem same file in both. The negatives are the values of HV_FAULT_IP
 rem (hv_config.h), each of which has to end in the stop named there.
+rem x2apic is the same fixture with every processor in x2APIC mode (HV_IP_X2APIC).
 :inplace_config
 if not "%~3"=="" (echo Unexpected inplace firmware build argument: %3 & exit /b 1)
 if /i "%~2"=="look" (
@@ -479,20 +481,24 @@ if /i "%~2"=="stale-map" set "IP_FAULT=13"
 if /i "%~2"=="no-init" set "IP_FAULT=14"
 if /i "%~2"=="no-nmi" set "IP_FAULT=15"
 if /i "%~2"=="stop-fault" set "IP_FAULT=16"
+if /i "%~2"=="x2apic" set "IP_FAULT=0"
 if not defined IP_FAULT (echo Unexpected inplace firmware build argument: %2 & exit /b 1)
-set "EFI=IPLOAD%IP_FAULT%"
+set "IP_NAME=%IP_FAULT%"
+if /i "%~2"=="x2apic" set "IP_NAME=X"
+set "EFI=IPLOAD%IP_NAME%"
 set "ISO=hv-inplace"
 if not "%~2"=="" set "ISO=hv-inplace-fixture"
-if not "%IP_FAULT%"=="0" set "ISO=hv-inplace-fixture-%~2"
-if not "%~2"=="" set "BOOT_MANAGER=build\IPFIX%IP_FAULT%.EFI"
+if not "%IP_NAME%"=="0" set "ISO=hv-inplace-fixture-%~2"
+if not "%~2"=="" set "BOOT_MANAGER=build\IPFIX%IP_NAME%.EFI"
 set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=%IP_FAULT% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+if /i "%~2"=="x2apic" set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_X2APIC=1"
 exit /b 0
 :inplace_fixture
 ml64 /nologo /c /Fo"build\ipx_gates.obj" firmware\ip_fixture_gates.asm || exit /b 1
 ml64 /nologo /c /Fo"build\ipx_smp.obj" firmware\ip_fixture_smp.asm || exit /b 1
 cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\ipx_c_smp.obj firmware\ip_fixture_smp.c || exit /b 1
-cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\IPFIX%IP_FAULT%.obj firmware\ip_fixture.c || exit /b 1
-link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\IPFIX%IP_FAULT%.map /out:%BOOT_MANAGER% build\IPFIX%IP_FAULT%.obj build\ipx_gates.obj build\ipx_c_smp.obj build\ipx_smp.obj build\ipl_ip_call.obj build\ipl_ip_selectors.obj || exit /b 1
+cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\IPFIX%IP_NAME%.obj firmware\ip_fixture.c || exit /b 1
+link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\IPFIX%IP_NAME%.map /out:%BOOT_MANAGER% build\IPFIX%IP_NAME%.obj build\ipx_gates.obj build\ipx_c_smp.obj build\ipx_smp.obj build\ipl_ip_call.obj build\ipl_ip_selectors.obj || exit /b 1
 exit /b 0
 rem ---- l1-stock-uefi configuration (firmware\hv_config.h) ----
 rem   build.cmd l1-stock-uefi debug|release|bench [word]...

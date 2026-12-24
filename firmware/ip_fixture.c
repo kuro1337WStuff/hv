@@ -10,6 +10,9 @@
  * comes the guest of ip_fixture_smp.h, which starts them all again and lets them send each
  * other messages at the same time.
  *
+ * With HV_IP_X2APIC each processor switches its APIC to x2APIC mode first, and everything
+ * behind that is the same.
+ *
  * The log port is hidden, so its lines and its verdict go through the calls of ip_call.h.
  * A failure ends the run with a stop of its name, success with FIXTURE DONE.
  *
@@ -71,6 +74,20 @@ static void apic_find(void)
     if (!(base >> 11 & 1)) stop("FIXTURE APIC OFF");
     apic_x2 = base >> 10 & 1;
     apic_base = base & UINT64_C(0x000ffffffffff000);
+}
+/** Bits 11 and 10 of APIC_BASE together (p. 1150). CPUID Fn1 ECX[21] offers the mode (24594
+ * Rev. 3.39 p. 1957). An INIT keeps it (p. 1151), so at a later start it is there already. */
+static void apic_x2_on(void)
+{
+#if HV_IP_X2APIC
+    int r[4];
+    __cpuid(r, 1);
+    if (!(r[2] >> 21 & 1)) stop("FIXTURE NO X2APIC");
+    apic_find();
+    if (!apic_x2) __writemsr(0x1b, __readmsr(0x1b) | 0x400);
+    apic_find();
+    if (!apic_x2) stop("FIXTURE X2APIC");
+#endif
 }
 static void apic_write(unsigned offset, uint32_t value)
 {
@@ -501,6 +518,7 @@ static void other_main(void)
 {
     const uint32_t me = other_index;
     other_state = OtherHere;
+    apic_x2_on();
     check_block_again();
     check_instructions();
     check_timer();
@@ -618,6 +636,7 @@ static void alone(void)
     const uint64_t cr4 = __readcr4();
     if (cr4 & 0x80) { __writecr4(cr4 & ~UINT64_C(0x80)); __writecr4(cr4); }
     overwrite();
+    apic_x2_on();
     check_registers("ALONE", 1);
     check_block_again();
     check_instructions();
