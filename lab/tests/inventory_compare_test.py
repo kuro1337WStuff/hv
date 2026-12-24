@@ -133,6 +133,13 @@ class InventoryCompareTest(unittest.TestCase):
         at = lines.index('TIME cost.cpuid')
         self.assertEqual(sum('count:7000,8000,9000' in line for line in lines[at + 1:at + 5]), 2)
 
+    def test_the_uptime_in_the_event_log_is_a_time(self):
+        texts = [text.replace('fact insn.vmrun', f'fact event.EventLog.6013.00=<Data>{up}</Data>\nfact insn.vmrun')
+                 for text, up in zip(self.outputs(), (5, 5, 10, 10))]
+        code, lines, _ = self.run_on(texts)
+        self.assertEqual(code, 0)
+        self.assertIn('TIME event.EventLog.6013.00', lines)
+
     def test_unusable_input_is_refused(self):
         cases = {
             'not complete': self.plant('meta end=complete\n', '', files=(3,)),
@@ -163,6 +170,9 @@ class InventoryCompareTest(unittest.TestCase):
             self.assertIsNone(inventory_compare.match(entries, key, 'planted'), key)
         # An exception of ours that a program can tell from the processor's by RF is not the known one.
         self.assertIsNone(inventory_compare.match(entries, 'insn.vmmcall.zero', 'exc:C000001D:at:0:rf:0'))
+        # Covered is that SVM looks switched off, not that the feature bits lose or gain that bit the other way round.
+        self.assertTrue(inventory_compare.match(entries, 'description.cpu.FeatureSet', 'FF3D3B34'))
+        self.assertIsNone(inventory_compare.match(entries, 'description.cpu.FeatureSet', 'FF3D3B3C'))
 
 
 if __name__ == '__main__':

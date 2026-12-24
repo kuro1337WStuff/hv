@@ -12,7 +12,7 @@ Printed are, in this order:
   of the list, by default inventory_known.json beside this file, which is also the list of what is left to hide.
 * VARIES: facts that already differ within an arm. They prove nothing here, but SEPARATE marks those of which no value
   occurs in both arms: with more files they may turn out to be a difference.
-* TIME: the measured costs of both arms, side by side and without a verdict.
+* TIME: the measured costs of both arms, side by side and without a verdict. The uptime that Windows logs is one too.
 * UNSEEN: entries of the list that no difference matched.
 
 An entry of the list has `key`, a pattern as of fnmatch, `reason`, `todo`, and optionally `with`, a regular expression
@@ -30,6 +30,7 @@ import sys
 KNOWN = pathlib.Path(__file__).with_name('inventory_known.json')
 KINDS = ('fact', 'cpu', 'vary', 'time', 'meta')
 SAME_META = ('rev', 'rights')
+MEASURED = 'event.EventLog.6013.*'  # "The system uptime is ... seconds"
 ABSENT = 'absent'
 VARYING = '(changes while the program runs)'
 
@@ -54,6 +55,8 @@ def read(path):
         kind, space, key = head.partition(' ')
         if not equals or not space or kind not in KINDS:
             raise Unusable(f'{path}:{number}: not a line of inventory.exe')
+        if fnmatch.fnmatchcase(key, MEASURED):
+            kind = 'time'
         table = found[kind if kind in ('time', 'meta') else 'fact']
         name, again = key, 1
         while name in table:
