@@ -351,7 +351,7 @@ static int check_stray(void)
         put(0x070, row[i].code); put(0x080, row[i].at); put(0x550, row[i].cr3);
         vmcb[0x4cb] = row[i].cpl;
         ip_view_exit(vmcb, &c);
-        if (c.seen.stray != row[i].want) { printf("stray row %u\n", i); return 1; }
+        if (c.seen.stray != row[i].want) { printf("line %d: failed: stray row %u\n", __LINE__, i); return 1; }
     }
     return 0;
 }

@@ -16,10 +16,11 @@
  * Without a watch there is one root, nothing is intercepted, and no exit is added.
  *
  * What it does not see:
- * - Global pages. What needs no walk goes on in O, and MOV CR3 leaves global translations (p. 622).
- *   Those of a kernel do no harm. But if a page of CPL 3 is global in two processes, the watched one
- *   runs in O with the translation that the other has left: in trial 469 most of the time (observed on
- *   VMware nested SVM). Only CPL 0 can make such a page, for the bit is in the page table.
+ * - Global pages. Only a TLB miss walks (p. 1035): what the processor still has goes on in O, and MOV
+ *   CR3 leaves global translations (p. 622). Those of a kernel do no harm. But if a page of CPL 3 is
+ *   global in two processes, the watched one runs in O with the translation that the other has left:
+ *   in trial 469 most of the time (observed on VMware nested SVM). Only CPL 0 can make such a page, for
+ *   the bit is in the page table.
  *   IpViewSeen.stray counts exits at which that shows. One is proof, none proves nothing, as code at
  *   CPL 3 hardly ever exits by itself. A site that is not for W only hits in O as well, and compares
  *   the process: that is the second line.

@@ -510,13 +510,14 @@ class HvOrderTest(unittest.TestCase):
         """A frame with a good sum whose body is no answer to the order."""
         class Short(Board):
             def _answer(self, kind, words):
-                return b'' if kind == self.short else super()._answer(kind, words)
+                return self.body if kind == self.short else super()._answer(kind, words)
 
-        for short, command in ((h.HELLO, 'state'), (h.STATE, 'state'), (h.ARM, 'arm 1 2'), (h.SITE, 'site 0'), (h.RECORD, 'records'),
-                               (h.WATCH, 'watch 1'), (h.WATCHING, 'watching')):
+        for short, command, length in ((h.HELLO, 'state', 0), (h.STATE, 'state', 0), (h.ARM, 'arm 1 2', 0), (h.SITE, 'site 0', 0),
+                                       (h.RECORD, 'records', 0), (h.WATCH, 'watch 1', 0), (h.WATCHING, 'watching', 0),
+                                       (h.WATCHING, 'watching', 48)):  # cut in the middle of a processor
             board = Short()
-            board.short = short
-            self.assertEqual(self.main(board, command)[0], 1)
+            board.short, board.body = short, bytes(length)
+            self.assertEqual(self.main(board, command)[0], 1, (command, length))
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, 'raw')
             with open(path, 'wb') as file:
