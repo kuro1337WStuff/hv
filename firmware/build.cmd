@@ -22,6 +22,7 @@ set "STOCK_EXTRA_ASM="
 set "OPT=/O1"
 set "EXTRA_OBJ_PREFIX=build\pkg_"
 set "IP_FAULT="
+set "IP_LOOK="
 set "BOOT_MANAGER="
 rem inplace: the in-place hypervisor and its fixture (:inplace_config below).
 if /i "%~1"=="inplace" (call :inplace_config %* || exit /b 1)
@@ -202,6 +203,10 @@ if /i "%~1"=="l2" (
   set "ASM_OBJ=build\l1_power_handoff.obj"
   set "ASM_SRC=firmware\l1_handoff.asm"
   set "EXTRA_ASM=vcpu_gpr power_guest"
+) else if defined IP_LOOK (
+  set "SRC=ip_look"
+  set "EXTRA_ASM=ip_msr_access"
+  set "EXTRA_OBJ_PREFIX=build\ipk_"
 ) else if defined IP_FAULT (
   set "SRC=ip_loader"
   set "EXTRA_ASM=ip_entry ip_msr_access ip_call"
@@ -407,7 +412,9 @@ exit /b 0
 ml64 /nologo /c %EXTRA_ASM_FLAGS% /I"%~dp0." /Fo"%EXTRA_OBJ_PREFIX%%1.obj" "firmware\%1.asm" || exit /b 1
 set "EXTRA_OBJS=%EXTRA_OBJS% %EXTRA_OBJ_PREFIX%%1.obj"
 exit /b 0
-rem ---- inplace [fixture | <negative>] (firmware\ip_loader.c, HV_INPLACE=1) ----
+rem ---- inplace [fixture | <negative> | look] (firmware\ip_loader.c, HV_INPLACE=1) ----
+rem With the word look it is another program, ip_look.c, which only reads the
+rem machine, prints and returns: build\hv-inplace-look.iso (HV_IP_LOOK=1).
 rem Without a second word the medium holds the loader alone, which starts the
 rem boot manager of the disk: build\hv-inplace.iso. With one it also holds
 rem ip_fixture.c in the boot manager's place, and the loader prefers the volume
@@ -416,6 +423,13 @@ rem same file in both. The negatives are the values of HV_FAULT_IP
 rem (hv_config.h), each of which has to end in the stop named there.
 :inplace_config
 if not "%~3"=="" (echo Unexpected inplace firmware build argument: %3 & exit /b 1)
+if /i "%~2"=="look" (
+  set "IP_LOOK=1"
+  set "EFI=IPLOOK"
+  set "ISO=hv-inplace-look"
+  set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_IP_LOOK=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+  exit /b 0
+)
 if "%~2"=="" set "IP_FAULT=0"
 if /i "%~2"=="fixture" set "IP_FAULT=0"
 if /i "%~2"=="loader-data" set "IP_FAULT=1"

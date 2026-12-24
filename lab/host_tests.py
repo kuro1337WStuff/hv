@@ -60,7 +60,7 @@ from stock_image_strings_test import HOST_CASES, INVALID_CASES, refused_cases  #
 
 # cl /std:c11 /O2 /W4 /WX, one program, run without arguments.
 C_O2 = """amd_vi_dte amd_vi_enable amd_vi_ivrs amd_vi_pt com_pm1_scalar_io exit_budget fexit_fixture fp_cold
-ip_acpi ip_admit ip_clock ip_exit ip_gate ip_image ip_log ip_log_pci ip_port ip_state ip_tables ip_uart ip_volume
+ip_acpi ip_admit ip_clock ip_exit ip_gate ip_image ip_log ip_log_pci ip_look ip_port ip_state ip_tables ip_uart ip_volume
 linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_discovery optical_read10
 optical_select page_fixture_entry pit_channel2 pit_quick pit_shared pit_uart_pic platform_clock platform_s5 platform_s5_tx
 power_event power_request power_sci power_tables q35_rtc shared_sci_pic stock_apstart stock_board_lock stock_clock
@@ -137,7 +137,8 @@ STAGED_INCLUDES = ['/Ibuild\\tools\\edk2\\MdePkg\\Include', '/Ibuild\\tools\\edk
                    '/Ibuild\\stock-uefi-debug']
 
 # Parts of a test that runs here and passes without them.
-PART_NOT_RUN = {'stock_dram_npt_test.c':
+PART_NOT_RUN = {'ip_look_test.c': 'its object and image checks need `build.cmd inplace look` in this tree',
+                'stock_dram_npt_test.c':
                 'check_split_fetch, check_shadow_view and check_xip need the staged W01 firmware under build/w01',
                 'stock_firmware_image_test.c':
                 'the /DSTOCK_STAGED_PINS build needs a built stock_pei_pins.h and the staged W01 firmware under build/w01',

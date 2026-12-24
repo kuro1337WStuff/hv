@@ -1,0 +1,460 @@
+/** @file Host test of the look program's pure parts (firmware/ip_look.h) and of what
+ * the program must never do: a list that is held against its source, its build words
+ * and, where `build.cmd inplace look` ran, its object and image.
+ *
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_look_test.c, run from the repository
+ * root without arguments. */
+#define HV_NPT_HOST_TYPES /* ip_msr.h's chain uses the firmware's integer names */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../../firmware/ip_look.h"
+
+static int failures;
+#define CHECK(x) do { if (!(x)) { printf("FAIL: line %d: %s\n", __LINE__, #x); ++failures; } } while (0)
+
+/* ---- CPUID ---- */
+static uint32_t basic_last = 0xd, extended_last = 0x80000021u;
+static void cpuid(void *ctx, uint32_t leaf, uint32_t sub, uint32_t r[4])
+{
+    (void)ctx;
+    r[0] = leaf == 0 ? basic_last : leaf == 0x80000000u ? extended_last : leaf + 1;
+    r[1] = sub;
+    r[2] = r[3] = 0;
+    if (leaf == 0xd && sub != 0 && sub != 9 && sub != 63) r[0] = r[1] = 0;
+}
+static struct { uint32_t leaf, sub, eax; } seen[2048];
+static unsigned seen_count;
+static void see_leaf(void *ctx, uint32_t leaf, uint32_t sub, const uint32_t r[4])
+{
+    (void)ctx;
+    if (seen_count < 2048) {
+        seen[seen_count].leaf = leaf;
+        seen[seen_count].sub = sub;
+        seen[seen_count].eax = r[0];
+        ++seen_count;
+    }
+}
+static unsigned subs(uint32_t leaf)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < seen_count; ++i) n += seen[i].leaf == leaf;
+    return n;
+}
+static void check_cpuid(void)
+{
+    static const uint32_t many[] = {4, 7, 0xb, 0xf, 0x10, 0x12, 0x14, 0x17, 0x18, 0x1d, 0x1f,
+                                    0x8000001du, 0x80000020u, 0x80000026u};
+    for (unsigned i = 0; i < sizeof many / sizeof many[0]; ++i) CHECK(ip_look_subleaves(many[i]) == 8);
+    CHECK(ip_look_subleaves(0xd) == 64);
+    CHECK(ip_look_subleaves(0) == 1 && ip_look_subleaves(1) == 1 && ip_look_subleaves(0x80000001u) == 1);
+    seen_count = 0;
+    ip_look_cpuid(cpuid, see_leaf, 0);
+    CHECK(seen_count && seen[0].leaf == 0 && seen[0].eax == 0xd);
+    for (uint32_t leaf = 0; leaf <= 0xc; ++leaf)
+        CHECK(subs(leaf) == (leaf == 4 || leaf == 7 || leaf == 0xb ? 8u : 1u));
+    CHECK(subs(0xd) == 3 && subs(0xe) == 0);      /* the zero subleaves are left out */
+    CHECK(subs(0x80000000u) == 1 && subs(0x80000008u) == 1 && subs(0x8000001du) == 8 && subs(0x80000020u) == 8 &&
+          subs(0x80000021u) == 1 && subs(0x80000022u) == 0);
+    unsigned last = 0;
+    for (unsigned i = 0; i < seen_count; ++i)
+        if (seen[i].leaf == 7 && seen[i].sub == 7) last = 1;
+    CHECK(last);
+    /* A maximum below its range, and one without sense. */
+    basic_last = 0xffffffffu;
+    extended_last = 0;
+    seen_count = 0;
+    ip_look_cpuid(cpuid, see_leaf, 0);
+    CHECK(subs(0xff) == 1 && subs(0x100) == 0 && subs(0x80000000u) == 1 && subs(0x80000001u) == 0);
+    basic_last = 0xd;
+    extended_last = 0x80000021u;
+}
+
+/* ---- MSRs ---- */
+static void check_msrs(void)
+{
+    static uint32_t msr[IpLookMsrMost];
+    static const uint32_t wanted[] = {
+        0x10, 0x1b, 0x3b, 0x48, 0x8b, 0xfe, 0x179, 0x200, 0x20f, 0x23f, 0x250, 0x258, 0x259, 0x268, 0x26f, 0x277, 0x2ff,
+        0xc0000080u, 0xc0010010u, 0xc0010015u, 0xc001001au, 0xc001001du, 0xc0010020u, 0xc0010061u, 0xc0010062u,
+        0xc0010063u, 0xc0010064u, 0xc0010065u, 0xc001006bu, 0xc0010111u, 0xc0010112u, 0xc0010113u, 0xc0010114u,
+        0xc0010117u, 0xc0010118u, 0xc0010130u};
+    const unsigned n = ip_look_msrs(msr, IpLookMsrMost);
+    CHECK(n <= IpLookMsrMost && n > sizeof wanted / sizeof wanted[0]);
+    for (unsigned w = 0; w < sizeof wanted / sizeof wanted[0]; ++w) {
+        unsigned times = 0;
+        for (unsigned i = 0; i < n && i < IpLookMsrMost; ++i) times += msr[i] == wanted[w];
+        if (times != 1) { printf("FAIL: MSR %08X is read %u times\n", wanted[w], times); ++failures; }
+    }
+    for (unsigned i = 0; i < n && i < IpLookMsrMost; ++i)
+        for (unsigned k = i + 1; k < n && k < IpLookMsrMost; ++k) CHECK(msr[i] != msr[k]);
+    uint32_t few[3] = {0, 0, 0xabcd};
+    CHECK(ip_look_msrs(few, 2) == n && few[2] == 0xabcd);
+    CHECK(ip_look_mtrr(0xfe) && ip_look_mtrr(0x2ff) && ip_look_mtrr(0x200) && ip_look_mtrr(0x26f) && ip_look_mtrr(0x250));
+    CHECK(!ip_look_mtrr(0x277) && !ip_look_mtrr(0x1b) && !ip_look_mtrr(0x270) && !ip_look_mtrr(0xc0000080u));
+    const uint64_t a = ip_look_sum(ip_look_sum(IP_LOOK_SUM_START, 1), 2);
+    CHECK(a != ip_look_sum(ip_look_sum(IP_LOOK_SUM_START, 2), 1));
+    CHECK(a != ip_look_sum(ip_look_sum(IP_LOOK_SUM_START, 1), 2 | UINT64_C(1) << 63));
+    CHECK(ip_look_value_msr[IpLookVmcr] == 0xc0010114u && ip_look_value_msr[IpLookPat] == 0x277 &&
+          ip_look_value_msr[IpLookDef] == 0x2ff && ip_look_value_msr[IpLookMtrrs] == 0 &&
+          ip_look_value_msr[IpLookSmmAddr] == 0xc0010112u && ip_look_value_msr[IpLookSmmMask] == 0xc0010113u &&
+          ip_look_value_msr[IpLookApicBase] == 0x1b && ip_look_value_msr[IpLookPatch] == 0x8b &&
+          ip_look_value_msr[IpLookHwcr] == 0xc0010015u);
+    CHECK(!ip_look_differs(IpLookApicBase, 0xfee00800u, 0xfee00900u));
+    CHECK(ip_look_differs(IpLookApicBase, 0xfee00000u, 0xfee00900u));
+    CHECK(ip_look_differs(IpLookPat, 0x100, 0) && ip_look_differs(IpLookVmcr, UINT64_C(1) << 63, 0) &&
+          !ip_look_differs(IpLookHwcr, 5, 5));
+}
+
+/* ---- the serial port ---- */
+static void check_choice(void)
+{
+    IpLogPci card;
+    memset(&card, 0, sizeof card);
+    card.base = 0xe000; card.ports = 8; card.divisor = 4; card.decode = 1; card.window = 1;
+    IpLookPort p = ip_look_choose(0, &card);
+    CHECK(!strcmp(p.use, "CARD") && p.base == 0xe000 && p.ports == 8 && p.divisor == 4);
+    p = ip_look_choose("NO LOG CARD", &card);
+    CHECK(!strcmp(p.use, "3F8") && p.base == 0x3f8 && p.ports == IpUartPorts && p.divisor == 1);
+    p = ip_look_choose("LOG CARD BAR", &card);
+    CHECK(p.base == 0x3f8);
+    card.decode = 0;
+    CHECK(ip_look_choose(0, &card).base == 0x3f8);
+    card.decode = 1; card.window = 0;
+    CHECK(ip_look_choose(0, &card).base == 0x3f8);
+}
+
+/* ---- lines ---- */
+static void check_lines(void)
+{
+    static IpLookLine l;
+    ip_look_field(&l, "HV:A=", UINT64_C(0x0123456789abcdef));
+    ip_look_field(&l, ":B=", 0);
+    CHECK(!strcmp(ip_look_end(&l), "HV:A=0123456789ABCDEF:B=0000000000000000\r\n") && l.lines == 1 && !l.used);
+    static const uint8_t bytes[] = {0x00, 0x1f, 'A', 0x7e, 0x7f, 0xf0};
+    ip_look_bytes(&l, bytes, 6);
+    ip_look_text(&l, "|");
+    ip_look_ascii(&l, bytes, 6);
+    CHECK(!strcmp(ip_look_end(&l), "001F417E7FF0|..A~..\r\n") && l.lines == 2 && !l.cut);
+    for (unsigned i = 0; i < IpLookLineMost + 3; ++i) ip_look_char(&l, 'x');
+    CHECK(l.cut == 3);
+    CHECK(strlen(ip_look_end(&l)) == IpLookLineMost + 2 && l.lines == 3);
+    CHECK(!strcmp(ip_look_end(&l), "\r\n") && l.lines == 4);
+}
+
+/* ---- PCI ---- */
+typedef struct { uint32_t at; uint32_t reg[64]; } Function;
+static Function tree[16];
+static unsigned tree_count;
+static uint32_t reads_past; /* reads of a register outside the 256 bytes of a function */
+static Function *add(uint32_t bus, uint32_t device, uint32_t function, uint32_t id, uint8_t header)
+{
+    Function *f = &tree[tree_count++];
+    memset(f, 0, sizeof *f);
+    f->at = bus << 16 | device << 11 | function << 8;
+    f->reg[0] = id;
+    f->reg[3] = (uint32_t)header << 16;
+    return f;
+}
+static uint32_t config(void *ctx, uint32_t address)
+{
+    (void)ctx;
+    if (address & 3 || address >> 24) ++reads_past;
+    for (unsigned i = 0; i < tree_count; ++i)
+        if (tree[i].at == (address & ~0xffu)) return tree[i].reg[(address & 0xff) / 4];
+    return 0xffffffffu;
+}
+static IpLookFunction found[16];
+static unsigned found_count;
+static void see_function(void *ctx, const IpLookFunction *f)
+{
+    (void)ctx;
+    if (found_count < 16) found[found_count++] = *f;
+}
+static const IpLookFunction *at(uint32_t bus, uint32_t device, uint32_t function)
+{
+    for (unsigned i = 0; i < found_count; ++i)
+        if (found[i].at == (bus << 16 | device << 11 | function << 8)) return &found[i];
+    return 0;
+}
+static void check_pci(void)
+{
+    static IpLookFunction room;
+    /* Root bus 0 with a bridge to bus 1, and a second root bus 40h that no bridge names. */
+    Function *host = add(0, 0, 0, 0x14801022u, 0);
+    host->reg[1] = 0x00100006u; /* Status bit 4: a capability list */
+    host->reg[13] = 0x43;       /* the low two bits are not part of the pointer */
+    host->reg[0x40 / 4] = 0x5001;
+    host->reg[0x50 / 4] = 0x0005;
+    Function *bridge = add(0, 1, 0, 0x14831022u, 1);
+    bridge->reg[1] = 0x00100007u;
+    bridge->reg[6] = 0x00010100u;
+    bridge->reg[13] = 0x60;
+    bridge->reg[0x60 / 4] = 0x6010; /* points at itself: a circle */
+    /* One function: the other seven alias it and must not be seen. */
+    for (uint32_t function = 0; function < 8; ++function) add(0, 2, function, 0x11111111u, 0);
+    add(1, 0, 0, 0x99229710u, 0x80)->reg[13] = 0x40; /* several functions, no list: Status bit 4 is 0 */
+    add(1, 0, 7, 0x99229711u, 0);
+    add(0x40, 31, 0, 0x22222222u, 0);
+    found_count = 0;
+    const uint32_t n = ip_look_pci(config, 0, see_function, 0, &room);
+    CHECK(n == 6 && found_count == 6 && !reads_past);
+    CHECK(at(0, 0, 0) && at(0, 1, 0) && at(0, 2, 0) && !at(0, 2, 1) && at(1, 0, 0) && at(1, 0, 7) && at(0x40, 31, 0));
+    const IpLookFunction *f = at(0, 0, 0);
+    CHECK(f && f->caps == 2 && f->cap_id[0] == 1 && f->cap_id[1] == 5 && f->reg[0] == 0x14801022u);
+    f = at(0, 1, 0);
+    CHECK(f && f->caps == IpLookCaps && f->cap_id[0] == 0x10 && f->reg[6] == 0x00010100u);
+    f = at(1, 0, 0);
+    CHECK(f && f->caps == 0);
+}
+
+/* ---- ACPI ---- */
+static uint8_t memory[0x4000];
+static const uint8_t *map(void *ctx, uint64_t pa, uint32_t len)
+{
+    (void)ctx;
+    return pa < 0x1000 || pa >= 0x1000 + sizeof memory || len > 0x1000 + sizeof memory - pa ? 0 : memory + pa - 0x1000;
+}
+static void put32(uint8_t *p, uint32_t v) { for (unsigned i = 0; i < 4; ++i) p[i] = (uint8_t)(v >> (8 * i)); }
+static void sum(uint8_t *p, uint32_t length, unsigned where)
+{
+    uint8_t s = 0;
+    p[where] = 0;
+    for (uint32_t i = 0; i < length; ++i) s = (uint8_t)(s + p[i]);
+    p[where] = (uint8_t)(0 - s);
+}
+static uint8_t *table_at(uint32_t offset, const char *name, uint32_t length)
+{
+    uint8_t *t = memory + offset;
+    memcpy(t, name, 4);
+    put32(t + 4, length);
+    memcpy(t + 16, "OEMTABLE", 8);
+    if (length >= 36 && offset + length <= sizeof memory) sum(t, length, 9);
+    return t;
+}
+static struct { uint64_t pa; char name[5]; uint32_t length; int whole; } tables[8];
+static unsigned table_count;
+static void see_table(void *ctx, uint64_t pa, const uint8_t *header, const uint8_t *table, uint32_t length)
+{
+    (void)ctx;
+    if (table_count < 8) {
+        tables[table_count].pa = pa;
+        memcpy(tables[table_count].name, header, 4);
+        tables[table_count].length = length;
+        tables[table_count].whole = table != 0;
+        ++table_count;
+    }
+}
+static void check_acpi(void)
+{
+    static const char *const in_full[] = {"APIC", "FACP", "IVRS", "MCFG", "WSMT"};
+    static const char *const listed[] = {"SSDT", "DSDT", "APIX", "XACP", "HPET"};
+    for (unsigned i = 0; i < 5; ++i) {
+        CHECK(ip_look_in_full((const uint8_t *)in_full[i]));
+        CHECK(!ip_look_in_full((const uint8_t *)listed[i]));
+    }
+    memset(memory, 0, sizeof memory);
+    table_at(0x200, "APIC", 44);
+    table_at(0x300, "SSDT", 40);
+    table_at(0x400, "HUGE", 0x20000);
+    uint8_t *xsdt = memory + 0x100;
+    static const uint64_t entry[] = {0x1200, 0x9000000, 0x1300, 0x1400};
+    for (unsigned i = 0; i < 4; ++i) put32(xsdt + 36 + 8 * i, (uint32_t)entry[i]);
+    table_at(0x100, "XSDT", 36 + 8 * 4);
+    uint8_t *rsdp = memory;
+    memcpy(rsdp, "RSD PTR ", 8);
+    rsdp[15] = 2;
+    put32(rsdp + 20, 36);
+    put32(rsdp + 24, 0x1100);
+    sum(rsdp, 20, 8);
+    sum(rsdp, 36, 32);
+    table_count = 0;
+    CHECK(!ip_look_acpi(0x1000, map, 0, see_table, 0));
+    CHECK(table_count == 3);
+    CHECK(tables[0].pa == 0x1200 && !strcmp(tables[0].name, "APIC") && tables[0].length == 44 && tables[0].whole);
+    CHECK(tables[1].pa == 0x1300 && !strcmp(tables[1].name, "SSDT") && tables[1].whole);
+    CHECK(!strcmp(tables[2].name, "HUGE") && tables[2].length == 0x20000 && !tables[2].whole);
+    table_count = 0;
+    xsdt[9] ^= 1; /* its sum */
+    const char *why = ip_look_acpi(0x1000, map, 0, see_table, 0);
+    CHECK(why && !strcmp(why, "NO XSDT") && !table_count);
+    xsdt[9] ^= 1;
+    why = ip_look_acpi(0, map, 0, see_table, 0);
+    CHECK(why && !strcmp(why, "NO RSDP") && !table_count);
+}
+
+/* ---- what the program must never do ---- */
+/** A file of the repository with its comments taken out. */
+static char *source(const char *path, int comments)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) { printf("FAIL: cannot read %s\n", path); exit(1); }
+    static char room[4][200000];
+    static unsigned next;
+    char *text = room[next++ & 3];
+    const size_t n = fread(text, 1, sizeof room[0] - 1, f);
+    fclose(f);
+    text[n] = 0;
+    if (!comments) return text;
+    size_t out = 0;
+    for (size_t i = 0; i < n;) {
+        if (text[i] == '/' && text[i + 1] == '*') {
+            for (i += 2; i < n && !(text[i] == '*' && text[i + 1] == '/'); ++i) {}
+            i += 2;
+        } else if (text[i] == '/' && text[i + 1] == '/') {
+            while (i < n && text[i] != '\n') ++i;
+        } else text[out++] = text[i++];
+    }
+    text[out] = 0;
+    return text;
+}
+static unsigned times(const char *text, const char *word)
+{
+    unsigned n = 0;
+    for (const char *p = text; (p = strstr(p, word)) != 0; ++p) ++n;
+    return n;
+}
+/** Names that the program's source must not hold, and why. */
+static const struct { const char *word, *what; } never[] = {
+    {"__writemsr", "writes an MSR"}, {"ip_msr_write", "writes an MSR"}, {"IP_MSR_WRITE", "writes an MSR"},
+    {"ip_msr_exit", "writes MSRs for a guest"}, {"__svm_", "an SVM instruction: VMRUN, VMMCALL, SKINIT and the rest"},
+    {"ip_call", "VMMCALL"}, {"__asm", "an instruction outside this list"}, {"__wbinvd", "WBINVD"}, {"__invd", "INVD"},
+    {"__writecr", "writes a control register"}, {"__writedr", "writes a debug register"},
+    {"ExitBootServices", "ends boot services"}, {"SetVariable", "writes a variable"}, {"ResetSystem", "resets"},
+    {"EFI_BLOCK_IO", "a disk"}, {"EFI_DISK_IO", "a disk"}, {"EFI_SIMPLE_FILE_SYSTEM", "a file system"},
+    {"EFI_FILE", "a file"}, {"ReadBlocks", "a disk"}, {"WriteBlocks", "a disk"}, {"OpenVolume", "a file system"},
+    {"LoadImage", "starts an image"}, {"StartImage", "starts an image"}, {"EFI_PCI_ROOT_BRIDGE", "configuration writes"},
+    {"Pci.Write", "a configuration write"}, {"Io.Write", "a port write"}, {"Mem.Write", "a memory write"},
+    {"Smbios", "serial numbers"}, {"SMBIOS", "serial numbers"}, {"SerialNumber", "serial numbers"},
+    {"__outbyte", "a port write"}, {"__outword", "a port write"}, {"__outbytestring", "a port write"},
+    {"__outwordstring", "a port write"}, {"__outdwordstring", "a port write"}, {"IP_LOG_OUT", "a port write"},
+};
+static void check_source(const char *path)
+{
+    const char *text = source(path, 1);
+    for (unsigned i = 0; i < sizeof never / sizeof never[0]; ++i)
+        if (strstr(text, never[i].word)) {
+            printf("FAIL: %s holds %s: %s\n", path, never[i].word, never[i].what);
+            ++failures;
+        }
+}
+static void check_never(void)
+{
+    check_source("firmware/ip_look.c");
+    check_source("firmware/ip_look.h");
+    /* The headers it takes code from: inline functions there write no register either. */
+    static const char *const headers[] = {
+        "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_clock.h", "firmware/ip_log_pci.h",
+        "firmware/ip_map.h", "firmware/ip_msr.h", "firmware/ip_tables.h", "firmware/stock_memory_type.h"};
+    static const char *const writes[] = {"__writemsr", "__writecr", "__wbinvd", "__invd", "__svm_", "__out"};
+    for (unsigned h = 0; h < sizeof headers / sizeof headers[0]; ++h) {
+        const char *text = source(headers[h], 1);
+        for (unsigned w = 0; w < sizeof writes / sizeof writes[0]; ++w)
+            if (strstr(text, writes[w])) {
+                printf("FAIL: %s holds %s\n", headers[h], writes[w]);
+                ++failures;
+            }
+    }
+    const char *c = source("firmware/ip_look.c", 1);
+    /* The one port written here is CF8h with the enable bit; the UART's are ip_log.h's. */
+    CHECK(times(c, "__outdword") == 1 && times(c, "__outdword(0xcf8, 0x80000000u | address);") == 1);
+    CHECK(!strstr(source("firmware/ip_look.h", 1), "__out"));
+    /* The one change of a PCI function: its I/O decode, switched on by the firmware. */
+    CHECK(times(c, "Attributes(") == 1 &&
+          times(c, "Attributes(io, EfiPciIoAttributeOperationEnable, EFI_PCI_IO_ATTRIBUTE_IO, 0)") == 1);
+    /* MSVC's __cpuid and __readmsr read only; nothing else reaches the processor. */
+    CHECK(strstr(c, "return EFI_ABORTED;") && !strstr(c, "return EFI_SUCCESS;"));
+    /* The build links the MSR access routines and nothing else. */
+    const char *build = source("firmware/build.cmd", 0);
+    CHECK(strstr(build, ") else if defined IP_LOOK (\r\n  set \"SRC=ip_look\"\r\n  set \"EXTRA_ASM=ip_msr_access\"\r\n"
+                        "  set \"EXTRA_OBJ_PREFIX=build\\ipk_\"\r\n) else") ||
+          strstr(build, ") else if defined IP_LOOK (\n  set \"SRC=ip_look\"\n  set \"EXTRA_ASM=ip_msr_access\"\n"
+                        "  set \"EXTRA_OBJ_PREFIX=build\\ipk_\"\n) else"));
+}
+
+/* ---- the built program ---- */
+static uint8_t *file(const char *path, size_t *size)
+{
+    static uint8_t room[2][1 << 20];
+    static unsigned next;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    uint8_t *data = room[next++ & 1];
+    *size = fread(data, 1, sizeof room[0], f);
+    fclose(f);
+    return data;
+}
+static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+
+/** What the object asks another one for: the two names of ip_msr_access.asm that read,
+ * and __ImageBase, which is the linker's own and no code (jump tables). */
+static void check_object(const uint8_t *obj, size_t size)
+{
+    const uint32_t symbols = le32(obj + 8), count = le32(obj + 12);
+    CHECK(symbols && symbols + 18ull * count <= size);
+    if (!symbols || symbols + 18ull * count > size) return;
+    const char *strings = (const char *)obj + symbols + 18ull * count;
+    unsigned imports = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint8_t *s = obj + symbols + 18ull * i;
+        i += s[17];
+        if (s[16] != 2 || s[12] || s[13] || le32(s + 8)) continue; /* external and undefined */
+        char name[64] = {0};
+        if (le32(s)) memcpy(name, s, 8);
+        else snprintf(name, sizeof name, "%s", strings + le32(s + 4));
+        if (!strcmp(name, "__ImageBase")) continue;
+        ++imports;
+        if (strcmp(name, "ip_msr_read") && strcmp(name, "ip_msr_gp_gate")) {
+            printf("FAIL: the object imports %s\n", name);
+            ++failures;
+        }
+    }
+    CHECK(imports == 2);
+}
+
+/** Instructions that the image must not hold. WRMSR stands once: ip_msr_write(), which
+ * is linked with ip_msr_read() and which the object above does not ask for. */
+static void check_image(const uint8_t *efi, size_t size)
+{
+    const uint32_t pe = le32(efi + 0x3c);
+    const unsigned sections = efi[pe + 6] | efi[pe + 7] << 8, optional = efi[pe + 20] | efi[pe + 21] << 8;
+    static const struct { const char *name; uint8_t byte[3]; unsigned length, allowed; } op[] = {
+        {"WRMSR", {0x0f, 0x30}, 2, 1}, {"WBINVD", {0x0f, 0x09}, 2, 0}, {"INVD", {0x0f, 0x08}, 2, 0},
+        {"VMRUN", {0x0f, 0x01, 0xd8}, 3, 0}, {"VMMCALL", {0x0f, 0x01, 0xd9}, 3, 0},
+        {"SKINIT", {0x0f, 0x01, 0xde}, 3, 0}, {"MOV to CRn", {0x0f, 0x22}, 2, 0}};
+    unsigned counted[sizeof op / sizeof op[0]] = {0}, code = 0;
+    for (unsigned s = 0; s < sections; ++s) {
+        const uint8_t *h = efi + pe + 24 + optional + 40 * s;
+        if (!(le32(h + 36) & 0x20000000u)) continue; /* executable */
+        const uint32_t length = le32(h + 8) < le32(h + 16) ? le32(h + 8) : le32(h + 16), start = le32(h + 20);
+        ++code;
+        for (uint32_t i = start; i + 3 <= start + length && i + 3 <= size; ++i)
+            for (unsigned o = 0; o < sizeof op / sizeof op[0]; ++o) counted[o] += !memcmp(efi + i, op[o].byte, op[o].length);
+    }
+    CHECK(code);
+    for (unsigned o = 0; o < sizeof op / sizeof op[0]; ++o)
+        if (counted[o] != op[o].allowed) {
+            printf("FAIL: the image holds %u of %s, %u expected\n", counted[o], op[o].name, op[o].allowed);
+            ++failures;
+        }
+}
+
+int main(void)
+{
+    check_cpuid();
+    check_msrs();
+    check_choice();
+    check_lines();
+    check_pci();
+    check_acpi();
+    check_never();
+    size_t obj_size = 0, efi_size = 0;
+    const uint8_t *obj = file("build/IPLOOK.obj", &obj_size), *efi = file("build/IPLOOK.EFI", &efi_size);
+    if (obj && efi) {
+        check_object(obj, obj_size);
+        check_image(efi, efi_size);
+    } else printf("not run: the object and image checks (no build\\IPLOOK.obj and .EFI)\n");
+    if (failures) { printf("ip_look_test: %d FAILED\n", failures); return 1; }
+    printf("ip_look_test: ok%s\n", obj && efi ? " with object and image" : "");
+    return 0;
+}

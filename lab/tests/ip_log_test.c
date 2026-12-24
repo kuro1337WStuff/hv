@@ -77,11 +77,17 @@ static int check_find(void)
 {
     fresh(Uart);
     CHECK(ip_log_uart(0x3f8) && line_control==0x9b && scratch==0x3c && ier==5 && dll==12 && dlm==0x11 && !foreign);
-    CHECK(!ip_log_open(&text) && text.base==0x3f8 && text.ports==8 && text.found==IpLogLegacy);
+    CHECK(!ip_log_open(&text,0x3f8,1,IpUartPorts) && text.base==0x3f8 && text.ports==8 && text.found==IpLogLegacy);
     CHECK(dll==1 && dlm==0 && line_control==3 && ier==0 && fcr==7 && mcr==3 && !sent && !foreign);
+    /* Another divisor, both bytes of it, also at the set-up after a reset. */
+    fresh(Uart);
+    CHECK(!ip_log_open(&text,0x3f8,0x0102,4) && dll==2 && dlm==1 && text.ports==4 && !foreign);
+    dll=0x77; dlm=0x66; line_control=0;
+    ip_log_text(&text,"x");
+    CHECK(dll==2 && dlm==1 && line_control==3 && !foreign);
     for (Kind k=Floating;k<=NoScratch;++k) {
         fresh(k);
-        const char *stop=ip_log_open(&text);
+        const char *stop=ip_log_open(&text,0x3f8,1,IpUartPorts);
         CHECK(stop && !strcmp(stop,"NO LOG PORT") && !text.ports && text.found==IpLogNowhere && !sent);
         reads=0;
         ip_log_text(&text,"kept"); ip_log_drain(&text);     /* the ring takes it, no port is touched */
@@ -93,7 +99,7 @@ static int check_find(void)
 static int check_text(void)
 {
     fresh(Uart);
-    CHECK(!ip_log_open(&text));
+    CHECK(!ip_log_open(&text,0x3f8,1,IpUartPorts));
     busy_for=3;
     ip_log_text(&text,"HV:A="); ip_log_hex(&text,UINT64_C(0x0123456789abcdef)); ip_log_text(&text,"\r\n");
     CHECK(!strcmp(line,"HV:A=0123456789ABCDEF\r\n") && !early && !text.lost && text.written==23);
@@ -111,7 +117,7 @@ static int check_text(void)
 static int check_stuck(void)
 {
     fresh(Uart);
-    CHECK(!ip_log_open(&text));
+    CHECK(!ip_log_open(&text,0x3f8,1,IpUartPorts));
     busy=0xffffffffu; reads=0;
     ip_log_text(&text,"abcd");
     CHECK(!sent && text.lost==4 && text.stuck && reads==IpLogPolls+4 && !memcmp(text.ring,"abcd",4));
@@ -130,7 +136,7 @@ static int set_up(void) { return dll==1 && dlm==0 && line_control==3 && ier==0 &
 static int check_gone(void)
 {
     fresh(Uart);
-    CHECK(!ip_log_open(&text));
+    CHECK(!ip_log_open(&text,0x3f8,1,IpUartPorts));
     ip_log_text(&text,"one ");
     gone=1; reads=0;
     ip_log_text(&text,"two");
@@ -177,7 +183,7 @@ static int check_gone(void)
 static int check_reset(void)
 {
     fresh(Uart);
-    CHECK(!ip_log_open(&text));
+    CHECK(!ip_log_open(&text,0x3f8,1,IpUartPorts));
     ip_log_text(&text,"one ");
     reads=0; ip_log_text(&text,"ab"); CHECK(reads==3 && !text.gone);  /* one more read for a text */
     dll=dlm=0; ier=0; fcr=0; line_control=0; mcr=0; sent=0; memset(line,0,sizeof line);
