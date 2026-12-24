@@ -256,6 +256,9 @@ int main(void)
     line_=__LINE__; start(); busy=1; say("ONE\r\n"); say("TWO\r\n"); CHECK(text.stuck && !text.gone && !sent);
     busy=0; say("THREE\r\n"); say("FOUR\r\n");
     CHECK(!setups && !writes && !text.stuck && strstr(out,"THREE\r\nFOUR\r\n"));
+    line_=__LINE__; start(); busy=1; say("ONE\r\n"); lcr=0; say("TWO\r\n"); say("THREE\r\n"); /* reads 00h everywhere */
+    CHECK(text.stuck && !text.gone && !setups && !writes && !sent);
+    busy=0; say("FOUR\r\n"); say("FIVE\r\n"); CHECK(setups==1 && lcr==3 && !text.stuck && strstr(out,"FIVE\r\n"));
 
     /* The guest closes it again and again: 16 times, then the log stays in the ring. */
     line_=__LINE__; start();
