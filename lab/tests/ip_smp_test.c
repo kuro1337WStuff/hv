@@ -409,7 +409,7 @@ static void leaving_target(void)
         enter_wait(0);
     }
     drain(0);
-    CHECK(ip_smp_move(&w.c[0],IpSmpLeaving,IpSmpReady));
+    CHECK(ip_smp_get_ready(&w.b,&w.c[0]));
     for (;;) { poll_begin(); step(); if (w.init[0]) return; poll_wait(); }
 }
 static void leaving_first(void)
@@ -418,7 +418,7 @@ static void leaving_first(void)
     step();
     w.sx[0]=1;
     for (;;) { poll_begin(); if (ip_smp_find(w.c,1,IpSmpReady)==0) break; poll_wait(); }
-    CHECK(ip_smp_move(&w.c[0],IpSmpReady,IpSmpReset));
+    CHECK(ip_smp_begin_reset(&w.b,&w.c[0]));
     step();
     CHECK(!w.latch[0] && !w.wire); /* it would be held in the INIT state */
     w.init[0]=1;
@@ -452,32 +452,43 @@ static void carrier(void)
     }
 }
 
-/* ---- a ready processor against the entry of processor 0 ---- */
-static void ready_first(void)
+/* ---- ready processors against the entry of processor 0 ---- */
+/** As ip_enter() and ip_serve(), until `count` - 1 processors have had their step. One that
+ * it misses leaves it in the guest with nobody to take it out, and the driver fails. */
+static void ready_first(int count)
 {
-    for (;;) {
+    for (int served=0;served<count-1;) {
         enter_wait(0);
-        const int found=ip_smp_find(w.c,2,IpSmpReady)==1;
-        if (!found) stay(0,2);
+        step();
+        if (!w.b.ready || ip_smp_find(w.c,(uint32_t)count,IpSmpReady)==(uint32_t)count) {
+            stay(0,count);
+            leave(0);
+            window(0);
+            continue;
+        }
         leave(0);
+        for (uint32_t t;(t=ip_smp_find(w.c,(uint32_t)count,IpSmpReady))!=(uint32_t)count;++served)
+            CHECK(ip_smp_begin_reset(&w.b,&w.c[t]));
         window(0);
-        if (found) break;
     }
-    CHECK(ip_smp_move(&w.c[1],IpSmpReady,IpSmpReset));
     drain(0);
 }
-static void ready_target(void)
+static void ready_first1(void) { ready_first(2); }
+static void ready_first2(void) { ready_first(3); }
+/** As the end of ip_leave(). */
+static void ready_target(int me)
 {
-    CHECK(ip_smp_move(&w.c[1],IpSmpLeaving,IpSmpReady));
+    CHECK(ip_smp_get_ready(&w.b,&w.c[me]));
     for (;;) {
         poll_begin();
         step();
-        if (w.c[1].state==IpSmpReset) break;
-        kick(0);
+        if (!w.c[0].inside || kick(0)) break;
         poll_wait();
     }
 }
-static void ready_after(void) { CHECK(!w.latch[0] && !w.c[0].pending && !w.c[0].waiting); }
+static void ready_target1(void) { ready_target(1); }
+static void ready_target2(void) { ready_target(2); }
+static void ready_after(void) { CHECK(!w.latch[0] && !w.c[0].pending && !w.c[0].waiting && !w.b.ready); }
 
 static void orders(void)
 {
@@ -512,7 +523,9 @@ static void orders(void)
 
     from.c[0].state=IpSmpGuest;
     from.c[1].state=IpSmpLeaving;
-    explore("ready against processor 0",&from,2,ready_first,ready_target,0,ready_after);
+    explore("ready against processor 0",&from,2,ready_first1,ready_target1,0,ready_after);
+    from.c[2].state=IpSmpLeaving;
+    explore("two ready against processor 0",&from,3,ready_first2,ready_target1,ready_target2,ready_after);
     scene="tables";
 }
 
@@ -534,6 +547,12 @@ static void states(void)
     CHECK(c.state==7);
     CHECK(ip_smp_after_init(IpSmpGuest)==IpSmpLeaving && ip_smp_after_init(IpSmpForeign)==IpSmpInited);
     for (int is=0;is<8;++is) {
+        /* Counted only with the step: 4 is leaving, 5 ready, 6 reset. */
+        IpSmpBoard b={0};
+        b.ready=1; c.state=is;
+        CHECK(ip_smp_get_ready(&b,&c)==(is==4) && c.state==(is==4 ? 5 : is) && b.ready==1+(is==4));
+        b.ready=1; c.state=is;
+        CHECK(ip_smp_begin_reset(&b,&c)==(is==5) && c.state==(is==5 ? 6 : is) && b.ready==1-(is==5));
         c.state=is;
         CHECK(ip_smp_raw_nmi(&c)==(is==0 || is==3));
         /* An NMI that waits ends with the code it was for, and stays for a first start. */

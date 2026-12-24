@@ -10,9 +10,9 @@
  *
  * Order of memory. A store and a later load of another word can pass each other, so where
  * two processors each write one word and then read the other's, the write is a locked one
- * (p. 654). There are six such pairs, named at the functions: `inside` and the gate,
- * `inside` and `pending`, `inside` and `sending`, `inside` and `noted`, `state` and `noted`,
- * `state` and `sending`.
+ * (p. 654). There are seven such pairs, named at the functions: `inside` and the gate,
+ * `inside` and `pending`, `inside` and `sending`, `inside` and `noted`, `inside` and `ready`,
+ * `state` and `noted`, `state` and `sending`.
  *
  * Pure: no message is sent and nothing waits here. Host test: lab/tests/ip_smp_test.c, which
  * runs the functions against each other in every order of their shared accesses. It takes
@@ -67,6 +67,7 @@ typedef struct {
     volatile long closed; /**< the gate: nobody may enter the guest */
     volatile long epoch;  /**< changes of the map so far */
     volatile long stop;   /**< 0, or the index of the processor that stopped the machine + 1 */
+    volatile long ready;  /**< processors in IpSmpReady; for a moment one more, never one less */
 } IpSmpBoard;
 
 /** May a processor go from one state to the other? Bit `to` of ip_smp_next[from]. */
@@ -89,6 +90,30 @@ static inline int ip_smp_move(IpSmpCpu *c, IpSmpState from, IpSmpState to)
 }
 /** From any state, by the processor itself. */
 static inline void ip_smp_stopped(IpSmpCpu *c) { IP_SMP_STEP(); _InterlockedExchange(&c->state, IpSmpStopped); }
+
+/** The step to IpSmpReady, by the processor itself; then it kicks processor 0. That one reads
+ * `ready` at every entry, behind the locked write of its `inside`, and looks at the state of
+ * each processor only if it is not 0. Counted before the step, so the count is never too small.
+ * Is it ahead of the state, processor 0 finds nobody and enters: the kick is still to come.
+ * @return 1 if this call made the step. */
+static inline int ip_smp_get_ready(IpSmpBoard *b, IpSmpCpu *c)
+{
+    IP_SMP_STEP();
+    _InterlockedIncrement(&b->ready);
+    if (ip_smp_move(c, IpSmpLeaving, IpSmpReady)) return 1;
+    IP_SMP_STEP();
+    _InterlockedDecrement(&b->ready);
+    return 0;
+}
+/** The step from there, by processor 0 before it sends the real INIT.
+ * @return 1 if this call made the step. */
+static inline int ip_smp_begin_reset(IpSmpBoard *b, IpSmpCpu *c)
+{
+    if (!ip_smp_move(c, IpSmpReady, IpSmpReset)) return 0;
+    IP_SMP_STEP();
+    _InterlockedDecrement(&b->ready);
+    return 1;
+}
 
 /* ---- messages ---- */
 typedef enum {
@@ -275,8 +300,7 @@ static inline int ip_smp_taken(const IpSmpCpu *c, long *last, uint32_t *still, u
     return *still >= polls;
 }
 
-/** The first processor in this state, or `count`. Processor 0 looks for a ready one after
- * its `inside` is set: the ready one has made its step before it kicks. */
+/** The first processor in this state, or `count`. */
 static inline uint32_t ip_smp_find(const IpSmpCpu *cpu, uint32_t count, IpSmpState state)
 {
     uint32_t i = 0;

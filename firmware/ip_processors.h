@@ -178,7 +178,7 @@ static void ip_serve(IpCpu *c)
     IpHv *hv = ip_hv;
     for (uint32_t t; (t = ip_smp_find(hv->smp, hv->cpus, IpSmpReady)) != hv->cpus;) {
         IpSmpCpu *s = &hv->smp[t];
-        if (!ip_smp_move(s, IpSmpReady, IpSmpReset)) continue;
+        if (!ip_smp_begin_reset(&hv->board, s)) continue;
         const uint64_t again = ip_clock_deadline(&hv->clock, IP_WAIT_AGAIN);
         const uint64_t end = ip_clock_deadline(&hv->clock, IP_WAIT_KICK);
         int sent = 1;
@@ -417,7 +417,7 @@ static int ip_leave(IpCpu *c)
     ip_window();
     c->sx = 0;
     __writemsr(0xc0010114u, __readmsr(0xc0010114u) & ~UINT64_C(2));
-    (void)ip_smp_move(s, IpSmpLeaving, IpSmpReady);
+    (void)ip_smp_get_ready(&hv->board, s);
     /* Processor 0 looks for a ready one behind its `inside`. If it is in the guest it gets a
      * kick; one of another sender may be withdrawn, so ask until one is out or it is outside. */
     end = ip_clock_deadline(&hv->clock, IP_WAIT_KICK);
@@ -449,7 +449,7 @@ static int ip_enter(IpCpu *c)
             ip_round(c);
             continue;
         }
-        if (!c->index && ip_smp_find(hv->smp, hv->cpus, IpSmpReady) != hv->cpus) {
+        if (!c->index && hv->board.ready && ip_smp_find(hv->smp, hv->cpus, IpSmpReady) != hv->cpus) {
             ip_smp_left(s);
             ip_serve(c);
             continue;
