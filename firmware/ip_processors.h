@@ -262,7 +262,7 @@ static void ip_start(IpCpu *c, uint32_t which, uint32_t vector)
         if (ip_clock_due(end)) ip_stop_for("PROCESSOR NOT OURS", which);
         if (sent == 1 && ip_clock_due(again)) {
             ++sent;
-            ip_field("HV:IP:STARTUP:AGAIN:CPU=", which); ip_out("\r\n");
+            ip_tell(c, "HV:IP:STARTUP:AGAIN:CPU=", which);
             ip_apic_send(c, message, s->id);
         }
         ip_round(c);
@@ -354,8 +354,11 @@ static int ip_leave(IpCpu *c)
     IpSmpCpu *s = &hv->smp[c->index], *first = &hv->smp[0];
     if (!c->index) ip_restart();
     (void)ip_smp_move(s, IpSmpGuest, IpSmpLeaving);
-    ip_field("HV:IP:LEAVE:CPU=", c->index); ip_field(":TPR=", ip_apic_read(c, IpApicTpr));
-    ip_field(":SPURIOUS=", ip_apic_read(c, IpApicSpurious)); ip_field(":TIMER=", ip_apic_read(c, IpApicTimer)); ip_out("\r\n");
+    if (c->starts <= IpStartsTold) {
+        ip_field("HV:IP:LEAVE:CPU=", c->index); ip_field(":TPR=", ip_apic_read(c, IpApicTpr));
+        ip_field(":SPURIOUS=", ip_apic_read(c, IpApicSpurious));
+        ip_field(":TIMER=", ip_apic_read(c, IpApicTimer)); ip_out("\r\n");
+    }
     uint64_t end = ip_clock_deadline(&hv->clock, IP_WAIT_KICK);
     while (!ip_smp_kicks_done(s)) {
         if (ip_clock_due(end)) ip_stop_for("KICK LOST", c->index);

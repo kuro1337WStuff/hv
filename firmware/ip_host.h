@@ -24,7 +24,8 @@
  *                MTRROFF: it cleared MTRRdefType.E, which is held back (ip_msr.h). The last
  *                two: a STARTUP that was not sent, a message to an ID the MADT does not have
  *   HV:IP:JOIN   another processor is about to enter the guest; START counts its starts
- *   HV:IP:LEAVE  it has taken an INIT, with three registers of its APIC as that left them
+ *   HV:IP:LEAVE  it has taken an INIT, with three registers of its APIC as that left them.
+ *                Both for the first IpStartsTold starts of each processor
  *   HV:IP:STARTUP:AGAIN, HV:IP:STRAY, HV:IP:INIT:FIRST, HV:IP:NOANSWER
  *                a STARTUP was sent a second time; a processor arrived that nobody has
  *                started, and halts; an INIT for processor 0, which resets the machine;
@@ -56,7 +57,8 @@
 enum {
     IpHostStack = 0x8000, IpIstStack = 0x2000,
     IpHostPool = 64,  /**< pages for its own tables. One maps 2 MiB; too few end in HOST MAP POOL */
-    IpLineMost = 512  /**< longer than any line of the hypervisor, with its zero */
+    IpLineMost = 512, /**< longer than any line of the hypervisor, with its zero */
+    IpStartsTold = 8  /**< a guest may restart a processor as often as it likes */
 };
 
 /** What each processor has of its own. The members before `gdt` are whole pages. Zeroed
@@ -77,7 +79,7 @@ typedef struct {
     uint32_t index;        /**< of its IpSmpCpu too; 0 is the one that the loader ran on */
     uint32_t used;         /**< characters in `line` */
     uint32_t vector;       /**< of the guest's STARTUP; written by its sender */
-    uint32_t starts;
+    uint32_t starts;       /**< of this processor; stays at IpStartsTold + 1 */
     volatile uint32_t nmis; /**< taken by ip_nmi_gate */
     volatile uint8_t sx;   /**< a redirected INIT was taken: the processor has to leave */
     uint8_t x2;            /**< its APIC is in x2APIC mode */
@@ -337,8 +339,10 @@ static int ip_start_other(IpCpu *c)
      * the handler: the exit at the next IRET would come again and again. */
     ip_vmcb_put32(c->vmcb, 0x00c, ip_vmcb32(c->vmcb, 0x00c) & ~(uint32_t)IpSmpV3Iret);
     ip_flush(c); /* the paging mode changes (p. 1013) */
-    ip_field("HV:IP:JOIN:CPU=", c->index); ip_field(":ID=", s->id); ip_field(":VECTOR=", c->vector);
-    ip_field(":START=", ++c->starts); ip_field(":X2APIC=", c->x2); ip_out("\r\n");
+    if (c->starts <= IpStartsTold && ++c->starts <= IpStartsTold) {
+        ip_field("HV:IP:JOIN:CPU=", c->index); ip_field(":ID=", s->id); ip_field(":VECTOR=", c->vector);
+        ip_field(":START=", c->starts); ip_field(":X2APIC=", c->x2); ip_out("\r\n");
+    }
     if (!ip_smp_move(s, IpSmpStarting, IpSmpGuest)) ip_stop("PROCESSOR STATE");
     return ip_enter(c);
 }
