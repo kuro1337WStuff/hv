@@ -90,7 +90,8 @@ typedef enum {
     IpSerialRegisters,  /**< processor: ip_serial_registers() in ip_serial.h */
     IpSerialPhysical,   /**< address, bytes: the bytes, up to the end of the page */
     IpSerialMemory,     /**< process, address, bytes: the same for a linear address */
-    IpSerialProcesses,  /**< -: how many have lost their place, then IpSerialProcess */
+    IpSerialProcesses,  /**< -: how many have lost their place, then IpSerialProcess. Every processor
+                         *   leaves the guest for it, and what runs there at CPL 3 is met */
     IpSerialArm = 16,   /**< process, address, privilege level: site; its ID */
     IpSerialDisarm,     /**< site: site; its ID */
     IpSerialAgain,      /**< a site that is paused: site; its ID */
@@ -366,7 +367,9 @@ static inline int ip_serial_frame(IpSerialLine *l, IpSerialOrder *order, uint64_
         if (turn != IpSerialAlone) {
             l->refuses = 0;
             l->answer.next = 0;
-            return turn == IpSerialDo;
+            if (turn == IpSerialRepeat) return 0;
+            l->answer.line = 0; /* the one before must not go out while this order is carried out */
+            return 1;
         }
         why = "ORDER ALONE";
     }

@@ -205,6 +205,7 @@ static int check_line(void)
     CHECK(say(&l) == 1 && frame_said()[0] == 0x81 && !memcmp(frame_said() + 4, &word[0], 8));
     n = make(line, 16, 3, word, 3);
     CHECK(hear(&l, line, n) == 1);
+    CHECK(say(&l) == 1 && !said_bytes);                         /* not the answer before */
     ip_answer_open(&l.answer, 0x90, 3);
     ip_answer_word(&l.answer, word[2]);
     ip_answer_close(&l.answer);

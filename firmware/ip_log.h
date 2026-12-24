@@ -249,15 +249,20 @@ static inline unsigned ip_log_in(IpLog *log, uint8_t *to, unsigned most)
     }
     return n;
 }
-/** How many bytes the port takes now. THRE says that the FIFO is empty (p. 22), which has 16
- * places (p. 1); IIR bits 7:6 say that there is one (p. 23). */
+/** How many bytes the port can keep: a FIFO has 16 places (p. 1), and IIR bits 7:6 say that there is
+ * one (p. 23). */
+static inline unsigned ip_log_places(const IpLog *log)
+{
+    return (IP_LOG_IN((uint16_t)(log->base + IpUartFcr)) & 0xc0) == 0xc0 ? 16 : 1;
+}
+/** How many bytes the port takes now. THRE says that the FIFO is empty (p. 22). */
 static inline unsigned ip_log_room(IpLog *log)
 {
     if (!log->ports || log->gone) return 0;
     const uint8_t lsr = IP_LOG_IN((uint16_t)(log->base + IpUartLsr));
     if (lsr == 0xff) log->gone = 1;
     if (log->gone || !(lsr & 0x20)) return 0;
-    return (IP_LOG_IN((uint16_t)(log->base + IpUartFcr)) & 0xc0) == 0xc0 ? 16 : 1;
+    return ip_log_places(log);
 }
 /** One byte, for which ip_log_room() has found the place. */
 static inline void ip_log_put(IpLog *log, uint8_t byte)

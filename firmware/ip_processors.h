@@ -530,8 +530,15 @@ static int ip_enter(IpCpu *c)
         break;
     }
 #if HV_SITES
+    IpListen listens = IpListenNo;
     why = ip_breakpoint_enter(c);
-    if (!why) why = ip_entry_gate(c->vmcb, c->start.efer, several, c->debug.resume, IpListenNo);
+#if HV_IP_ORDERS
+    if (!c->index) {
+        ip_listen_entry(c->vmcb, &hv->listen);
+        listens = hv->listen;
+    }
+#endif
+    if (!why) why = ip_entry_gate(c->vmcb, c->start.efer, several, c->debug.resume, listens);
 #else
     why = ip_entry_gate(c->vmcb, c->start.efer, several, 0, IpListenNo);
 #endif

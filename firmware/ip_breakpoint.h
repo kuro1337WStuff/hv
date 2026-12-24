@@ -121,7 +121,8 @@ static int ip_guest_word(IpCpu *c, uint64_t at, uint64_t *value)
     if (!page) return 0;
     if (page != c->shown) {
         ip_guest_done(c);
-        if (!ip_walk_plain(&ip_hv->map, ip_types(c), page)) return 0;
+        /* 3: order-hidden reads what is there, also of the hypervisor */
+        if (HV_IP_ORDERS != 3 && !ip_walk_plain(&ip_hv->map, ip_types(c), page)) return 0;
         *ip_host_leaf(&ip_hv->pool, c->start.cr3, (uint64_t)c->guard) = ip_host_peek(page);
         __invlpg(c->guard);
         c->shown = page;
@@ -187,6 +188,29 @@ static void ip_site_down(IpCpu *c, unsigned sites, IpDebugDown why)
     for (unsigned s = 0; s < IpDebugSites; ++s)
         if (gone >> s & 1) ip_site_line(c, why == IpDebugDownRepeated ? "PAUSED" : "DOWN", s, &c->debug.site[s], ip_debug_down_name(why));
 }
+
+#if HV_IP_ORDERS
+/** The session is over: every site goes down.
+ * @return 0: the processor leaves for an INIT, and nothing has changed. */
+static int ip_sites_end(IpCpu *c)
+{
+    IpHv *hv = ip_hv;
+    IpDebugSite was[IpDebugSites];
+    unsigned gone = 0;
+    /* Only the caller arms, so what is not armed here stays so. */
+    for (unsigned s = 0; s < IpDebugSites; ++s) gone |= hv->sites.site[s].armed;
+    if (!gone) return 1;
+    if (!ip_map_take(c, 1)) return 0;
+    if (hv->cpus > 1) ip_map_close(c);
+    gone = 0;
+    for (unsigned s = 0; s < IpDebugSites; ++s) if (ip_debug_disarm(&hv->sites, s, IpDebugDownSession)) gone |= 1u << s;
+    __movsb((unsigned char *)was, (const unsigned char *)hv->sites.site, sizeof was);
+    ip_map_give(0);
+    for (unsigned s = 0; s < IpDebugSites; ++s)
+        if (gone >> s & 1) ip_site_line(c, "DOWN", s, &was[s], ip_debug_down_name(IpDebugDownSession));
+    return 1;
+}
+#endif
 
 static void ip_hit_record(IpCpu *c, unsigned site, const uint64_t reg[IpDebugRegisters], int guest_first)
 {

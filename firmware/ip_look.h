@@ -47,7 +47,7 @@ static inline const char *ip_look_refused(const char *found, const IpLookPort *c
 
 /** Room for the loader's block without its nested tables, which the look program cannot know: it
  * has none of those types. Never less than the block: ip_loader.c asserts all but the image. */
-enum { IpLookImage = 0x30000, IpLookShared = 0x10000, IpLookEach = 0x14000, IpLookTables = 0x40000 };
+enum { IpLookImage = 0x30000, IpLookShared = 0x14000, IpLookEach = 0x14000, IpLookTables = 0x40000 };
 static inline uint64_t ip_look_block(uint32_t cpus)
 {
     return IpLookImage + IpLookShared + IpLookTables + (uint64_t)cpus * IpLookEach;
