@@ -111,6 +111,8 @@ static void check_msrs(void)
 }
 
 /* ---- the serial port ---- */
+/** Is this the name? A missing one is a failed check and no crash. */
+static int is(const char *got, const char *name) { return got && !strcmp(got, name); }
 static void check_choice(void)
 {
     IpLogPci card;
@@ -128,14 +130,14 @@ static void check_choice(void)
     p = ip_look_choose(0, &card);
     CHECK(p.base == 0x3f8);
     /* What the loader makes of it. A UART at 3F8h that answers does not stand in for a card. */
-    CHECK(!strcmp(ip_look_refused(0, &p, 0), "LOG CARD CLOSED"));
-    CHECK(!strcmp(ip_look_refused("LOG CARD BAR", &p, 0), "LOG CARD BAR"));
-    CHECK(!strcmp(ip_look_refused("CF8 FAULTS", &p, "NO LOG PORT"), "CF8 FAULTS"));
+    CHECK(is(ip_look_refused(0, &p, 0), "LOG CARD CLOSED"));
+    CHECK(is(ip_look_refused("LOG CARD BAR", &p, 0), "LOG CARD BAR"));
+    CHECK(is(ip_look_refused("CF8 FAULTS", &p, "NO LOG PORT"), "CF8 FAULTS"));
     CHECK(!ip_look_refused("NO LOG CARD", &p, 0));
-    CHECK(!strcmp(ip_look_refused("NO LOG CARD", &p, "NO LOG PORT"), "NO LOG PORT"));
+    CHECK(is(ip_look_refused("NO LOG CARD", &p, "NO LOG PORT"), "NO LOG PORT"));
     card.window = 1;
     p = ip_look_choose(0, &card);
-    CHECK(!ip_look_refused(0, &p, 0) && !strcmp(ip_look_refused(0, &p, "NO LOG PORT"), "NO LOG PORT"));
+    CHECK(!ip_look_refused(0, &p, 0) && is(ip_look_refused(0, &p, "NO LOG PORT"), "NO LOG PORT"));
     CHECK(ip_look_block(32) - ip_look_block(1) == 31ull * IpLookEach && ip_look_block(1) > IpLookImage + IpLookTables);
 }
 
