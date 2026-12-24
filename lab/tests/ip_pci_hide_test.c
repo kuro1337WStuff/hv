@@ -24,6 +24,7 @@ static int msr_in(uint32_t msr, uint64_t *value);
 static int line_;
 #define CHECK(e) do { if (!(e)) { printf("line %d: failed: %s (case of line %d)\n",__LINE__,#e,line_); exit(1); } } while (0)
 #define PLACE(bus,device,function) ((uint32_t)(bus)<<8|(uint32_t)(device)<<3|(uint32_t)(function))
+static int is(const char *got, const char *want) { return got && !strcmp(got,want); }
 
 /* ---- machines ---- */
 enum { Max=64 };
@@ -129,10 +130,10 @@ static void check_choice(void)
         CHECK(h.device[0]==PLACE(2,1+i,0));
     }
     line_=__LINE__; memset(&h,0,sizeof h);
-    CHECK(!strcmp(ip_pci_hide_class(read,machine,0x0108,&h),"HIDE CLASS NOT FOUND") && !h.devices);
-    CHECK(!strcmp(ip_pci_hide_class(read,machine,0x0604,&h),"HIDE CLASS NOT FOUND") && !h.devices); /* bridges */
+    CHECK(is(ip_pci_hide_class(read,machine,0x0108,&h),"HIDE CLASS NOT FOUND") && !h.devices);
+    CHECK(is(ip_pci_hide_class(read,machine,0x0604,&h),"HIDE CLASS NOT FOUND") && !h.devices); /* bridges */
     slot(); add(PLACE(5,0,0),0x1,0x040300,0x80); add(PLACE(5,0,1),0x2,0x040300,0);
-    CHECK(!strcmp(ip_pci_hide_class(read,machine,0x0403,&h),"HIDE CLASS NOT FOUND") && !h.devices);
+    CHECK(is(ip_pci_hide_class(read,machine,0x0403,&h),"HIDE CLASS NOT FOUND") && !h.devices);
 }
 
 /* ---- MCFG ---- */
@@ -146,7 +147,7 @@ static int mcfg(uint32_t len, const char *want)
 {
     h.memory=0x55;
     const char *got=ip_pci_mcfg(table,len,&h);
-    return want?got && !strcmp(got,want) && h.memory==0x55:!got;
+    return want?is(got,want) && h.memory==0x55:!got;
 }
 #define BASE UINT64_C(0xe0000000)
 static void check_mcfg(void)
@@ -193,10 +194,10 @@ static void check_memory(void)
         CHECK(!ip_pci_store(vmcb,&bank,&next) && next==0x1000u+store[i].length);
     }
     uint64_t next=7;
-    memcpy(vmcb+0xd1,"\x48\x89\x01",3); CHECK(!strcmp(ip_pci_store(vmcb,&bank,&next),"PCI STORE SIZE"));
-    memcpy(vmcb+0xd1,"\x09\x01\x90",3); CHECK(!strcmp(ip_pci_store(vmcb,&bank,&next),"PCI STORE FORM"));
-    vmcb[0xd0]=0; CHECK(!strcmp(ip_pci_store(vmcb,&bank,&next),"PCI STORE BYTES"));
-    put64(0x078,UINT64_C(0x100000005)); CHECK(!strcmp(ip_pci_store(vmcb,&bank,&next),"PCI FAULT KIND") && next==7);
+    memcpy(vmcb+0xd1,"\x48\x89\x01",3); CHECK(is(ip_pci_store(vmcb,&bank,&next),"PCI STORE SIZE"));
+    memcpy(vmcb+0xd1,"\x09\x01\x90",3); CHECK(is(ip_pci_store(vmcb,&bank,&next),"PCI STORE FORM"));
+    vmcb[0xd0]=0; CHECK(is(ip_pci_store(vmcb,&bank,&next),"PCI STORE BYTES"));
+    put64(0x078,UINT64_C(0x100000005)); CHECK(is(ip_pci_store(vmcb,&bank,&next),"PCI FAULT KIND") && next==7);
 }
 
 /* ---- by port ---- */
@@ -362,7 +363,7 @@ static void check_ports(void)
     /* INS and OUTS are not carried out, and a size that is none is the decoder's stop. */
     uint64_t value=RAX;
     accesses=0;
-    CHECK(!strcmp(ip_pci_port(&h,info(1,0xcfc,4)|4,&value,&fault),"PORT STRING") && !accesses && value==RAX && !h.lock);
+    CHECK(is(ip_pci_port(&h,info(1,0xcfc,4)|4,&value,&fault),"PORT STRING") && !accesses && value==RAX && !h.lock);
     CHECK(ip_pci_port(&h,(uint64_t)0xcfc<<16|0x200,&value,&fault) && !accesses);
 }
 

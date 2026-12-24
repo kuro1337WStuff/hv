@@ -235,7 +235,9 @@ int main(void)
     line_=__LINE__; start();
     for (unsigned i=0;i<IpWayOthers;++i) bridge(PLACE(0,8+i/8,i%8),0x14db1022,0x40,0x40,4)[3]=0x00810000;
     IpLogPci card; memset(&card,0,sizeof card); memset(&w_,0,sizeof w_);
-    CHECK(!ip_log_pci_find(config,0,&card) && !strcmp(ip_way_record(config,0,&card,&h,&w_),"LOG WAY BRIDGES") && !w_.on);
+    CHECK(!ip_log_pci_find(config,0,&card));
+    const char *why=ip_way_record(config,0,&card,&h,&w_);
+    CHECK(why && !strcmp(why,"LOG WAY BRIDGES") && !w_.on);
     puts("ip_pci_way: passed");
     return 0;
 }
