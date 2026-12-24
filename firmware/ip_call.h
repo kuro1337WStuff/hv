@@ -32,6 +32,7 @@ typedef enum {
     IpAskGdtBase, IpAskGdtLimit, IpAskIdtBase, IpAskIdtLimit,
     IpAskEs, IpAskCs, IpAskSs, IpAskDs,
     IpAskMapTables, /**< table pages of the nested map in use: more after a split */
+    IpAskHidden,    /**< the hidden PCI device: 10000h | bus << 8 | device << 3; 0 for none */
     IpAskCount
 } IpAsk;
 

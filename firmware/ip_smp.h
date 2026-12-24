@@ -38,7 +38,7 @@ typedef enum {
     IpSmpLeaving,  /**< the guest has sent it an INIT; VM_CR.R_INIT is still 1 */
     IpSmpReady,    /**< R_INIT is 0 and GIF is 1: the next INIT is a real one */
     IpSmpReset,    /**< the real INIT is out, and nobody has seen yet that it was taken */
-    IpSmpStopped,  /**< GIF = 0 and HLT, for good */
+    IpSmpStopped,  /**< halted until the reset, with GIF = 1: ip_halt() */
     IpSmpStates
 } IpSmpState;
 

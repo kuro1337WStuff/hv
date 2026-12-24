@@ -108,6 +108,8 @@ void IpVmrunAt(void); /**< the address of the one VMRUN */
 void ip_window(void); /**< GIF = 1 for a moment */
 void ip_nmi_gate(void);
 void ip_sx_gate(void); /**< both only for the IDT, with more than one processor */
+void ip_end_gate(void);
+void ip_end_sx_gate(void); /**< both only for the IDT, while the machine waits for its reset */
 enum { IP_GATE_BYTES = 16 };
 
 /* ---- what the entry calls ---- */

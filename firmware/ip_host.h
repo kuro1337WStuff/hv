@@ -39,9 +39,13 @@
  *                started, and halts; an INIT for processor 0, which resets the machine;
  *                the processor that a wait of ip_processors.h ended for
  *   HV:IP:STOP=<name>, HV:IP:ON with several processors: which one, HV:IP:AT and
- *   HV:IP:REGS, HV:STOCK:STOP:<name>
- * The last one is the line on which the bench tools end a run. No stop line is ever
- * left out. A minute later the hypervisor resets the machine, if its firmware says how. */
+ *   HV:IP:REGS, HV:STOCK:STOP:<name>. AT ends in BYTES, the bytes at RIP, if the last exit
+ *                was a page fault of a data access
+ *   HV:IP:RESET=<way>
+ *                the next moment the machine is to be reset: FADT, CF9 (ip_reset.h) or
+ *                SHUTDOWN. A second one says that the way before did not work
+ * HV:STOCK:STOP is the line on which the bench tools end a run. No stop line is ever
+ * left out. A minute later the hypervisor resets the machine. */
 #ifndef HV_IP_HOST_H
 #define HV_IP_HOST_H
 #include "ip_acpi.h"
@@ -54,7 +58,10 @@
 #include "ip_log.h"
 #include "ip_map.h"
 #include "ip_msr.h"
+#include "ip_pci_hide.h"
+#include "ip_pci_way.h"
 #include "ip_port.h"
+#include "ip_reset.h"
 #include "ip_smp.h"
 #include "ip_tables.h"
 #include "ip_apic_store.h"
@@ -110,6 +117,7 @@ typedef struct {
     uint8_t iopm[IpIopmBytes];
     uint8_t msrpm[StockMsrpmBytes];
     uint64_t idt[512];
+    uint8_t ones[0x1000];          /**< what the guest reads in the pages of `hide` */
     uint64_t block, bytes, low;    /**< the hidden block and the hidden page below 1 MiB */
     uint64_t bridge, bridge_bytes; /**< the original's code around MOV CR3 */
     uint64_t first;                /**< the IpCpu of processor 0 */
@@ -130,6 +138,8 @@ typedef struct {
     uint8_t left, kernel;          /**< boot services have ended; EFER was written after */
     uint8_t keep;                  /**< the requests of ip_call.h stay open after that */
     uint8_t page_shut;             /**< the guest never writes the xAPIC page itself: ip_acpi_later() */
+    IpPciHide hide;                /**< PCI devices that the guest does not find */
+    IpPciWay way;                  /**< to the log card, if that is one of them */
     StockHvSession session;
     StockHvStats stats;
 } IpHv;
@@ -205,6 +215,7 @@ static void ip_out(const char *text)
         c->line[c->used] = 0;
         c->used = 0;
         const int taken = ip_log_take_lock();
+        if (taken) ip_pci_log_way(&ip_hv->way, &ip_log);
         ip_log_text(&ip_log, c->line);
         ip_log_give(taken);
     }
@@ -234,7 +245,10 @@ static void ip_stop_lines(const char *name)
         ip_field(":CS=", ip_vmcb64(v, 0x410)); ip_field(":RFLAGS=", ip_vmcb64(v, 0x570));
         ip_field(":CR0=", ip_vmcb64(v, 0x558)); ip_field(":CR2=", ip_vmcb64(v, 0x640));
         ip_field(":CR3=", ip_vmcb64(v, 0x550)); ip_field(":CR4=", ip_vmcb64(v, 0x548));
-        ip_field(":EFER=", ip_vmcb64(v, 0x4d0)); ip_out("\r\n");
+        ip_field(":EFER=", ip_vmcb64(v, 0x4d0));
+        char bytes[31];
+        if (ip_mov_fetched(v, bytes)) { ip_out(":BYTES="); ip_out(bytes); }
+        ip_out("\r\n");
         ip_field("HV:IP:REGS:RAX=", ip_vmcb64(v, 0x5f8)); ip_field(":RSP=", ip_vmcb64(v, 0x5d8));
         ip_field(":RBX=", b->rbx); ip_field(":RCX=", b->rcx); ip_field(":RDX=", b->rdx);
         ip_field(":RBP=", b->rbp); ip_field(":RSI=", b->rsi); ip_field(":RDI=", b->rdi);
@@ -245,22 +259,60 @@ static void ip_stop_lines(const char *name)
     ip_out("HV:STOCK:STOP:"); ip_out(name); ip_out("\r\n");
 }
 
-/** The end of this processor. In the hypervisor GIF is 0, so nothing wakes the HLT. */
+/** From here on the machine only waits for its reset, and GIF may be 1: an NMI, a machine
+ * check and a redirected INIT return. Any processor may do this while others still run: only
+ * the lower half of a gate changes, and that in one store. Not with an interrupt stack: the
+ * stack in use is good, also behind a #DF, which has its own. */
+static void ip_end_gates(void)
+{
+    ip_idt_gate(ip_hv->idt, 2, (uint64_t)ip_end_gate, IpSelCode, 0);
+    ip_idt_gate(ip_hv->idt, 18, (uint64_t)ip_end_gate, IpSelCode, 0);
+    ip_idt_gate(ip_hv->idt, 30, (uint64_t)ip_end_sx_gate, IpSelCode, 0);
+}
+
+/** The end of this processor. In the hypervisor GIF is 1: the reset may be made by an SMI,
+ * whose handler can wait for all processors. What wakes the HLT finds the next one.
+ *
+ * A processor that nobody has started halts while the others run on, and the IDT is one for
+ * all: their NMIs need the gate that counts them. So the gates change at a stop only. */
 __declspec(noreturn) static void ip_halt(const IpCpu *c)
 {
     if (c) ip_smp_stopped(&ip_hv->smp[c->index]);
+    _disable();
+    if (ip_hv) {
+        if (ip_hv->cpus == 1 || ip_hv->board.stop) ip_end_gates();
+        __svm_stgi();
+    }
     for (;;) { _disable(); __halt(); }
 }
 static void ip_others_stop(IpCpu *c); /* ip_processors.h */
 
-/** The end of a stop, behind its lines: reset the machine after a minute. */
+static void ip_reset_say(const char *way, uint16_t port, uint8_t value)
+{
+    ip_out("HV:IP:RESET="); ip_out(way); ip_field(":PORT=", port); ip_field(":VALUE=", value); ip_out("\r\n");
+    ip_log_drain(&ip_log);
+}
+/** Reset the machine by its ports, now. The other processors are in the guest or in ip_halt().
+ * An NMI and an INIT must be able to return: with a single processor behind ip_end_gates() only.
+ * @return only if the machine is still there, after at most twice IP_RESET_WAIT, with GIF = 0. */
+static void ip_reset(void) { ip_reset_ports(&ip_hv->clock, ip_hv->reset_port, ip_hv->reset_value, ip_reset_say); }
+
+/** The end of a stop, behind its lines: reset the machine after a minute, by its ports and
+ * then by a shutdown of the processor: an exception without an IDT. The chipset answers the
+ * shutdown with a reset (PPR 57883 Rev. 0.51 vol. 6, Family 1Ah Model 11h, physical p. 25;
+ * AM5: not checked). */
 __declspec(noreturn) static void ip_stop_end(const IpCpu *c)
 {
+    static const uint8_t no_idt[16] = {0}; /* limit 0: no vector has a gate */
     ip_log_drain(&ip_log);
-    if (ip_hv && ip_hv->reset_port) {
-        const uint64_t deadline = ip_clock_deadline(&ip_hv->clock, 60 * IP_CLOCK_UNITS_PER_SECOND);
-        while (!ip_clock_due(deadline)) _mm_pause();
-        __outbyte(ip_hv->reset_port, ip_hv->reset_value);
+    if (ip_hv) {
+        ip_end_gates();
+        ip_reset_wait(&ip_hv->clock, 60 * IP_CLOCK_UNITS_PER_SECOND, 0, 0);
+        ip_reset();
+        ip_reset_say("SHUTDOWN", 0, 0);
+        __svm_stgi();
+        __lidt((void *)no_idt);
+        __ud2();
     }
     ip_halt(c);
 }
@@ -467,6 +519,7 @@ static uint64_t ip_answer(const IpCpu *c, uint64_t what)
     case IpAskSs: return l->ss;
     case IpAskDs: return l->ds;
     case IpAskMapTables: return hv->map.pool.used;
+    case IpAskHidden: return hv->hide.devices ? 0x10000u | hv->hide.device[0] : 0;
     default: return 0;
     }
 }
@@ -668,15 +721,37 @@ static const char *ip_exit_apic_base(IpCpu *c, uint64_t value, uint64_t next)
     return ip_done(c, next);
 }
 
-/** A nested page fault. The guest's own ones cannot occur but at the page of the APIC, which
- * is read-only with several processors unless all of them are in the guest: carry the store
- * out, or the message in it. On an open page the store came by a translation from before the
- * opening, and is carried out in the same way; the flush ends that translation. */
+/** The ports of ip_pci_hide.h. */
+static const char *ip_exit_pci_port(IpCpu *c, uint64_t info1)
+{
+    uint64_t rax = ip_vmcb64(c->vmcb, 0x5f8);
+    int fault;
+    const char *why = ip_pci_port(&ip_hv->hide, info1, &rax, &fault);
+    if (why) return why;
+    if (fault) return ip_exit_fault(c->vmcb, IP_EVENT_GP0);
+    ip_vmcb_put64(c->vmcb, 0x5f8, rax);
+    return ip_done(c, ip_vmcb64(c->vmcb, 0x080));
+}
+
+/** A write to a page of ip_pci_hide.h: lost. */
+static const char *ip_exit_pci_store(IpCpu *c)
+{
+    uint64_t next;
+    const char *why = ip_pci_store(c->vmcb, &c->bank, &next);
+    return why ? why : ip_done(c, next);
+}
+
+/** A nested page fault. The guest's own ones cannot occur but at the pages of hidden PCI
+ * functions, and at the page of the APIC, which is read-only with several processors unless
+ * all of them are in the guest: carry the store out, or the message in it. On an open page the
+ * store came by a translation from before the opening, and is carried out in the same way; the
+ * flush ends that translation. */
 static const char *ip_exit_store(IpCpu *c)
 {
     const IpHv *hv = ip_hv;
     IpApicStore store;
     int out = 1;
+    if (ip_pci_by_memory(&hv->hide, ip_vmcb64(c->vmcb, 0x080))) return ip_exit_pci_store(c);
     if (hv->cpus == 1 || (ip_vmcb64(c->vmcb, 0x080) & ~UINT64_C(0xfff)) != hv->apic) return "NESTED FAULT";
     if (c->x2) return "APIC PAGE IN X2APIC MODE";
     const char *why = ip_apic_store(c->vmcb, &c->bank, &store);
@@ -777,6 +852,7 @@ static const char *ip_exit_one(IpCpu *c, uint32_t nmis)
         __wbinvd();
         return ip_done(c, next);
     case 0x7b: {
+        if (ip_pci_port_mine(&hv->hide, info1)) return ip_exit_pci_port(c, info1);
         uint64_t rax = ip_vmcb64(v, 0x5f8);
         const int taken = ip_log_take_lock();
         why = ip_port_exit(info1, &ip_log.guest, ip_log.base, ip_log.ports, &rax);

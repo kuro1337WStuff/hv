@@ -77,6 +77,7 @@ static void check_msrs(void)
     static const uint32_t wanted[] = {
         0x10, 0x1b, 0x3b, 0x48, 0x8b, 0xfe, 0x179, 0x200, 0x20f, 0x23f, 0x250, 0x258, 0x259, 0x268, 0x26f, 0x277, 0x2ff,
         0xc0000080u, 0xc0010010u, 0xc0010015u, 0xc001001au, 0xc001001du, 0xc0010020u, 0xc0010061u, 0xc0010062u,
+        0xc0010050u, 0xc0010051u, 0xc0010052u, 0xc0010053u, 0xc0010054u, 0xc0010058u,
         0xc0010063u, 0xc0010064u, 0xc0010065u, 0xc001006bu, 0xc0010111u, 0xc0010112u, 0xc0010113u, 0xc0010114u,
         0xc0010117u, 0xc0010118u, 0xc0010130u};
     const unsigned n = ip_look_msrs(msr, IpLookMsrMost);
@@ -388,14 +389,15 @@ static const struct { const char *code, *what; } stays[] = {
 };
 static void check_never(void)
 {
-    const char *program = source("firmware/ip_look.c", 1);
+    const char *program = source("firmware/ip_look.c", 1), *shared = source("firmware/ip_log_card.h", 1);
     for (unsigned i = 0; i < sizeof stays / sizeof stays[0]; ++i)
-        if (!strstr(program, stays[i].code)) {
+        if (!strstr(program, stays[i].code) && !strstr(shared, stays[i].code)) {
             printf("FAIL: ip_look.c: %s: the code is gone\n", stays[i].what);
             ++failures;
         }
     check_source("firmware/ip_look.c");
     check_source("firmware/ip_look.h");
+    check_source("firmware/ip_log_card.h"); /* shared with ip_loader.c */
     /* The headers it takes code from: inline functions there write no register either. */
     static const char *const headers[] = {
         "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_clock.h", "firmware/ip_log_pci.h",
@@ -409,13 +411,14 @@ static void check_never(void)
                 ++failures;
             }
     }
-    const char *c = source("firmware/ip_look.c", 1);
+    const char *c = source("firmware/ip_look.c", 1), *card = source("firmware/ip_log_card.h", 1);
     /* The one port written here is CF8h with the enable bit; the UART's are ip_log.h's. */
-    CHECK(times(c, "__outdword") == 1 && times(c, "__outdword(0xcf8, 0x80000000u | address);") == 1);
+    CHECK(!strstr(c, "__out"));
+    CHECK(times(card, "__outdword") == 1 && times(card, "__outdword(0xcf8, 0x80000000u | address);") == 1);
     CHECK(!strstr(source("firmware/ip_look.h", 1), "__out"));
     /* The one change of a PCI function: its I/O decode, switched on by the firmware. */
-    CHECK(times(c, "Attributes(") == 1 &&
-          times(c, "Attributes(io, EfiPciIoAttributeOperationEnable, EFI_PCI_IO_ATTRIBUTE_IO, 0)") == 1);
+    CHECK(!strstr(c, "Attributes(") && times(card, "Attributes(") == 1 &&
+          times(card, "Attributes(io, EfiPciIoAttributeOperationEnable, EFI_PCI_IO_ATTRIBUTE_IO, 0)") == 1);
     /* MSVC's __cpuid and __readmsr read only; nothing else reaches the processor. */
     CHECK(strstr(c, "return EFI_ABORTED;") && !strstr(c, "return EFI_SUCCESS;"));
     /* The build links the MSR access routines and nothing else. */

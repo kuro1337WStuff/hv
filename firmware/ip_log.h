@@ -23,6 +23,9 @@
  * is not counted. LCR is not read while the transmitter is stuck: a port that reads 00h
  * everywhere would be set up again, and waited for, at every text.
  *
+ * The ports of a PCI card can become another device's. Who can find that out
+ * (ip_pci_way.h) sets `by_way`: a port that is gone is then neither read nor written here.
+ *
  * The port accesses are macros, so that a host test can be the UART:
  * lab/tests/ip_log_test.c. */
 #ifndef HV_IP_LOG_H
@@ -37,7 +40,11 @@
 #endif
 
 /** Is there a port? */
-typedef enum { IpLogNowhere, IpLogLegacy /**< a UART answered at the ports the caller of ip_log_open() named */ } IpLogFound;
+typedef enum {
+    IpLogNowhere,
+    IpLogLegacy, /**< a UART answered at the ports the caller of ip_log_open() named */
+    IpLogCard    /**< and they are those of a PCI card: written by the caller afterwards */
+} IpLogFound;
 enum {
     IpLogRing = 16384, /**< a power of two */
     /** Polls for one character. At 115200 baud a character takes 87 us; a poll is a port
@@ -52,6 +59,7 @@ typedef struct {
     uint8_t found;     /**< IpLogFound */
     uint8_t stuck;     /**< the transmitter did not take the last character */
     uint8_t gone;      /**< LSR read FFh or LCR had changed, and the port has not been set up since */
+    uint8_t by_way;    /**< only ip_pci_log_way() sets a port that is gone up again */
     /** Characters that did not reach the port, at least: a set-up clears the transmit FIFO
      * (p. 22), and a character still in it is not counted. */
     uint32_t lost;
@@ -171,14 +179,18 @@ static inline void ip_log_digits(uint64_t value, char text[17])
     text[16] = 0;
 }
 
-/** The port answers again: set it up and say how much it missed. A port that goes again
- * in the middle of the line gets the whole line the next time. */
-static inline void ip_log_back(IpLog *log)
+/** The port answers again: set it up. ip_log_missed() has to follow. */
+static inline void ip_log_again(IpLog *log)
 {
-    char digits[17];
     ip_log_setup(log->base, log->divisor);
     log->gone = 0;
     log->stuck = 0;
+}
+/** Say how much the port missed. One that goes again in the middle of the line gets the whole
+ * line the next time. */
+static inline void ip_log_missed(IpLog *log)
+{
+    char digits[17];
     ip_log_digits(log->lost, digits);
     for (const char *t = "\r\nHV:IP:LOG:BACK:LOST="; *t; ++t) ip_log_char(log, *t);
     for (const char *t = digits; *t; ++t) ip_log_char(log, *t);
@@ -193,7 +205,10 @@ static inline void ip_log_text(IpLog *log, const char *text)
     if (log->ports && !log->gone && !log->stuck && IP_LOG_IN((uint16_t)(log->base + IpUartLcr)) != 0x03)
         log->gone = 1;
     for (; *text; ++text) {
-        if (log->gone && IP_LOG_IN((uint16_t)(log->base + IpUartLsr)) != 0xff) ip_log_back(log);
+        if (log->gone && !log->by_way && IP_LOG_IN((uint16_t)(log->base + IpUartLsr)) != 0xff) {
+            ip_log_again(log);
+            ip_log_missed(log);
+        }
         ip_log_char(log, *text);
     }
 }
