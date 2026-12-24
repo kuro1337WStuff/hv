@@ -60,6 +60,7 @@ typedef struct {
     uint8_t stuck;     /**< the transmitter did not take the last character */
     uint8_t gone;      /**< LSR read FFh or LCR had changed, and the port has not been set up since */
     uint8_t by_way;    /**< only ip_pci_log_way() sets a port that is gone up again */
+    uint8_t bytes;     /**< ip_log_put() was the last to use the port */
     /** Characters that did not reach the port, at least: a set-up clears the transmit FIFO
      * (p. 22), and a character still in it is not counted. */
     uint32_t lost;
@@ -198,9 +199,14 @@ static inline void ip_log_missed(IpLog *log)
     ip_log_char(log, '\n');
 }
 
-/** Write text. Carriage return and line feed are the caller's. */
+/** Write text. Carriage return and line feed are the caller's. Behind bytes that are no text it
+ * begins with a line end of its own: whoever reads the log finds a line by its beginning. */
 static inline void ip_log_text(IpLog *log, const char *text)
 {
+    if (log->bytes) {
+        log->bytes = 0;
+        ip_log_text(log, "\r\n");
+    }
     /* 03h is the LCR of ip_log_setup(). */
     if (log->ports && !log->gone && !log->stuck && IP_LOG_IN((uint16_t)(log->base + IpUartLcr)) != 0x03)
         log->gone = 1;
@@ -219,6 +225,50 @@ static inline void ip_log_hex(IpLog *log, uint64_t value)
     char text[17];
     ip_log_digits(value, text);
     ip_log_text(log, text);
+}
+
+/* ---- bytes that are no text (ip_order.h): never in the ring, and never with a wait ---- */
+/** Take what has come in. A port that has come back is set up again, as for a text.
+ * @return how many bytes, at most `most`. */
+static inline unsigned ip_log_in(IpLog *log, uint8_t *to, unsigned most)
+{
+    unsigned n = 0;
+    if (!log->ports) return 0;
+    if (!log->gone && !log->stuck && IP_LOG_IN((uint16_t)(log->base + IpUartLcr)) != 0x03) log->gone = 1;
+    if (log->gone && log->by_way) return 0;
+    while (n < most) {
+        const uint8_t lsr = IP_LOG_IN((uint16_t)(log->base + IpUartLsr));
+        if (lsr == 0xff) { log->gone = 1; break; }
+        if (log->gone) {
+            ip_log_again(log);
+            ip_log_missed(log);
+            break;
+        }
+        if (!(lsr & 1)) break; /* data ready: also as long as the FIFO has more (p. 20) */
+        to[n++] = IP_LOG_IN(log->base);
+    }
+    return n;
+}
+/** How many bytes the port can keep: a FIFO has 16 places (p. 1), and IIR bits 7:6 say that there is
+ * one (p. 23). */
+static inline unsigned ip_log_places(const IpLog *log)
+{
+    return (IP_LOG_IN((uint16_t)(log->base + IpUartFcr)) & 0xc0) == 0xc0 ? 16 : 1;
+}
+/** How many bytes the port takes now. THRE says that the FIFO is empty (p. 22). */
+static inline unsigned ip_log_room(IpLog *log)
+{
+    if (!log->ports || log->gone) return 0;
+    const uint8_t lsr = IP_LOG_IN((uint16_t)(log->base + IpUartLsr));
+    if (lsr == 0xff) log->gone = 1;
+    if (log->gone || !(lsr & 0x20)) return 0;
+    return ip_log_places(log);
+}
+/** One byte, for which ip_log_room() has found the place. */
+static inline void ip_log_put(IpLog *log, uint8_t byte)
+{
+    IP_LOG_OUT(log->base, byte);
+    log->bytes = 1;
 }
 
 /** Before a reset: it would cut the end of the last line. */

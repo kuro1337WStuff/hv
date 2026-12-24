@@ -93,8 +93,9 @@ static int check_kicks(void)
     for (unsigned i = 0; i < BpPhases; ++i) {
         const BpPhase *p = &bp_phase[i];
         const int needs = is(p->name, "INT3");
-        CHECK(bp_kicked(p, 1, 0) && bp_kicked(p, 2, BpKicks) && bp_kicked(p, 4, BpKicks));
-        CHECK(bp_kicked(p, 2, 0) == !needs && bp_kicked(p, 4, BpKicks - 1) == !needs);
+        CHECK(bp_kicked(p, 1, 0, 0) && bp_kicked(p, 2, BpKicks, 1) && bp_kicked(p, 4, BpKicks, 1));
+        CHECK(bp_kicked(p, 2, 0, 1) == !needs && bp_kicked(p, 4, BpKicks - 1, 1) == !needs);
+        CHECK(bp_kicked(p, 2, BpKicks, 0) == !needs); /* none of them between a hit and its instruction */
     }
     return 0;
 }

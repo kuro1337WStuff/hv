@@ -1,6 +1,7 @@
-/** @file What the guests of ip_fixture_delivery.c and ip_fixture_breakpoint.c have in common: a
- * block of memory for each processor with its own descriptor tables, the start of the others, and
- * the way into code at CPL 0 or 3 and back (ip_fixture_delivery.asm). Included by those two only.
+/** @file What the guests of ip_fixture_delivery.c, ip_fixture_breakpoint.c and ip_fixture_serial.c have
+ * in common: a block of memory for each processor with its own descriptor tables, the start of the
+ * others, and the way into code at CPL 0 or 3 and back (ip_fixture_delivery.asm). Included by those
+ * three only.
  *
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46. */
 #ifndef HV_IP_FIXTURE_BLOCKS_H

@@ -1,13 +1,13 @@
 /** @file Hidden breakpoints on the processor: what ip_debug.h decides is carried out here. The
  * registers of each processor, its hits and their records, the guest's MOV DR and its MSRs of
  * debugging, and the end of a site that costs too much. Included by ip_host.h only, and only with
- * HV_WIRE = 1: without orders nobody arms a site.
+ * HV_SITES: without orders, from the guest or by the serial port, nobody arms a site.
  *
  * Nothing here runs a second time, and no exit is added, until the first site is armed. A
  * processor that holds no site has the intercepts and the MSR map of one that never had any.
  *
  * A hit prints nothing: its record goes to memory (IpHv.hits). The only line that a hit can lead to
- * is HV:IP:SITE:DOWN, at most once for each time that a site is armed.
+ * is HV:IP:SITE:DOWN or HV:IP:SITE:PAUSED, at most once for each time that a site is armed.
  *
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46, from p. 1400 on of vol. 3,
  * 24594 Rev. 3.39. */
@@ -121,13 +121,22 @@ static int ip_guest_word(IpCpu *c, uint64_t at, uint64_t *value)
     if (!page) return 0;
     if (page != c->shown) {
         ip_guest_done(c);
-        if (!ip_walk_plain(&ip_hv->map, ip_types(c), page)) return 0;
+        /* 3: order-hidden reads what is there, also of the hypervisor */
+        if (HV_IP_ORDERS != 3 && !ip_walk_plain(&ip_hv->map, ip_types(c), page)) return 0;
         *ip_host_leaf(&ip_hv->pool, c->start.cr3, (uint64_t)c->guard) = ip_host_peek(page);
         __invlpg(c->guard);
         c->shown = page;
     }
     *value = *(const volatile uint64_t *)(c->guard + (at & 0xfff));
     return 1;
+}
+/** The steps of a walk behind its first. @return IpWalkDone, or why it has ended. */
+static IpWalkStep ip_guest_walk(IpCpu *c, IpWalkStep step, IpWalk *w)
+{
+    uint64_t word;
+    while (step == IpWalkOn)
+        step = ip_guest_word(c, ip_walk_slot(w) & ~UINT64_C(7), &word) ? ip_walk_step(c->vmcb, w, word) : IpWalkNo;
+    return step;
 }
 /** The words at the top of the guest's stack, eight bytes each in every mode. One walk for each page.
  * @return how many could be read. */
@@ -140,11 +149,8 @@ static unsigned ip_guest_stack(IpCpu *c, uint64_t word[IpDebugWords])
         const uint64_t linear = stack + 8 * got, in = linear & 0xfff;
         if (in > 0xff8) break;
         if (!got || in < 8) {
-            uint64_t entry;
             IpWalk w;
-            IpWalkStep step = ip_walk_begin(c->vmcb, linear, &w) ? IpWalkOn : IpWalkNo;
-            while (step == IpWalkOn) step = ip_guest_word(c, ip_walk_slot(&w), &entry) ? ip_walk_step(c->vmcb, &w, entry) : IpWalkNo;
-            if (step == IpWalkNo) break;
+            if (ip_guest_walk(c, ip_walk_begin(c->vmcb, linear, &w), &w) != IpWalkDone) break;
             frame = w.at & ~UINT64_C(0xfff);
         }
         if (!ip_guest_word(c, frame | in, &word[got])) break;
@@ -154,8 +160,8 @@ static unsigned ip_guest_stack(IpCpu *c, uint64_t word[IpDebugWords])
 }
 
 /* ---- the list ---- */
-/** HV:IP:SITE:ARM, :DISARM and :DOWN: the first 32 of a run, then those whose number N is a power
- * of two, for a program in the guest can send orders for ever. */
+/** HV:IP:SITE:ARM, :DISARM, :AGAIN, :DOWN and :PAUSED: the first 32 of a run, then those whose number
+ * N is a power of two, for whoever sends orders can send them for ever. */
 static void ip_site_line(const IpCpu *c, const char *what, unsigned site, const IpDebugSite *was, const char *why)
 {
     const uint32_t n = (uint32_t)_InterlockedIncrement(&ip_hv->site_lines);
@@ -167,8 +173,9 @@ static void ip_site_line(const IpCpu *c, const char *what, unsigned site, const 
 }
 
 /* ---- hits ---- */
-/** Take sites down. Every processor leaves the guest for it, as for a change of the map. Another
- * one may have done it since, or somebody has armed the place again: then nothing happens. */
+/** Take sites down, or pause them (IpDebugDownRepeated). Every processor leaves the guest for it, as
+ * for a change of the map. Another one may have done it since, or somebody has armed the place
+ * again: then nothing happens. */
 static void ip_site_down(IpCpu *c, unsigned sites, IpDebugDown why)
 {
     IpHv *hv = ip_hv;
@@ -179,8 +186,31 @@ static void ip_site_down(IpCpu *c, unsigned sites, IpDebugDown why)
         if ((sites >> s & 1) && hv->sites.site[s].id == c->debug.site[s].id && ip_debug_disarm(&hv->sites, s, why)) gone |= 1u << s;
     ip_map_give(0);
     for (unsigned s = 0; s < IpDebugSites; ++s)
-        if (gone >> s & 1) ip_site_line(c, "DOWN", s, &c->debug.site[s], ip_debug_down_name(why));
+        if (gone >> s & 1) ip_site_line(c, why == IpDebugDownRepeated ? "PAUSED" : "DOWN", s, &c->debug.site[s], ip_debug_down_name(why));
 }
+
+#if HV_IP_ORDERS
+/** The session is over: every site goes down.
+ * @return 0: the processor leaves for an INIT, and nothing has changed. */
+static int ip_sites_end(IpCpu *c)
+{
+    IpHv *hv = ip_hv;
+    IpDebugSite was[IpDebugSites];
+    unsigned gone = 0;
+    /* Only the caller arms, so what is not armed here stays so. */
+    for (unsigned s = 0; s < IpDebugSites; ++s) gone |= hv->sites.site[s].armed;
+    if (!gone) return 1;
+    if (!ip_map_take(c, 1)) return 0;
+    if (hv->cpus > 1) ip_map_close(c);
+    gone = 0;
+    for (unsigned s = 0; s < IpDebugSites; ++s) if (ip_debug_disarm(&hv->sites, s, IpDebugDownSession)) gone |= 1u << s;
+    __movsb((unsigned char *)was, (const unsigned char *)hv->sites.site, sizeof was);
+    ip_map_give(0);
+    for (unsigned s = 0; s < IpDebugSites; ++s)
+        if (gone >> s & 1) ip_site_line(c, "DOWN", s, &was[s], ip_debug_down_name(IpDebugDownSession));
+    return 1;
+}
+#endif
 
 static void ip_hit_record(IpCpu *c, unsigned site, const uint64_t reg[IpDebugRegisters], int guest_first)
 {
@@ -301,19 +331,22 @@ static int ip_exit_debug_msr(IpCpu *c, uint32_t msr, int write, uint64_t value, 
 }
 
 /* ---- orders ---- */
-/** Arm and Disarm: the list changes while no processor is in the guest.
- * @param answer the site and its ID on success.
+/** Change the list while no processor is in the guest.
+ * @param want   what to arm: process, cpl and address. NULL to disarm or set again.
+ * @param again  1: set the paused site `answer[0]` again; else disarm it, or arm `want`.
+ * @param answer the site, below IpDebugSites if there is no `want`; on success the site and its ID.
  * @return NULL, or why not. With c->sx the processor leaves for an INIT, and nothing has changed. */
-static const char *ip_order_change(IpCpu *c, const IpOrder *o, uint64_t answer[3])
+static const char *ip_site_change(IpCpu *c, const IpDebugSite *want, int again, uint64_t answer[2])
 {
     IpHv *hv = ip_hv;
-    unsigned which = o->site;
+    unsigned which = want ? 0 : (unsigned)answer[0];
     const char *why = 0;
     /* ip_exit_dr() finds the register of a MOV DR with them only. */
     if (!(hv->admit.svm_edx >> 7 & 1)) return "SITE NO DECODE";
     if (!ip_map_take(c, 1)) return 0;
     if (hv->cpus > 1) ip_map_close(c);
-    if (o->kind == IpOrderArm) why = ip_debug_arm(&hv->sites, c->bank.r8, o->cpl, c->bank.rdx, &which);
+    if (want) why = ip_debug_arm(&hv->sites, want->process, want->cpl, want->address, &which);
+    else if (again) why = ip_debug_rearm(&hv->sites, which);
     else if (!ip_debug_disarm(&hv->sites, which, IpDebugDownOrder)) why = "SITE NOT ARMED";
     IpDebugSite now;
     __movsb((unsigned char *)&now, (const unsigned char *)&hv->sites.site[which], sizeof now);
@@ -321,9 +354,10 @@ static const char *ip_order_change(IpCpu *c, const IpOrder *o, uint64_t answer[3
     if (why) return why;
     answer[0] = which;
     answer[1] = (uint64_t)now.id;
-    ip_site_line(c, o->kind == IpOrderArm ? "ARM" : "DISARM", which, &now, "ORDER");
+    ip_site_line(c, want ? "ARM" : again ? "AGAIN" : "DISARM", which, &now, "ORDER");
     return 0;
 }
+#if HV_WIRE
 /** The orders that only read the list and the counters. The gate is open, so another processor may
  * be about to change what they say. */
 static const char *ip_order_read(const IpCpu *c, const IpOrder *o, uint64_t answer[3])
@@ -349,6 +383,7 @@ static const char *ip_order_read(const IpCpu *c, const IpOrder *o, uint64_t answ
         if (o->kind == IpOrderWaits) {
             answer[0] = n->waits;
             answer[1] = d->waiting >> o->site & 1;
+            answer[2] = n->kicked;
             return 0;
         }
         answer[0] = n->hits;
@@ -383,8 +418,13 @@ static int ip_exit_order(IpCpu *c)
         ip_vmcb_put64(v, 0x5f8, HV_WIRE_FAILURE);
         return 1;
     }
-    if (o.kind == IpOrderArm || o.kind == IpOrderDisarm) why = ip_order_change(c, &o, answer);
-    else if (o.kind != IpOrderTake && o.kind != IpOrderWords) why = ip_order_read(c, &o, answer);
+    if (o.kind == IpOrderArm) {
+        const IpDebugSite want = {.process = b->r8, .address = b->rdx, .cpl = (uint8_t)o.cpl};
+        why = ip_site_change(c, &want, 0, answer);
+    } else if (o.kind == IpOrderDisarm) {
+        answer[0] = o.site;
+        why = ip_site_change(c, 0, 0, answer);
+    } else if (o.kind != IpOrderTake && o.kind != IpOrderWords) why = ip_order_read(c, &o, answer);
     if (why) ip_order_name(why, answer);
     b->r10 = HV_WIRE_ACCEPTED;
     ip_vmcb_put64(v, 0x5f8, why != 0);
@@ -393,4 +433,5 @@ static int ip_exit_order(IpCpu *c)
     b->r9 = answer[2];
     return 1;
 }
+#endif
 #endif

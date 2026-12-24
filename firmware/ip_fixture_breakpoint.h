@@ -16,21 +16,23 @@
 /** Run all phases on all processors, also on a single one. Called as ip_fixture_delivery() is, and
  * leaves the machine as that does. One line for each phase, with the sums of all processors:
  *
- *   IP:BREAKPOINT:<phase>:PASSES=:HITS=:INTERRUPTED=:FOREIGN=:WAITS=:OWN=:TICKS=:RECORDS=:LOST=:EXITS=
+ *   IP:BREAKPOINT:<phase>:PASSES=:HITS=:INTERRUPTED=:FOREIGN=:WAITS=:OWN=:TICKS=:RECORDS=:LOST=:EXITS=:KICKED=
  *
  * WAITS is how often the guest has left the site no register, OWN the guest's own #DB and #BP, TICKS
- * its timer interrupts, EXITS those of the hypervisor while the program ran. A failure is a line
- * IP:BREAKPOINT:FAIL and a stop. By processor:
+ * its timer interrupts, EXITS those of the hypervisor while the program ran, KICKED the NMIs between
+ * a hit and its instruction (IpDebugCount). A failure is a line IP:BREAKPOINT:FAIL and a stop. By
+ * processor:
  * "BREAKPOINT PASSES" (the program itself went wrong), "BREAKPOINT MISSED", "BREAKPOINT TWICE" (its
  * hits against its passes), "BREAKPOINT FOREIGN", "BREAKPOINT WAITS" (another number than the guest
  * has caused, or the site has no register at the end), "BREAKPOINT OWN" (another number of the
  * guest's own than it should have), "BREAKPOINT TRAP" (one that nobody has raised, or its frame or
  * DR6 is wrong), "RESUME FLAG SEEN" (the frame of an interrupt has RF), "DEBUG REGISTER SEEN" (the
  * guest reads another value than it wrote). For all together: "BREAKPOINT REPEATED" or "FOREIGN HITS"
- * (the hypervisor has taken the site down), "BREAKPOINT NOT HELD" (a processor has it in no
+ * (the hypervisor has paused the site or taken it down), "BREAKPOINT NOT HELD" (a processor has it in no
  * register), "BREAKPOINT RECORD" (a record is wrong), "BREAKPOINT RECORDS" (their number is),
  * "BREAKPOINT NOT INTERRUPTED" (the timer never met a hit), "BREAKPOINT NOT KICKED" (with several
- * processors: too few kicks have met the program of INT3), "BREAKPOINT EXITS" (more of them behind
+ * processors: too few kicks have met the program of INT3, or none of them came between a hit and its
+ * instruction), "BREAKPOINT EXITS" (more of them behind
  * the last disarm than before the first arm), "BREAKPOINT REJECTED" (an order), "BREAKPOINT
  * PROCESS" (the hypervisor names another CR3 or number of processors), "BREAKPOINT STUCK",
  * "BREAKPOINT NOT STARTED", "BREAKPOINT MEMORY", a name of ip_debug_arm() or of ip_start_build().
@@ -102,11 +104,13 @@ static inline unsigned bp_rounds(const BpPhase *p) { return p->own == 15 ? 2 : 1
 /** The kicks that a processor has met in the program of INT3, which exits for its hits and for
  * nothing else: one hit in a pass, or bp_verdict() finds it. */
 static inline uint64_t bp_kicks(uint64_t passes, uint64_t exits) { return exits > passes ? exits - passes : 0; }
-/** @param kicks the fewest that one of the others has met.
+/** @param kicks   the fewest that one of the others has met.
+ * @param at_site those of all processors between a hit and its instruction (IpDebugCount.kicked).
+ *                With one of them and no "BREAKPOINT TWICE" the processor saves RF at exit 61h.
  * @return 1: enough, or the phase needs none. A single processor is never kicked. */
-static inline int bp_kicked(const BpPhase *p, uint32_t cpus, uint64_t kicks)
+static inline int bp_kicked(const BpPhase *p, uint32_t cpus, uint64_t kicks, uint64_t at_site)
 {
-    return !p->int3 || cpus == 1 || kicks >= BpKicks;
+    return !p->int3 || cpus == 1 || (kicks >= BpKicks && at_site);
 }
 
 /** What one processor has seen in one phase. */

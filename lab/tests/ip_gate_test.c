@@ -63,24 +63,48 @@ static const struct { int line; uint32_t intercepts, rflags; int several, resume
     {__LINE__,1u<<0,1u<<16|1u<<9,1,1,"ENTRY INTERRUPT INTERCEPT"},
 };
 
+/* A processor that listens: 1 waits for INTR (00Ch bit 0), 2 for its virtual interrupt (060h bit 8,
+ * ignoring the TPR by bit 20) with its intercept (00Ch bit 4). Neither step may have what is the
+ * other's, and nobody may have either who does not listen. */
+static const struct { int line; uint32_t intercepts, interrupt, rflags; int resumes, listens; const char *name; } listening[]={
+    {__LINE__,1u<<0,0,0,0,1,0},
+    {__LINE__,1u<<0,0x0f,0,0,1,0},
+    {__LINE__,1u<<0,0,1u<<16|1u<<9,1,1,0},
+    {__LINE__,0,0,0,0,1,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,0,0,1u<<16|1u<<9,1,1,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,1u<<0|1u<<4,0,0,0,1,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,1u<<0|1u<<4,1u<<8|1u<<20,0,0,1,"ENTRY VIRTUAL INTERRUPT"},
+    {__LINE__,1u<<4,1u<<8|1u<<20,0,0,2,0},
+    {__LINE__,1u<<4,1u<<8|1u<<20|0x0f,0,0,2,0},
+    {__LINE__,1u<<0|1u<<4,1u<<8|1u<<20,1u<<16|1u<<9,1,2,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,1u<<0|1u<<4,1u<<8|1u<<20,0,0,2,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,0,1u<<8|1u<<20,0,0,2,"ENTRY VIRTUAL INTERRUPT"},
+    {__LINE__,1u<<4,1u<<8,0,0,2,"ENTRY INTERRUPT CONTROL"},
+    {__LINE__,1u<<4,0,0,0,2,"ENTRY INTERRUPT CONTROL"},
+    {__LINE__,1u<<4,1u<<8|1u<<20|1u<<9,0,0,2,"ENTRY INTERRUPT CONTROL"},
+    {__LINE__,1u<<4,1u<<8|1u<<20,0,0,0,"ENTRY VIRTUAL INTERRUPT"},
+    {__LINE__,1u<<4,0,0,0,0,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,0,1u<<20,0,0,0,"ENTRY INTERRUPT CONTROL"},
+};
+
 int main(void)
 {
     good();
     memcpy(kept,vmcb,sizeof vmcb);
-    if (ip_entry_gate(vmcb,Nxe,0,0) || memcmp(vmcb,kept,sizeof vmcb)) { printf("line %d: failed: a good VMCB\n",__LINE__); return 1; }
+    if (ip_entry_gate(vmcb,Nxe,0,0,0) || memcmp(vmcb,kept,sizeof vmcb)) { printf("line %d: failed: a good VMCB\n",__LINE__); return 1; }
     put(0x060,0x0f); /* V_TPR is the guest's CR8 and may hold anything */
-    if (ip_entry_gate(vmcb,Nxe,0,0)) { printf("line %d: failed: V_TPR\n",__LINE__); return 1; }
+    if (ip_entry_gate(vmcb,Nxe,0,0,0)) { printf("line %d: failed: V_TPR\n",__LINE__); return 1; }
     for (unsigned i=0;i<sizeof broken/sizeof broken[0];++i) {
         good();
         put(broken[i].at,broken[i].value);
-        const char *got=ip_entry_gate(vmcb,broken[i].efer,0,0);
+        const char *got=ip_entry_gate(vmcb,broken[i].efer,0,0,0);
         if (!got || strcmp(got,broken[i].name)) { printf("line %d: failed: %s\n",broken[i].line,got?got:"entered"); return 1; }
     }
     for (unsigned i=0;i<sizeof several/sizeof several[0];++i) {
         good();
         put(0x008,several[i].at8);
         put(0x00c,several[i].atc);
-        const char *got=ip_entry_gate(vmcb,Nxe,1,0), *want=several[i].name;
+        const char *got=ip_entry_gate(vmcb,Nxe,1,0,0), *want=several[i].name;
         if (got && want ? strcmp(got,want)!=0 : got!=want) {
             printf("line %d: failed: several processors: %s\n",several[i].line,got?got:"entered");
             return 1;
@@ -91,9 +115,21 @@ int main(void)
         put(0x008,1u<<30);
         put(0x00c,resumed[i].intercepts|1u<<28|1u<<31);
         put(0x570,resumed[i].rflags);
-        const char *got=ip_entry_gate(vmcb,Nxe,resumed[i].several,resumed[i].resumes), *want=resumed[i].name;
+        const char *got=ip_entry_gate(vmcb,Nxe,resumed[i].several,resumed[i].resumes,0), *want=resumed[i].name;
         if (got && want ? strcmp(got,want)!=0 : got!=want) {
             printf("line %d: failed: resumed: %s\n",resumed[i].line,got?got:"entered");
+            return 1;
+        }
+    }
+    for (unsigned i=0;i<sizeof listening/sizeof listening[0];++i) for (int more=0;more<2;++more) {
+        good();
+        put(0x008,1u<<30);
+        put(0x00c,listening[i].intercepts|(more?1u<<1:0)|1u<<28|1u<<31);
+        put(0x060,listening[i].interrupt);
+        put(0x570,listening[i].rflags);
+        const char *got=ip_entry_gate(vmcb,Nxe,more,listening[i].resumes,(IpListen)listening[i].listens), *want=listening[i].name;
+        if (got && want ? strcmp(got,want)!=0 : got!=want) {
+            printf("line %d: failed: listening: %s\n",listening[i].line,got?got:"entered");
             return 1;
         }
     }

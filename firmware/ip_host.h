@@ -43,11 +43,18 @@
  *                instruction at RIP runs again (ip_event.h); the first IpRerunsTold of all
  *                processors together. A processor that leaves RIP behind the instruction
  *                loses the event there, and nothing but this line would show it
- *   HV:IP:SITE:ARM, HV:IP:SITE:DISARM, HV:IP:SITE:DOWN, HV:IP:SITE:WAITS
- *                an order has armed or taken down a hidden breakpoint (ip_orders.h); it was taken
- *                down without one, WHY says for what (IpDebugDown); the guest has enabled all four
+ *   HV:IP:SITE:ARM, HV:IP:SITE:DISARM, HV:IP:SITE:DOWN, HV:IP:SITE:PAUSED, HV:IP:SITE:AGAIN,
+ *   HV:IP:SITE:WAITS
+ *                an order has armed or taken down a hidden breakpoint (ip_orders.h, ip_order.h); it
+ *                was taken down without one, WHY says for what (IpDebugDown); its hits made no
+ *                progress; an order has set it again (ip_debug_rearm()); the guest has enabled all four
  *                of its own, so on this processor a site has no register until it gives one up
  *                (ip_debug.h). WAITS counts with the 32 lines of ip_tell()
+ *   HV:IP:SESSION:ON, HV:IP:SESSION:OFF=<why>
+ *                the PC has begun a session by the serial port (ip_order.h), and it is over. The
+ *                number is that of the knock; the first 32, then each power of two. OFF alone:
+ *                nobody said Hello behind it. LISTENED counts the exits that listening has cost
+ *                since the start. SILENT=1: it ends here, by order
  *   HV:IP:STARTUP:AGAIN, HV:IP:STRAY, HV:IP:INIT:FIRST, HV:IP:NOANSWER
  *                a STARTUP was sent a second time; a processor arrived that nobody has
  *                started, and halts; an INIT for processor 0, which resets the machine;
@@ -87,6 +94,10 @@
 #include "stock_hypercall.h"
 #if HV_WIRE
 #include "ip_orders.h"
+#endif
+#if HV_IP_ORDERS
+#include "ip_listen.h"
+#include "ip_order.h"
 #endif
 #include "stock_smp_ipi.h" /* stock_smp_vmcb_init_state, stock_smp_vmcb_sipi_state */
 #pragma intrinsic(_disable)
@@ -129,7 +140,7 @@ typedef struct {
     uint32_t refused;      /**< HV:IP:MSRGP, with those without a line */
     uint8_t told;          /**< lines so far that ip_tell() counts */
     uint8_t faults;        /**< of the hypervisor on this processor so far, at most 3 */
-#if HV_WIRE /* hidden breakpoints: ip_breakpoint.h */
+#if HV_SITES /* hidden breakpoints: ip_breakpoint.h */
     uint8_t masks;         /**< the processor has DR0-DR3_ADDR_MASK; read when a list is loaded */
     long hit_state;        /**< of `hit`, as ip_debug_whole() has written it */
     IpDebugRecord *hit;    /**< the record of that hit; NULL for none */
@@ -156,7 +167,7 @@ _Static_assert(offsetof(IpCpu, gdt) % 0x1000 == 0 && offsetof(IpCpu, bank) % 16 
 typedef struct {
     uint8_t iopm[IpIopmBytes];
     uint8_t msrpm[StockMsrpmBytes];
-#if HV_WIRE
+#if HV_SITES
     uint8_t msrpm_debug[StockMsrpmBytes]; /**< for a processor that holds a hidden breakpoint */
 #endif
     uint64_t idt[512];
@@ -185,12 +196,33 @@ typedef struct {
     uint8_t page_shut;             /**< the guest never writes the xAPIC page itself: ip_acpi_later() */
     IpPciHide hide;                /**< PCI devices that the guest does not find */
     IpPciWay way;                  /**< to the log card, if that is one of them */
-#if HV_WIRE
+#if HV_SITES
     volatile long types;           /**< writes of the guest to registers that decide memory types */
     IpDebugList sites;             /**< hidden breakpoints; changed with the gate of the map closed */
     IpDebugRing hits;
-    IpDebugRecord hand;            /**< the record that IpOrderWords reads; with log_lock */
     volatile long site_lines;      /**< of ip_site_line(), with those that were not printed */
+#endif
+#if HV_IP_ORDERS /* ip_serial.h; processor 0 only */
+    IpSerialLine line;
+    IpSerialList met;
+    IpListen listen;               /**< what its VMCB waits for */
+    uint32_t window;               /**< of the answer to Hello */
+    uint32_t knocks;
+    uint64_t look;                 /**< TSC: not before this, while nobody has knocked */
+    struct {
+        uint64_t listened;         /**< exits that were for nothing but the listening */
+        uint64_t looks;            /**< at the port, without a session */
+        uint64_t busy;             /**< looks left out: another processor was at its line */
+        uint64_t gone;             /**< looks at a port that did not answer */
+        uint64_t bytes;            /**< that have come */
+        uint64_t begun;            /**< C0h among them */
+    } heard;                       /**< since the start, for State: why a knock was heard late */
+#endif
+#if HV_IP_ORDERS >= 2 /* IpCallPort: two FIFOs of a UART */
+    struct { uint8_t in[16], out[16]; uint32_t in_count, out_count, out_next; } port;
+#endif
+#if HV_WIRE
+    IpDebugRecord hand;            /**< the record that IpOrderWords reads; with log_lock */
 #endif
     StockHvSession session;
     StockHvStats stats;
@@ -482,10 +514,13 @@ static void ip_tell(IpCpu *c, const char *name, uint64_t value)
 /** Does number `n` of its kind, from 1 on, get a line? The first 32 do, then each power of two. */
 static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }
 
-#if HV_WIRE
+#if HV_SITES
 #include "ip_breakpoint.h"
 #endif
 #include "ip_processors.h"
+#if HV_IP_ORDERS
+#include "ip_serial.h"
+#endif
 
 /* ---- before the first VMRUN ---- */
 const char *IpPrepare(IpStart *start)
@@ -510,7 +545,7 @@ const char *IpPrepare(IpStart *start)
     _sgdt(start->gdtr);
 #endif
     why = ip_host_gate(hv->block, hv->bytes, start->gdtr, start->idtr, start->cr3, start->stack);
-    return why ? why : ip_entry_gate(vmcb, start->efer, hv->cpus > 1, 0);
+    return why ? why : ip_entry_gate(vmcb, start->efer, hv->cpus > 1, 0, IpListenNo);
 }
 
 /** The registers that the hypervisor has for itself on each processor. With several, INIT
@@ -547,7 +582,7 @@ static int ip_start_other(IpCpu *c)
     c->start.begun = 1;
     stock_smp_vmcb_init_state(c->vmcb, &c->bank.rbx, c->start.signature);
     stock_smp_vmcb_sipi_state(c->vmcb, c->vector);
-#if HV_WIRE
+#if HV_SITES
     ip_breakpoint_init(c);
 #endif
     /* An INIT inside the guest's NMI handler leaves it set, and ip_smp_fresh() has forgotten
@@ -719,6 +754,18 @@ static int ip_exit_call(IpCpu *c)
         return 1;
     }
 #endif
+#if HV_IP_ORDERS >= 2
+    case IpCallPort: {
+        uint64_t came = 0, n = 0;
+        if (c->index || part[1] > 8) return 0;
+        for (unsigned i = 0; i < part[1]; ++i) /* a full FIFO keeps what it has (SNLS378C p. 21) */
+            if (hv->port.in_count < sizeof hv->port.in) hv->port.in[hv->port.in_count++] = (uint8_t)(part[0] >> 8 * i);
+        for (; n < 7 && hv->port.out_next < hv->port.out_count; ++n) came |= (uint64_t)hv->port.out[hv->port.out_next++] << 8 * n;
+        if (hv->port.out_next == hv->port.out_count) hv->port.out_next = hv->port.out_count = 0;
+        ip_vmcb_put64(c->vmcb, 0x5f8, came | n << 56);
+        return 1;
+    }
+#endif
     default:
         return 0;
     }
@@ -799,7 +846,7 @@ static const char *ip_exit_mtrr(IpCpu *c, uint32_t msr, uint64_t value, uint64_t
         why = ip_map_write(&hv->map, &m, msr, held, &flush);
         if (why) return why;
     }
-#if HV_WIRE
+#if HV_SITES
     _InterlockedIncrement(&hv->types);
 #endif
     ip_map_give(flush);
@@ -869,7 +916,7 @@ static const char *ip_exit_mtrr_on(IpCpu *c, uint64_t value, uint64_t next)
     }
     if (why) return why;
     if (written) __wbinvd();
-#if HV_WIRE
+#if HV_SITES
     _InterlockedIncrement(&hv->types);
 #endif
     ip_map_give(flush || written);
@@ -1001,7 +1048,7 @@ static const char *ip_exit_msr(IpCpu *c, uint64_t next)
     const int write = ip_vmcb64(v, 0x078) & 1;
     const uint32_t msr = (uint32_t)b->rcx;
     uint64_t value = (uint64_t)(uint32_t)b->rdx << 32 | (uint32_t)ip_vmcb64(v, 0x5f8);
-#if HV_WIRE
+#if HV_SITES
     const char *debug;
     if (c->debug.held && ip_exit_debug_msr(c, msr, write, value, next, &debug)) return debug;
 #endif
@@ -1072,11 +1119,19 @@ static const char *ip_exit_one(IpCpu *c, uint32_t nmis)
     uint8_t *v = c->vmcb;
     const uint64_t code = ip_vmcb64(v, 0x070), info1 = ip_vmcb64(v, 0x078), next = ip_vmcb64(v, 0x0c8);
     const char *why;
+#if HV_IP_ORDERS
+    /* Before the exits of a hit, which has the same 60h: ip_listen_entry() has seen to it that one
+     * exit does for both. */
+    if (!c->index && ip_listen_exit(v, &ip_hv->listen, code)) {
+        ++ip_hv->heard.listened;
+        return ip_resume(c);
+    }
+#endif
     if (hv->cpus > 1) switch (code) {
     case 0x61: return ip_exit_nmi(c, nmis);
     case 0x74: return 0; /* the IRET of the guest's NMI handler: ip_smp_nmi_exit() has seen it */
     }
-#if HV_WIRE
+#if HV_SITES
     /* Also while a site only waits for a register: ip_debug_intercepts() watches DR7 then. */
     if (c->debug.watch && code >= 0x20 && code <= 0x3f) return ip_exit_dr(c, code, info1, next);
     if (c->debug.held) {
@@ -1145,15 +1200,17 @@ int IpExit(IpStart *start)
     }
     ++c->exits;
     ip_exit_begin(v);
-#if HV_WIRE
+#if HV_SITES
     if (c->debug.number && ip_debug_exit(v, &c->debug, ip_vmcb64(v, 0x070), c->bank.rcx)) ip_hit_interrupted(c);
 #endif
     /* Not at a VMMCALL: the loader and the fixture send one line of text with several. Not at a hit,
-     * which never waits for the port. Not behind an INIT: the page is closed first, and the first
+     * which never waits for the port, nor at an interrupt that ends one or is listened for (60h, 64h):
+     * those say nothing of the guest. Not behind an INIT: the page is closed first, and the first
      * piece of a line would hold that up. */
-    if (!c->sx && c->exits >= 4096 && !(c->exits & (c->exits - 1)) && ip_vmcb64(v, 0x070) != 0x81 &&
-        ip_vmcb64(v, 0x070) != 0x41) {
-        ip_field("HV:IP:EXITS=", c->exits); ip_field(":CODE=", ip_vmcb64(v, 0x070));
+    const uint64_t code = ip_vmcb64(v, 0x070);
+    if (!c->sx && c->exits >= 4096 && !(c->exits & (c->exits - 1)) && code != 0x81 && code != 0x41 &&
+        code != 0x60 && code != 0x64) {
+        ip_field("HV:IP:EXITS=", c->exits); ip_field(":CODE=", code);
         ip_field(":INFO1=", ip_vmcb64(v, 0x078)); ip_field(":RCX=", c->bank.rcx);
         ip_field(":RIP=", ip_vmcb64(v, 0x578)); ip_field(":CR3=", ip_vmcb64(v, 0x550)); ip_out("\r\n");
     }
@@ -1161,6 +1218,9 @@ int IpExit(IpStart *start)
      * made the exit. */
     const char *why = c->sx ? 0 : ip_exit_one(c, nmis);
     if (why) ip_stop(why);
+#if HV_IP_ORDERS
+    if (!c->index) ip_serial_look(c);
+#endif
     return ip_enter(c);
 }
 #endif
