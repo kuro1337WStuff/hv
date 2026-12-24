@@ -281,11 +281,12 @@ static void ip_start(IpCpu *c, uint32_t which, uint32_t vector)
     IpHv *hv = ip_hv;
     IpSmpCpu *s = &hv->smp[which];
     const uint32_t message = IpIcrStartup | (uint32_t)(hv->low >> 12);
+    const uint64_t end = ip_clock_deadline(&hv->clock, IP_WAIT_STATE);
     int sent = 1;
+    ip_senders_done(which);
     ip_smp_fresh(s);
     ip_cpu_at(hv, which)->vector = vector;
     const uint64_t again = ip_clock_deadline(&hv->clock, IP_WAIT_AGAIN);
-    const uint64_t end = ip_clock_deadline(&hv->clock, IP_WAIT_STATE);
     if (HV_FAULT_IP != 11) ip_apic_send(c, message, s->id);
     while (s->state == IpSmpStarting) {
         if (ip_clock_due(end)) ip_stop_for("PROCESSOR NOT OURS", which);
@@ -406,7 +407,7 @@ static int ip_leave(IpCpu *c)
     IpHv *hv = ip_hv;
     IpSmpCpu *s = &hv->smp[c->index], *first = &hv->smp[0];
     if (!c->index) ip_restart();
-    (void)ip_smp_move(s, IpSmpGuest, IpSmpLeaving);
+    (void)ip_smp_init_step(s, IpSmpGuest); /* no sender did: a device or SMM */
     if (c->starts <= IpStartsTold) {
         ip_field("HV:IP:LEAVE:CPU=", c->index); ip_field(":TPR=", ip_apic_read(c, IpApicTpr));
         ip_field(":SPURIOUS=", ip_apic_read(c, IpApicSpurious));

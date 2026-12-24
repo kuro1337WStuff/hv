@@ -48,7 +48,7 @@ typedef struct {
     volatile long state;   /**< IpSmpState, by ip_smp_move() and ip_smp_stopped() only */
     volatile long inside;  /**< between ip_smp_enter() and ip_smp_left() */
     volatile long pending; /**< a kick is on its way */
-    volatile long noted;   /**< an NMI of the guest that was not sent */
+    volatile long noted;   /**< NMIs of the guest that wait for an entry: IpSmpNoted */
     volatile long sending; /**< senders between ip_smp_send_begin() and ip_smp_send_end() */
     volatile long beat;    /**< counts while the processor waits in IpSmpReady */
     /* Its own from here on: no other processor reads or writes these. */
@@ -62,6 +62,14 @@ typedef struct {
     uint8_t fill[77];
 } IpSmpCpu;
 _Static_assert(sizeof(IpSmpCpu) == 128, "whole lines");
+
+/** The bits of `noted`. Both are one NMI for the guest at the next entry. They differ in what
+ * an INIT does to them. */
+typedef enum {
+    IpSmpNotedSent = 1, /**< a message of the guest: behind an INIT it is for the next start */
+    IpSmpNotedKick = 2  /**< it was counted as a kick: it arrived before the INIT and ends with
+                         * the code that ran then, see ip_smp_fresh() */
+} IpSmpNoted;
 
 /** What all processors share. */
 typedef struct {
@@ -266,17 +274,17 @@ static inline int ip_smp_raw_nmi(const IpSmpCpu *c)
 static inline int ip_smp_note(IpSmpCpu *c)
 {
     IP_SMP_STEP();
-    _InterlockedExchange(&c->noted, 1);
+    _InterlockedOr(&c->noted, IpSmpNotedSent);
     IP_SMP_STEP();
     const long state = c->state;
     if (state != IpSmpGuest && state != IpSmpForeign) return 1;
     IP_SMP_STEP();
-    return !_InterlockedExchange(&c->noted, 0);
+    return !(_InterlockedAnd(&c->noted, ~(long)IpSmpNotedSent) & IpSmpNotedSent);
 }
 
 /** Leave an NMI for a processor in the guest. Then ip_smp_kick() until a kick is out or
  * ip_smp_given() says that none is needed. */
-static inline void ip_smp_give(IpSmpCpu *c) { IP_SMP_STEP(); _InterlockedExchange(&c->noted, 1); }
+static inline void ip_smp_give(IpSmpCpu *c) { IP_SMP_STEP(); _InterlockedOr(&c->noted, IpSmpNotedSent); }
 /** @return 1: the processor has the NMI, or is outside and looks at `noted` behind the locked
  *         write of `inside` with which it enters. */
 static inline int ip_smp_given(const IpSmpCpu *c)
@@ -327,7 +335,8 @@ static inline uint32_t ip_smp_find(const IpSmpCpu *cpu, uint32_t count, IpSmpSta
  *
  * A kicker that takes the bit back and finds it 0 has sent nothing, so the NMI that was
  * counted as its kick was the guest's. It is left in `noted`. The target finds it there at
- * its next entry; if it has entered already, the next poll of the kicker gets it out.
+ * its next entry; if it has entered already, the next poll of the kicker gets it out. If the
+ * target has left for an INIT meanwhile, the bit is dropped before the next start.
  * @return 1: send one, now, and then ip_smp_send_end(). 0: it is outside, or one is on its
  *         way. */
 static inline int ip_smp_kick(IpSmpCpu *c)
@@ -344,7 +353,7 @@ static inline int ip_smp_kick(IpSmpCpu *c)
         IP_SMP_STEP();
         if (!_InterlockedExchange(&c->pending, 0)) {
             IP_SMP_STEP();
-            _InterlockedExchange(&c->noted, 1);
+            _InterlockedOr(&c->noted, IpSmpNotedKick);
         }
     }
     ip_smp_send_end(c);
@@ -532,9 +541,16 @@ static inline const char *ip_smp_event_back(const IpSmpCpu *c, uint8_t *vmcb)
 
 /** For a new start, by the sender that has made the step to IpSmpStarting and before its
  * STARTUP goes out: of two senders only one gets here, and the target does not run yet.
- * `pending`, `noted` and `sending` stay: other processors may be at work on them. */
+ * `pending` and `sending` stay: other processors may be at work on them.
+ *
+ * Call it once `sending` has been 0 behind that step. A kicker that got an NMI of the code
+ * before the INIT counted as its kick has then left it in `noted`, and it is dropped here.
+ * Dropped any earlier, the kicker could still come. A message that was left there behind the
+ * INIT is for this start and stays. */
 static inline void ip_smp_fresh(IpSmpCpu *c)
 {
+    IP_SMP_STEP();
+    _InterlockedAnd(&c->noted, ~(long)IpSmpNotedKick);
     c->waiting = 0;
     c->masked = IpSmpOpen;
     c->iret = 0;

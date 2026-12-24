@@ -408,13 +408,14 @@ static void leaving_target(void)
         if (w.sx[0]) break; /* only the #SX makes it leave for good, a kick does not */
         enter_wait(0);
     }
+    (void)ip_smp_init_step(&w.c[0],IpSmpGuest);
     drain(0);
     CHECK(ip_smp_get_ready(&w.b,&w.c[0]));
     for (;;) { poll_begin(); step(); if (w.init[0]) return; poll_wait(); }
 }
-static void leaving_first(void)
+/** From the redirected INIT to the moment before the next STARTUP goes out. */
+static void leaving_init(void)
 {
-    CHECK(ip_smp_init_step(&w.c[0],IpSmpGuest));
     step();
     w.sx[0]=1;
     for (;;) { poll_begin(); if (ip_smp_find(w.c,1,IpSmpReady)==0) break; poll_wait(); }
@@ -422,16 +423,25 @@ static void leaving_first(void)
     step();
     CHECK(!w.latch[0] && !w.wire); /* it would be held in the INIT state */
     w.init[0]=1;
+    CHECK(ip_smp_move(&w.c[0],IpSmpReset,IpSmpInited) && ip_smp_move(&w.c[0],IpSmpInited,IpSmpStarting));
+    for (;;) { poll_begin(); step(); if (!w.c[0].sending) break; poll_wait(); }
+    ip_smp_fresh(&w.c[0]);
     over(1);
 }
+static void leaving_first(void) { CHECK(ip_smp_init_step(&w.c[0],IpSmpGuest)); leaving_init(); }
 static void leaving_maker(void) { maker(2); }
-static void leaving_after(void) { CHECK(!w.c[0].pending && !w.c[0].sending && !w.c[0].waiting && !w.latch[0]); }
+static void leaving_kicker(void) { given_kicker(2); }
+/** No NMI of the old code is left for the next start. */
+static void leaving_after(void)
+{
+    CHECK(!w.c[0].pending && !w.c[0].sending && !w.c[0].waiting && !w.latch[0] && !w.wire);
+    CHECK(!w.c[0].noted);
+}
 /* The same behind an NMI: a raw one, which can be taken for the kick, and one of a message. */
 static void leaving_raw_first(void) { guest_nmi_out(0); leaving_first(); }
 static void leaving_nmi_first(void) { guest_nmi_to(0); leaving_first(); }
-static void leaving_nmi_after(void) { CHECK(!w.c[0].pending && !w.c[0].sending && !w.latch[0] && !w.wire); }
-/** No NMI of the old code is left for the next start. */
-static void leaving_message_after(void) { leaving_nmi_after(); CHECK(!w.c[0].noted); }
+/** The INIT comes from a device: no sender has made the step of the state. */
+static void leaving_device_first(void) { guest_nmi_to(0); leaving_init(); }
 /** An NMI with a logical destination, as ip_logical_nmi() sends it, or the stop instead. */
 static void logical_sender(void)
 {
@@ -514,12 +524,14 @@ static void orders(void)
     explore("one NMI beside a map change",&from,3,given_target,given_sender,given_maker,given_after);
     explore("one NMI beside two kickers",&from,3,given_target,given_kicker1,given_kicker2,given_after);
     explore("map change against leaving",&from,3,leaving_target,leaving_first,leaving_maker,leaving_after);
-    explore("map change and raw NMI against leaving",&from,3,leaving_target,leaving_raw_first,leaving_maker,leaving_nmi_after);
-    explore("map change and NMI message against leaving",&from,3,leaving_target,leaving_nmi_first,leaving_maker,leaving_message_after);
+    explore("map change and raw NMI against leaving",&from,3,leaving_target,leaving_raw_first,leaving_maker,leaving_after);
+    explore("kicker and raw NMI against leaving",&from,3,leaving_target,leaving_raw_first,leaving_kicker,leaving_after);
+    explore("map change and NMI message against leaving",&from,3,leaving_target,leaving_nmi_first,leaving_maker,leaving_after);
+    explore("NMI message, then the INIT of a device",&from,2,leaving_target,leaving_device_first,0,leaving_after);
     explore("NMI message beside a map change",&from,3,given_target,message_sender,given_maker,message_after);
-    explore("logical NMI against leaving",&from,3,leaving_target,leaving_first,logical_sender,leaving_nmi_after);
+    explore("logical NMI against leaving",&from,3,leaving_target,leaving_first,logical_sender,leaving_after);
     from.late=1;
-    explore("x2APIC: NMI message against leaving",&from,3,leaving_target,leaving_nmi_first,carrier,leaving_message_after);
+    explore("x2APIC: NMI message against leaving",&from,3,leaving_target,leaving_nmi_first,carrier,leaving_after);
     from.late=0;
 
     memset(&from,0,sizeof from);
@@ -711,10 +723,18 @@ static void guest_nmi(void)
     ip_smp_nmi_entry(&c,vmcb[0]);
     CHECK((get(0x0a8)&~UINT64_C(0xff))==0x80000200 && !c.waiting && (uint32_t)get(0x00c)==(kept|1u<<20));
 
-    /* A new start forgets the handler, but nothing that others write. */
-    c.waiting=1; c.noted=c.pending=c.sending=1;
-    ip_smp_fresh(&c);
-    CHECK(!c.waiting && !c.masked && c.noted==1 && c.pending==1 && c.sending==1);
+    /* A new start forgets the handler and an NMI that was counted as a kick, but no message
+     * and nothing else that others write. */
+    for (long noted=0;noted<4;++noted) {
+        c.waiting=c.masked=1; c.noted=noted; c.pending=c.sending=1;
+        ip_smp_fresh(&c);
+        CHECK(!c.waiting && !c.masked && c.noted==(noted&1) && c.pending==1 && c.sending==1);
+    }
+    /* A message that is taken back leaves the other one. */
+    c.state=IpSmpGuest; c.noted=2;
+    CHECK(!ip_smp_note(&c) && c.noted==2);
+    c.state=IpSmpInited;
+    CHECK(ip_smp_note(&c) && c.noted==3);
 }
 
 /** An exit while vector 1 is delivered, behind an entry with `injected` in EVENTINJ. */
