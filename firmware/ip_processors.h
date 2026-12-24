@@ -128,16 +128,11 @@ static uint32_t ip_map_owner(const IpCpu *c)
     return owner ? (uint32_t)owner - 1 : c->index;
 }
 /** An INIT for processor 0: "execution at the reset vector" is a restart of the machine
- * (p. 1020). Without a reset port of the firmware it is a stop. */
+ * (p. 1020). A stop if the machine is still there behind both ports of ip_reset(). */
 __declspec(noreturn) static void ip_restart(void)
 {
     ip_out("HV:IP:INIT:FIRST\r\n");
-    if (ip_hv->reset_port) {
-        const uint64_t end = ip_clock_deadline(&ip_hv->clock, IP_CLOCK_UNITS_PER_SECOND);
-        ip_log_drain(&ip_log);
-        __outbyte(ip_hv->reset_port, ip_hv->reset_value);
-        while (!ip_clock_due(end)) _mm_pause();
-    }
+    ip_reset();
     ip_stop("INIT OF PROCESSOR 0");
 }
 
