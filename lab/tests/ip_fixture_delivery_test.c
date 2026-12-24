@@ -1,0 +1,121 @@
+/** @file Host test of firmware/ip_fixture_delivery.h: the chains are walked by the frames that
+ * their handler expects, the blocks do not touch, the descriptors say DPL 3 and the right mode,
+ * and the verdict finds one event too many and one too few. What the instructions do only a
+ * machine shows. Bits are from AMD APM vol. 2, 24593 Rev. 3.46, physical pp. 515 and 561-566.
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_fixture_delivery_test.c */
+#include <stdio.h>
+#include <string.h>
+#define HV_NPT_HOST_TYPES 1
+#include "../../firmware/ip_fixture_delivery.h"
+
+#define CHECK(e) do { if (!(e)) { printf("line %d: failed: %s\n", __LINE__, #e); return 1; } } while (0)
+static int is(const char *got, const char *want) { return got && want && !strcmp(got, want); }
+
+/** Follow each chain from its start: the instruction is there DlChain times, and INT DlEnd is
+ * where the last frame returns to. */
+static int check_chains(void)
+{
+    static uint8_t page[DlCpuBytes];
+    CHECK((size_t)DlKinds * DlChainAt <= sizeof page);
+    dl_chains(page);
+    for (unsigned k = 0; k < DlKinds; ++k) {
+        const DlKind *kind = &dl_kind[k];
+        const uint64_t start = (uint64_t)k * DlChainAt;
+        uint64_t rip = start;
+        CHECK(DlChain * kind->len + 2 <= DlChainAt && kind->len && kind->len <= sizeof kind->bytes);
+        for (uint32_t n = 1; n <= DlChain; ++n) {
+            CHECK(!memcmp(page + rip, kind->bytes, kind->len));
+            CHECK(dl_rip(kind, start, n) == (kind->behind ? rip + kind->len : rip));
+            rip += kind->len;
+        }
+        CHECK(page[rip] == 0xcd && page[rip + 1] == DlEnd);
+    }
+    return 0;
+}
+
+/** INTO only where it exists, INT n with the vector of its gate, STI only at CPL 0. */
+static int check_kinds(void)
+{
+    for (unsigned k = 0; k < DlKinds; ++k) {
+        const DlKind *kind = &dl_kind[k];
+        CHECK(kind->places && !(kind->places >> DlPlaces));
+        if (kind->bytes[0] == 0xcd) CHECK(kind->bytes[1] == kind->vector);
+        if (kind->bytes[0] == 0xce) CHECK(kind->places == 1 << DlCompat && kind->flags & 0x800);
+        if (kind->bytes[0] == 0xfa || kind->bytes[0] == 0xfb) CHECK(kind->places == 1 << DlKernel);
+        /* The way of ip_event.h: a fault and a #DB go back, the instructions run again. */
+        CHECK(kind->inject == (kind->bytes[0] == 0x0f || kind->bytes[0] == 0x90));
+        CHECK(!(kind->flags & 0x200)); /* nothing else arrives while a chain runs */
+    }
+    return 0;
+}
+
+static int check_frames(void)
+{
+    const DlKind *step = &dl_kind[5];
+    uint64_t f[5];
+    CHECK(is(step->name, "STEP"));
+    dl_enter_frame(f, step, DlKernel, 0x1000, 0x9000);
+    CHECK(f[0] == 0x1000 && f[1] == 0x18 && f[2] == 0x102 && f[3] == 0x9000 && f[4] == 0x10);
+    dl_enter_frame(f, step, DlCompat, 0x1000, 0x9000);
+    CHECK((f[1] & 3) == 3 && (f[4] & 3) == 3 && f[1] != DlSelCode);
+    dl_enter_frame(f, step, DlUser, 0x1000, 0x9000);
+    CHECK((f[1] & 3) == 3 && (f[4] & 3) == 3);
+    CHECK(dl_frame_same(step, f[1], 0x102, 0x9000, f[4], f));
+    CHECK(dl_frame_same(step, f[1], 0x10302, 0x9000, f[4], f)); /* RF and IF are not judged */
+    CHECK(!dl_frame_same(step, f[1], 0x002, 0x9000, f[4], f));  /* TF is */
+    CHECK(!dl_frame_same(step, 0x18, 0x102, 0x9000, f[4], f));
+    CHECK(!dl_frame_same(step, f[1], 0x102, 0x8ff8, f[4], f));
+    CHECK(!dl_frame_same(step, f[1], 0x102, 0x9000, 0x10, f));
+    return 0;
+}
+
+static int check_verdict(void)
+{
+    CHECK(!dl_verdict(DlChain, 0));
+    CHECK(is(dl_verdict(DlChain - 1, 0), "DELIVERY LOST") && is(dl_verdict(DlChain - 1, 5), "DELIVERY LOST"));
+    CHECK(is(dl_verdict(DlChain + 1, 0), "DELIVERY TWICE") && is(dl_verdict(DlChain + 1, 5), "DELIVERY TWICE"));
+    CHECK(is(dl_verdict(DlChain, 1), "DELIVERY FRAME"));
+    return 0;
+}
+
+/** Any stack address of a block leads to its start, and block 1 begins behind the chains. */
+static int check_memory(void)
+{
+    for (uint64_t memory = 0x100000; memory < 0x110000; memory += 0x1000)
+        for (uint32_t cpus = 2; cpus <= 255; cpus += 253) {
+            CHECK(dl_block(memory, 0) >= memory && !(dl_block(memory, 0) & (DlCpuBytes - 1)));
+            CHECK(dl_block(memory, cpus + 1) <= memory + sg_memory_bytes(cpus));
+            for (uint32_t i = 1; i <= cpus; ++i) CHECK(dl_block(memory, i) == dl_block(memory, i - 1) + DlCpuBytes);
+        }
+    CHECK(!((DlIdtAt | DlStackAt | DlOtherAt | DlMainAt) & 0xfff));
+    CHECK(DlIdtAt + IpIdtBytes <= DlStackAt && DlStackAt + 0x1000 <= DlOtherAt && DlOtherAt + 0x1000 <= DlMainAt);
+    return 0;
+}
+
+static int check_descriptors(void)
+{
+    static uint64_t gdt[DlGdtBytes / 8], own[IpGdtBytes / 8], idt[IpIdtBytes / 8];
+    dl_gdt_build(gdt, UINT64_C(0x12345678));
+    ip_gdt_build(own, UINT64_C(0x12345678));
+    CHECK(!memcmp(gdt, own, sizeof own) && (DlSelData & ~7) >= IpGdtBytes);
+    static const struct { unsigned selector, code, l, d; } row[] = {
+        {DlSelData, 0, 0, 1}, {DlSelCode, 1, 1, 0}, {DlSelCompat, 1, 0, 1}};
+    for (unsigned i = 0; i < 3; ++i) {
+        const uint64_t d = gdt[row[i].selector >> 3];
+        CHECK((row[i].selector | 7) < DlGdtBytes);
+        CHECK((d >> 47 & 1) && (d >> 45 & 3) == 3 && (d >> 44 & 1)); /* P, DPL, no system segment */
+        CHECK((d >> 43 & 1) == row[i].code && (d >> 41 & 1));        /* writable, or readable */
+        CHECK((d >> 53 & 1) == row[i].l && (d >> 54 & 1) == row[i].d);
+        CHECK((d & 0xffff) == 0xffff && (d >> 48 & 0xf) == 0xf && (d >> 55 & 1));
+    }
+    dl_idt_gate(idt, DlVector, UINT64_C(0x1122334455667788), 1);
+    CHECK(idt[2 * DlVector] == UINT64_C(0x5566ee0100187788) && idt[2 * DlVector + 1] == 0x11223344);
+    return 0;
+}
+
+int main(void)
+{
+    if (check_chains() || check_kinds() || check_frames() || check_verdict() || check_memory() || check_descriptors()) return 1;
+    puts("ip_fixture_delivery: chains, frames, blocks, descriptors, verdict");
+    return 0;
+}

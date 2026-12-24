@@ -90,6 +90,10 @@ typedef struct {
     uint8_t refused;       /**< HV:IP:MSRGP lines so far */
     uint8_t told;          /**< lines so far that ip_tell() counts */
     uint8_t faults;        /**< of the hypervisor on this processor so far, at most 2 */
+#if HV_IP_DELIVERY
+    uint32_t back[IpBackCount]; /**< events that ip_resume() has taken back, by IpBack */
+    uint64_t armed;        /**< the page of the last IpCallArm, 0 for none */
+#endif
     char line[IpLineMost]; /**< goes to the log as a whole, so that no two lines mix */
 } IpCpu;
 _Static_assert(offsetof(IpCpu, gdt) % 0x1000 == 0 && offsetof(IpCpu, bank) % 16 == 0 && offsetof(IpCpu, stack) % 0x1000 == 0,
@@ -451,9 +455,40 @@ static uint64_t ip_answer(const IpCpu *c, uint64_t what)
     case IpAskDs: return l->ds;
     case IpAskMapTables: return hv->map.pool.used;
     case IpAskHidden: return hv->hide.devices ? 0x10000u | hv->hide.device[0] : 0;
+#if HV_IP_DELIVERY
+    case IpAskBack + IpBackKickRerun:
+    case IpAskBack + IpBackKickInject:
+    case IpAskBack + IpBackPageRerun:
+    case IpAskBack + IpBackPageInject: return c->back[what - IpAskBack];
+#endif
     default: return 0;
     }
 }
+
+#if HV_IP_DELIVERY
+/** IpCallArm: take rights of a page of the guest away until this processor touches it. The page
+ * before gets its own back. Every other processor leaves the guest for it, needed or not: that
+ * is the stream of kicks of the fixture.
+ * @param page 0: none any more.
+ * @return NULL, also when an INIT was taken in the wait and nothing has changed: c->sx; a name
+ *         of ip_map_rights(); "ARM IN BLOCK". */
+static const char *ip_arm(IpCpu *c, uint64_t page, unsigned rights)
+{
+    IpHv *hv = ip_hv;
+    BOOLEAN flush = FALSE;
+    const char *why = 0;
+    if (page - hv->block < hv->bytes || (page && page == hv->low)) return "ARM IN BLOCK";
+    if (!ip_map_take(c, 1)) return 0;
+    if (hv->cpus > 1) ip_map_close(c);
+    if (c->armed) why = ip_map_rights(&hv->map, c->armed, IpMapR | IpMapW | IpMapX, &flush);
+    if (!why && page) why = ip_map_rights(&hv->map, page, rights, &flush);
+    if (why) return why;
+    c->armed = page;
+    ip_map_give(flush);
+    ip_flush(c);
+    return 0;
+}
+#endif
 
 /** A request of ip_call.h. @return 0 if it is none. */
 static int ip_exit_call(IpCpu *c)
@@ -483,6 +518,13 @@ static int ip_exit_call(IpCpu *c)
         if (hv->left) return 0;
         hv->keep = 1;
         return 1;
+#if HV_IP_DELIVERY
+    case IpCallArm: {
+        const char *why = ip_arm(c, part[0], (unsigned)part[1]);
+        if (why) ip_stop(why);
+        return 1;
+    }
+#endif
     default:
         return 0;
     }
@@ -676,6 +718,18 @@ static const char *ip_resume(IpCpu *c)
     const int bus_lock = (event & 0x7ff) == 0x301 && (__readmsr(0x1d9) >> 2 & 1);
     const IpEventWay way = ip_event_back(v, bus_lock);
     if (way == IpEventReserved) return "EXIT IN RESERVED EVENT";
+#if HV_IP_DELIVERY
+    const int page = ip_vmcb64(v, 0x070) == 0x400;
+    ++c->back[way == IpEventInject ? (page ? IpBackPageInject : IpBackKickInject) :
+                                     (page ? IpBackPageRerun : IpBackKickRerun)];
+#endif
+#if HV_IP_DELIVERY == 2 /* the negative image delivery-stop: as it was before ip_event.h */
+    if (way == IpEventRerun) return (event & 0xff) == 1 ? "EXIT IN DEBUG EXCEPTION" : "EXIT IN SOFTWARE INTERRUPT";
+#elif HV_IP_DELIVERY == 3 /* delivery-twice: as an interrupt (p. 1017), and then the instruction */
+    if (way == IpEventRerun) ip_vmcb_put64(v, 0x0a8, 0x80000000u | (event & 0xff));
+#elif HV_IP_DELIVERY == 4 /* delivery-lost: behind the instruction, and no event */
+    if (way == IpEventRerun) ip_vmcb_put64(v, 0x578, ip_vmcb64(v, 0x578) + ((event >> 8 & 7) == 4 ? 2 : 1));
+#endif
     return 0;
 }
 
@@ -689,6 +743,12 @@ static const char *ip_exit_store(IpCpu *c)
     const IpHv *hv = ip_hv;
     IpApicStore store;
     int out = 1;
+#if HV_IP_DELIVERY
+    if (c->armed && (ip_vmcb64(c->vmcb, 0x080) & ~UINT64_C(0xfff)) == c->armed) {
+        const char *gone = ip_arm(c, 0, 0);
+        return gone ? gone : ip_resume(c);
+    }
+#endif
     if (ip_vmcb32(c->vmcb, 0x088) >> 31) return "EXIT DURING DELIVERY";
     if (ip_pci_by_memory(&hv->hide, ip_vmcb64(c->vmcb, 0x080))) return ip_exit_pci_store(c);
     if (hv->cpus == 1 || (ip_vmcb64(c->vmcb, 0x080) & ~UINT64_C(0xfff)) != hv->apic) return "NESTED FAULT";

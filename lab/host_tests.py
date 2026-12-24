@@ -60,7 +60,7 @@ from stock_image_strings_test import HOST_CASES, INVALID_CASES, refused_cases  #
 
 # cl /std:c11 /O2 /W4 /WX, one program, run without arguments.
 C_O2 = """amd_vi_dte amd_vi_enable amd_vi_ivrs amd_vi_pt com_pm1_scalar_io exit_budget fexit_fixture fp_cold
-ip_acpi ip_admit ip_apic_store ip_clock ip_event ip_exit ip_fixture_smp ip_gate ip_image ip_log ip_log_pci ip_look ip_mov_store ip_pci_hide ip_pci_way ip_port ip_smp ip_start_page
+ip_acpi ip_admit ip_apic_store ip_clock ip_event ip_exit ip_fixture_delivery ip_fixture_smp ip_gate ip_image ip_log ip_log_pci ip_look ip_mov_store ip_pci_hide ip_pci_way ip_port ip_smp ip_start_page
 ip_state ip_tables ip_uart ip_volume
 linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_discovery optical_read10
 optical_select page_fixture_entry pit_channel2 pit_quick pit_shared pit_uart_pic platform_clock platform_s5 platform_s5_tx
