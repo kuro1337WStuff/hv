@@ -431,7 +431,8 @@ rem With the word look it is another program, ip_look.c, which only reads the
 rem machine, prints and returns: build\hv-inplace-look.iso (HV_IP_LOOK=1).
 rem With guest-alone it is the guest for all processors (ip_fixture_smp.c) without
 rem a hypervisor, started by ip_guest_alone.c: build\hv-inplace-guest-alone.iso.
-rem guest-alone-no-start and guest-alone-no-message are its negatives
+rem guest-alone-no-start, guest-alone-no-message, guest-alone-old-page,
+rem guest-alone-stuck and guest-alone-one-writer are its negatives
 rem (HV_FAULT_GUEST).
 rem Without a second word the medium holds the loader alone, which starts the
 rem boot manager of the disk: build\hv-inplace.iso. With one it also holds
@@ -451,6 +452,9 @@ if /i "%~2"=="look" (
 if /i "%~2"=="guest-alone" set "GUEST_FAULT=0"
 if /i "%~2"=="guest-alone-no-start" set "GUEST_FAULT=1"
 if /i "%~2"=="guest-alone-no-message" set "GUEST_FAULT=2"
+if /i "%~2"=="guest-alone-old-page" set "GUEST_FAULT=3"
+if /i "%~2"=="guest-alone-stuck" set "GUEST_FAULT=4"
+if /i "%~2"=="guest-alone-one-writer" set "GUEST_FAULT=5"
 if defined GUEST_FAULT (
   set "EFI=IPGUEST%GUEST_FAULT%"
   set "ISO=hv-inplace-%~2"
