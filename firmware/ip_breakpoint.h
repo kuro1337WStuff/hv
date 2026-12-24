@@ -129,6 +129,14 @@ static int ip_guest_word(IpCpu *c, uint64_t at, uint64_t *value)
     *value = *(const volatile uint64_t *)(c->guard + (at & 0xfff));
     return 1;
 }
+/** The steps of a walk behind its first. @return IpWalkDone, or why it has ended. */
+static IpWalkStep ip_guest_walk(IpCpu *c, IpWalkStep step, IpWalk *w)
+{
+    uint64_t word;
+    while (step == IpWalkOn)
+        step = ip_guest_word(c, ip_walk_slot(w) & ~UINT64_C(7), &word) ? ip_walk_step(c->vmcb, w, word) : IpWalkNo;
+    return step;
+}
 /** The words at the top of the guest's stack, eight bytes each in every mode. One walk for each page.
  * @return how many could be read. */
 static unsigned ip_guest_stack(IpCpu *c, uint64_t word[IpDebugWords])
@@ -140,11 +148,8 @@ static unsigned ip_guest_stack(IpCpu *c, uint64_t word[IpDebugWords])
         const uint64_t linear = stack + 8 * got, in = linear & 0xfff;
         if (in > 0xff8) break;
         if (!got || in < 8) {
-            uint64_t entry;
             IpWalk w;
-            IpWalkStep step = ip_walk_begin(c->vmcb, linear, &w) ? IpWalkOn : IpWalkNo;
-            while (step == IpWalkOn) step = ip_guest_word(c, ip_walk_slot(&w), &entry) ? ip_walk_step(c->vmcb, &w, entry) : IpWalkNo;
-            if (step == IpWalkNo) break;
+            if (ip_guest_walk(c, ip_walk_begin(c->vmcb, linear, &w), &w) != IpWalkDone) break;
             frame = w.at & ~UINT64_C(0xfff);
         }
         if (!ip_guest_word(c, frame | in, &word[got])) break;
