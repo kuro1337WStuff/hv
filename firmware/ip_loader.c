@@ -225,6 +225,8 @@ static const char *host_build(IpHv *hv, const uint8_t *image, const IpImage *im,
     ip_pci_iopm(hv->iopm, &hv->hide);
 #endif
     ip_msrpm_build(hv->msrpm, ip_msr_rows, IpMsrRowCount);
+    ip_msrpm_build(hv->msrpm_debug, ip_msr_rows, IpMsrRowCount);
+    ip_msrpm_add(hv->msrpm_debug, ip_msr_debug_rows, IpMsrDebugRowCount);
 
     hv->pool.virt = (UINT64 *)pool_at;
     hv->pool.phys = pool_at;
