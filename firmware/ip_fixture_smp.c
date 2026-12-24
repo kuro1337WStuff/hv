@@ -39,6 +39,8 @@ typedef struct SgCpu {
     volatile uint32_t nmis, ticks, foreign;
     volatile uint32_t total;    /**< fixed messages that arrived */
     volatile uint32_t sent[2];  /**< messages it sent, one for each target: fixed, NMI */
+    volatile uint32_t old_seen[2]; /**< rounds in which it still read the old page right before
+                                    *   its INVLPG: asked by a message, through memory */
     volatile uint32_t beat;     /**< it runs: raised in the loops that nothing interrupts */
     volatile uint64_t gap;      /**< the longest time between two of them, in TSC ticks */
     uint32_t wanted;            /**< and that were sent to it */
@@ -72,6 +74,7 @@ typedef struct {
     volatile uint64_t *entry;    /**< its page table entry */
     uint64_t page[2];            /**< what it leads to in turn */
     volatile long answers;       /**< processors that have invalidated it */
+    volatile uint32_t asked;     /**< the last round in which it was asked for through memory */
     volatile uint32_t changed;   /**< the last round in which all had */
     volatile uint32_t written;   /**< the first processor has changed an MTRR */
     volatile long readers;       /**< writers that have read the MTRRs */
@@ -178,6 +181,16 @@ static void apic_enable(void)
     apic_write(0x320, SgTimer); /* one-shot (p. 1130) */
 }
 
+static const uint64_t tag[2] = {UINT64_C(0x5ad0a11ce0000001), UINT64_C(0x5ad0b0b000000002)};
+/** Let go of the translation of the window and say so.
+ * @param form 0 asked by a message, 1 through memory. */
+static void invalidate(SgCpu *me, unsigned form)
+{
+    if (*(const volatile uint64_t *)board.window == tag[board.changed & 1]) ++me->old_seen[form];
+    if (!(HV_FAULT_GUEST == 3 && me->index == board.cpus - 1)) __invlpg((void *)board.window);
+    _InterlockedIncrement(&board.answers);
+}
+
 void sg_trap(SgTrap *t)
 {
     SgCpu *me = (SgCpu *)__readgsqword(0);
@@ -190,10 +203,7 @@ void sg_trap(SgTrap *t)
     if (vector < 32) fail(me, "SMP TRAP", vector, t->rip, vector == 14 ? __readcr2() : t->error);
     if (vector == SgSpurious) return; /* no EOI for it */
     if (vector - SgFirst < SgWindow) { ++me->got[vector - SgFirst]; ++me->total; }
-    else if (vector == SgInvalidate) {
-        if (!(HV_FAULT_GUEST == 3 && me->index == board.cpus - 1)) __invlpg((void *)board.window);
-        _InterlockedIncrement(&board.answers);
-    }
+    else if (vector == SgInvalidate) invalidate(me, 0);
     else if (vector == SgTimer) ++me->ticks;
     else ++me->foreign;
     apic_write(0xb0, 0);
@@ -448,7 +458,6 @@ static void check_messages(SgCpu *me)
 
 /* ---- shared memory ---- */
 enum { SgCounts = 100000 };
-static const uint64_t tag[2] = {UINT64_C(0x5ad0a11ce0000001), UINT64_C(0x5ad0b0b000000002)};
 
 static void check_counter(SgCpu *me)
 {
@@ -465,28 +474,49 @@ static void check_counter(SgCpu *me)
 }
 
 /** One processor after the other leads the window to the other page, invalidates its own
- * translation and asks the others by a message to do the same. Until all have answered
- * either page is right (p. 624), afterwards only the new one. The others read the window all
- * the time, so that the old translation is in use when the message comes. */
+ * translation and asks the others to do the same: by a message to each, by one to all, and
+ * through memory. Until a processor has invalidated it, either page is right (p. 624),
+ * afterwards only the new one. The others read the window all the time, so that the old
+ * translation is in use when they are asked. A processor may drop it by itself, and an
+ * interrupt can be a reason to: through memory it is asked with interrupts off, and reads
+ * the window right after its INVLPG. old_seen tells how often there was something to
+ * invalidate; where it is 0 the check has shown nothing. */
 static void check_page(SgCpu *me)
 {
     const volatile uint64_t *window = (const volatile uint64_t *)board.window;
     for (uint32_t r = 0; r < SgRounds; ++r) {
-        const uint32_t changer = r % board.cpus;
+        const uint32_t changer = r % board.cpus, form = r / board.cpus % 3;
         const uint64_t old = tag[r & 1], new = tag[~r & 1];
         uint64_t seen = *window;
         if (seen != old) fail(me, "SMP PAGE WRONG", changer, old, seen);
+        ++me->turn;
         barrier(me);
         const uint64_t begin = __rdtsc();
         if (me->index == changer) {
+            await_others(me);
             board.answers = 0;
             *board.entry = board.page[~r & 1] | 3;
             __invlpg((void *)board.window);
-            send_others(me, SgFixed, r / board.cpus & 1, SgInvalidate, 0);
+            if (form == 2) board.asked = r + 1;
+            else send_others(me, SgFixed, form == 1, SgInvalidate, 0);
             while ((uint32_t)board.answers != board.cpus - 1)
                 patience(me, begin, SgMessageMs, "SMP MESSAGE LOST", changer, board.cpus - 1, (uint64_t)board.answers);
             board.changed = r + 1;
         } else {
+            if (form == 2) {
+                _disable();
+                seen = *window;
+                me->ready = me->turn;
+                for (uint32_t n = 1; board.asked != r + 1; ++n) {
+                    seen = *window;
+                    if (!(n & 0xfffff)) patience(me, begin, SgBarrierMs, "SMP BARRIER", changer, r + 1, board.asked);
+                }
+                invalidate(me, 1);
+                seen = *window;
+                _enable();
+                if (seen != new) fail(me, seen == old ? "SMP OLD PAGE" : "SMP PAGE WRONG", changer, new, seen);
+            }
+            me->ready = me->turn;
             while (board.changed != r + 1) {
                 seen = *window;
                 if (seen != old && seen != new) fail(me, "SMP PAGE WRONG", changer, new, seen);
@@ -498,9 +528,13 @@ static void check_page(SgCpu *me)
         barrier(me);
     }
     if (me->index) return;
+    uint64_t old_seen[2] = {0, 0};
+    for (uint32_t i = 0; i < board.cpus; ++i)
+        for (unsigned f = 0; f < 2; ++f) old_seen[f] += cpu_of(i)->old_seen[f];
     SgLine l;
     l.used = 0;
     sg_text(&l, "SMP:SHARED:PAGE"); sg_field(&l, ":ROUNDS=", board.changed);
+    sg_field(&l, ":OLDBYMESSAGE=", old_seen[0]); sg_field(&l, ":OLDBYMEMORY=", old_seen[1]);
     board.with->say(sg_end(&l));
 }
 
