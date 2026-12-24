@@ -8,6 +8,20 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[401 · The look program changes no boot setting](trials/401.md) — `feature/inplace-look` at `ea272205`.** Three starts of Windows, without, without and with it: the same entries in the same order.
+
+**[400 · The boot settings differ by an identifier](trials/400.md) — `feature/inplace-look` at `ea272205`. Not as declared.** Windows gives one firmware entry a new identifier at each start; 401 shows that.
+
+**[399 · The look program in front of Windows: seen, but not answered](trials/399.md) — `feature/inplace-look` at `ea272205`. Not as declared.** The pictures show the program and then the desktop. The bench asked at an old address.
+
+**[398 · The fixture on a log that keeps its divisor](trials/398.md) — `feature/inplace-look` at `ea272205`.** Ten boots as declared.
+
+**[397 · A program that only looks, for a real PC](trials/397.md) — `feature/inplace-look` at `ea272205`.** It prints what a machine is and which of the hypervisor's conditions it meets, takes nothing over, and returns.
+
+**[396 · An INIT that the hypervisor caught can be given back](trials/396.md) — `probe/inplace-init` at `0b1243db`.** Eight cases, ten rounds each, for the start of further processors. A STARTUP that comes before the INIT is taken is lost.
+
+**[395 · Windows restarts itself, works for half an hour and switches off](trials/395.md) — `feature/inplace` at `77f07423`.** Three restarts, 61 rounds of load and a shutdown, one processor. Every exit over the load was one of our own requests.
+
 **[394 · Windows on the in-place form, twice as declared](trials/394.md) — `feature/inplace-uart` at `77f07423`.** Windows 10 on one processor, the log complete, no exit from the logon on but our own requests.
 
 **[393 · Single instructions before and behind the entry: the write of SPEC_CTRL is what costs](trials/393.md) — `feature/inplace-cost` at `f7285a5c`. Not as declared by one line.** 213 cycles before, 3,391 behind, with no exit to the hypervisor: the layer below takes the time. The clock, CR3 and INVLPG cost the same.

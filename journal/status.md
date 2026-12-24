@@ -54,6 +54,8 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 395 · Windows restarts itself, works for half an hour and switches off](trials/395.md).** On one processor beneath the in-place form, without an exit but our own requests. Next are all processors: [396](trials/396.md) shows on the bench that a caught INIT can be given back. And the real PC: a program that only looks and returns to the firmware, [397](trials/397.md) to [401](trials/401.md).
+
 **[Trial 394 · Windows on the in-place form, twice as declared](trials/394.md).** One processor, the log complete. The log port that Windows had given up answers as a serial port now ([390](trials/390.md) to [392](trials/392.md)). The first comparison of the arms: [389](trials/389.md) finds CPUID, the clock and memory alike and every kernel entry slower, and [393](trials/393.md) finds why: a write of SPEC_CTRL that the layer below handles, not the hypervisor.
 
 **[Trial 387 · Windows reaches its desktop on the in-place form](trials/387.md).** The hypervisor is loaded by the machine's own firmware, takes the running processor in place and lets the disk's own boot manager start Windows. Nothing is emulated. One processor so far, and the log port has to be repaired ([386](trials/386.md)). The fixture and its negatives: [383](trials/383.md), [384](trials/384.md), [385](trials/385.md). The matched arm without the hypervisor: [388](trials/388.md).
