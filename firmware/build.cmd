@@ -31,6 +31,7 @@ set "GUEST_FAULT="
 set "IP_REFUSE="
 set "DELIVERY="
 set "BREAKPOINT="
+set "IP_COST="
 set "BOOT_MANAGER="
 rem inplace: the in-place hypervisor and its fixture (:inplace_config below).
 if /i "%~1"=="inplace" (call :inplace_config %* || exit /b 1)
@@ -223,6 +224,7 @@ if /i "%~1"=="l2" (
 ) else if defined IP_FAULT (
   set "SRC=ip_loader"
   set "EXTRA_ASM=ip_entry ip_msr_access ip_call ip_selectors ip_pci_access"
+  if defined IP_COST set "EXTRA_ASM=ip_entry ip_msr_access ip_call ip_selectors ip_pci_access ip_cost"
   set "EXTRA_OBJ_PREFIX=build\ipl_"
 ) else if defined LINUX_MEDIA (
   set "SRC=l1_handoff"
@@ -432,7 +434,7 @@ rem A second C file of the image; its object is beside that of an ASM file of th
 cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fo"%EXTRA_OBJ_PREFIX%c_%1.obj" "firmware\%1.c" || exit /b 1
 set "EXTRA_OBJS=%EXTRA_OBJS% %EXTRA_OBJ_PREFIX%c_%1.obj"
 exit /b 0
-rem ---- inplace [fixture | x2apic | <negative> | look] [hide-<class>] (firmware\ip_loader.c, HV_INPLACE=1) ----
+rem ---- inplace [fixture | x2apic | <negative> | look | cost] [hide-<class>] (firmware\ip_loader.c, HV_INPLACE=1) ----
 rem With the word look it is another program, ip_look.c, which only reads the
 rem machine, prints and returns: build\hv-inplace-look.iso (HV_IP_LOOK=1).
 rem With guest-alone it is the guest for all processors (ip_fixture_smp.c) without
@@ -465,6 +467,9 @@ rem A word refuse-<what> gives a loader that gets one false answer and has to
 rem refuse before it takes the machine (HV_IP_REFUSE). It is alone on its medium,
 rem build\hv-inplace-refuse-<what>.iso: the system on the disk starts afterwards.
 rem wire-stop is alone as well, build\hv-inplace-wire-stop.iso (HV_FAULT_IP=18).
+rem cost: the loader starts nothing, times instructions before and behind the
+rem entry on the first processor and stops with COST DONE (ip_cost_run.h):
+rem build\hv-inplace-cost.iso.
 :inplace_config
 rem The dash in front keeps the variable defined: a substring of none is no syntax.
 set "HIDE_WORD=-%~2"
@@ -514,6 +519,7 @@ if /i "%~2"=="wire-stop" (
   set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=18 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
   exit /b 0
 )
+if /i "%~2"=="cost" goto :inplace_cost
 if "%~2"=="" set "IP_FAULT=0"
 if /i "%~2"=="fixture" set "IP_FAULT=0"
 if /i "%~2"=="loader-data" set "IP_FAULT=1"
@@ -601,6 +607,13 @@ set "ISO=hv-inplace-hide-%HIDE_CLASS%"
 if /i "%~2"=="fixture" set "ISO=hv-inplace-fixture-hide-%HIDE_CLASS%" & set "BOOT_MANAGER=build\IPFIX%IP_TAG%.EFI"
 if not "%HIDE_OPEN%"=="0" set "ISO=%ISO%-%HIDE_NEXT%"
 set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_HIDE_CLASS=0x%HIDE_CLASS% /DHV_IP_HIDE_OPEN=%HIDE_OPEN% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+exit /b 0
+:inplace_cost
+set "IP_FAULT=0"
+set "IP_COST=1"
+set "EFI=IPCOST"
+set "ISO=hv-inplace-cost"
+set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_COST=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
 exit /b 0
 :inplace_fixture
 ml64 /nologo /c /Fo"build\ipx_gates.obj" firmware\ip_fixture_gates.asm || exit /b 1

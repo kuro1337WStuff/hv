@@ -54,11 +54,21 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 459 · Which steps of a kernel's entry get slower, one by one](trials/459.md).** An image times 46 steps without the hypervisor and as its guest. On the bench an exception takes about 60 times as long, without an exit of ours: the layer below handles it. The image is made for the real test PC and shows its result on one screen ([460](trials/460.md)).
+
+**[Trial 454 · Windows on four processors writes the interrupt page itself](trials/454.md).** With several processors nearly all exits were writes to one page. It is now open while every processor is in the guest: about 1,100 exits on three of the processors from the start to a minute behind the logon, and some 19,900 on the one that starts the machine. Ten starts ([456](trials/456.md)), and half an hour of load with 5,825 exits where it was 5.9 million ([457](trials/457.md)). The first try, [438](trials/438.md), had faults of the fixture.
+
+**[Trial 458 · What the open interrupt page changes, a cohort on four processors](trials/458.md).** The times change little on this bench. Entries into the Windows kernel take 13.6 times as long as without the hypervisor, although it has no exit there; earlier trials point to VMware. Only a real processor can tell.
+
+**[Trial 441 · An exit in the middle of a software interrupt](trials/441.md).** A program could have stopped the machine with a loop over INT3. The instruction now runs again. Final state: [442](trials/442.md), Windows [443](trials/443.md).
+
+**[Trial 444 · A machine that restarts by itself after a stop](trials/444.md).** Seen for the first time, with one and four processors.
+
 **[Trial 437 · What a program in Windows sees of the hypervisor](trials/437.md).** About 1,600 facts, asked as a normal user and as an administrator, with and without the in-place form. Forty differ: less memory, SVM shown as switched off, our boot entry, our CD, and the diagnostic question of the test image. The rest exists only because the bench is a virtual machine. The next step takes these traces away.
 
-**[Trial 436 · The loader refuses, and Windows starts as if nothing had been](trials/436.md).** What does not fit is refused by name before the machine is taken ([434](trials/434.md)), everything is given back, and the firmware starts Windows. The look program asks the same questions and says whether the loader would go ([432](trials/432.md)). Not merged yet; small repairs from the review follow.
+**[Trial 436 · The loader refuses, and Windows starts as if nothing had been](trials/436.md).** What does not fit is refused by name before the machine is taken ([434](trials/434.md)), everything is given back, and the firmware starts Windows. The look program asks the same questions and says whether the loader would go ([432](trials/432.md)). Final state: [445](trials/445.md) to [452](trials/452.md). A stop restarts the machine, also beneath a running Windows ([449](trials/449.md)). The look program for the real PC is that of trial [447](trials/447.md).
 
-**[Trial 423 · Windows does not find the hidden device](trials/423.md).** On the real test PC the log goes over a PCI serial card that the guest must not see. On the bench the sound device stands for it: Windows lists every other device and not this one. The merged code was tried again on four processors ([428](trials/428.md)) and without a hidden device ([430](trials/430.md)). The look program for the real PC is that of trial [429](trials/429.md).
+**[Trial 423 · Windows does not find the hidden device](trials/423.md).** On the real test PC the log goes over a PCI serial card that the guest must not see. On the bench the sound device stands for it: Windows lists every other device and not this one. The merged code was tried again on four processors ([428](trials/428.md)) and without a hidden device ([430](trials/430.md)).
 
 **[Trial 419 · Half an hour of load and three restarts on four processors](trials/419.md).** Windows runs on two ([408](trials/408.md)), four ([409](trials/409.md)) and eight ([412](trials/412.md)) processors beneath the in-place form. The fixture with a guest for all processors: [411](trials/411.md), [420](trials/420.md). The repairs that the review of the joined code asked for are in, with a series of their own ([424](trials/424.md)) and Windows on four ([425](trials/425.md)) and one ([426](trials/426.md)) processors. The exits are back with several processors, and nearly all of them are one page.
 

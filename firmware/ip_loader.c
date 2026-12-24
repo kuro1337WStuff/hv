@@ -26,7 +26,13 @@
  * behind CPU come two lines HV:IP:CPUS, what the other processors answered (ip_ask.h); behind
  * NPT comes HV:IP:HIDE if a device is hidden, and before it HV:IP:TRAPS if the firmware has I/O
  * accesses raise an SMI. A refusal can have a line of its own before its name: HV:IP:CPUS:REFUSED,
- * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:VOLUME, HV:IP:DIFFERS. */
+ * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:VOLUME, HV:IP:DIFFERS.
+ *
+ * With HV_IP_COST nothing is started: behind HV:IP:SAME come the lines of ip_cost_run.h
+ * and the stop COST DONE, with the answer on the screen as well. So it also runs without a port
+ * for the log, where the other images refuse with NO LOG PORT, and does not ask for the boot
+ * manager's volume. The hypervisor does not leave the machine again, so what follows is the
+ * reset of every stop, a minute later. */
 #include <Uefi.h>
 #include <Guid/Acpi.h>
 #include <Pi/PiMultiPhase.h> /* EFI_AP_PROCEDURE, which MpService.h does not include */
@@ -51,6 +57,9 @@
 #include "ip_same.h"
 _Static_assert(IP_HV_BYTES + 0x1000 <= IpLookShared && IP_CPU_BYTES + sizeof(IpSmpCpu) <= IpLookEach &&
                IpHostPool * 0x1000 <= IpLookTables, "the look program judges no less memory than is taken here");
+#if HV_IP_COST
+#include "ip_cost_run.h"
+#endif
 
 static EFI_BOOT_SERVICES *bs;
 static EFI_SYSTEM_TABLE *system_table;
@@ -268,6 +277,14 @@ static uint32_t processors_present(void)
     return (uint32_t)total;
 }
 
+#if HV_IP_COST
+/** The watchdog that the boot manager armed for 5 minutes (UEFI p. 289), armed again from here;
+ * the codes up to FFFFh are the firmware's own. In front of each run of the table, which takes
+ * seconds, and not switched off: a run that hangs may still end in a reset. Whether it does while
+ * interrupts are off depends on the firmware. */
+static void cost_turn(void) { (void)bs->SetWatchdogTimer(300, 0x10000, 0, 0); }
+#endif
+
 /** From the first look at the machine to the first instruction as a guest. */
 static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 {
@@ -326,7 +343,11 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     ip_field(":HWCR=", guest.hwcr); ip_field(":SMMOPEN=", ip_msr_smm_open(&guest) != 0);
     ip_field(":CPUS=", (uint64_t)census.count + census.unaddressable); ip_field(":OFF=", census.disabled); ip_out("\r\n");
     if (!why) why = ask_processors(bs, &memory, ids, cpus, HV_IP_HIDE_CLASS || ip_log.found == IpLogCard);
+#if HV_IP_COST
+    (void)volumes; /* nothing is started: two boot managers that nobody chooses between do not matter */
+#else
     if (!why) why = volumes_ask(bs, loaded->DeviceHandle, 1, 0, &volumes);
+#endif
     if (!why) why = look_at(&look_before, 1); /* look_steady() is behind the clock, 1/4 s later or more */
     if (why) return why;
 
@@ -432,6 +453,11 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #endif
     why = host_build(hv, image, &im, block - (uint64_t)image, pool_at, nested_at, (uint64_t)nested << 12, ids);
     if (why) return why;
+#if HV_IP_COST
+    screen("HV:IP: timing instructions without the hypervisor\r\n");
+    why = ip_cost_before(timer.memory ? 0 : (uint16_t)timer.address, cost_turn);
+    if (why) return why;
+#endif
     screen("HV:IP: taking over the machine\r\n");
     ip_field("HV:IP:ENTER:RIP=", (uint64_t)IpTakeOver); ip_field(":ARRIVE=", c->start.arrive); ip_out("\r\n");
     ip_hv = hv;
@@ -522,6 +548,22 @@ static const char *boot(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL *loaded)
     return "BOOT MANAGER RETURNED";
 }
 
+#if HV_IP_COST
+/** Time the rows as a guest and show the answer, alone on the screen. @return the name of the stop. */
+static const char *cost(void)
+{
+    static char text[IpCostScreen];
+    screen("HV:IP: timing them again as its guest\r\n");
+    const char *why = ip_cost_behind(text, cost_turn);
+    if (!text[0]) return why;
+    if (system_table->ConOut) system_table->ConOut->ClearScreen(system_table->ConOut);
+    screen(text);
+    if (!ip_log.ports) screen("No serial line: a picture of this list is the only result.\r\n");
+    screen("Take a picture and disconnect the drive. The PC resets itself in a minute.\r\n");
+    return why;
+}
+#endif
+
 static void screen_stop(const char *name) { screen("\r\nHV:IP:STOP="); screen(name); screen("\r\n"); }
 
 /** A stop before the entry: the hypervisor does not start, and the machine goes on without it.
@@ -550,6 +592,10 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     bs = st->BootServices;
     const char *found = 0;
     const char *why = log_open(&found);
+#if HV_IP_COST
+    /* The text goes to the ring only (ip_log.h), no port is hidden, and the screen has the answer. */
+    if (why && ip_look_same(why, "NO LOG PORT")) why = 0;
+#endif
     ip_field("HV:CFG:V=", HV_CFG_LINE_VERSION); ip_field(":DEBUG=", HV_BUILD_DEBUG); ip_field(":MASK=", HV_CFG_MASK);
     ip_field(":DEF=", HV_CFG_DEFAULT_MASK); ip_field(":OPT=", HV_CFG_OPT); ip_field(":FIX=", HV_CFG_FIXTURE);
     ip_field(":SMP=", 0); ip_out("\r\n");
@@ -564,10 +610,15 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
             ip_out("\r\n");
         }
         why = take_over(loaded);
+#if HV_IP_COST
+        (void)boot;
+        if (!why) why = cost();
+#else
         if (!why) {
             screen("HV:IP: the hypervisor runs, Windows starts next\r\n");
             why = boot(image, loaded);
         }
+#endif
     }
     if (!ip_inside) return refuse(why);
     screen_stop(why);
