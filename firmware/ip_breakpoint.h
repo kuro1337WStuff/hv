@@ -41,10 +41,9 @@ static void ip_debug_put(const IpCpu *c, const IpDebugReal *real)
 /** Something else came before the instruction of the last hit: it hits again. */
 static void ip_hit_interrupted(IpCpu *c)
 {
-    for (unsigned s = 0; s < IpDebugSites; ++s) if (c->hit_sites >> s & 1) ++c->debug.counts[s].interrupted;
+    ip_debug_again(&c->debug);
     if (c->hit) ip_debug_mark(c->hit, c->hit_state);
     c->hit = 0;
-    c->hit_sites = 0;
 }
 
 /** Before every VMRUN, behind the gate of the map and everything that writes EVENTINJ. The list
@@ -88,7 +87,6 @@ static void ip_breakpoint_init(IpCpu *c)
     ip_debug_init(&c->debug, &real);
     ip_debug_put(c, &real);
     c->hit = 0;
-    c->hit_sites = 0;
 }
 
 /* ---- the guest's memory ---- */
@@ -210,17 +208,10 @@ static const char *ip_exit_breakpoint(IpCpu *c)
     uint8_t *v = c->vmcb;
     uint64_t reg[IpDebugRegisters];
     const IpDebugVerdict whose = ip_debug_judge(d, ip_vmcb64(v, 0x550), v[0x4cb]);
-    unsigned many = 0;
+    const unsigned many = ip_debug_count(d, whose);
     for (unsigned i = 0; i < IpDebugRegisters; ++i) reg[i] = ip_mov_register(v, &c->bank, i);
     c->hit = 0;
-    c->hit_sites = 0;
-    for (unsigned s = 0; s < IpDebugSites; ++s) {
-        IpDebugCount *n = &d->counts[s];
-        if (whose.foreign >> s & 1 && ++n->foreign >= IpDebugForeignMost) many |= 1u << s;
-        if (!(whose.mine >> s & 1)) continue;
-        ++n->hits;
-        ip_hit_record(c, s, reg, whose.guest);
-    }
+    for (unsigned s = 0; s < IpDebugSites; ++s) if (whose.mine >> s & 1) ip_hit_record(c, s, reg, whose.guest);
     if (whose.guest) {
         /* What EXITINTINFO may hold is not put back: the frame of this #DB is the one that the
          * processor would have written. */
@@ -228,7 +219,6 @@ static const char *ip_exit_breakpoint(IpCpu *c)
         c->hit = 0;
         return 0;
     }
-    c->hit_sites = whose.mine;
     if (__readmsr(0x1d9) != c->debugctl) __writemsr(0x1d9, c->debugctl);
     ip_debug_go_on(v, d, c->bank.rcx);
 #if HV_IP_BREAKPOINT == 2 /* dbg-hit-norf */

@@ -131,7 +131,6 @@ typedef struct {
     uint8_t faults;        /**< of the hypervisor on this processor so far, at most 3 */
     /* Hidden breakpoints: ip_breakpoint.h. */
     uint8_t masks;         /**< the processor has DR0-DR3_ADDR_MASK; read when a list is loaded */
-    uint8_t hit_sites;     /**< bit s: the hit that is resumed was one of site s */
     long hit_state;        /**< of `hit`, as ip_debug_whole() has written it */
     IpDebugRecord *hit;    /**< the record of that hit; NULL for none */
     IpDebugCpu debug;

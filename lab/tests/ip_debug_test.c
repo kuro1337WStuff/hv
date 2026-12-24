@@ -73,16 +73,46 @@ static int check_counts(void)
     CHECK(list.site[0].id == 1 && list.site[1].id == 2);
     ip_debug_load(&d, &list, 0x400, &real);
     for (unsigned s = 0; s < 2; ++s) { d.counts[s].hits = 70 + s; d.counts[s].interrupted = 60 + s; d.counts[s].foreign = 50 + s; }
+    d.hit = 3;
     CHECK(ip_debug_disarm(&list, 0, IpDebugDownOrder));
     ip_debug_load(&d, &list, 0x400, &real);
+    CHECK(d.hit == 3);
     CHECK(d.counts[0].id == 1 && d.counts[0].hits == 70 && d.counts[0].interrupted == 60 && d.counts[0].foreign == 50);
     CHECK(!ip_debug_arm(&list, Process, 3, Site, &at) && at == 0); /* the same address again */
     ip_debug_load(&d, &list, 0x400, &real);
     CHECK(d.counts[0].id == 4 && !d.counts[0].hits && !d.counts[0].interrupted && !d.counts[0].foreign);
     CHECK(d.counts[1].id == 2 && d.counts[1].hits == 71 && d.counts[1].interrupted == 61 && d.counts[1].foreign == 51);
-    ip_debug_init(&d, &real); /* an INIT changes no count */
+    /* The hit was one of the site before it, so its interrupt is none of the new one. */
+    ip_debug_again(&d);
+    CHECK(!d.counts[0].interrupted && d.counts[1].interrupted == 62);
+    ip_debug_again(&d);
+    CHECK(d.counts[1].interrupted == 62); /* once */
+    d.hit = 2;
+    ip_debug_init(&d, &real); /* an INIT changes no count, and nothing is resumed behind it */
     ip_debug_load(&d, &list, 0x400, &real);
-    CHECK(d.counts[1].hits == 71);
+    ip_debug_again(&d);
+    CHECK(d.counts[1].hits == 71 && d.counts[1].interrupted == 62);
+    return 0;
+}
+
+/** Two processes with a site at the same address: a hit in one is no foreign one of the other. In a
+ * third process both are foreign. */
+static int check_shared(void)
+{
+    IpDebugList list = {0};
+    IpDebugCpu d = {0};
+    IpDebugReal real = {{0}, {0}};
+    unsigned at, many, n;
+    CHECK(!ip_debug_arm(&list, Process, 3, Site, &at) && !ip_debug_arm(&list, Other, 3, Site, &at) && at == 1);
+    CHECK(!ip_debug_load(&d, &list, 0x400, &real));
+    d.seen = 0xffff0ff0 | 1u << (d.slot[0] - 1) | 1u << (d.slot[1] - 1);
+    for (n = 0; n < 0x10010; ++n) CHECK(!ip_debug_count(&d, ip_debug_judge(&d, Process, 3)));
+    CHECK(d.counts[0].hits == n && !d.counts[0].foreign && !d.counts[1].hits && !d.counts[1].foreign && d.hit == 1);
+    CHECK(!ip_debug_count(&d, ip_debug_judge(&d, Other, 3)) && d.counts[1].hits == 1 && d.hit == 2);
+    d.seen |= 1; /* and one of the guest's own: it gets the #DB, and nothing is resumed */
+    CHECK(!ip_debug_count(&d, ip_debug_judge(&d, Process, 3)) && d.counts[0].hits == n + 1 && !d.hit);
+    for (n = 1; !(many = ip_debug_count(&d, ip_debug_judge(&d, Other + 0x1000, 3))); ++n) CHECK(n < 0x10000);
+    CHECK(n == 0x10000 && many == 3 && d.counts[0].foreign == n && d.counts[1].foreign == n);
     return 0;
 }
 
@@ -246,8 +276,16 @@ static int check_init(void)
     fresh();
     (void)ip_debug_load(&d, &list, get(0x560), &real);
     CHECK(d.held == 8 && real.dr[3] == Site && !real.mask[3]);
+    put(0x568, 0xffff4ff0); put(0x578, Site);
+    ip_debug_go_on(vmcb, &d, 7);
+    (void)ip_debug_entry(vmcb, &d);
     memset(real.dr, 0, sizeof real.dr);
     ip_debug_init(&d, &real);
+    /* The VMCB of the new start belongs to the guest alone, and no hit goes on in it. */
+    fresh();
+    put(0x560, 0x401); put(0x568, 0xffff0ff1); put(0x570, Rf | 2); put(0x578, Site);
+    CHECK(!ip_debug_exit(vmcb, &d, 0x60, 7));
+    CHECK(get(0x560) == 0x401 && get(0x568) == 0xffff0ff1 && get(0x570) == (Rf | 2));
     CHECK(real.mask[0] == 5 && real.mask[3] == 8 && !d.held && !d.watch && ip_debug_stale(&d, list.number, 0x400));
     (void)ip_debug_load(&d, &list, 0x400, &real);
     CHECK(real.dr[3] == Site && d.own.dr[3] == 0 && d.own.mask[3] == 8);
@@ -513,10 +551,16 @@ static int check_between(void)
  * interrupt has to be held back (p. 1019). */
 static int check_entry(void)
 {
-    static const struct { int line; uint64_t event; unsigned flags, shadow; int interrupted; unsigned rf, intr; } row[] = {
-        {__LINE__, 0,          If, 0, 0, Rf, 1}, {__LINE__, 0,          If, 1, 0, Rf, 0},
-        {__LINE__, 0,          0,  0, 0, Rf, 0}, {__LINE__, 0x80000b0d, If, 0, 0, Rf, 0},
-        {__LINE__, 0x80000202, If, 0, 1, 0,  0}, {__LINE__, 0x80000030, If, 0, 1, 0,  0},
+    static const struct {
+        int line; uint64_t event; unsigned flags, shadow, past, clear; int interrupted; unsigned rf, intr;
+    } row[] = {
+        {__LINE__, 0,          If, 0, 0, 0,  0, Rf, 1}, {__LINE__, 0,          If, 1, 0, 0,  0, Rf, 0},
+        {__LINE__, 0,          0,  0, 0, 0,  0, Rf, 0}, {__LINE__, 0x80000b0d, If, 0, 0, 0,  0, Rf, 0},
+        {__LINE__, 0x80000202, If, 0, 0, 0,  1, 0,  0}, {__LINE__, 0x80000030, If, 0, 0, 0,  1, 0,  0},
+        /* The answer to an exit at the site has carried the instruction out: RIP is behind it, or
+         * RF is gone. Nothing is left to be resumed or interrupted. */
+        {__LINE__, 0,          If, 0, 5, 0,  0, Rf, 0}, {__LINE__, 0x80000202, If, 0, 5, 0,  0, Rf, 0},
+        {__LINE__, 0,          If, 0, 0, Rf, 0, 0,  0}, {__LINE__, 0x80000202, If, 0, 0, Rf, 0, 0,  0},
     };
     const IpDebugList list = armed(1);
     for (unsigned i = 0; i < sizeof row / sizeof row[0]; ++i) {
@@ -526,6 +570,7 @@ static int check_entry(void)
         put(0x578, Site); put(0x570, row[i].flags | 2); put(0x068, row[i].shadow);
         (void)ip_debug_load(&d, &list, 0x400, &real);
         ip_debug_go_on(vmcb, &d, 1);
+        put(0x578, Site + row[i].past); put(0x570, get(0x570) & ~(uint64_t)row[i].clear);
         put(0x0a8, row[i].event);
         const int interrupted = ip_debug_entry(vmcb, &d);
         if (interrupted != row[i].interrupted || (get(0x570) & Rf) != row[i].rf || (get32(0x00c) & 1) != row[i].intr) {
@@ -558,11 +603,64 @@ static int check_same(void)
     return 0;
 }
 
+/** @return the number of the hit at which a site goes down, from now on; 0: far too late. */
+static unsigned down_at(IpDebugCpu *d, const uint64_t reg[16])
+{
+    for (unsigned n = 1; n < 0x20000; ++n) if (ip_debug_same(d, Site, reg)) return n;
+    return 0;
+}
+/** An exit for an interrupt or a kick, behind a hit: does it interrupt that one, and does it end a
+ * row of equal hits? One in a handler, with nothing to resume, does not, and a jump to itself does
+ * nothing but pass the site. A site armed anew ends a row too. */
+static int check_row(void)
+{
+    static const struct { int line; unsigned code, resume, past, rcx, rf; int interrupted; unsigned ends; } row[] = {
+        {__LINE__, 0x60, 1, 5, 2, 0, 0, 1}, {__LINE__, 0x61, 1, 5, 2, 0, 0, 1},
+        {__LINE__, 0x61, 1, 0, 1, Rf, 0, 1},   /* in a REP */
+        {__LINE__, 0x60, 1, 0, 2, Rf, 1, 0}, {__LINE__, 0x61, 1, 0, 2, Rf, 0, 0},
+        {__LINE__, 0x60, 1, 0, 2, 0, 0, 0},    /* behind a jump to itself */
+        {__LINE__, 0x60, 1, 0x40, 2, Rf, 0, 1}, /* behind an IRET that has loaded RF = 1 */
+        {__LINE__, 0x60, 0, 5, 2, 0, 0, 0}, {__LINE__, 0x61, 0, 5, 2, 0, 0, 0},
+    };
+    static const uint64_t reg[16] = {1, 2, 3};
+    for (unsigned i = 0; i < sizeof row / sizeof row[0]; ++i) {
+        IpDebugCpu d = {0};
+        fresh();
+        put(0x578, Site); put(0x570, 2);
+        for (unsigned n = 0; n <= 5000; ++n) CHECK(!ip_debug_same(&d, Site, reg));
+        if (row[i].resume) ip_debug_go_on(vmcb, &d, 2);
+        put(0x578, Site + row[i].past); put(0x570, row[i].rf | 2u);
+        const int interrupted = ip_debug_exit(vmcb, &d, row[i].code, row[i].rcx);
+        const uint64_t flags = get(0x570);
+        const unsigned at = down_at(&d, reg);
+        if (interrupted != row[i].interrupted || flags != ((interrupted ? 0 : row[i].rf) | 2u) ||
+            at != (row[i].ends ? 0x10001u : 0x10000u - 5000)) {
+            printf("line %d: failed: interrupted %d, RFLAGS %llX, down at hit %u\n", row[i].line, interrupted, flags, at);
+            return 1;
+        }
+    }
+    IpDebugList list = armed(1);
+    IpDebugCpu d = {0};
+    IpDebugReal real = {{0}, {0}};
+    unsigned at;
+    fresh();
+    (void)ip_debug_load(&d, &list, 0x400, &real);
+    CHECK(down_at(&d, reg) == 0x10001);
+    CHECK(ip_debug_disarm(&list, 0, IpDebugDownRepeated));
+    (void)ip_debug_exit(vmcb, &d, 0x61, 2);
+    (void)ip_debug_load(&d, &list, 0x400, &real);
+    CHECK(!ip_debug_arm(&list, Process, 3, Site, &at) && at == 0);
+    (void)ip_debug_exit(vmcb, &d, 0x61, 2);
+    (void)ip_debug_load(&d, &list, 0x400, &real);
+    CHECK(down_at(&d, reg) == 0x10001);
+    return 0;
+}
+
 int main(void)
 {
-    if (check_list() || check_counts() || check_ring() || check_registers() || check_nothing_armed() || check_gate() ||
+    if (check_list() || check_counts() || check_shared() || check_ring() || check_registers() || check_nothing_armed() || check_gate() ||
         check_init() || check_judge() ||
-        check_moves() || check_hits() || check_between() || check_entry() || check_same()) return 1;
+        check_moves() || check_hits() || check_between() || check_entry() || check_same() || check_row()) return 1;
     puts("ip_debug: list, registers, verdicts, moves, hits and bounds are as the manual says");
     return 0;
 }

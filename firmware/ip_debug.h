@@ -54,9 +54,9 @@ enum {
     /** Hits on one processor in other processes or at other privilege levels after which a site is
      * taken down: each costs somebody else an exit. A starting value, not measured. */
     IpDebugForeignMost = 0x10000,
-    /** Hits in a row with the same registers, and between them no exit but those for interrupts and
-     * NMIs, after which a site is taken down. Either the resume does not work, or the program does
-     * nothing but pass the site. A starting value, not measured. */
+    /** Hits in a row with the same registers, and between them no sign of progress
+     * (IpDebugCpu.other), after which a site is taken down. Either the resume does not work, or the
+     * program does nothing but pass the site. A starting value, not measured. */
     IpDebugSameMost = 0x10000
 };
 #define IP_DR6_NONE UINT64_C(0xffff0ff0) /**< no cause: the value after a reset (p. 966) */
@@ -99,7 +99,7 @@ typedef struct {
     long id;              /**< of the site; another one: these are the numbers of an earlier site */
     uint64_t hits;        /**< in the process and at the privilege level of the site */
     uint64_t interrupted; /**< of those, the ones before whose instruction an interrupt or an NMI came */
-    uint64_t foreign;
+    uint64_t foreign;     /**< exits that it alone has cost somebody else */
 } IpDebugCount;
 
 /** What each processor has loaded. It judges a #DB by this and not by the list, which may have
@@ -112,12 +112,14 @@ typedef struct {
     uint8_t waiting;             /**< sites without a register */
     uint8_t merged;              /**< the VMCB has the processor's DR6 and DR7, not the guest's */
     uint8_t resume;              /**< the instruction at `at` still has to run behind its hit */
+    uint8_t hit;                 /**< bit s: the hit that is resumed was one of site s */
     IpDebugSite site[IpDebugSites];
     IpDebugReal own;             /**< the guest's values of the held registers */
     uint64_t dr6, dr7;           /**< the guest's while `merged` */
     uint64_t seen;               /**< DR6 of the processor at the last exit */
     uint64_t at, count;          /**< RIP and RCX of the hit that is resumed */
-    uint64_t other;              /**< exits but those for a #DB, an interrupt or an NMI */
+    uint64_t other;              /**< signs of progress: exits but those for a #DB, an interrupt or an
+                                  *   NMI, any with RIP or RCX past the hit that is resumed, new sites */
     IpDebugLast last;
     IpDebugCount counts[IpDebugSites];
 } IpDebugCpu;
@@ -246,8 +248,10 @@ static inline unsigned ip_debug_load(IpDebugCpu *d, const IpDebugList *list, uin
     for (unsigned s = 0; s < IpDebugSites; ++s) {
         d->site[s] = list->site[s];
         if (d->counts[s].id != d->site[s].id) {
+            ++d->other; /* the equal hits in a row were those of the site before it */
             d->counts[s].id = d->site[s].id;
             d->counts[s].hits = d->counts[s].interrupted = d->counts[s].foreign = 0;
+            d->hit &= (uint8_t)~(1u << s); /* and so was the one that is resumed */
         }
         if (d->slot[s] && (!d->site[s].armed || used >> (d->slot[s] - 1) & 1)) d->slot[s] = 0;
         if (d->slot[s]) held |= 1u << (d->slot[s] - 1);
@@ -279,7 +283,7 @@ static inline void ip_debug_init(IpDebugCpu *d, IpDebugReal *real)
 {
     for (unsigned n = 0; n < 4; ++n) if (d->held >> n & 1) real->mask[n] = d->own.mask[n];
     for (unsigned s = 0; s < IpDebugSites; ++s) d->slot[s] = 0;
-    d->held = d->watch = d->waiting = d->merged = d->resume = 0;
+    d->held = d->watch = d->waiting = d->merged = d->resume = d->hit = 0;
     d->number = 0;
 }
 
@@ -363,7 +367,9 @@ static inline int ip_debug_exit(uint8_t *vmcb, IpDebugCpu *d, uint64_t code, uin
     }
     if (!d->resume) return 0;
     const uint64_t flags = ip_vmcb64(vmcb, 0x570);
-    d->resume = ip_vmcb64(vmcb, 0x578) == d->at && rcx == d->count && (flags & IP_FLAG_RF);
+    const int there = ip_vmcb64(vmcb, 0x578) == d->at && rcx == d->count;
+    if (!there) ++d->other; /* the resume works, also if this exit is for an interrupt or an NMI */
+    d->resume = there && (flags & IP_FLAG_RF);
     if (!d->resume || code != 0x60) return 0;
     ip_vmcb_put64(vmcb, 0x570, flags & ~IP_FLAG_RF);
     d->resume = 0;
@@ -402,6 +408,25 @@ static inline IpDebugVerdict ip_debug_judge(const IpDebugCpu *d, uint64_t cr3, u
     v.guest = (uint8_t)((d->seen & 0xf & ~(uint64_t)d->held) || (d->seen & IP_DR6_TRAPS) || !(d->seen & IP_DR6_BLD) ||
                         !(v.mine | v.foreign));
     return v;
+}
+/** Count a #DB. Sites of several processes can have the same address, and each has its bit in DR6
+ * then (p. 857): the exit is that of the site whose process it is, and costs nobody else one.
+ * @return the sites that have had IpDebugForeignMost foreign ones. */
+static inline unsigned ip_debug_count(IpDebugCpu *d, IpDebugVerdict v)
+{
+    unsigned many = 0;
+    for (unsigned s = 0; s < IpDebugSites; ++s) {
+        if (v.mine >> s & 1) ++d->counts[s].hits;
+        else if (!v.mine && (v.foreign >> s & 1) && ++d->counts[s].foreign >= IpDebugForeignMost) many |= 1u << s;
+    }
+    d->hit = v.guest ? 0 : v.mine;
+    return many;
+}
+/** ip_debug_entry() or ip_debug_exit() has said that the hit is interrupted. */
+static inline void ip_debug_again(IpDebugCpu *d)
+{
+    for (unsigned s = 0; s < IpDebugSites; ++s) if (d->hit >> s & 1) ++d->counts[s].interrupted;
+    d->hit = 0;
 }
 /** The guest gets its #DB. The frame of one has RF = 0 (p. 713); DR6 and DR7 are right already. */
 static inline void ip_debug_give(uint8_t *vmcb, IpDebugCpu *d)
