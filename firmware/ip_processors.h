@@ -179,10 +179,13 @@ static void ip_serve(IpCpu *c)
         int sent = 1;
         long last = s->beat;
         uint32_t still = 0;
-        ip_apic_send(c, IpIcrInit, s->id);
+        if (HV_FAULT_IP != 14) ip_apic_send(c, IpIcrInit, s->id);
         while (!ip_smp_taken(s, &last, &still, IpBeatPolls)) {
             if (ip_clock_due(end)) ip_stop_for("INIT LOST", t);
-            if (sent == 1 && ip_clock_due(again)) { ++sent; ip_apic_send(c, IpIcrInit, s->id); }
+            if (sent == 1 && ip_clock_due(again)) {
+                ++sent;
+                if (HV_FAULT_IP != 14) ip_apic_send(c, IpIcrInit, s->id);
+            }
             ip_breath(c);
             (void)ip_clock_poll(&hv->clock);
         }
@@ -198,7 +201,7 @@ static void ip_round(IpCpu *c)
 static void ip_kick(const IpCpu *c, uint32_t which)
 {
     IpSmpCpu *s = &ip_hv->smp[which];
-    if (ip_smp_kick(s)) ip_apic_send(c, IpIcrNmi, s->id);
+    if (ip_smp_kick(s) && HV_FAULT_IP != 12) ip_apic_send(c, IpIcrNmi, s->id);
 }
 
 /* ---- the nested map ---- */
@@ -257,13 +260,13 @@ static void ip_start(IpCpu *c, uint32_t which, uint32_t vector)
     ip_cpu_at(hv, which)->vector = vector;
     const uint64_t again = ip_clock_deadline(&hv->clock, IP_WAIT_AGAIN);
     const uint64_t end = ip_clock_deadline(&hv->clock, IP_WAIT_STATE);
-    ip_apic_send(c, message, s->id);
+    if (HV_FAULT_IP != 11) ip_apic_send(c, message, s->id);
     while (s->state == IpSmpStarting) {
         if (ip_clock_due(end)) ip_stop_for("PROCESSOR NOT OURS", which);
         if (sent == 1 && ip_clock_due(again)) {
             ++sent;
             ip_tell(c, "HV:IP:STARTUP:AGAIN:CPU=", which);
-            ip_apic_send(c, message, s->id);
+            if (HV_FAULT_IP != 11) ip_apic_send(c, message, s->id);
         }
         ip_round(c);
         if (c->sx) return;
@@ -403,7 +406,7 @@ static int ip_enter(IpCpu *c)
             ip_serve(c);
             continue;
         }
-        if (go == IpSmpEnterFlush) ip_flush(c);
+        if (go == IpSmpEnterFlush && HV_FAULT_IP != 13) ip_flush(c);
         ip_smp_nmi_entry(s, c->vmcb);
         break;
     }

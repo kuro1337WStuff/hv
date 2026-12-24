@@ -6,7 +6,7 @@
  *
  * With several processors it also starts each of the others, as an operating system does.
  * They run the same checks one after the other, and then count in the guest while the
- * first one changes an MTRR.
+ * first one changes an MTRR. Then each is started once more, out of the running guest.
  *
  * The log port is hidden, so its lines and its verdict go through the calls of ip_call.h.
  * A failure ends the run with a stop of its name, success with FIXTURE DONE.
@@ -488,7 +488,8 @@ static void other_main(void)
     other_state = OtherDone;
     for (;;) { ++beats[me]; _mm_pause(); }
 }
-/** INIT, 10 ms, STARTUP, 200 us, STARTUP for each. */
+/** INIT, 10 ms, STARTUP, 200 us, STARTUP for each. One that ran before has to stand still
+ * after its INIT, and to come back through the start page. */
 static void start_others(void)
 {
     int r[4];
@@ -507,6 +508,9 @@ static void start_others(void)
         field("IP:FIXTURE:OTHER:START:CPU=", n); field(":ID=", ids[i]); ip_say("\r\n");
         apic_send(ids[i], 0x4500);
         for (const uint64_t begin = ask(IpAskClock); ask(IpAskClock) - begin < units(10);) _mm_pause();
+        const uint64_t stood = beats[n];
+        for (const uint64_t begin = ask(IpAskClock); ask(IpAskClock) - begin < units(1);) _mm_pause();
+        if (beats[n] != stood) stop("FIXTURE INIT IGNORED");
         apic_send(ids[i], 0x4600 | ip_start_vector(start_page));
         for (const uint64_t begin = ask(IpAskClock); ask(IpAskClock) - begin < units(1) / 5;) _mm_pause();
         apic_send(ids[i], 0x4600 | ip_start_vector(start_page));
@@ -601,6 +605,8 @@ static void alone(void)
     check_state();
     start_others();
     check_mtrr();
+    check_others();
+    start_others();
     check_others();
     field("IP:FIXTURE:PASS:EXITS=", ask(IpAskExits)); ip_say("\r\n");
     stop("FIXTURE DONE");
