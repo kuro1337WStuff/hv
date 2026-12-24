@@ -6,7 +6,9 @@
  *
  * With several processors it also starts each of the others, as an operating system does.
  * They run the same checks one after the other, and then count in the guest while the
- * first one changes an MTRR. Then each is started once more, out of the running guest.
+ * first one changes an MTRR. Then each is started once more, out of the running guest. Last
+ * comes the guest of ip_fixture_smp.h, which starts them all again and lets them send each
+ * other messages at the same time.
  *
  * The log port is hidden, so its lines and its verdict go through the calls of ip_call.h.
  * A failure ends the run with a stop of its name, success with FIXTURE DONE.
@@ -22,6 +24,7 @@
 #include "ip_call.h"
 #include "ip_clock.h"
 #include "ip_entry.h"  /* IpTrap */
+#include "ip_fixture_smp.h"
 #include "ip_start_page.h"
 #include "ip_tables.h"
 #pragma intrinsic(_disable, _enable)
@@ -445,6 +448,7 @@ enum { OtherAway, OtherHere, OtherDone };
 static FxOther other;
 static uint32_t ids[255], cpus; /* of the MADT, this processor's among them */
 static uint64_t start_page, stacks; /* a page below 1 MiB; FxStack bytes for each other one */
+static IpFixtureSmp together;       /* filled while the firmware can still give memory */
 static volatile uint32_t other_index, other_state;
 static volatile uint64_t beats[255];
 
@@ -608,6 +612,7 @@ static void alone(void)
     check_others();
     start_others();
     check_others();
+    if (cpus > 1) ip_fixture_smp(&together);
     field("IP:FIXTURE:PASS:EXITS=", ask(IpAskExits)); ip_say("\r\n");
     stop("FIXTURE DONE");
 #endif
@@ -667,12 +672,21 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE handle, EFI_SYSTEM_TABLE *st)
         if (d->Type >= EfiLoaderCode && d->Type <= EfiConventionalMemory && end > top) top = end;
     }
     if (timer.memory && timer.address >= top) stop("FIXTURE PM TIMER");
-    const UINTN own = (UINTN)(5 + (top >> 39) + (top >> 30)), pages = own + 1024 + (cpus - 1) * (FxStack >> 12);
+    const UINTN own = (UINTN)(5 + (top >> 39) + (top >> 30)), checks = own + 1024 + (cpus - 1) * (FxStack >> 12);
+    const UINTN pages = checks + (cpus > 1 ? (UINTN)((sg_memory_bytes(cpus) + 0xfff) >> 12) : 0);
     if (bs->AllocatePages(AllocateMaxAddress, EfiLoaderData, pages, &pool) != EFI_SUCCESS) stop("FIXTURE MEMORY");
     if (cpus > 1) {
         if (bs->AllocatePages(AllocateMaxAddress, EfiLoaderData, 1, &low) != EFI_SUCCESS || !low) stop("FIXTURE LOW PAGE");
         start_page = low;
         stacks = pool + ((own + 1024) << 12); /* the top of other n, from 1, is n * FxStack above */
+        together.start_page = low;
+        together.memory = pool + (checks << 12);
+        together.memory_bytes = sg_memory_bytes(cpus);
+        together.ids = ids;
+        together.cpus = cpus;
+        together.timer = timer;
+        together.say = ip_say;
+        together.stop = stop;
     }
     tables = pool;
     tables_end = pool + (pages << 12);

@@ -473,6 +473,7 @@ if /i "%~2"=="outside" set "IP_FAULT=11"
 if /i "%~2"=="no-kick" set "IP_FAULT=12"
 if /i "%~2"=="stale-map" set "IP_FAULT=13"
 if /i "%~2"=="no-init" set "IP_FAULT=14"
+if /i "%~2"=="no-nmi" set "IP_FAULT=15"
 if not defined IP_FAULT (echo Unexpected inplace firmware build argument: %2 & exit /b 1)
 set "EFI=IPLOAD%IP_FAULT%"
 set "ISO=hv-inplace"
@@ -483,8 +484,10 @@ set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=%IP_FAULT% /DHV_BUILD_DEBUG=0 /DHV_
 exit /b 0
 :inplace_fixture
 ml64 /nologo /c /Fo"build\ipx_gates.obj" firmware\ip_fixture_gates.asm || exit /b 1
+ml64 /nologo /c /Fo"build\ipx_smp.obj" firmware\ip_fixture_smp.asm || exit /b 1
+cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\ipx_c_smp.obj firmware\ip_fixture_smp.c || exit /b 1
 cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\IPFIX%IP_FAULT%.obj firmware\ip_fixture.c || exit /b 1
-link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\IPFIX%IP_FAULT%.map /out:%BOOT_MANAGER% build\IPFIX%IP_FAULT%.obj build\ipx_gates.obj build\ipl_ip_call.obj build\ipl_ip_selectors.obj || exit /b 1
+link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\IPFIX%IP_FAULT%.map /out:%BOOT_MANAGER% build\IPFIX%IP_FAULT%.obj build\ipx_gates.obj build\ipx_c_smp.obj build\ipx_smp.obj build\ipl_ip_call.obj build\ipl_ip_selectors.obj || exit /b 1
 exit /b 0
 rem ---- l1-stock-uefi configuration (firmware\hv_config.h) ----
 rem   build.cmd l1-stock-uefi debug|release|bench [word]...

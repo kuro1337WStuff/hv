@@ -138,7 +138,7 @@ void IpHostNmi(void)
     IpCpu *c = ip_cpu();
     IpSmpCpu *s = &ip_hv->smp[c->index];
     ++c->nmis;
-    if (!ip_smp_nmi_ours(s)) s->waiting = 1;
+    if (!ip_smp_nmi_ours(s) && HV_FAULT_IP != 15) s->waiting = 1;
 }
 void IpHostInit(void)
 {

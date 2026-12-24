@@ -454,12 +454,13 @@
  * block UC by an MTRR (MTRR OVER BLOCK).
  * With two processors or more: 11 the STARTUP with the hypervisor's page is not sent
  * (PROCESSOR NOT OURS), 12 no kick is sent (KICK LOST), 13 a processor does not flush after
- * a change of the nested map (ENTRY STALE MAP), 14 the real INIT is not sent (INIT LOST). */
+ * a change of the nested map (ENTRY STALE MAP), 14 the real INIT is not sent (INIT LOST),
+ * 15 an NMI for the guest is taken and not passed on (SMP NMI LOST). */
 #ifndef HV_FAULT_IP
 #define HV_FAULT_IP 0
 #endif
-#if HV_FAULT_IP < 0 || HV_FAULT_IP > 14
-#error hv_config.h: HV_FAULT_IP is 0 to 14
+#if HV_FAULT_IP < 0 || HV_FAULT_IP > 15
+#error hv_config.h: HV_FAULT_IP is 0 to 15
 #endif
 #if HV_FAULT_IP && !HV_INPLACE
 #error hv_config.h: HV_FAULT_IP is built with HV_INPLACE = 1 only
@@ -595,8 +596,8 @@ enum {
  * (HV_SMP_FIXTURE 7); 91h the event fixture and 94h the multiprocessor fixture
  * with HV_FAULT_REG, 90h more than without it; A1h the breakpoint guest and A2h
  * its negative (HV_BREAKPOINTS); B1h to B5h the reset fixture
- * (HV_RESET_FIXTURE 1 to 5); D0h the in-place hypervisor and D1h to DEh its
- * negatives (HV_FAULT_IP 1 to 14); E1h the look program (HV_IP_LOOK); E2h the guest for all
+ * (HV_RESET_FIXTURE 1 to 5); D0h the in-place hypervisor and D1h to DFh its
+ * negatives (HV_FAULT_IP 1 to 15); E1h the look program (HV_IP_LOOK); E2h the guest for all
  * processors alone (HV_GUEST_ALONE), E3h and E4h its negatives (HV_FAULT_GUEST 1 and 2). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
