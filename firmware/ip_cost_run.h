@@ -173,7 +173,7 @@ static int ip_cost_time(IpCostLoop *loop, uint64_t runs, const IpCostCall *call,
  * @return an IpCostState but IpCostAbsent. */
 static IpCostState ip_cost_row(const IpCostRow *row, IpCostStat *out, uint64_t *exits, const char **why)
 {
-    static const IpCostCall nothing;
+    static const IpCostCall nothing = {0, 0, 0};
     const uint8_t kind = row->kind;
     const uint32_t runs = ip_cost_runs(kind);
     const int cpl3 = kind == IpCostSyscall || kind == IpCostEntry, pcid = kind == IpCostKeep || kind == IpCostDrop;
