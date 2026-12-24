@@ -105,6 +105,7 @@ typedef struct {
     IpStart start;
     IpMsrGuest guest;
     uint64_t exits;
+    uint64_t init;         /**< the TSC when `sx` became 1: IpHostInit() */
     uint64_t dark;         /**< with several processors: the TSC when GIF became 0 */
     volatile uint64_t darkest; /**< ip_dark_end(); the others read it */
     uint32_t index;        /**< of its IpSmpCpu too; 0 is the one that the loader ran on */
@@ -241,8 +242,12 @@ static void ip_log_give(int taken) { if (taken) _InterlockedExchange(&ip_hv->log
  * for all of it a line would hold back an SMI, and an INIT for longer than the 10 ms after which
  * its sender goes on (MP p. 77). So there is a window behind each piece; the port can go in one,
  * and is looked at again before the next piece. With ip_in_haste() the line ends in ":CUT", or is
- * left out if another one is on the port. A single processor has no windows. What
- * ip_pci_log_way() has to say itself goes out whole, at most 200 characters or 18 ms. */
+ * left out if another one is on the port. A single processor has no windows.
+ *
+ * Two things have no window and take longer than those 10 ms. What ip_pci_log_way() has to say
+ * goes out whole, at most 200 characters or 18 ms. And a transmitter that stops answering costs
+ * IpLogPolls reads, once until it answers again: a processor that closes the xAPIC page
+ * meanwhile can end in WINDOW LOST. */
 static void ip_line_out(IpCpu *c)
 {
     if (HV_FAULT_IP == 17 && c->faults) __ud2();
@@ -1085,8 +1090,9 @@ int IpExit(IpStart *start)
     }
     ++c->exits;
     ip_exit_begin(v);
-    /* Not at a VMMCALL: the loader and the fixture send one line of text with several. */
-    if (c->exits >= 4096 && !(c->exits & (c->exits - 1)) && ip_vmcb64(v, 0x070) != 0x81) {
+    /* Not at a VMMCALL: the loader and the fixture send one line of text with several. Not behind
+     * an INIT: the page is closed first, and the first piece of a line would hold that up. */
+    if (!c->sx && c->exits >= 4096 && !(c->exits & (c->exits - 1)) && ip_vmcb64(v, 0x070) != 0x81) {
         ip_field("HV:IP:EXITS=", c->exits); ip_field(":CODE=", ip_vmcb64(v, 0x070));
         ip_field(":INFO1=", ip_vmcb64(v, 0x078)); ip_field(":RCX=", c->bank.rcx);
         ip_field(":RIP=", ip_vmcb64(v, 0x578)); ip_field(":CR3=", ip_vmcb64(v, 0x550)); ip_out("\r\n");

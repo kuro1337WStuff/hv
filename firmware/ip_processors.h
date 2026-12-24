@@ -157,6 +157,7 @@ void IpHostNmi(void)
 void IpHostInit(void)
 {
     IpCpu *c = ip_cpu();
+    if (!c->sx) c->init = __rdtsc(); /* a second INIT belongs to the same leave */
     c->sx = 1;
     (void)ip_smp_init_step(&ip_hv->smp[c->index], IpSmpGuest); /* no sender did: a device or SMM */
 }
@@ -459,9 +460,8 @@ static int ip_leave(IpCpu *c)
     IpHv *hv = ip_hv;
     IpSmpCpu *s = &hv->smp[c->index], *first = &hv->smp[0];
     if (!c->index) ip_restart();
-    const uint64_t begin = __rdtsc();
     if (HV_IP_PAGE_FAULT != 1) ip_page_close(c); /* before the line: a STARTUP that comes while the page is open is lost */
-    const uint64_t closed = __rdtsc() - begin;
+    const uint64_t closed = __rdtsc() - c->init; /* with what the processor still had to finish */
     if (c->starts <= IpStartsTold) {
         uint64_t dark = 0;
         for (uint32_t t = 0; t < hv->cpus; ++t) {

@@ -438,6 +438,9 @@ static const struct { const char *code, *what; } stays[] = {
     {"ip_field(\":N=\", n); ip_out(\"\\r\\n\");\n            if (c->sx) return 0;",
      "an INIT taken in that line ends the exit before the instruction"},
     {"    if (c) {\n        c->ends = 1;\n        ++c->faults;\n    }\n", "the lines of a fault go out whole"},
+    {"    if (!c->sx) c->init = __rdtsc();", "the first INIT of a leave gives its time"},
+    {"const uint64_t closed = __rdtsc() - c->init;", "CLOSED counts from that INIT"},
+    {"if (!c->sx && c->exits >= 4096 && !(c->exits & (c->exits - 1))", "no line about exits goes out in front of a closing"},
     {"static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }", "the lines that a guest can cause are bounded"},
     {"    ip_reset();\n    ip_stop(\"INIT OF PROCESSOR 0\");", "an INIT for processor 0 resets by the same ports"},
 };
