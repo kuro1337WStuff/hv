@@ -60,6 +60,7 @@ from stock_image_strings_test import HOST_CASES, INVALID_CASES, refused_cases  #
 
 # cl /std:c11 /O2 /W4 /WX, one program, run without arguments.
 C_O2 = """amd_vi_dte amd_vi_enable amd_vi_ivrs amd_vi_pt com_pm1_scalar_io exit_budget fexit_fixture fp_cold
+ip_acpi ip_admit ip_clock ip_exit ip_gate ip_image ip_log ip_port ip_state ip_tables ip_uart ip_volume
 linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_discovery optical_read10
 optical_select page_fixture_entry pit_channel2 pit_quick pit_shared pit_uart_pic platform_clock platform_s5 platform_s5_tx
 power_event power_request power_sci power_tables q35_rtc shared_sci_pic stock_apstart stock_board_lock stock_clock
@@ -70,7 +71,7 @@ stock_firmware_image stock_forced_exit stock_forced_exit_setup
 stock_hypercall stock_ioapic_route stock_kick stock_machine_end stock_memory_type stock_npf_repeat stock_npt_fault stock_npt_invalidate stock_npt_paths stock_npt_plan
 stock_pei_ports stock_port_exit stock_scanout stock_smp_admit stock_smp_host stock_smp_ipi stock_smp_madt
 stock_smp_npt stock_smp_tramp stock_smp_wait stock_step_trap stock_tsc_probe stock_vcpu_layout stock_vcpu_wait
-stock_xapic uart16450""".split()
+stock_xapic uart16450 ip_map""".split()
 # The documented command of these has no /O2.
 C_PLAIN = """fetch_walk fixed_npt guest_tx_capture guest_uefi_map legacy_com legacy_elcr outer_nvme
 ovmf_flash pic8259 pit_cycle_clock pit_fallback pit_periodic pit_pic q35_low_ram sha256 stock_acpi
@@ -154,6 +155,7 @@ STAGED_GUEST = {'stock_tsc_probe_loop_test.c': ROOT / 'firmware' / 'tsc_probe_gu
                 'fexit_fixture_loop_test.c': ROOT / 'firmware' / 'fexit_guest.asm'}
 XSTATE_ASM = ROOT / 'lab' / 'tests' / 'stock_xstate_roundtrip.asm'
 FORCED_EXIT_ASM = ROOT / 'firmware' / 'stock_forced_exit.asm'
+IP_MSR_ACCESS_ASM = ROOT / 'firmware' / 'ip_msr_access.asm'
 OPTICAL_REPLAY_SOURCE = 'optical_read10_replay.c'
 
 # Tests that wait for threads of their own with bounds in milliseconds: other tests beside them make them fail.
@@ -405,6 +407,14 @@ def test_forced_exit_gate(name, tmp):
     finish(name, msg, out)
 
 
+def test_ip_msr(name, tmp):
+    obj = tmp / 'ip_msr_access.obj'
+    msg, out = assemble(IP_MSR_ACCESS_ASM, obj)
+    if msg is None:
+        msg, out, _ = build_and_run(name, tmp, objs=[obj])
+    finish(name, msg, out)
+
+
 def test_stock_xstate(name, tmp):
     obj = tmp / 'stock_xstate_roundtrip.obj'
     msg, out = assemble(XSTATE_ASM, obj)
@@ -492,10 +502,15 @@ def test_image_strings(name, tmp):
 
 def test_hvbench_wire(name, tmp):
     (BUILD / 'sim').mkdir(parents=True, exist_ok=True)
-    obj = tmp / 'hvbench_state.obj'
-    msg, out = assemble(ROOT / 'lab' / 'guest' / 'hvbench_state.asm', obj)
+    guest = ROOT / 'lab' / 'guest'
+    msg, out, objs = None, '', []
+    # hvbench.asm and hvwire.asm are linked for their request routines, which the test executes
+    for asm in (guest / 'hvbench_state.asm', guest / 'hvbench.asm', guest / 'hvwire.asm', TESTS / 'hvbench_wire_regs.asm'):
+        objs.append(tmp / (asm.stem + '.obj'))
+        if msg is None:
+            msg, out = assemble(asm, objs[-1])
     if msg is None:
-        msg, out, _ = build_and_run(name, tmp, objs=[obj], args=[str(Path('build') / 'sim')])
+        msg, out, _ = build_and_run(name, tmp, objs=objs, args=[str(Path('build') / 'sim')])
     finish(name, msg, out)
 
 
@@ -514,6 +529,7 @@ SPECIAL = [
     ('event_fixture_sti_replay.py', test_event_fixture_sti_replay),
     ('nested_fixture_test.c', test_nested_fixture),
     ('stock_xstate_test.c', test_stock_xstate),
+    ('ip_msr_test.c', test_ip_msr),
     ('stock_forced_exit_gate_test.c', test_forced_exit_gate),
     ('optical_capacity_test.c', test_optical_capacity),
     ('check_optical_replay.py', test_check_optical_replay),

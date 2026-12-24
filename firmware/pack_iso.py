@@ -64,6 +64,8 @@ def pack(binary: Path, output: Path, root_files=(), *, esp_files=()) -> None:
                 with path.open('rb') as src:
                     fs.upload(name, src)
             for name, contents in esp_files:
+                if '/' in name:
+                    fs.makedirs(name.rpartition('/')[0], recreate=True)
                 fs.writebytes(name, contents)
         iso = pycdlib.PyCdlib()
         # Level 2 permits the four-character extension in limine.conf.
@@ -84,4 +86,6 @@ def pack(binary: Path, output: Path, root_files=(), *, esp_files=()) -> None:
 
 
 if __name__ == '__main__':
-    pack(Path(sys.argv[1]), Path(sys.argv[2]))
+    # A third argument is a program for the place of the disk's boot manager.
+    pack(Path(sys.argv[1]), Path(sys.argv[2]),
+         esp_files=[('EFI/Microsoft/Boot/bootmgfw.efi', Path(name).read_bytes()) for name in sys.argv[3:4]])

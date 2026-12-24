@@ -435,13 +435,37 @@
 #error hv_config.h: HV_RESET_FIXTURE is not built together with another guest or a fault
 #endif
 
+/** 1 in the images of the in-place hypervisor (`build.cmd inplace`, ip_loader.c),
+ * which is not the stock board: none of the components above is in it. */
+#ifndef HV_INPLACE
+#define HV_INPLACE 0
+#endif
+#if HV_INPLACE != 0 && HV_INPLACE != 1
+#error hv_config.h: HV_INPLACE is 0 or 1
+#endif
+/** Non-zero only in a negative image of it, which has to stop by name:
+ * 1 the block is loader data (MEMORY TYPE), 2 its first page is visible to the guest
+ * (HV MEMORY VISIBLE), 3 EFER reads with SVME (SAME), 4 the clock's rate is wrong by an
+ * eighth (CLOCK), 5 V_INTR_MASKING is set (ENTRY INTR MASKING), 6 the firmware's GDT is
+ * kept (HOST GDT), 7 the fixture shuts its processor down (GUEST SHUTDOWN), 8 the hidden
+ * ports answer IN with ones (FIXTURE LOG PORT). */
+#ifndef HV_FAULT_IP
+#define HV_FAULT_IP 0
+#endif
+#if HV_FAULT_IP < 0 || HV_FAULT_IP > 8
+#error hv_config.h: HV_FAULT_IP is 0 to 8
+#endif
+#if HV_FAULT_IP && !HV_INPLACE
+#error hv_config.h: HV_FAULT_IP is built with HV_INPLACE = 1 only
+#endif
+
 /** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
  * board that starts at the reset vector, 0 with a guest of our own, a probe or
  * the observation of the processor start. Only the DEF field uses it here. It
  * stands behind the definition of everything it names: before it a name would
  * count as 0 without a word. */
 #if defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_SMP_STRESS || HV_TSC_PROBE || HV_FEXIT_EVENTS || \
-    HV_BREAKPOINTS || HV_RESET_FIXTURE || HV_APSTART_OBSERVE
+    HV_BREAKPOINTS || HV_RESET_FIXTURE || HV_APSTART_OBSERVE || HV_INPLACE
 #define HV_FORCED_EXIT_DEFAULT 0
 #else
 #define HV_FORCED_EXIT_DEFAULT 1
@@ -453,7 +477,8 @@
  * resets on purpose, and a machine that started again would hide its failure, so
  * 0 is the default there. Its MASK bit is HvCfgGuestReset. */
 #ifndef HV_GUEST_RESET
-#if defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_SMP_STRESS || HV_TSC_PROBE || HV_FEXIT_EVENTS || HV_BREAKPOINTS
+#if defined(HV_EVENT_FIXTURE) || defined(HV_SMP_FIXTURE) || HV_SMP_STRESS || HV_TSC_PROBE || HV_FEXIT_EVENTS || HV_BREAKPOINTS || \
+    HV_INPLACE
 #define HV_GUEST_RESET 0
 #else
 #define HV_GUEST_RESET 1
@@ -528,7 +553,8 @@ enum {
  * (HV_SMP_FIXTURE 7); 91h the event fixture and 94h the multiprocessor fixture
  * with HV_FAULT_REG, 90h more than without it; A1h the breakpoint guest and A2h
  * its negative (HV_BREAKPOINTS); B1h to B5h the reset fixture
- * (HV_RESET_FIXTURE 1 to 5). */
+ * (HV_RESET_FIXTURE 1 to 5); D0h the in-place hypervisor and D1h to D8h its
+ * negatives (HV_FAULT_IP 1 to 8). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -564,6 +590,8 @@ enum {
 #define HV_CFG_FIXTURE (0xb0 + HV_RESET_FIXTURE)
 #elif HV_APSTART_OBSERVE
 #define HV_CFG_FIXTURE 0x70
+#elif HV_INPLACE
+#define HV_CFG_FIXTURE (0xd0 + HV_FAULT_IP)
 #else
 #define HV_CFG_FIXTURE 0
 #endif

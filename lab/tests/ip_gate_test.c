@@ -1,0 +1,58 @@
+/* Host test of firmware/ip_gate.h: one good VMCB, and each rule broken alone. The
+ * offsets and bits are written here from AMD APM vol. 2 (24593 Rev. 3.46), physical
+ * pp. 1242-1245 and 1249, not taken from the header.
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_gate_test.c */
+#include <stdio.h>
+#include <string.h>
+#include "../../firmware/ip_gate.h"
+
+static __declspec(align(4096)) uint8_t vmcb[4096], kept[4096];
+static void put(unsigned at, uint32_t v) { memcpy(vmcb+at,&v,4); }
+
+static void good(void)
+{
+    memset(vmcb,0,sizeof vmcb);
+    put(0x00c,1u<<28|1u<<31);       /* MSR_PROT, shutdown */
+    put(0x010,1);                   /* VMRUN */
+    put(0x058,1);                   /* ASID */
+    put(0x090,1);                   /* NP_ENABLE */
+    put(0x4d0,1u<<12|1u<<10|1u<<8); /* SVME, LMA, LME */
+}
+
+enum { Nxe=1u<<11 };
+static const struct { int line; unsigned at; uint32_t value; uint64_t efer; const char *name; } broken[]={
+    {__LINE__,0x060,1u<<24,Nxe,"ENTRY INTR MASKING"},
+    {__LINE__,0x060,1u<<8,Nxe,"ENTRY VIRTUAL INTERRUPT"},
+    {__LINE__,0x060,1u<<9,Nxe,"ENTRY INTERRUPT CONTROL"},
+    {__LINE__,0x060,1u<<26,Nxe,"ENTRY INTERRUPT CONTROL"},
+    {__LINE__,0x060,1u<<31,Nxe,"ENTRY INTERRUPT CONTROL"},
+    {__LINE__,0x064,0x30,Nxe,"ENTRY INTERRUPT CONTROL"},
+    {__LINE__,0x00c,1u<<0|1u<<28|1u<<31,Nxe,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,0x00c,1u<<1|1u<<28|1u<<31,Nxe,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,0x00c,1u<<2|1u<<28|1u<<31,Nxe,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,0x00c,1u<<3|1u<<28|1u<<31,Nxe,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,0x00c,1u<<31,Nxe,"ENTRY MSR INTERCEPT"},
+    {__LINE__,0x00c,1u<<28,Nxe,"ENTRY SHUTDOWN INTERCEPT"},
+    {__LINE__,0x010,0xfffffffeu,Nxe,"ENTRY VMRUN INTERCEPT"},
+    {__LINE__,0x058,0,Nxe,"ENTRY ASID"},
+    {__LINE__,0x4d0,1u<<10|1u<<8,Nxe,"ENTRY SVME"},
+    {__LINE__,0x090,0xfffffffeu,Nxe,"ENTRY NESTED PAGING"},
+    {__LINE__,0x058,1,~(uint64_t)Nxe,"ENTRY HOST NXE"},
+};
+
+int main(void)
+{
+    good();
+    memcpy(kept,vmcb,sizeof vmcb);
+    if (ip_entry_gate(vmcb,Nxe) || memcmp(vmcb,kept,sizeof vmcb)) { fprintf(stderr,"line %d: a good VMCB\n",__LINE__); return 1; }
+    put(0x060,0x0f); /* V_TPR is the guest's CR8 and may hold anything */
+    if (ip_entry_gate(vmcb,Nxe)) { fprintf(stderr,"line %d: V_TPR\n",__LINE__); return 1; }
+    for (unsigned i=0;i<sizeof broken/sizeof broken[0];++i) {
+        good();
+        put(broken[i].at,broken[i].value);
+        const char *got=ip_entry_gate(vmcb,broken[i].efer);
+        if (!got || strcmp(got,broken[i].name)) { fprintf(stderr,"line %d: %s\n",broken[i].line,got?got:"entered"); return 1; }
+    }
+    puts("ip_gate: the good VMCB passes, each broken rule is named");
+    return 0;
+}

@@ -1,0 +1,130 @@
+/* Host test of firmware/ip_acpi.h: tables made here at physical addresses that are not
+ * their pointers, behind a mapper that refuses everything else. Layouts are written from
+ * ACPI 6.6, physical pp. 175-176, 181, 205, 207, 213 and 222.
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_acpi_test.c */
+#include <stdio.h>
+#include <string.h>
+#include "../../firmware/ip_acpi.h"
+
+#define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
+#define BASE UINT64_C(0x7f000000)
+enum { Bytes=0x1000, Rsdp=0, Xsdt=0x100, Decoy=0x200, Fadt=0x300, Madt=0x500 };
+static uint8_t mem[Bytes];
+
+static const uint8_t *map(void *ctx, uint64_t pa, uint32_t len)
+{
+    (void)ctx;
+    return pa<BASE || pa-BASE>Bytes || len>Bytes-(pa-BASE) ? 0 : mem+(pa-BASE);
+}
+static void put32(uint32_t at, uint32_t v) { memcpy(mem+at,&v,4); }
+static void put64(uint32_t at, uint64_t v) { memcpy(mem+at,&v,8); }
+static void seal(uint32_t at, uint32_t bytes, uint32_t sum)
+{
+    uint8_t s=0;
+    mem[at+sum]=0;
+    for (uint32_t i=0;i<bytes;++i) s=(uint8_t)(s+mem[at+i]);
+    mem[at+sum]=(uint8_t)(0-s);
+}
+static void table(uint32_t at, const char *signature, uint32_t bytes)
+{
+    memcpy(mem+at,signature,4); put32(at+4,bytes); mem[at+8]=1; seal(at,bytes,9);
+}
+static void rsdp(uint32_t bytes)
+{
+    memcpy(mem+Rsdp,"RSD PTR ",8); mem[Rsdp+15]=2; put32(Rsdp+20,bytes); put64(Rsdp+24,BASE+Xsdt);
+    seal(Rsdp,20,8); seal(Rsdp,bytes,32);
+}
+/* An unreachable entry and a table whose name differs in its last letter come first. */
+static void make(void)
+{
+    memset(mem,0,sizeof mem);
+    rsdp(36);
+    put64(Xsdt+36,UINT64_C(0x123456789000)); put64(Xsdt+44,BASE+Decoy);
+    put64(Xsdt+52,BASE+Fadt); put64(Xsdt+60,BASE+Madt);
+    table(Xsdt,"XSDT",68); table(Decoy,"APIX",40); table(Fadt,"FACP",276); table(Madt,"APIC",44);
+}
+static int refused(const char *signature, const char *name)
+{
+    const uint8_t *t=mem+7; uint32_t len=77;
+    const char *got=ip_acpi_find(BASE+Rsdp,map,0,signature,&t,&len);
+    return got && !strcmp(got,name) && t==mem+7 && len==77;
+}
+
+static int check_find(void)
+{
+    const uint8_t *t=0; uint32_t len=0;
+    make();
+    CHECK(!ip_acpi_find(BASE+Rsdp,map,0,"FACP",&t,&len) && t==mem+Fadt && len==276);
+    CHECK(!ip_acpi_find(BASE+Rsdp,map,0,"APIC",&t,&len) && t==mem+Madt && len==44);
+    CHECK(refused("HPET","NO ACPI TABLE"));
+    mem[Rsdp+38]=0x5a; rsdp(40);                 /* a longer RSDP is summed as a whole */
+    CHECK(!ip_acpi_find(BASE+Rsdp,map,0,"APIC",&t,&len) && t==mem+Madt);
+    mem[Rsdp+38]^=1; CHECK(refused("APIC","NO RSDP"));
+    return 0;
+}
+
+static int check_refusals(void)
+{
+    make(); mem[Rsdp]='X'; seal(Rsdp,20,8); seal(Rsdp,36,32); CHECK(refused("APIC","NO RSDP"));
+    make(); mem[Rsdp+9]^=1; seal(Rsdp,36,32);                 CHECK(refused("APIC","NO RSDP"));
+    make(); mem[Rsdp+15]=0; seal(Rsdp,20,8); seal(Rsdp,36,32); CHECK(refused("APIC","NO RSDP"));
+    make(); mem[Rsdp+33]^=1;                                  CHECK(refused("APIC","NO RSDP"));
+    make(); put32(Rsdp+20,35);                                CHECK(refused("APIC","NO RSDP"));
+    make(); put64(Rsdp+24,1); seal(Rsdp,36,32);               CHECK(refused("APIC","NO XSDT"));
+    make(); table(Xsdt,"RSDT",68);                            CHECK(refused("APIC","NO XSDT"));
+    make(); table(Xsdt,"XSDT",64);                            CHECK(refused("HPET","NO XSDT"));
+    make(); mem[Xsdt+10]^=1;                                  CHECK(refused("APIC","NO XSDT"));
+    make(); mem[Madt+43]^=1;                                  CHECK(refused("APIC","ACPI TABLE"));
+    make(); put32(Madt+4,35);                                 CHECK(refused("APIC","ACPI TABLE"));
+    make(); put32(Madt+4,STOCK_SMP_ACPI_TABLE_MAX+1);         CHECK(refused("APIC","ACPI TABLE"));
+    make(); put32(Madt+4,Bytes);                              CHECK(refused("APIC","ACPI TABLE")); /* leaves the memory */
+    return 0;
+}
+
+static uint32_t end;
+static void lapic(uint8_t id, uint32_t flags) { mem[Madt+end]=0; mem[Madt+end+1]=8; mem[Madt+end+3]=id; put32(Madt+end+4,flags); end+=8; }
+static void x2apic(uint32_t id) { mem[Madt+end]=9; mem[Madt+end+1]=16; put32(Madt+end+4,id); put32(Madt+end+8,1); end+=16; }
+static void other(uint8_t type, uint8_t bytes) { mem[Madt+end]=type; mem[Madt+end+1]=bytes; end+=bytes; }
+static const char *verdict(StockSmpCensus *c) { table(Madt,"APIC",end); return ip_acpi_one_processor(mem+Madt,end,c); }
+static int is(const char *got, const char *want) { return got && !strcmp(got,want); }
+
+static int check_processors(void)
+{
+    StockSmpCensus c;
+    make(); end=44; other(1,12); lapic(0,1); lapic(1,0); lapic(2,2);
+    CHECK(!verdict(&c) && c.count==1 && c.disabled==2);
+    make(); end=44; lapic(0,1); lapic(1,1);  CHECK(is(verdict(&c),"MORE THAN ONE PROCESSOR") && c.count==2);
+    make(); end=44; lapic(0,1); x2apic(300); CHECK(is(verdict(&c),"MORE THAN ONE PROCESSOR") && c.unaddressable==1);
+    make(); end=44; lapic(0,1); other(0x10,24); CHECK(is(verdict(&c),"PROCESSOR MAILBOX"));
+    make(); end=44; lapic(0,1); other(0x11,15); CHECK(!verdict(&c));
+    make(); end=44; lapic(0,1); (void)verdict(&c); mem[Madt+end-1]^=1;
+    CHECK(is(ip_acpi_one_processor(mem+Madt,end,&c),"MADT CHECKSUM") && !c.count);
+    return 0;
+}
+
+static int check_reset(void)
+{
+    uint8_t value=0x11;
+    make();
+    uint8_t *f=mem+Fadt;
+    CHECK(!ip_acpi_reset_port(f,276,&value) && value==0x11);         /* a table without one */
+    put32(Fadt+112,1u<<10); f[116]=1; f[117]=8; f[118]=0; put64(Fadt+120,0xcf9); f[128]=6;
+    CHECK(ip_acpi_reset_port(f,276,&value)==0xcf9 && value==6);
+    CHECK(ip_acpi_reset_port(f,129,&value)==0xcf9);
+    value=0x11;
+    CHECK(!ip_acpi_reset_port(f,128,&value));                        /* ends before the value */
+    put32(Fadt+112,~(1u<<10)); CHECK(!ip_acpi_reset_port(f,276,&value)); put32(Fadt+112,1u<<10);
+    f[116]=0; CHECK(!ip_acpi_reset_port(f,276,&value));              /* memory */
+    f[116]=2; CHECK(!ip_acpi_reset_port(f,276,&value)); f[116]=1;    /* PCI */
+    f[117]=16; CHECK(!ip_acpi_reset_port(f,276,&value)); f[117]=8;
+    f[118]=1; CHECK(!ip_acpi_reset_port(f,276,&value)); f[118]=0;
+    put64(Fadt+120,0x10cf9); CHECK(!ip_acpi_reset_port(f,276,&value) && value==0x11);
+    return 0;
+}
+
+int main(void)
+{
+    if (check_find() || check_refusals() || check_processors() || check_reset()) return 1;
+    puts("ip_acpi: finder, refusals, the one-processor rule and the reset port passed");
+    return 0;
+}

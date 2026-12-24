@@ -1,7 +1,7 @@
 /* Host end-to-end test of the guest benchmark's hypervisor arm: the real
  * lab/guest/hvbench.c is compiled into this program and the four assembly
- * entry points of hvbench.asm are replaced by a simulated guest/hypervisor
- * boundary (hvbench_state.asm is linked as it is) that
+ * entry points of hvbench.asm are replaced, under other names, by a simulated
+ * guest/hypervisor boundary (hvbench_state.asm is linked as it is) that
  * drives the real wire dispatcher and the real exit-profile hooks (host
  * TSC). No VM, SVM or privileged instruction; CPUID and RDTSC "exits" are
  * simulated calls. Also covers the no-hypervisor arm and a session that
@@ -17,7 +17,14 @@
  * Processors: the program sees a machine of sim_cpus processors, 1 or 2. The
  * process is bound to two of this workstation's for the whole test; the
  * simulated board has one vCPU per processor the program sees, and an exit is
- * booked on the vCPU of the processor it happened on. */
+ * booked on the vCPU of the processor it happened on.
+ * The two carriers of a request (CPUID, VMMCALL) are tested on the real
+ * request routines of hvbench.asm and hvwire.asm, linked here, with the real
+ * lab/guest/hvwire.c compiled in too (carrier_cases()). An exception handler
+ * plays whoever is below: accepted, rejected, consumed with RAX changed and R10
+ * as sent, or nobody (#UD). Both instructions are replaced by UD2 while they
+ * are played; the benchmark run without a hypervisor executes the real VMMCALL.
+ * hvbench_wire_regs.asm holds the registers around a call. */
 #define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -315,9 +322,31 @@ static FARPROC sim_proc(HMODULE module, const char *name)
 #define FlushProcessWriteBuffers counted_flush
 #define VirtualFree counted_free
 #define VirtualAlloc allocate
+#define hvb_wire sim_wire
+#define hvb_cpuid_loop sim_cpuid_loop
+#define hvb_rdtsc_lfence_loop sim_rdtsc_lfence_loop
+#define hvb_rdtscp_loop sim_rdtscp_loop
 #define main hvbench_main
 #include "../guest/hvbench.c"
 #undef main
+#undef hvb_wire
+/* the routine of hvbench.asm, under its own name */
+UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64 r11_tag, UINT64 *out_r10,
+                UINT64 by_vmmcall);
+/* the real hvwire.c; its names that hvbench.c or this file have too are renamed */
+#define main hvwire_main
+#define wire_pack hvwire_pack
+#define g_log hvwire_log
+#define g_by_vmmcall hvwire_by_vmmcall
+#define emit hvwire_emit
+#define step hvwire_step
+#include "../guest/hvwire.c"
+#undef main
+#undef wire_pack
+#undef g_log
+#undef g_by_vmmcall
+#undef emit
+#undef step
 #undef VirtualAlloc
 #undef SignalObjectAndWait
 #undef GetTickCount64
@@ -460,9 +489,16 @@ static void exit_end(void)
     LeaveCriticalSection(&board_lock);
 }
 
-UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64 r11_tag, UINT64 *out_r10)
+static UINT64 sim_by_vmmcall[2]; /* simulated requests so far: [0] carried by CPUID, [1] by VMMCALL */
+static int sim_real;             /* carrier_cases(): every request goes to the routine of hvbench.asm */
+UINT64 sim_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64 r11_tag, UINT64 *out_r10,
+                UINT64 by_vmmcall)
 {
     UINT64 rax = 1, rcx = rcx_packed, rdx = rdx_operand, r8 = r8_operand, r10 = HV_WIRE_SENTINEL, r11 = r11_tag;
+    ++sim_by_vmmcall[by_vmmcall != 0];
+    /* nobody below: the real routine executes VMMCALL, which raises #UD here, through this frame */
+    if (sim_real || (!hv_present && by_vmmcall))
+        return hvb_wire(rcx_packed, rdx_operand, r8_operand, r11_tag, out_r10, by_vmmcall);
     if (hv_present) {
         if (rcx_packed == stock_wire_pack(HV_WIRE_SLOT_SESSION, 0, 1)) { /* the retire: the watcher's end marker */
             FILE *f = fopen(bench_log, "rb");
@@ -479,7 +515,7 @@ UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand, UINT64
         if (wire_calls == slow_qpc_to) qpc_slow_stop();
         if (wire_calls == spoil_log_at) lose_one_log_write();
         if (lose_count_at && wire_calls == lose_count_at) lose_counts = 2;
-        exit_begin(0x72);
+        exit_begin(by_vmmcall ? 0x81 : 0x72);
         if (rcx >> 58 == HV_WIRE_SLOT_EXIT_PROFILE && (rcx & 0xfffffffffull) == STOCK_XPROF_OP_LATCH_TOTAL)
             total_askers |= 1ull << exiting;
         if (lose_counts && rcx >> 58 == HV_WIRE_SLOT_DIAG) {
@@ -576,6 +612,150 @@ UINT64 hvb_rdtscp_loop(UINT64 count, UINT64 first_last[2])
     }
     if (count) first_last[1] = previous;
     return backward;
+}
+
+/* ---- the two carriers, on the real request routines ---- */
+UINT64 hvt_keeps(const void *routine, const UINT64 args[6], UINT64 *rax); /* hvbench_wire_regs.asm */
+/* PLAY_UD leaves the #UD to the program's own handler. PLAY_UD_UNWIND does for a direct call what that
+ * handler's unwinding does: it leaves the routine by its unwind data alone, back to the caller. */
+enum { PLAY_ACCEPTED, PLAY_REJECTED, PLAY_RAX, PLAY_UD, PLAY_UD_UNWIND };
+enum { BY_CPUID, BY_VMMCALL };
+#define RAX_CHANGED 0x00000001ffffffffull /* low half FFFFFFFFh, as VMware leaves it */
+static struct {
+    int play;
+    UINT8 *site[2][2];   /* [routine][carrier]: the instruction; routine 0 of hvbench.asm, 1 of hvwire.asm */
+    unsigned seen[2];    /* instructions executed, by carrier */
+    UINT64 rax, rbx, rcx, rdx, r8, r10, r11; /* as the latest one found them */
+} stub;
+static LONG CALLBACK play_below(EXCEPTION_POINTERS *e)
+{
+    CONTEXT *c = e->ContextRecord;
+    int routine, by;
+    if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION) return EXCEPTION_CONTINUE_SEARCH;
+    for (routine = 0; routine < 2; ++routine)
+        for (by = 0; by < 2; ++by)
+            if (c->Rip == (UINT_PTR)stub.site[routine][by]) goto found;
+    return EXCEPTION_CONTINUE_SEARCH;
+found:
+    ++stub.seen[by];
+    stub.rax = c->Rax; stub.rbx = c->Rbx; stub.rcx = c->Rcx; stub.rdx = c->Rdx;
+    stub.r8 = c->R8; stub.r10 = c->R10; stub.r11 = c->R11;
+    if (stub.play == PLAY_UD) return EXCEPTION_CONTINUE_SEARCH;
+    if (stub.play == PLAY_UD_UNWIND) {
+        DWORD64 base, frame;
+        void *data;
+        PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(c->Rip, &base, NULL);
+        if (!f) return EXCEPTION_CONTINUE_SEARCH;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c->Rip, f, c, &data, &frame, NULL);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if (by == BY_CPUID) c->Rbx = c->Rcx = c->Rdx = 0x5a5a5a5a; /* CPUID writes them */
+    if (stub.play == PLAY_RAX) c->Rax = RAX_CHANGED;
+    else {
+        c->R10 = stub.play == PLAY_ACCEPTED ? HV_WIRE_ACCEPTED : HV_WIRE_REJECTED;
+        c->Rax = stub.play == PLAY_ACCEPTED ? HV_WIRE_ACK : HV_WIRE_FAILURE;
+    }
+    c->Rip += by == BY_CPUID ? 2 : 3;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+/* The only two bytes @second 0Fh or three bytes 0F 01 D9 of a routine. */
+static UINT8 *instruction_in(const void *routine, int by)
+{
+    UINT8 *at = (UINT8 *)routine;
+    unsigned i;
+    for (i = 0; i < 64; ++i)
+        if (at[i] == 0x0f && (by == BY_CPUID ? at[i + 1] == 0xa2 : at[i + 1] == 0x01 && at[i + 2] == 0xd9)) return at + i;
+    return NULL;
+}
+/* @play: UD2 in place of the instruction (NOP behind it for the third byte of VMMCALL), else the instruction. */
+static int patch(UINT8 *at, int by, int play)
+{
+    DWORD old, unused;
+    const SIZE_T n = by == BY_CPUID ? 2 : 3;
+    if (!VirtualProtect(at, n, PAGE_EXECUTE_READWRITE, &old)) return 0;
+    at[1] = play ? 0x0b : by == BY_CPUID ? 0xa2 : 0x01;
+    if (by == BY_VMMCALL) at[2] = play ? 0x90 : 0xd9;
+    return VirtualProtect(at, n, old, &unused) && FlushInstructionCache(GetCurrentProcess(), at, n);
+}
+static int carrier_cases(const char *log_path)
+{
+    static const UINT64 answer_rax[] = { HV_WIRE_ACK, HV_WIRE_FAILURE, RAX_CHANGED, 1, 1 };
+    static const UINT64 answer_r10[] = { HV_WIRE_ACCEPTED, HV_WIRE_REJECTED, HV_WIRE_SENTINEL, HV_WIRE_SENTINEL, 0 };
+    static const int answer_state[] = { WIRE_OK, WIRE_REJECTED, WIRE_NOHV, WIRE_NOHV };
+    static const int answer_code[] = { 0, 1, 2, 2 };
+    static const char *const answer_name[] = { "ACCEPTED", "REJECTED", "NOHV", "NOHV" };
+    static const char *const results[] = { "PASS", "FAIL", "NOHV", "NOHV" };
+    const void *const routines[2] = { (const void *)hvb_wire, (const void *)hv_wire };
+    void *handler;
+    int routine, by, play;
+
+    for (routine = 0; routine < 2; ++routine)
+        for (by = 0; by < 2; ++by) CHECK((stub.site[routine][by] = instruction_in(routines[routine], by)) != NULL);
+    for (routine = 0; routine < 2; ++routine)
+        for (by = 0; by < 2; ++by) CHECK(patch(stub.site[routine][by], by, 1));
+    CHECK((handler = AddVectoredExceptionHandler(1, play_below)) != NULL);
+
+    /* the routines: the request's registers, the answer, and every kept register on every way */
+    for (routine = 0; routine < 2; ++routine)
+        for (by = 0; by < 2; ++by)
+            for (play = PLAY_ACCEPTED; play <= PLAY_UD_UNWIND; ++play) {
+                UINT64 r10 = 0, rax = 0, args[6] = { 0x1111, 0x2222, 0x3333, 0x4444, 0, 0 };
+                if (play == PLAY_UD || (play == PLAY_UD_UNWIND && by == BY_CPUID)) continue;
+                args[4] = (UINT64)&r10; args[5] = (UINT64)by;
+                stub.play = play; stub.seen[0] = stub.seen[1] = 0;
+                CHECK(hvt_keeps(routines[routine], args, &rax) == 0);
+                CHECK(stub.seen[by] == 1 && stub.seen[!by] == 0);
+                CHECK(stub.rax == 1 && stub.rcx == 0x1111 && stub.rdx == 0x2222 && stub.r8 == 0x3333 &&
+                      stub.r11 == 0x4444 && stub.r10 == HV_WIRE_SENTINEL);
+                CHECK(rax == answer_rax[play] && r10 == answer_r10[play]); /* a fault writes no out_r10 */
+            }
+
+    /* hvbench.c's one request function over its routine */
+    sim_real = 1;
+    for (by = 0; by < 2; ++by)
+        for (play = PLAY_ACCEPTED; play <= PLAY_UD; ++play) {
+            UINT64 rax = 0;
+            if (play == PLAY_UD && by == BY_CPUID) continue;
+            stub.play = play; stub.seen[0] = stub.seen[1] = 0;
+            g_by_vmmcall = by;
+            CHECK(wire_raw(0x1111, 0x2222, 0x3333, &rax) == answer_state[play]);
+            CHECK(stub.seen[by] == 1 && stub.seen[!by] == 0 && rax == answer_rax[play]);
+        }
+    g_by_vmmcall = 0; g_requests = 0; sim_real = 0;
+
+    /* hvwire.exe with each carrier and each answer */
+    for (by = 0; by < 2; ++by)
+        for (play = PLAY_ACCEPTED; play <= PLAY_UD; ++play) {
+            char *argv[] = { "hvwire", (char *)log_path, "--vmmcall", 0 };
+            char want[64];
+            FILE *f;
+            size_t n;
+            if (play == PLAY_UD && by == BY_CPUID) continue;
+            stub.play = play; stub.seen[0] = stub.seen[1] = 0;
+            CHECK(hvwire_main(by == BY_VMMCALL ? 3 : 2, argv) == answer_code[play]);
+            CHECK(stub.seen[by] == 3 && stub.seen[!by] == 0);
+            CHECK((f = fopen(log_path, "r")) != NULL);
+            n = fread(log_text, 1, sizeof log_text - 1, f);
+            fclose(f);
+            log_text[n] = 0;
+            snprintf(want, sizeof want, " %s\nhvwire diag ", answer_name[play]);
+            CHECK(strstr(log_text, want));
+            snprintf(want, sizeof want, "hvwire-v5 result=%s\n", results[play]);
+            CHECK(strstr(log_text, want));
+        }
+    {
+        char *bad[] = { "hvwire", "--vmcall", 0, 0 };
+        stub.seen[0] = stub.seen[1] = 0;
+        CHECK(hvwire_main(2, bad) == 1 && !stub.seen[0] && !stub.seen[1]);
+        bad[1] = (char *)log_path; bad[2] = "vmmcall"; /* without the dashes it is not the carrier */
+        CHECK(hvwire_main(3, bad) == 1 && !stub.seen[0] && !stub.seen[1]);
+    }
+
+    CHECK(RemoveVectoredExceptionHandler(handler));
+    for (routine = 0; routine < 2; ++routine)
+        for (by = 0; by < 2; ++by) CHECK(patch(stub.site[routine][by], by, 0));
+    remove(log_path);
+    return 0;
 }
 
 static int run_bench(const char *log_path, int present, UINT64 steal, const char *mode)
@@ -823,6 +1003,7 @@ int main(int argc, char **argv)
     release_peer = CreateEventW(NULL, TRUE, FALSE, NULL);
     peer_held = CreateEventW(NULL, TRUE, FALSE, NULL);
     CHECK(release_peer && peer_held);
+    CHECK(carrier_cases(log_path) == 0);
     CHECK(g_timeout_ms == 5000); /* the program's own bound, before the test takes another */
     g_timeout_ms = ALIVE_MS;
     /* beside a busy process each yield gives a whole time slice away, and the 64 units these rows start with
@@ -1733,6 +1914,20 @@ int main(int argc, char **argv)
     CHECK(line_of("HVBENCH v=1 workload=hypercall_ping index=26 unit=request ratio=0 status=unsupported "
                   "reason=no_hypervisor\r\n") && !strstr(log_text, "status=skipped"));
     CHECK(!file_exists(temp_file));
+    CHECK(in_line(line_of("HVBENCH_RUN v=1 "), " wire_by=cpuid "));
+
+    /* ---- --vmmcall: every request of the run is carried by VMMCALL, in both arms; without a
+     *      hypervisor the real routine's #UD is the arm without it ---- */
+    sim_by_vmmcall[0] = sim_by_vmmcall[1] = 0;
+    CHECK(run_bench(log_path, 1, 0, "--vmmcall") == 0);
+    CHECK(line_of("HVBENCH_RUN v=1 arm=hv wire=accepted profile=on ") &&
+          in_line(line_of("HVBENCH_RUN v=1 "), " wire_by=vmmcall "));
+    CHECK(!sim_by_vmmcall[0] && sim_by_vmmcall[1] == wire_calls && wire_calls && accepted_receipts == wire_calls);
+    sim_by_vmmcall[0] = sim_by_vmmcall[1] = 0;
+    CHECK(run_bench(log_path, 0, 0, "--vmmcall") == 0);
+    CHECK(line_of("HVBENCH_RUN v=1 arm=nohv wire=nohv profile=off ") &&
+          in_line(line_of("HVBENCH_RUN v=1 "), " wire_by=vmmcall "));
+    CHECK(line_of(end_line) && serial_len == 0 && !sim_by_vmmcall[0] && sim_by_vmmcall[1] == 1);
 
     /* ---- --only the row that writes the file and leaves it for the read row: the program still
      *      removes it before it ends ---- */

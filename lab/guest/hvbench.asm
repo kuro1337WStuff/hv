@@ -1,4 +1,4 @@
-; hvbench.asm - instruction loops and the wire v5 CPUID request for
+; hvbench.asm - instruction loops and the wire v5 request for
 ; lab\guest\hvbench.c. Assemble with ml64 (x64 only). The loops are in
 ; assembly so the compiler cannot change the instruction under test.
 ;
@@ -30,16 +30,23 @@ HV_WIRE_SENTINEL equ 4856523353454e54h      ; "HVR3SENT", firmware\stock_hyperca
 _TEXT segment
 
 ; UINT64 hvb_wire(UINT64 rcx_packed, UINT64 rdx_operand, UINT64 r8_operand,
-;                 UINT64 r11_tag, UINT64 *out_r10);
+;                 UINT64 r11_tag, UINT64 *out_r10, UINT64 by_vmmcall);
 ;
 ; One diagnostic wire v5 request. Calling convention: Windows x64.
-;   RCX       = packed header, passed to CPUID unchanged in RCX
+;   RCX       = packed header, passed to the instruction unchanged in RCX
 ;   RDX, R8   = operands (class and version for session control), unchanged
 ;   R9        = caller tag (must be nonzero), moved to R11
-;   [RSP+28h] = out_r10 (fifth argument); receives R10 as left by CPUID:
+;   [RSP+28h] = out_r10 (fifth argument); receives R10 as left by the instruction:
 ;               ACCEPTED, REJECTED, or the unchanged sentinel when no
 ;               hypervisor consumed the request
-; Returns: RAX as left by CPUID (reply, failure, or plain leaf-1 EAX).
+;   [RSP+30h] = by_vmmcall (sixth argument): 0 executes CPUID, else VMMCALL.
+;               The registers are the same for both.
+; Returns: RAX as left by the instruction (reply, failure; unanswered: the
+;   plain leaf-1 EAX of CPUID, or whatever VMMCALL did to RAX).
+; VMMCALL that no hypervisor intercepts raises #UD (AMD APM vol. 3, 24594
+; rev. 3.39, VMMCALL, PDF p. 1831; vol. 2, 24593 rev. 3.46, section 15.18,
+; PDF p. 1015). Nothing is handled here and out_r10 is then not written: the
+; caller catches the exception, and the unwind data restores RBX.
 ; Clobbers: RAX, RCX, RDX, R9, R10, R11; CPUID also writes RBX, which is
 ;   saved and restored. Preserved: RBX, RBP, RSI, RDI, R12-R15, XMM6-XMM15,
 ;   RSP. R8 is not written by this code. Unwind data covers the RBX save.
@@ -50,7 +57,13 @@ hvb_wire proc frame
         mov     r11, r9
         mov     r10, HV_WIRE_SENTINEL
         mov     eax, 1
+        cmp     qword ptr [rsp + 38h], 0    ; by_vmmcall: 30h + 8
+        jne     wire_by_vmm
         cpuid
+        jmp     wire_answered
+wire_by_vmm:
+        db      0Fh, 01h, 0D9h              ; VMMCALL
+wire_answered:
         mov     rcx, [rsp + 30h]            ; out_r10: 28h + 8 for the pushed RBX
         mov     [rcx], r10
         pop     rbx
