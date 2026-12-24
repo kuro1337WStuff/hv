@@ -146,13 +146,20 @@ static IpCpu *ip_cpu(void)
  * held: an INIT that made its owner leave would leave the lock behind. After a second,
  * far longer than a line takes, the caller goes on without it: a line that mixes with
  * another one says more than none.
+ *
+ * The wait has windows, or it would hold an SMI back (p. 1015). So any output can take an
+ * NMI, and a #SX: c->sx. None without VM_CR.R_INIT, before ip_own_registers() and behind the
+ * end of ip_leave(): a real INIT there would take the processor out of the lines of its stop.
+ * And none with a single processor, whose IDT does not have the two gates that return.
  * @return 1 if ip_log_give() has to follow. */
 static int ip_log_take_lock(void)
 {
     if (!_InterlockedCompareExchange(&ip_hv->log_lock, 1, 0)) return 1;
     const uint64_t end = ip_clock_deadline(&ip_hv->clock, IP_CLOCK_UNITS_PER_SECOND);
+    const int redirected = ip_hv->cpus > 1 && (__readmsr(0xc0010114u) >> 1 & 1);
     while (_InterlockedCompareExchange(&ip_hv->log_lock, 1, 0)) {
         if (ip_clock_due(end)) return 0;
+        if (redirected) ip_window();
         _mm_pause();
     }
     return 1;
@@ -578,10 +585,10 @@ static const char *ip_exit_store(IpCpu *c)
     return ip_done(c, store.next);
 }
 
-/** Take the NMI that ended the guest: it "is still pending" (Table 15-13, p. 1021). */
-static const char *ip_exit_nmi(IpCpu *c)
+/** Take the NMI that ended the guest: it "is still pending" (Table 15-13, p. 1021).
+ * @param before c->nmis at the exit. A wait for the log may have taken it since. */
+static const char *ip_exit_nmi(IpCpu *c, uint32_t before)
 {
-    const uint32_t before = c->nmis;
     const char *why = ip_smp_event_back(&ip_hv->smp[c->index], c->vmcb);
     for (unsigned n = 0; !why && c->nmis == before; ++n) {
         if (n == IpNmiWindows) return "NMI NOT TAKEN";
@@ -646,8 +653,9 @@ static const char *ip_exit_msr(IpCpu *c, uint64_t next)
     return "MSR RESULT";
 }
 
-/** Every exit form B has. NULL: enter again, or leave if c->sx is set. */
-static const char *ip_exit_one(IpCpu *c)
+/** Every exit form B has. NULL: enter again, or leave if c->sx is set.
+ * @param nmis c->nmis at the exit. */
+static const char *ip_exit_one(IpCpu *c, uint32_t nmis)
 {
     const IpHv *hv = ip_hv;
     uint8_t *v = c->vmcb;
@@ -657,7 +665,7 @@ static const char *ip_exit_one(IpCpu *c)
     case 0x5e: /* #SX: an INIT, which is "no longer pending" (p. 1021) */
         c->sx = 1;
         return 0;
-    case 0x61: return ip_exit_nmi(c);
+    case 0x61: return ip_exit_nmi(c, nmis);
     case 0x74: return 0; /* the IRET of the guest's NMI handler: ip_smp_nmi_exit() has seen it */
     }
     switch (code) {
@@ -702,6 +710,7 @@ int IpExit(IpStart *start)
     IpCpu *c = ip_cpu_of(start);
     IpSmpCpu *s = &hv->smp[c->index];
     uint8_t *v = c->vmcb;
+    const uint32_t nmis = c->nmis;
     if (hv->cpus > 1) {
         ip_smp_left(s);
         if (hv->board.stop) ip_halt(c);
@@ -715,7 +724,8 @@ int IpExit(IpStart *start)
         ip_field(":INFO1=", ip_vmcb64(v, 0x078)); ip_field(":RCX=", c->bank.rcx);
         ip_field(":RIP=", ip_vmcb64(v, 0x578)); ip_field(":CR3=", ip_vmcb64(v, 0x550)); ip_out("\r\n");
     }
-    const char *why = ip_exit_one(c);
+    /* An INIT taken in that output came before the instruction that made the exit. */
+    const char *why = c->sx ? 0 : ip_exit_one(c, nmis);
     if (why) ip_stop(why);
     return ip_enter(c);
 }
