@@ -42,7 +42,7 @@
   {"key": "volume.?", "change": "(absent|type:5:error:\\d+) -> type:5:file-system:CDFS:label:HVUEFIPROBE:.*",
    "reason": "the medium of the loader is in the drive, and pack_iso.py gives it this label",
    "todo": "give the medium of an analysis image a label that says nothing, and take it out behind the start"},
-  {"key": "volume.?.root", "change": "(absent|error:\\d+) -> ESP\\.IMG", "reason": "the one file of the medium of the loader", "todo": "as volume.?"},
+  {"key": "volume.?.root", "change": "(absent|error:\\d+) -> BOOT\\.CAT/ESP\\.IMG", "reason": "the files of the medium of the loader", "todo": "as volume.?"},
   {"key": "event.Microsoft-Windows-Kernel-Boot.208.*",
    "change": "(<EventData><Data Name='InitState'>1</Data><Data Name='StatusCode'>3221225473</Data><Data Name='FailureAddress'>)\\d+(</Data><Data Name='ReferenceAddress'>)\\d+(</Data><Data Name='ReasonCode'>1</Data></EventData></Event>) -> \\1\\d+\\2\\d+\\3",
    "reason": "a machine without a TPM has this event in both arms. Both addresses lie in a program of the Windows boot, which is loaded at another place when the machine starts from our medium",

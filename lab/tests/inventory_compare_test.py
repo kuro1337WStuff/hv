@@ -299,6 +299,14 @@ class InventoryCompareTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn('NEW memory.usable', lines)
 
+    def test_a_block_inside_a_range_leaves_a_range_on_both_sides(self):
+        facts = {'map.physical.000000100000': '000007F00000:type:3:flags:0000'}
+        found = inventory_compare.expected_memory(facts, [(0x200000, 0x300000)])
+        self.assertEqual({key: value for key, value in found.items() if key.startswith('map.physical')}, {
+            'map.physical.000000100000': '000000200000:type:3:flags:0000',
+            'map.physical.000000300000': '000007F00000:type:3:flags:0000',
+            'map.physical': 'ranges:2:bytes:7D00000'})
+
     def test_the_list_of_the_repository_is_usable_and_covers_no_whole_class(self):
         entries = inventory_compare.known_list(inventory_compare.KNOWN)
         self.assertTrue(entries)
@@ -328,6 +336,8 @@ class InventoryCompareTest(unittest.TestCase):
             (guard, '1:4:5:6:7', '4:5:6:7', True),
             (guard, '1:4:5:6:7', 'none', False),
             ('feature.21', '0', '1', False),
+            ('volume.D.root', 'error:21', 'BOOT.CAT/ESP.IMG', True),
+            ('volume.D.root', 'error:21', 'BOOT.CAT/ESP.IMG/OTHER', False),
         )
         for key, before, after, covered in cases:
             with self.subTest(f'{key}: {before} -> {after}'):
