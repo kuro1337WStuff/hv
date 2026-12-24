@@ -529,7 +529,7 @@ static int ip_enter(IpCpu *c)
         ip_smp_nmi_entry(s, c->vmcb);
         break;
     }
-#if HV_WIRE
+#if HV_SITES
     why = ip_breakpoint_enter(c);
     if (!why) why = ip_entry_gate(c->vmcb, c->start.efer, several, c->debug.resume, IpListenNo);
 #else

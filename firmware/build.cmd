@@ -31,6 +31,7 @@ set "GUEST_FAULT="
 set "IP_REFUSE="
 set "DELIVERY="
 set "BREAKPOINT="
+set "ORDERS="
 set "IP_COST="
 set "BOOT_MANAGER="
 rem inplace: the in-place hypervisor and its fixture (:inplace_config below).
@@ -458,6 +459,9 @@ rem breakpoint is a fixture on its own medium too, which arms hidden breakpoints
 rem and counts its own passes: ip_fixture_breakpoint.c, HV_IP_BREAKPOINT.
 rem dbg-hit-norf, dbg-b-intr, dbg-shadow-raw and dbg-smp-init are its negatives;
 rem the last one needs two processors.
+rem serial takes its orders by the serial port and none from the guest (HV_WIRE=0,
+rem HV_IP_ORDERS=1): lab\hvorder.py is the other end. It is alone on its medium,
+rem build\hv-inplace-serial.iso, and starts the system on the disk.
 rem The word hide-<class> is for a test on a machine without the serial card: the
 rem first PCI device of this class and subclass, four hexadecimal digits, is
 rem hidden from the guest (HV_IP_HIDE_CLASS). Alone it is build\hv-inplace-hide-
@@ -568,6 +572,15 @@ if defined BREAKPOINT (
   set "ISO=hv-inplace-fixture-%~2"
   set "BOOT_MANAGER=build\IPFIXB%BREAKPOINT%.EFI"
   set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_BREAKPOINT=%BREAKPOINT% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+  exit /b 0
+)
+if /i "%~2"=="serial" set "ORDERS=1"
+if defined ORDERS (
+  set "IP_FAULT=0"
+  set "IP_TAG=O%ORDERS%"
+  set "EFI=IPLOADO%ORDERS%"
+  set "ISO=hv-inplace-%~2"
+  set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_ORDERS=%ORDERS% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
   exit /b 0
 )
 if not defined IP_FAULT (echo Unexpected inplace firmware build argument: %2 & exit /b 1)
