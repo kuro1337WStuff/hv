@@ -8,6 +8,10 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[464 · The breakpoint in a Windows program, after the review](trials/464.md) — `feature/inplace-breakpoint` at `6de760e2`.** The state that was merged. Two boots as declared.
+
+**[463 · The breakpoint after its review, with requests in the middle](trials/463.md) — `feature/inplace-breakpoint` at `6de760e2`.** Seven boots as declared.
+
 **[462 · A breakpoint in a program beneath Windows](trials/462.md) — `feature/inplace-breakpoint` at `0806594a`.** 90,000 calls on nine threads, each one hit. Two boots as declared.
 
 **[461 · A breakpoint that the watched program does not see](trials/461.md) — `feature/inplace-breakpoint` at `0806594a`.** Twelve phases on one, two and four processors, and four faults that stop by name.

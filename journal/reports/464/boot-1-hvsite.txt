@@ -1,0 +1,18 @@
+hvsite process=1b0563000 processors=4 target=7ff7d80d1000
+hvsite cost when=before calls=10000 exits=0
+hvsite armed site=0 id=1
+hvsite cost when=armed calls=10000 exits=10006
+hvsite site down=0 held=4
+hvsite cpu=0 hits=29916 interrupted=24 foreign=0 waits=0
+hvsite cpu=1 hits=20020 interrupted=20 foreign=0 waits=0
+hvsite cpu=2 hits=20012 interrupted=12 foreign=0 waits=0
+hvsite cpu=3 hits=20119 interrupted=11 foreign=0 waits=0
+hvsite all calls=90000 ran=90000 hits=90067 interrupted=67 foreign=0 waits=0
+hvsite record n=0 cpu=0 tsc=468222080766 rip=7ff7d80d1000 rcx=7ff7d80f8b20 rdx=0 rsp=1250aff6b8 rflags=202 state=4 words=4 stack=7ff7d80d14a7 OK
+hvsite record n=1 cpu=0 tsc=468222199618 rip=7ff7d80d1000 rcx=7ff7d80f8b20 rdx=1 rsp=1250aff6b8 rflags=283 state=c words=4 stack=7ff7d80d14a7 OK
+hvsite record n=2 cpu=0 tsc=468222222967 rip=7ff7d80d1000 rcx=7ff7d80f8b20 rdx=2 rsp=1250aff6b8 rflags=283 state=14 words=4 stack=7ff7d80d14a7 OK
+hvsite record n=3 cpu=0 tsc=468222262656 rip=7ff7d80d1000 rcx=7ff7d80f8b20 rdx=3 rsp=1250aff6b8 rflags=287 state=1c words=4 stack=7ff7d80d14a7 OK
+hvsite records taken=64 wrong=0 lost=90003
+hvsite disarmed site=0
+hvsite cost when=after calls=10000 exits=0
+hvsite-v1 result=PASS
