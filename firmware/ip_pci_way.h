@@ -9,13 +9,17 @@
  *    closed: it then gets the 4 KiB with the card's ports. A window that is open and holds them
  *    stays as it is, and one that is open elsewhere serves another device by now;
  *  - in the hidden bridge and the card, which only a reset can have changed, also the bus
- *    numbers, the BAR and the command register, if they answer with their ID.
+ *    numbers and the BAR of the ports, if they answer with their ID. Of the command register
+ *    only I/O decode comes back, which is what lets I/O through (TI p. 45): the BARs and windows
+ *    for memory are not restored, and with memory decode the card would answer at an address
+ *    that may be another device's.
  * Nothing is written if a port of the board is in another power state than D0, in reset, without
  * a link, has other bus numbers or another window, or if another bridge now passes these I/O
- * ports on. The text stays in the ring then, and the reason with it, and the ports are not
- * touched before the way is found open: another device may answer there. Not noticed: a device
- * that takes the ports without a bridge of the record, and one that reads like the log's own
- * UART, LCR 03h and a transmitter that is ready, from the first line on.
+ * ports on. The text stays in the ring then, and the ports are not touched before the way is
+ * found open: another device may answer there. Until then the log is silent and cannot say why;
+ * the reason is the first line that goes out afterwards. Not noticed: a device that takes the
+ * ports without a bridge of the record, and one that reads like the log's own UART, LCR 03h and
+ * a transmitter that is ready, from the first line on.
  *
  * Registers by the XIO2001 data sheet, SCPS212J ("TI p."): command p. 45, bus numbers p. 49, I/O
  * window pp. 50 and 54-55, bridge control pp. 56-57, power state p. 61, link p. 69. That a port
@@ -52,7 +56,7 @@ typedef enum {
 /** A bridge on the way, as it was at the start. */
 typedef struct {
     uint32_t id, buses, upper;        /**< 00h, 18h, 30h */
-    uint16_t at, command, window, control; /**< its place; 04h, 1Ch, 3Eh */
+    uint16_t at, window, control;     /**< its place; 1Ch, 3Eh */
     uint8_t power, express;           /**< capabilities 01h and 10h, 0 for none */
     uint8_t own;                      /**< hidden: it is on the card */
 } IpWayBridge;
@@ -64,9 +68,11 @@ typedef struct {
     IpWayBridge bridge[IpLogPciPath]; /**< the card's own first */
     uint16_t other[IpWayOthers];      /**< places of the bridges beside those */
     uint32_t id, bar;                 /**< the card's */
-    uint16_t at, command, bar_at;
+    uint16_t at, bar_at;
     uint16_t base, ports;
     uint32_t tries, lines, said;      /**< said: the last IpWayEnd that has a line */
+    uint32_t silent, silent_at;       /**< why the log went silent: an IpWayEnd and 1, and its
+                                       *   place; 0 while it is not */
 } IpPciWay;
 
 /** Record the way at the start, while it is open.
@@ -80,7 +86,6 @@ static inline const char *ip_way_record(IpPciRead read, void *ctx, const IpLogPc
         IpWayBridge *b = &w->bridge[i];
         b->at = card->path[i];
         b->id = ip_pci_register(read, ctx, b->at, 0x00);
-        b->command = (uint16_t)ip_pci_register(read, ctx, b->at, 0x04);
         b->buses = ip_pci_register(read, ctx, b->at, 0x18);
         b->window = (uint16_t)ip_pci_register(read, ctx, b->at, 0x1c);
         b->upper = ip_pci_register(read, ctx, b->at, 0x30);
@@ -101,7 +106,6 @@ static inline const char *ip_way_record(IpPciRead read, void *ctx, const IpLogPc
     w->bar_at = (uint16_t)(0x10 + 4 * card->bar);
     w->id = card->id;
     w->bar = ip_pci_register(read, ctx, w->at, w->bar_at);
-    w->command = (uint16_t)ip_pci_register(read, ctx, w->at, 0x04);
     w->base = card->base;
     w->ports = card->ports;
     w->memory = h->memory;
@@ -192,14 +196,13 @@ static inline IpWayEnd ip_way_back(IpPciWay *w, uint32_t *at, uint32_t *writes)
             if ((b->window & 0xf) == 1) ip_way_put(w, b->at, 0x30, 4, 0xffffffff, upper, writes);
         }
         ip_way_put(w, b->at, 0x3e, 2, 0x000c, b->control, writes);
-        if (b->own) ip_way_put(w, b->at, 0x04, 2, 0xffff, b->command, writes);
-        else ip_way_put(w, b->at, 0x04, 1, 0x01, b->command, writes); /* last: the window is right by now */
+        ip_way_put(w, b->at, 0x04, 1, 0x01, 0x01, writes); /* last: the window is right by now */
         if (*writes != before) *at = b->at;
     }
     if (ip_pci_register(ip_way_read, w, w->at, 0) != w->id) { *at = w->at; return IpWayNoCard; }
     const uint32_t before = *writes;
     ip_way_put(w, w->at, w->bar_at, 4, 0xffffffff, w->bar, writes);
-    ip_way_put(w, w->at, 0x04, 2, 0xffff, w->command, writes);
+    ip_way_put(w, w->at, 0x04, 1, 0x01, 0x01, writes);
     if (*writes != before) *at = w->at;
     return !*writes ? IpWayNothing : w->tries < IpWayTries ? IpWayOpen : IpWayLimit;
 }
@@ -225,7 +228,8 @@ static inline const char *ip_way_name(IpWayEnd end)
  * own, look once and open the way. A port that is gone is not even read before the way is open.
  * Says what came of it, if that is something else than the last time:
  * HV:IP:LOG:WAY=<name>:AT=<place>:WRITES=:TRIES=. With a way that is open the line reaches the
- * port, else it waits in the ring. */
+ * port, else it stays in the ring, and HV:IP:LOG:SILENT=<name>:AT=<place>, with what was found
+ * first, goes out before everything else when the port can be used again. */
 static inline void ip_pci_log_way(IpPciWay *w, IpLog *log)
 {
     if (!w->on) return;
@@ -237,9 +241,20 @@ static inline void ip_pci_log_way(IpPciWay *w, IpLog *log)
     const IpWayEnd end = ip_way_back(w, &at, &writes);
     if (w->tries == IpWayTries) writes = 0;
     else if (writes) ++w->tries;
-    if ((end != IpWayOpen && end != IpWayNothing) || IP_LOG_IN((uint16_t)(w->base + IpUartLsr)) == 0xff) log->gone = 1;
+    if ((end != IpWayOpen && end != IpWayNothing) || IP_LOG_IN((uint16_t)(w->base + IpUartLsr)) == 0xff) {
+        log->gone = 1;
+        if (!w->silent) { w->silent = (uint32_t)end + 1; w->silent_at = at; }
+    }
     /* A stuck port is not set up again for its LCR (ip_log.h). */
-    else if (log->gone || (!log->stuck && IP_LOG_IN((uint16_t)(w->base + IpUartLcr)) != 0x03)) ip_log_back(log);
+    else if (log->gone || (!log->stuck && IP_LOG_IN((uint16_t)(w->base + IpUartLcr)) != 0x03)) {
+        ip_log_again(log);
+        if (w->silent) { /* the first line end is for a line that was cut off */
+            ip_log_text(log, "\r\nHV:IP:LOG:SILENT="); ip_log_text(log, ip_way_name((IpWayEnd)(w->silent - 1)));
+            ip_log_text(log, ":AT="); ip_log_hex(log, w->silent_at);
+        }
+        w->silent = 0;
+        ip_log_missed(log); /* begins with a line end */
+    }
     if (((uint32_t)end == w->said && end != IpWayOpen) || w->lines == IpWayLines) return;
     w->said = end;
     ++w->lines;

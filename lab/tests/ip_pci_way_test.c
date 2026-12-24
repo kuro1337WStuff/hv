@@ -218,9 +218,10 @@ int main(void)
     /* A reset behind the port: the bridge and the card have lost what they had. */
     line_=__LINE__; start(); keep();
     Bridge[1]=0x00100000; Bridge[6]=0; Bridge[7]=0x0101; Card[1]=0x00100000; Card[4]=1; lcr=0;
-    before[4][7]=0xe1e1;                                    /* secondary status is not put back */
-    opened(CARD,5); CHECK(lcr==3 && strstr(out,"HV:IP:LOG:BACK:LOST="));
-    line_=__LINE__; start(); keep(); Card[4]=1; Card[1]&=~3u; opened(CARD,2);
+    before[4][7]=0xe1e1;                                    /* secondary status is not put back, */
+    before[4][1]=before[5][1]=0x00100001;                   /* nor memory decode: the memory BARs are lost */
+    opened(CARD,5); CHECK(lcr==3 && strstr(out,"HV:IP:LOG:BACK:LOST=") && !strstr(out,"SILENT"));
+    line_=__LINE__; start(); Card[1]&=~2u; keep(); Card[4]=1; Card[1]&=~1u; opened(CARD,2);
     line_=__LINE__; start(); keep(); Bridge[6]=0x20000000; opened(BRIDGE,1);
 
     /* What is the guest's own business. */
@@ -250,6 +251,16 @@ int main(void)
     line_=__LINE__; start(); away=1; refused("CARD NO ANSWER");
     /* The way is open and the port reads ones all the same: said, not written. */
     line_=__LINE__; start(); Card[4]=Port|1; w_.bar=0x9991; Card[4]=0x9991; refused("NOTHING CLOSED");
+
+    /* Silent until the guest opens the way: the first reason is the first line then, once. */
+    line_=__LINE__; start(); Root[19]=3; Root[1]&=~1u; refused("PORT NOT IN D0");
+    Root[19]=0; Root[32]=0; say("THREE\r\n"); CHECK(!sent && held("HV:IP:LOG:WAY=LINK DOWN:"));
+    Root[32]=1u<<29; say("FOUR\r\n");
+    static const char first[]="\r\nHV:IP:LOG:SILENT=PORT NOT IN D0:AT=" ROOT "\r\nHV:IP:LOG:BACK:LOST=";
+    CHECK(!strncmp(out,first,sizeof first-1) && !strstr(out+sizeof first,"SILENT") && strstr(out,"FOUR\r\n"));
+    sent=0; out[0]=0; Other[7]=0xe1e1; Root[7]=0xf1f1; say("FIVE\r\n"); CHECK(!sent); /* the next silence has its own */
+    give(); say("SIX\r\n"); CHECK(!strncmp(out,"\r\nHV:IP:LOG:SILENT=PORTS TAKEN:AT=0000000000000010\r\n",52));
+    sent=0; out[0]=0; lcr=0; say("SEVEN\r\n"); CHECK(strstr(out,"HV:IP:LOG:BACK:LOST=") && !strstr(out,"SILENT"));
 
     /* The ports are another device's, and it does not read FFh. */
     static const uint8_t reads[][2]={{0,0},{0x20,0},{0x60,0x03},{0x01,0x03}};
