@@ -209,21 +209,16 @@ static inline const char *ip_pci_store(const uint8_t *vmcb, const IpBank *bank, 
     }
 }
 
-/** Does the processor raise an SMI for an access to CF8h to CFFh? C001_0050h to 53h name an
+/** Do these I/O traps raise an SMI for an access to CF8h to CFFh? C001_0050h to 53h name an
  * address each, C001_0054h has bit 15 for all and bits 1, 3, 5 and 7 for one of them (PPR
  * p. 208, which speaks for Family 1Ah Model 44h only; that others have the same registers is
- * an assumption). They exist for each thread: this looks at the one it runs on, and at one
- * moment.
- * @param trap receives the five; 0 for one that faults, which counts as no trap.
+ * an assumption). They exist for each thread, so each one's have to be judged.
+ * @param trap the five of one processor; 0 for one that it does not have.
  * @return NULL; "CF8 TRAPS": one that is on is for configuration accesses (bit 61), or its
  *         address, without the bits that are masked, is that of an access that touches these
  *         ports. */
-static inline const char *ip_pci_traps(uint64_t trap[5])
+static inline const char *ip_pci_trapped(const uint64_t trap[5])
 {
-    for (unsigned n = 0; n < 5; ++n) {
-        trap[n] = 0;
-        (void)IP_MSR_READ(0xc0010050u + n, &trap[n]);
-    }
     if (!(trap[4] >> 15 & 1)) return 0;
     for (unsigned n = 0; n < 4; ++n) {
         if (!(trap[4] >> (2 * n + 1) & 1) || !(trap[n] >> 62)) continue; /* neither reads nor writes */
@@ -233,6 +228,16 @@ static inline const char *ip_pci_traps(uint64_t trap[5])
             if (!((port ^ (uint32_t)trap[n]) & compared)) return "CF8 TRAPS";
     }
     return 0;
+}
+/** The same for the processor this runs on, at this moment.
+ * @param trap receives the five; 0 for one that faults, which counts as no trap. */
+static inline const char *ip_pci_traps(uint64_t trap[5])
+{
+    for (unsigned n = 0; n < 5; ++n) {
+        trap[n] = 0;
+        (void)IP_MSR_READ(0xc0010050u + n, &trap[n]);
+    }
+    return ip_pci_trapped(trap);
 }
 
 /** Let CF8h and CFCh to CFFh exit. The ports of the card are the log's: ip_iopm_build() has

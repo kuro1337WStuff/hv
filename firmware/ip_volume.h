@@ -38,4 +38,19 @@ static inline const char *ip_volume_pick(const IpVolume *volume, unsigned count,
     *pick = last;
     return 0;
 }
+
+/** The same question before the firmware has started all its drivers: more volumes may come,
+ * and none goes. Our own is among them, for we were loaded from it. So what is certain already
+ * is only the refusal of two; a file that is not there yet may still come.
+ * @return NULL, or "BOOT MANAGER ON TWO VOLUMES" as ip_volume_pick(). */
+static inline const char *ip_volume_before(const IpVolume *volume, unsigned count)
+{
+    unsigned found = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        if (!volume[i].has) continue;
+        if (volume[i].own) return 0;
+        ++found;
+    }
+    return found > 1 ? "BOOT MANAGER ON TWO VOLUMES" : 0;
+}
 #endif
