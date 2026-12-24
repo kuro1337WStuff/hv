@@ -81,8 +81,8 @@ stock_ahci_lost""".split()
 PY_SCRIPTS = ['smp_fixture_replay', 'smp_stress_replay', 'stock_forced_exit_entry_test', 'stock_kick_entry_test',
               'stock_smp_entry_test', 'stock_status_records_test', 'w01_host_gdt_test', 'w01_media_test']
 PY_MODULES = """guest_tx_evidence_test hv_plan_test inspect_exec_layout_test install_content_witness_test
-install_udf_extent_test paired_boot_evidence_test plan_cards_test plant_marker_test userprobe_log_test verify_initramfs_test
-win_core_inventory_test winpe_optical_test winpe_storage_test""".split()
+install_udf_extent_test inventory_compare_test paired_boot_evidence_test plan_cards_test plant_marker_test userprobe_log_test
+verify_initramfs_test win_core_inventory_test winpe_optical_test winpe_storage_test""".split()
 POWERSHELL = ['lane_preflight_test', 'stage_identity_test']
 NOT_RUN = {
     'hv_boot_recovery_test.c': 'needs the EDK II headers under build/tools',

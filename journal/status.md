@@ -54,6 +54,12 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 438 · The guest writes the page of the interrupt controller itself](trials/438.md).** Nearly all exits with several processors were writes to this page. A thousand of them cost none now. 20 of 23 boots are as declared; the rest are faults of the fixture and of the bench, and Windows waits for their repair.
+
+**[Trial 441 · An exit in the middle of a software interrupt](trials/441.md).** A program could have stopped the machine with a loop over INT3. The instruction now runs again. Final state: [442](trials/442.md), Windows [443](trials/443.md).
+
+**[Trial 444 · A machine that restarts by itself after a stop](trials/444.md).** Seen for the first time, with one and four processors.
+
 **[Trial 437 · What a program in Windows sees of the hypervisor](trials/437.md).** About 1,600 facts, asked as a normal user and as an administrator, with and without the in-place form. Forty differ: less memory, SVM shown as switched off, our boot entry, our CD, and the diagnostic question of the test image. The rest exists only because the bench is a virtual machine. The next step takes these traces away.
 
 **[Trial 436 · The loader refuses, and Windows starts as if nothing had been](trials/436.md).** What does not fit is refused by name before the machine is taken ([434](trials/434.md)), everything is given back, and the firmware starts Windows. The look program asks the same questions and says whether the loader would go ([432](trials/432.md)). Not merged yet; small repairs from the review follow.
