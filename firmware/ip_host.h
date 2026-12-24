@@ -43,6 +43,11 @@
  *                instruction at RIP runs again (ip_event.h); the first IpRerunsTold of all
  *                processors together. A processor that leaves RIP behind the instruction
  *                loses the event there, and nothing but this line would show it
+ *   HV:IP:SITE:ARM, HV:IP:SITE:DISARM, HV:IP:SITE:DOWN, HV:IP:SITE:WAITS
+ *                an order has armed or taken down a hidden breakpoint (ip_orders.h); it was taken
+ *                down without one, WHY says for what (IpDebugDown); the guest has enabled all four
+ *                of its own, so on this processor a site has no register until it gives one up
+ *                (ip_debug.h). WAITS counts with the 32 lines of ip_tell()
  *   HV:IP:STARTUP:AGAIN, HV:IP:STRAY, HV:IP:INIT:FIRST, HV:IP:NOANSWER
  *                a STARTUP was sent a second time; a processor arrived that nobody has
  *                started, and halts; an INIT for processor 0, which resets the machine;
@@ -63,6 +68,7 @@
 #include "ip_admit.h"
 #include "ip_call.h"
 #include "ip_clock.h"
+#include "ip_debug.h"
 #include "ip_entry.h"
 #include "ip_event.h"
 #include "ip_exit.h"
@@ -76,8 +82,12 @@
 #include "ip_reset.h"
 #include "ip_smp.h"
 #include "ip_tables.h"
+#include "ip_walk.h"
 #include "ip_apic_store.h"
 #include "stock_hypercall.h"
+#if HV_WIRE
+#include "ip_orders.h"
+#endif
 #include "stock_smp_ipi.h" /* stock_smp_vmcb_init_state, stock_smp_vmcb_sipi_state */
 #pragma intrinsic(_disable)
 
@@ -96,7 +106,7 @@ typedef struct {
     uint8_t vmcb[0x1000];
     uint8_t save[0x1000];  /**< for VM_HSAVE_PA: the processor's, never touched here */
     uint8_t host[0x1000];  /**< the host's side of VMSAVE */
-    uint8_t guard[0x1000]; /**< not mapped: a stack that is too deep ends in #DF */
+    uint8_t guard[0x1000]; /**< not mapped: a stack that is too deep ends in #DF. ip_guest_word() */
     uint8_t stack[IpHostStack];
     uint8_t ist[IpIstCount][IpIstStack];
     uint64_t gdt[IpGdtBytes / 8]; /**< its address leads back to this record: ip_cpu() */
@@ -119,6 +129,16 @@ typedef struct {
     uint32_t refused;      /**< HV:IP:MSRGP, with those without a line */
     uint8_t told;          /**< lines so far that ip_tell() counts */
     uint8_t faults;        /**< of the hypervisor on this processor so far, at most 3 */
+#if HV_WIRE /* hidden breakpoints: ip_breakpoint.h */
+    uint8_t masks;         /**< the processor has DR0-DR3_ADDR_MASK; read when a list is loaded */
+    long hit_state;        /**< of `hit`, as ip_debug_whole() has written it */
+    IpDebugRecord *hit;    /**< the record of that hit; NULL for none */
+    IpDebugCpu debug;
+    uint64_t debugctl;     /**< the guest's DebugCtl at the last entry with a held register */
+    uint64_t shown;        /**< the page of the guest that `guard` shows, 0 for none */
+    long types_of;         /**< 1 + IpHv.types when `types` was read, 0 for never */
+    IpMapCpu types;
+#endif
 #if HV_IP_DELIVERY
     uint32_t back[IpBackCount]; /**< events that ip_resume() has taken back, by IpBack */
     uint64_t armed;        /**< the page of the last IpCallArm, 0 for none */
@@ -136,6 +156,9 @@ _Static_assert(offsetof(IpCpu, gdt) % 0x1000 == 0 && offsetof(IpCpu, bank) % 16 
 typedef struct {
     uint8_t iopm[IpIopmBytes];
     uint8_t msrpm[StockMsrpmBytes];
+#if HV_WIRE
+    uint8_t msrpm_debug[StockMsrpmBytes]; /**< for a processor that holds a hidden breakpoint */
+#endif
     uint64_t idt[512];
     uint8_t ones[0x1000];          /**< what the guest reads in the pages of `hide` */
     uint64_t block, bytes, low;    /**< the hidden block and the hidden page below 1 MiB */
@@ -162,6 +185,13 @@ typedef struct {
     uint8_t page_shut;             /**< the guest never writes the xAPIC page itself: ip_acpi_later() */
     IpPciHide hide;                /**< PCI devices that the guest does not find */
     IpPciWay way;                  /**< to the log card, if that is one of them */
+#if HV_WIRE
+    volatile long types;           /**< writes of the guest to registers that decide memory types */
+    IpDebugList sites;             /**< hidden breakpoints; changed with the gate of the map closed */
+    IpDebugRing hits;
+    IpDebugRecord hand;            /**< the record that IpOrderWords reads; with log_lock */
+    volatile long site_lines;      /**< of ip_site_line(), with those that were not printed */
+#endif
     StockHvSession session;
     StockHvStats stats;
 } IpHv;
@@ -452,6 +482,9 @@ static void ip_tell(IpCpu *c, const char *name, uint64_t value)
 /** Does number `n` of its kind, from 1 on, get a line? The first 32 do, then each power of two. */
 static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }
 
+#if HV_WIRE
+#include "ip_breakpoint.h"
+#endif
 #include "ip_processors.h"
 
 /* ---- before the first VMRUN ---- */
@@ -477,7 +510,7 @@ const char *IpPrepare(IpStart *start)
     _sgdt(start->gdtr);
 #endif
     why = ip_host_gate(hv->block, hv->bytes, start->gdtr, start->idtr, start->cr3, start->stack);
-    return why ? why : ip_entry_gate(vmcb, start->efer, hv->cpus > 1);
+    return why ? why : ip_entry_gate(vmcb, start->efer, hv->cpus > 1, 0);
 }
 
 /** The registers that the hypervisor has for itself on each processor. With several, INIT
@@ -514,6 +547,9 @@ static int ip_start_other(IpCpu *c)
     c->start.begun = 1;
     stock_smp_vmcb_init_state(c->vmcb, &c->bank.rbx, c->start.signature);
     stock_smp_vmcb_sipi_state(c->vmcb, c->vector);
+#if HV_WIRE
+    ip_breakpoint_init(c);
+#endif
     /* An INIT inside the guest's NMI handler leaves it set, and ip_smp_fresh() has forgotten
      * the handler: the exit at the next IRET would come again and again. */
     ip_vmcb_put32(c->vmcb, 0x00c, ip_vmcb32(c->vmcb, 0x00c) & ~(uint32_t)IpSmpV3Iret);
@@ -697,6 +733,7 @@ static int ip_exit_wire(IpCpu *c)
     IpBank *b = &c->bank;
     UINT64 rax = ip_vmcb64(c->vmcb, 0x5f8);
     StockWireReceipt receipt = StockWireQuiet;
+    if (ip_exit_order(c)) return 1;
     const int taken = ip_log_take_lock();
     if (!taken && ip_in_haste(c)) return 1;
     hv->stats.exits = c->exits;
@@ -762,6 +799,9 @@ static const char *ip_exit_mtrr(IpCpu *c, uint32_t msr, uint64_t value, uint64_t
         why = ip_map_write(&hv->map, &m, msr, held, &flush);
         if (why) return why;
     }
+#if HV_WIRE
+    _InterlockedIncrement(&hv->types);
+#endif
     ip_map_give(flush);
     if (flush) ip_flush(c);
     if (!faulted) ip_msr_range_written(&c->guest, msr);
@@ -829,6 +869,9 @@ static const char *ip_exit_mtrr_on(IpCpu *c, uint64_t value, uint64_t next)
     }
     if (why) return why;
     if (written) __wbinvd();
+#if HV_WIRE
+    _InterlockedIncrement(&hv->types);
+#endif
     ip_map_give(flush || written);
     if (faulted) {
         if (flush) ip_flush(c);
@@ -958,6 +1001,10 @@ static const char *ip_exit_msr(IpCpu *c, uint64_t next)
     const int write = ip_vmcb64(v, 0x078) & 1;
     const uint32_t msr = (uint32_t)b->rcx;
     uint64_t value = (uint64_t)(uint32_t)b->rdx << 32 | (uint32_t)ip_vmcb64(v, 0x5f8);
+#if HV_WIRE
+    const char *debug;
+    if (c->debug.held && ip_exit_debug_msr(c, msr, write, value, next, &debug)) return debug;
+#endif
     /* Before it is carried out: the machine may not come back from it. */
     if (write && !ip_msr_find(msr)) {
         const uint32_t n = (uint32_t)_InterlockedIncrement(&hv->unlisted);
@@ -1029,6 +1076,14 @@ static const char *ip_exit_one(IpCpu *c, uint32_t nmis)
     case 0x61: return ip_exit_nmi(c, nmis);
     case 0x74: return 0; /* the IRET of the guest's NMI handler: ip_smp_nmi_exit() has seen it */
     }
+#if HV_WIRE
+    /* Also while a site only waits for a register: ip_debug_intercepts() watches DR7 then. */
+    if (c->debug.watch && code >= 0x20 && code <= 0x3f) return ip_exit_dr(c, code, info1, next);
+    if (c->debug.held) {
+        if (code == 0x41) return ip_exit_breakpoint(c);
+        if (code == 0x60) return ip_resume(c); /* from the entry behind a hit: the interrupt is let in now */
+    }
+#endif
     switch (code) {
     case 0x76: /* INVD: what the hypervisor has in the caches must not be lost */
         __wbinvd();
@@ -1090,9 +1145,14 @@ int IpExit(IpStart *start)
     }
     ++c->exits;
     ip_exit_begin(v);
-    /* Not at a VMMCALL: the loader and the fixture send one line of text with several. Not behind
-     * an INIT: the page is closed first, and the first piece of a line would hold that up. */
-    if (!c->sx && c->exits >= 4096 && !(c->exits & (c->exits - 1)) && ip_vmcb64(v, 0x070) != 0x81) {
+#if HV_WIRE
+    if (c->debug.number && ip_debug_exit(v, &c->debug, ip_vmcb64(v, 0x070), c->bank.rcx)) ip_hit_interrupted(c);
+#endif
+    /* Not at a VMMCALL: the loader and the fixture send one line of text with several. Not at a hit,
+     * which never waits for the port. Not behind an INIT: the page is closed first, and the first
+     * piece of a line would hold that up. */
+    if (!c->sx && c->exits >= 4096 && !(c->exits & (c->exits - 1)) && ip_vmcb64(v, 0x070) != 0x81 &&
+        ip_vmcb64(v, 0x070) != 0x41) {
         ip_field("HV:IP:EXITS=", c->exits); ip_field(":CODE=", ip_vmcb64(v, 0x070));
         ip_field(":INFO1=", ip_vmcb64(v, 0x078)); ip_field(":RCX=", c->bank.rcx);
         ip_field(":RIP=", ip_vmcb64(v, 0x578)); ip_field(":CR3=", ip_vmcb64(v, 0x550)); ip_out("\r\n");

@@ -157,6 +157,15 @@ int main(void)
         machine(M64,kinds[i],good[0].insn,15);
         refused(__LINE__,IpMovKind);
     }
+    /* A register written by its number: that one has the value, and no other has changed. */
+    for (unsigned n=0;n<16;++n) {
+        machine(M64,write,good[0].insn,15);
+        ip_mov_put(vmcb,&bank,n,UINT64_C(0x0123456789abcdef));
+        const uint64_t now[16]={*(uint64_t *)(vmcb+0x5f8),bank.rcx,bank.rdx,bank.rbx,*(uint64_t *)(vmcb+0x5d8),bank.rbp,bank.rsi,
+                                bank.rdi,bank.r8,bank.r9,bank.r10,bank.r11,bank.r12,bank.r13,bank.r14,bank.r15};
+        for (unsigned i=0;i<16;++i)
+            if (now[i]!=(i==n ? UINT64_C(0x0123456789abcdef) : full(i))) { printf("line %d: failed: register %u of %u\n",__LINE__,i,n); return 1; }
+    }
     /* What a stop says of an instruction that is not known. */
     char text[31];
     memset(vmcb+0xd0,0,16); memcpy(vmcb+0xd1,"\xf0\x0f\xb1\x0a\x90",5);

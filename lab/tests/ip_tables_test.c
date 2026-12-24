@@ -142,6 +142,13 @@ static int check_map(void)
     CHECK(!ip_host_unmap(&pool,POOL_AT,0x00403000) && !ip_host_unmap(&pool,POOL_AT,UINT64_C(0x8000000000)));
     CHECK(!ip_host_unmap(&pool,POOL_AT,UINT64_C(0x1000000402000))); /* the walk reads bits 47:12 only */
     CHECK(leaf_of(0x00402000)!=0);
+    /* The page that was taken out now shows another frame: read-only, no execution, WB. */
+    CHECK(ip_host_leaf(&pool,POOL_AT,0x00403000)==&pages[(ip_host_leaf(&pool,POOL_AT,0x00402000)-&pages[0][0])>>9][3]);
+    *ip_host_leaf(&pool,POOL_AT,0x00403000)=ip_host_peek(UINT64_C(0x123456789000));
+    CHECK(leaf_of(0x00403000)==UINT64_C(0x8000123456789021));
+    CHECK(leaf_of(0x00402000)==UINT64_C(0x8000000000402063) && leaf_of(0x00404000)==UINT64_C(0x8000000000404063));
+    CHECK(ip_host_unmap(&pool,POOL_AT,0x00403000) && leaf_of(0x00403000)==0);
+    CHECK(!ip_host_leaf(&pool,POOL_AT,UINT64_C(0x8000000000)) && !ip_host_leaf(&pool,POOL_AT,UINT64_C(0x1000000402000)));
     /* The registers of the APIC: writable, no execution, PWT (bit 3) and PCD (bit 4). The
      * entries above it keep both clear, which leaf_of() checks. */
     CHECK(!ip_host_map(&pool,POOL_AT,0xfee00000,0x1000,IpMapWrite|IpMapUncached));

@@ -50,26 +50,50 @@ static const struct { int line; uint32_t at8, atc; const char *name; } several[]
     {__LINE__,~(1u<<30),1u<<1|1u<<28|1u<<31,"ENTRY SX INTERCEPT"},
 };
 
+/* The entry that resumes a hidden breakpoint: INTR may exit with RF (bit 16) and IF (bit 9). */
+static const struct { int line; uint32_t intercepts, rflags; int several, resumes; const char *name; } resumed[]={
+    {__LINE__,1u<<0,1u<<16|1u<<9,0,1,0},
+    {__LINE__,1u<<0|1u<<1,1u<<16|1u<<9,1,1,0},
+    {__LINE__,0,1u<<16|1u<<9,0,1,0},
+    {__LINE__,1u<<0,1u<<16|1u<<9,0,0,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,1u<<0,1u<<9,0,1,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,1u<<0,1u<<16,0,1,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,1u<<0|1u<<2,1u<<16|1u<<9,0,1,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,1u<<0|1u<<1,1u<<16|1u<<9,0,1,"ENTRY INTERRUPT INTERCEPT"},
+    {__LINE__,1u<<0,1u<<16|1u<<9,1,1,"ENTRY INTERRUPT INTERCEPT"},
+};
+
 int main(void)
 {
     good();
     memcpy(kept,vmcb,sizeof vmcb);
-    if (ip_entry_gate(vmcb,Nxe,0) || memcmp(vmcb,kept,sizeof vmcb)) { printf("line %d: failed: a good VMCB\n",__LINE__); return 1; }
+    if (ip_entry_gate(vmcb,Nxe,0,0) || memcmp(vmcb,kept,sizeof vmcb)) { printf("line %d: failed: a good VMCB\n",__LINE__); return 1; }
     put(0x060,0x0f); /* V_TPR is the guest's CR8 and may hold anything */
-    if (ip_entry_gate(vmcb,Nxe,0)) { printf("line %d: failed: V_TPR\n",__LINE__); return 1; }
+    if (ip_entry_gate(vmcb,Nxe,0,0)) { printf("line %d: failed: V_TPR\n",__LINE__); return 1; }
     for (unsigned i=0;i<sizeof broken/sizeof broken[0];++i) {
         good();
         put(broken[i].at,broken[i].value);
-        const char *got=ip_entry_gate(vmcb,broken[i].efer,0);
+        const char *got=ip_entry_gate(vmcb,broken[i].efer,0,0);
         if (!got || strcmp(got,broken[i].name)) { printf("line %d: failed: %s\n",broken[i].line,got?got:"entered"); return 1; }
     }
     for (unsigned i=0;i<sizeof several/sizeof several[0];++i) {
         good();
         put(0x008,several[i].at8);
         put(0x00c,several[i].atc);
-        const char *got=ip_entry_gate(vmcb,Nxe,1), *want=several[i].name;
+        const char *got=ip_entry_gate(vmcb,Nxe,1,0), *want=several[i].name;
         if (got && want ? strcmp(got,want)!=0 : got!=want) {
             printf("line %d: failed: several processors: %s\n",several[i].line,got?got:"entered");
+            return 1;
+        }
+    }
+    for (unsigned i=0;i<sizeof resumed/sizeof resumed[0];++i) {
+        good();
+        put(0x008,1u<<30);
+        put(0x00c,resumed[i].intercepts|1u<<28|1u<<31);
+        put(0x570,resumed[i].rflags);
+        const char *got=ip_entry_gate(vmcb,Nxe,resumed[i].several,resumed[i].resumes), *want=resumed[i].name;
+        if (got && want ? strcmp(got,want)!=0 : got!=want) {
+            printf("line %d: failed: resumed: %s\n",resumed[i].line,got?got:"entered");
             return 1;
         }
     }

@@ -850,6 +850,12 @@ In trial 310 `nearflush` passed in both boots, although that board, with four vC
 
 Host control, from a `vcvars64` prompt: `python -B lab\tests\smp_stress_replay.py`, with the same limits as the replay of the fixture.
 
+### Hidden breakpoint against counted calls (`hvsite.exe`)
+
+`lab\guest\build_hvsite.cmd` builds `build\hvsite.exe`, a console program without a driver and without administrator rights, for Windows on the in-place image (`firmware\build.cmd inplace`). `hvsite.exe [--calls N] [log-path]` arms a hidden breakpoint at a function of its own, calls that function from two threads for each processor and compares the hypervisor's hits with its own count. What it checks is at the top of `lab\guest\hvsite.c`, the orders it sends are in `firmware\ip_orders.h`. It ends with `hvsite-v1 result=PASS`, `FAIL` or `NOHV`: exit code 0, 1 or 2, where 2 means that nobody has answered. Run nothing else that uses the wire meanwhile (`hvwire.exe`, `hvbench.exe`): there is one session for the machine.
+
+A `PASS` says that every call was hit exactly once and that the same calls cost next to no exits before the site was armed and after it was disarmed. It does not say that a program in the guest cannot find the breakpoint: this one looks for no trace of it.
+
 ### Windows program that uses the debug facilities (`userprobe.exe`)
 
 `lab\guest\build_userprobe.cmd` builds `build\userprobe.exe`, a console program without a driver and without administrator rights. `userprobe.exe [--log PATH] [--tag NAME] [--seconds N] all | <case>...` does what a normal program can do that has stopped the board or shows it. It writes `USERPROBE:<case>:BEGIN` to the disk before each case and `:OK:` or `:WRONG:` with values behind it, then `USERPROBE:END:ok=..:wrong=..`. Without an `END` line the last line names the case that was running when the machine ended, which need not be the cause: a stop between the end of a case and its `OK` line is charged to it too. On a machine without any hypervisor every case must be `OK` (exit code 0).

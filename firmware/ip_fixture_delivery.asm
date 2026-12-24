@@ -1,21 +1,21 @@
 option casemap:none
 
-; The entry, the gates and the way into a chain of ip_fixture_delivery.c. Microsoft x64,
-; CPL 0. The offsets are asserted there.
+; The entry, the gates and the way into a chain of ip_fixture_delivery.c, or into a program of
+; ip_fixture_breakpoint.c. Microsoft x64, CPL 0. The offsets are asserted in ip_fixture_blocks.h.
 
 EXTERN dl_trap:PROC             ; void dl_trap(DlTrap *)
-EXTERN dl_main:PROC             ; void dl_main(DlCpu *), does not return
+EXTERN dl_main:PROC             ; void dl_main(DlHead *), does not return
 
-; DlCpu
+; DlHead
 DlBack      EQU 0
 DlTop       EQU 8
 DlCpuBytes  EQU 8000h
 
 .code
 
-; The gates of the chains, 16 bytes apart, in the order of dl_vector[]. No vector of them has
-; an error code. The stack is that of DlTrap. A chain uses no register and dl_go() saves those
-; of its caller, so nothing is saved here.
+; The gates of the chains, 16 bytes apart, in the order of dl_prepare(). No vector of them has
+; an error code. The stack is that of DlTrap. Nothing is saved here: what runs behind dl_go()
+; may use only registers that a function call keeps, and dl_go() saves those of its caller.
 gate MACRO vector
     ALIGN 16
     push vector
@@ -41,9 +41,10 @@ dl_common PROC
     iretq
 dl_common ENDP
 
-; void dl_go(DlCpu *cpu, const uint64_t frame[5]);
-; Run a chain: IRETQ to RIP, CS, RFLAGS, RSP, SS of `frame`. Returns when the INT behind the
-; chain arrives at dl_end, the gate of that vector, on an interrupt stack inside the block of
+; void dl_go(DlHead *cpu, const uint64_t frame[5]);
+; Run a chain: IRETQ to RIP, CS, RFLAGS, RSP, SS of `frame`, with RBX = `cpu`: an interrupt that
+; waits comes before the first instruction, and the gates keep RBX. Returns when the INT behind
+; the chain arrives at dl_end, the gate of that vector, on an interrupt stack inside the block of
 ; the processor. Interrupts are off then, and DS, ES and SS may be null.
 PUBLIC dl_go, dl_end
 dl_go PROC
@@ -56,6 +57,7 @@ dl_go PROC
     push r14
     push r15
     mov [rcx+DlBack], rsp
+    mov rbx, rcx
     push qword ptr [rdx+32]
     push qword ptr [rdx+24]
     push qword ptr [rdx+16]
@@ -79,7 +81,7 @@ dl_end::
 dl_go ENDP
 
 ; Where the start page of ip_start_page.h jumps to: 64-bit mode, interrupts off, no stack,
-; RCX = the DlCpu of this processor.
+; RCX = the DlHead of this processor.
 PUBLIC dl_enter
 dl_enter PROC
     mov rsp, [rcx+DlTop]        ; a multiple of 16

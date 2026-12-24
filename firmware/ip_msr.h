@@ -179,17 +179,34 @@ static inline const IpMsrRow *ip_msr_find(uint32_t msr)
     return 0;
 }
 
+/** What exits besides, on a processor that holds a hidden breakpoint (ip_debug.h). It needs a
+ * map of its own, so that nothing exits without one. `kind` is not used: the caller answers. */
+static const IpMsrRow ip_msr_debug_rows[]={
+    /* DebugCtl: a #DB clears LBR and BTF (pp. 873-874), one that the guest does not see as well.
+     * The guest's value is known by its writes, and is put back behind a hit. */
+    {0x000001d9u,0x000001d9u,IpMsrW,0},
+    /* DR1-DR3_ADDR_MASK and DR0_ADDR_MASK (p. 1227): the one of a held register is 0. */
+    {0xc0011019u,0xc001101bu,IpMsrRW,0},
+    {0xc0011027u,0xc0011027u,IpMsrRW,0}
+};
+enum { IpMsrDebugRowCount=sizeof ip_msr_debug_rows/sizeof ip_msr_debug_rows[0] };
+
+/** Make these exit too. */
+static inline void ip_msrpm_add(uint8_t *map, const IpMsrRow *rows, unsigned count)
+{
+    for (unsigned r=0;r<count;++r)
+        for (uint32_t msr=rows[r].first;msr<=rows[r].last;++msr) {
+            uint32_t bit;
+            if (stock_msrpm_bit(msr,&bit)) map[bit>>3]|=(uint8_t)(rows[r].exits<<(bit&7));
+        }
+}
 /** Build the 8 KiB permission map: everything passes but what a row makes
  * exit. `map` is private to hv, 4 KiB aligned, named by MSRPM_BASE_PA. */
 static inline void ip_msrpm_build(uint8_t *map, const IpMsrRow *rows, unsigned count)
 {
     volatile uint8_t *fill=map; /* volatile: no memset call in a freestanding build */
     for (unsigned i=0;i<StockMsrpmBytes;++i) fill[i]=0;
-    for (unsigned r=0;r<count;++r)
-        for (uint32_t msr=rows[r].first;msr<=rows[r].last;++msr) {
-            uint32_t bit;
-            if (stock_msrpm_bit(msr,&bit)) map[bit>>3]|=(uint8_t)(rows[r].exits<<(bit&7));
-        }
+    ip_msrpm_add(map,rows,count);
 }
 
 /** What the processor under the guest has, as far as these MSRs depend on it. */
