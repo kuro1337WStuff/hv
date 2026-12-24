@@ -54,6 +54,8 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 466 · A program in Windows, watched from another machine's end of the line](trials/466.md).** A program on the host finds a program in Windows by its code, sets a breakpoint in it over the serial line and reads the records. The watched program gives no order. A second session did not begin in one of two boots, because without one the hypervisor looks at the line only at chance exits. That and the findings of the review are being repaired; not merged yet. The fixture is [465](trials/465.md).
+
 **[Trial 462 · A breakpoint in a program beneath Windows](trials/462.md).** The first step of watching a program. The hypervisor sets a breakpoint in one process, in a debug register that the guest does not use, and keeps a record of each hit. 90,000 calls on nine threads and four processors gave 90,000 hits, and nothing exits while nothing is armed. The fixture for it is [461](trials/461.md). After the review both were repeated on the repaired code ([463](trials/463.md), [464](trials/464.md)). The program still asks for its breakpoint itself; orders from outside are the next step.
 
 **[Trial 459 · Which steps of a kernel's entry get slower, one by one](trials/459.md).** An image times 46 steps without the hypervisor and as its guest. On the bench an exception takes about 60 times as long, without an exit of ours: the layer below handles it. The image is made for the real test PC and shows its result on one screen ([460](trials/460.md)).
