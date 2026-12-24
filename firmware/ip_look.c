@@ -425,10 +425,9 @@ static void look_cpus(void)
 }
 
 /* ---- the clock ---- */
-static const char *clock_stop, *before_stop;
+static const char *clock_stop;
 static void look_clock(void)
 {
-    before_stop = look_at(&look_before, 1); /* the second look is behind the clock, as in the loader */
     static IpPmTimer timer;
     static IpClock clock;
     const uint8_t *table = 0;
@@ -559,6 +558,7 @@ static void look_would(void)
     text("HV:LOOK:WOULD:VOLUMES="); text(why ? why : "OK"); field(":SEEN=", volumes.count);
     field(":WITH=", volumes.with); end();
     if (!go) go = why;
+    const char *before_stop = look_at(&look_before, 1);
     if (!go) go = before_stop;
     would("HV:LOOK:WOULD:CLOCK=", clock_stop);
 
@@ -589,6 +589,7 @@ static void look_would(void)
     field(":BESIDE=", way.others); end();
     if (!go) go = why;
     would_state();
+    bs->Stall(250000); /* the loader measures its clock between the two looks */
     would("HV:LOOK:WOULD:STEADY=", before_stop ? before_stop : look_steady());
 }
 
