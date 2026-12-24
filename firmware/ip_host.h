@@ -557,9 +557,19 @@ static const char *ip_exit_mtrr(IpCpu *c, uint32_t msr, uint64_t value, uint64_t
 /** The guest writes MTRRdefType with E set: the ranges that were held back count with it
  * (ip_msr.h). The map is made to suit the whole new set first. Then the registers that differ
  * are written in the order of ip_map_step(), with every processor out of the guest, for a
- * thread that shares them would run on a set in between. The caches are emptied before, as
- * a change from a cacheable type asks (Table 7-12, p. 696): with E clear the guest's accesses
- * would have left nothing in them. Usually nothing differs, and nothing is written.
+ * thread that shares them would run on a set in between. Usually nothing differs, and nothing
+ * is written.
+ *
+ * A change from a cacheable type to UC or WC asks for a flush of the caches "after the TLB
+ * flushing" (Table 7-12 note b, p. 696). Each of the writes flushes the TLB (pp. 624, 1014),
+ * so WBINVD comes behind the last one. The guest's memory is not used in between: nobody is
+ * in the guest, and the hypervisor's own memory is WB after each step. The manual does not
+ * say that a write flushes the TLB of a thread that shares the registers too, so every
+ * processor flushes before its next entry. It is asked for the caches of "any processor that
+ * may have used the previous mapping"; each processor whose own registers differ does that at
+ * its own write of E. One that shares the registers of another is taken to share its caches as
+ * well, as a thread of the same core. A guest that changes the ranges of some cores only is not
+ * covered; p. 691 leaves it to system software to keep them equal.
  *
  * A #GP at the first write is the guest's, and everything stays held back. The map lock is
  * held as in ip_exit_mtrr().
@@ -585,10 +595,7 @@ static const char *ip_exit_mtrr_on(IpCpu *c, uint64_t value, uint64_t next)
     while (!why) {
         why = ip_map_step(&hv->map, &now, &want, &step);
         if (why || !step.msr) break;
-        if (!written) {
-            if (hv->cpus > 1 && !hv->board.closed) ip_map_close(c);
-            __wbinvd();
-        }
+        if (!written && hv->cpus > 1 && !hv->board.closed) ip_map_close(c);
         if (ip_msr_write(step.msr, step.value)) {
             if (written) return "MTRR HALF WRITTEN";
             faulted = 1;
@@ -607,7 +614,8 @@ static const char *ip_exit_mtrr_on(IpCpu *c, uint64_t value, uint64_t next)
         if (!why) why = ip_map_own_type(&hv->map, &now);
     }
     if (why) return why;
-    ip_map_give(flush);
+    if (written) __wbinvd();
+    ip_map_give(flush || written);
     if (faulted) {
         if (flush) ip_flush(c);
         return ip_refuse_msr(c, 0x2ff, 1, value);
