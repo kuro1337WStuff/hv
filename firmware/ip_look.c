@@ -6,7 +6,8 @@
  * for each configuration read; where the serial card does not answer I/O, that card's
  * I/O decode, through EFI_PCI_IO_PROTOCOL.Attributes; for the time of some RDMSRs
  * with interrupts off, IDTR; and the firmware's watchdog timer. It writes no MSR and no
- * control register, leaves boot services on, and touches no variable, disk or file.
+ * control register, leaves boot services on, and writes no variable, disk or file. It opens the
+ * boot manager's file on each volume for reading, to see whether it is there, and closes it.
  *
  * Text goes to the firmware's console, and to the serial card that ip_log_pci_find()
  * names; without a card that answers I/O to the UART at 3F8h; where no UART answers,
@@ -16,14 +17,20 @@
  * WOULD, LOG once more, END, and HV:STOCK:STOP:LOOK DONE. Unless the card takes the log,
  * each group waits for a key, 20 seconds at most. Numbers are 16 hexadecimal digits. LINES of
  * HV:LOOK:END counts the lines before it, LOST the characters that did not reach the
- * serial port or found no room in a line. No serial number, no SMBIOS table and no disk
- * name is read.
+ * serial port or found no room in a line. No serial number and no SMBIOS table is read. Of a
+ * volume with a boot manager the label, the sizes and the place are printed (ip_ask.h).
+ *
+ * WOULD asks what the loader asks, with the loader's own code (ip_ask.h, ip_same.h) and in its
+ * order. HV:LOOK:WOULD:GO, near the end, is OK or the first name with which the loader would
+ * refuse. Not asked, for it takes the allocation: whether the firmware grants the memory, and
+ * the loader's check of its finished nested map.
  *
  * "p." is a physical page of UEFI 2.11 where it says so. Pure parts: ip_look.h. */
 #include <Uefi.h>
 #include <Guid/Acpi.h>
 #include <Guid/GlobalVariable.h>
 #include <Pi/PiMultiPhase.h> /* EFI_AP_PROCEDURE, which MpService.h does not include */
+#include <Protocol/LoadedImage.h>
 #include <Protocol/MpService.h>
 #include <intrin.h>
 #include "hv_config.h"
@@ -35,10 +42,26 @@
 #include "ip_log_pci.h"
 #include "ip_look.h"
 #include "ip_map.h"
+#include "ip_pci_hide.h"
+#include "ip_pci_way.h"
 #include "ip_selectors.h"
 #include "ip_state.h"
 #include "ip_tables.h"
 #include "stock_memory_type.h"
+
+/* What ip_ask.h and ip_same.h print and read with; the bodies are below. */
+static void text(const char *s);
+static void field(const char *name, uint64_t value);
+static void end(void);
+static void op_cpuid(void *ctx, uint32_t leaf, uint32_t subleaf, uint32_t out[4]);
+static uint64_t op_rdmsr(void *ctx, uint32_t msr);
+static void op_wrmsr(void *ctx, uint32_t msr, uint64_t value);
+#define ASK_HEAD "HV:LOOK:WOULD:"
+#define ASK_TEXT(s) text(s)
+#define ASK_FIELD(name, value) field(name, value)
+#define ASK_END() end()
+#include "ip_ask.h"
+#include "ip_same.h"
 
 #if !HV_IP_LOOK
 #error ip_look.c is built with HV_IP_LOOK = 1
@@ -401,9 +424,10 @@ static void look_cpus(void)
 }
 
 /* ---- the clock ---- */
-static const char *clock_stop;
+static const char *clock_stop, *before_stop;
 static void look_clock(void)
 {
+    before_stop = look_at(&look_before, 1); /* the second look is behind the clock, as in the loader */
     static IpPmTimer timer;
     static IpClock clock;
     const uint8_t *table = 0;
@@ -424,10 +448,14 @@ static void look_clock(void)
 }
 
 /* ---- the loader's checks, without acting ---- */
-/** A stand-in for the block that the loader would allocate: nothing is allocated, its
- * pages are only judged. */
-enum { IpLookBlockBytes = 0x200000 };
 static uint32_t writes_asked;
+static EFI_HANDLE own_volume; /* the one this program came from */
+static const char *go;        /* the first refusal; the calls of would() are in the loader's order */
+static void would(const char *head, const char *why)
+{
+    said(head, why);
+    if (!go) go = why;
+}
 
 static uint64_t op_rdmsr(void *ctx, uint32_t msr)
 {
@@ -478,6 +506,7 @@ static void would_state(void)
     live.cr4 = __readcr4();
     live.efer = __readmsr(0xc0000080u); /* EFER (APM vol. 2 p. 518); long mode is on here */
     const char *why = ip_state_fill(vmcb, &live, (const uint8_t *)live.gdt_base);
+    if (!go) go = why;
     text("HV:LOOK:WOULD:STATE="); text(why ? why : "OK"); field(":EFER=", live.efer);
     field(":ES=", live.es); field(":CS=", live.cs); field(":SS=", live.ss); field(":DS=", live.ds);
     field(":GDT=", live.gdt_base); field(":LIMIT=", live.gdt_limit); end();
@@ -489,53 +518,77 @@ static void look_would(void)
     static IpMsrCpu cpu;
     static IpMsrGuest guest;
     static IpMapCpu memory;
+    static uint32_t ids[AskCpus];
+    static Volumes volumes;
+    static IpPciHide hide;
+    static IpPciWay way;
+    static StockMemoryRefusal bad;
     const StockSmpCpuOps ops = {op_cpuid, op_rdmsr, op_wrmsr, 0};
     static StockSmpCensus census; /* stays zero without a MADT */
     const uint8_t *table = 0;
-    uint32_t len = 0, nested = 0, r1[4], r8[4], r1f[4] = {0, 0, 0, 0}, extended[4];
+    uint32_t len = 0, nested = 0, msr, r1[4], r8[4], r1f[4] = {0, 0, 0, 0}, extended[4];
     Probe probe;
 
-    const char *why = ip_acpi_find(rsdp, acpi_at, &memory_map, "APIC", &table, &len);
-    if (!why) why = ip_acpi_processors(table, len, 0, 0, &census);
-    said("HV:LOOK:WOULD:PROCESSORS=", why);
-    said("HV:LOOK:WOULD:CLOCK=", clock_stop);
-    would_state();
-
+    would("HV:LOOK:WOULD:LOG=", ip_look_refused(found, &choice, port_stop));
     op_cpuid(0, 0x80000000u, 0, extended);
     op_cpuid(0, 0x80000008u, 0, r8);
     if (extended[0] >= 0x8000001fu) op_cpuid(0, 0x8000001fu, 0, r1f);
-    op_cpuid(0, 0x80000001u, 0, r1);
-
-    why = probe_begin(&probe);
-    if (why) { said("HV:LOOK:WOULD:MSRS=", why); return; }
+    op_cpuid(0, 0x80000001u, 0, extended);
+    op_cpuid(0, 1, 0, r1);
+    const char *why = probe_begin(&probe);
+    if (why) { would("HV:LOOK:WOULD:MSRS=", why); return; }
     const char *admitted = ip_admit(&ops, &admit);
-    if (!admitted && census.count > 1) admitted = ip_admit_several(&admit, op_rdmsr(0, 0x1b));
     ip_msr_cpu_read(&cpu);
     ip_msr_guest_init(&cpu, &guest);
-    ip_map_cpu_init(&memory, r1[3], r8[0], r1f[1], op_rdmsr(0, 0x277));
-    uint32_t msr;
+    ip_map_cpu_init(&memory, extended[3], r8[0], r1f[1], op_rdmsr(0, 0x277));
     for (unsigned i = 0; (msr = ip_map_cpu_msr(&memory, i)) != 0; ++i) ip_map_cpu_set(&memory, msr, op_rdmsr(0, msr));
     probe_end(&probe);
-
-    said("HV:LOOK:WOULD:ADMIT=", admitted);
-    said("HV:LOOK:WOULD:SMM=", ip_msr_smm_open(&guest));
+    would("HV:LOOK:WOULD:ADMIT=", admitted);
+    said("HV:LOOK:WOULD:SMM=", ip_msr_smm_open(&guest)); /* no refusal */
     field("HV:LOOK:WOULD:WRITESASKED=", writes_asked); end();
 
-    why = ip_map_cpu_refused(&memory);
-    if (!why) why = ip_map_pages(&memory, IpLookBlockBytes, 2, 16 + IpMapSetPlaces, &nested);
-    text("HV:LOOK:WOULD:MAP="); text(why ? why : "OK"); field(":NESTED=", nested); end();
+    why = ip_acpi_find(rsdp, acpi_at, &memory_map, "APIC", &table, &len);
+    if (!why) why = ip_acpi_processors(table, len, ids, AskCpus, &census);
+    if (!why) why = ip_alike_first(ids, census.count, r1[1] >> 24);
+    would("HV:LOOK:WOULD:PROCESSORS=", why);
+    if (why) said("HV:LOOK:WOULD:ALIKE=", "NOT ASKED");
+    else would("HV:LOOK:WOULD:ALIKE=", ask_processors(bs, &memory, ids, census.count, choice.on_card && !port_stop));
 
-    const uint64_t block = free_below(UINT64_C(1) << 32, IpLookBlockBytes >> 12), low = free_below(0x100000, 1);
-    if (!block || !low) { said("HV:LOOK:WOULD:MEMTYPE=", "NO MEMORY"); return; }
+    why = volumes_ask(bs, own_volume, 1, 1, &volumes);
+    text("HV:LOOK:WOULD:VOLUMES="); text(why ? why : "OK"); field(":SEEN=", volumes.count);
+    field(":WITH=", volumes.with); end();
+    if (!go) go = why;
+    if (!go) go = before_stop;
+    would("HV:LOOK:WOULD:CLOCK=", clock_stop);
+
+    uint64_t bytes = ip_look_block(census.count ? census.count : 1);
+    why = ip_map_cpu_refused(&memory);
+    if (!why) why = ip_map_pages(&memory, bytes + 0x1000, 2, 16 + IpMapSetPlaces, &nested);
+    bytes += (uint64_t)nested << 12;
+    text("HV:LOOK:WOULD:MAP="); text(why ? why : "OK"); field(":NESTED=", nested); field(":BYTES=", bytes); end();
+    if (!go) go = why;
+
+    /* The loader asks for the block, what is shown in its place and one page more in one piece. */
+    const uint64_t block = free_below(UINT64_C(1) << 32, (2 * bytes + 0x1000) >> 12), low = free_below(0x100000, 1);
     const StockMemoryView view = {table_entry, 0, &memory.mtrr, memory.pat, __readcr3(), __readcr4(),
                                   stock_smp_host_table_limit(memory.mtrr.phys_bits, UINT64_C(1) << 47)};
-    const StockMemorySpan span[] = {{"BLOCK", block, IpLookBlockBytes >> 12, 1}, {"LOW PAGE", low, 1, 0}};
-    static StockMemoryRefusal bad;
-    const int wb = stock_memory_wb(&view, span, 2, &bad);
-    text("HV:LOOK:WOULD:MEMTYPE="); text(wb ? "OK" : "CONTROL MEMORY TYPE");
+    const StockMemorySpan span[] = {{"BLOCK", block, (UINT32)(bytes >> 12), 1}, {"LOW PAGE", low, 1, 0}};
+    why = !block ? "NO MEMORY BELOW 4 GIB" : !low ? "NO PAGE BELOW 1 MIB" :
+          !stock_memory_wb(&view, span, 2, &bad) ? "CONTROL MEMORY TYPE" : 0;
+    text("HV:LOOK:WOULD:MEMTYPE="); text(why ? why : "OK");
     field(":BLOCK=", block); field(":LOW=", low);
-    if (!wb) { field(":PA=", bad.pa); field(":MTRR=", bad.mtrr); field(":PAT=", bad.pat); }
+    if (block && low && why) { field(":PA=", bad.pa); field(":MTRR=", bad.mtrr); field(":PAT=", bad.pat); }
     end();
+    if (!go) go = why;
+
+    why = ask_hide(choice.on_card && !port_stop ? &card : 0, admit.svm_edx, memory.pat, guest.hwcr, &view, rsdp,
+                   &memory_map, &hide, &way);
+    text("HV:LOOK:WOULD:HIDE="); text(why ? why : "OK"); field(":DEVICES=", hide.devices); field(":AT=", hide.device[0]);
+    field(":BRIDGE=", hide.device[1]); field(":MEMORY=", hide.memory); field(":WAY=", way.bridges);
+    field(":BESIDE=", way.others); end();
+    if (!go) go = why;
+    would("HV:LOOK:WOULD:STEADY=", before_stop ? before_stop : look_steady());
+    would_state();
 }
 
 static void look_cpuid(void) { ip_look_cpuid(op_cpuid, see_leaf, 0); }
@@ -558,9 +611,11 @@ static void group(void (*look)(void))
 
 EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
-    (void)image;
+    static EFI_GUID loaded_image = EFI_LOADED_IMAGE_PROTOCOL_GUID;
+    EFI_LOADED_IMAGE_PROTOCOL *loaded = 0;
     system_table = st;
     bs = st->BootServices;
+    if (bs->HandleProtocol(image, &loaded_image, (void **)&loaded) == EFI_SUCCESS && loaded) own_volume = loaded->DeviceHandle;
     /* On the screen only and not counted: a machine that stands in the reads below has
      * shown that the program started. */
     screen("HV:LOOK:START\r\n");
@@ -583,6 +638,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     map_drop(bs, &memory_map);
     watchdog();
     look_log();
+    said("HV:LOOK:WOULD:GO=", go);
     const uint64_t lines = line.lines, lost = (uint64_t)port.lost + line.cut;
     field("HV:LOOK:END:LINES=", lines); field(":LOST=", lost); end();
     said("HV:STOCK:STOP:", "LOOK DONE");

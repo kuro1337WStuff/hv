@@ -40,6 +40,8 @@
 #define ASK_END() ip_out("\r\n")
 #include "ip_ask.h"
 #include "ip_same.h"
+_Static_assert(IP_HV_BYTES + 0x1000 <= IpLookShared && IP_CPU_BYTES + sizeof(IpSmpCpu) <= IpLookEach &&
+               IpHostPool * 0x1000 <= IpLookTables, "the look program judges no less memory than is taken here");
 
 static EFI_BOOT_SERVICES *bs;
 static EFI_SYSTEM_TABLE *system_table;
@@ -72,12 +74,10 @@ static IpLogPci card; /* zeros stay where the finder writes nothing */
 
 /** Take the card or the UART at 3F8h. A card whose I/O decode is off is switched on by the
  * firmware; one whose ports a bridge does not pass on is not taken.
- * A card that is there and cannot be used is a refusal, also where a UART answers at 3F8h: the
- * reader waits at the card, and the guest would find it. The name goes to that UART then.
+ * After a refusal of the card (ip_look_refused()) the name still goes to a UART at 3F8h.
  * @param found the finder's answer, or why it was not asked: "FIRMWARE IDT", or "CF8 FAULTS"
  *              with HWCR bit 20, IoCfgGpFault (PPR 57896 Rev. 3.00 p. 203).
- * @return NULL; `found`, but for "NO LOG CARD"; "LOG CARD CLOSED": there is one, and its ports
- *         are not reachable; a name of ip_log_open(). */
+ * @return as ip_look_refused(). */
 static const char *log_open(const char **found)
 {
     Probe probe;
@@ -99,11 +99,8 @@ static const char *log_open(const char **found)
     const IpLookPort choice = ip_look_choose(stop, &card);
     const char *why = ip_log_open(&ip_log, choice.base, choice.divisor, choice.ports);
     *found = stop;
-    if (choice.on_card) {
-        if (!why) ip_log.found = IpLogCard;
-        return why;
-    }
-    return !stop ? "LOG CARD CLOSED" : ip_look_same(stop, "NO LOG CARD") ? why : stop;
+    if (!why && choice.on_card) ip_log.found = IpLogCard;
+    return ip_look_refused(stop, &choice, why);
 }
 
 /* ---- memory ---- */
