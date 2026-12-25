@@ -403,7 +403,11 @@ static void check_ask(void)
     /* Memory of the firmware: where a device needs it, and where it finds its way or not. */
     ivmd(1 | 2 | 4, 0x7f000000, 0x100000); CHECK(!ask().why); bench();
     ivmd(8, 0x7f000000, 0x100000); CHECK(!ask().why); bench(); /* as an exclusion range */
+    ivmd(8 | 2, 0x7f000000, 0x100000); CHECK(!ask().why); bench(); /* there the rights are ignored */
     ivmd(0, 0x7f000000, 0x1000); NO("IVRS MEMORY NOT TO MAP");
+    ivmd(1 | 2, 0x7f000000, 0x100000); NO("IVRS MEMORY ONE RIGHT"); /* to read only: the map would let them write */
+    ivmd(1 | 4, 0x7f000000, 0x100000); NO("IVRS MEMORY ONE RIGHT");
+    ivmd(2, 0x7f000000, 0x100000); NO("IVRS MEMORY ONE RIGHT");
     ivmd(7, Block + 0x1000, 0x1000); NO("IVRS MEMORY IN BLOCK");
     ivmd(7, 0x9e800, 0x1000); NO("IVRS MEMORY IN BLOCK"); /* the page below 1 MiB, the second range */
     ivmd(7, 0xfec13000, 0x1000); NO("IVRS MEMORY IN HOLE");

@@ -110,6 +110,12 @@ static inline void ip_iommu_read(void *ctx, const IpIvrsItem *i)
         if (i->type != 0x10 && ((i->features ^ d->features) & 0xe40 || (i->features2 ^ d->features2) & 0x800))
             r->answer = ip_iommu_no("IVRS OTHER FEATURES", "EFR", i->features);
     } else if (i->kind == IpIvrsMemory && i->bytes) {
+        /* IR 1 and IW 2: the map gives both, so a range with one of them would get more than the table allows
+         * (pp. 288, 309). Neither is refused before; with ExclusionRange 3 both are ignored (p. 309). */
+        if (!(i->flags & 8) && (i->flags & 6) != 6) {
+            r->answer = ip_iommu_no("IVRS MEMORY ONE RIGHT", "PA", i->base);
+            return;
+        }
         /* Devices have to reach it at its own address, also where it is named as an exclusion range (p. 309). */
         const IpIommuShape *s = r->shape;
         uint32_t closed = i->base >= s->reach || i->bytes > s->reach - i->base;
@@ -127,8 +133,8 @@ static inline void ip_iommu_read(void *ctx, const IpIvrsItem *i)
  * @return no `why`; those of ip_iommu_would(), asked for each hidden range; "IOMMU NOT ENABLED": the firmware
  *         gave the registers no place, and choosing one is not done here (p. 120); "IOMMU BASE": it is 0, or not
  *         aligned to the size (p. 207); those of ip_iommu_idle(); "IOMMU WIDTH", "IOMMU RANGE": see
- *         ip_iommu_shape(); "IVRS OTHER FEATURES": it and the registers do not agree; "IVRS MEMORY IN HOLE": a
- *         range of it has no way in the map. */
+ *         ip_iommu_shape(); "IVRS OTHER FEATURES": it and the registers do not agree; "IVRS MEMORY ONE RIGHT":
+ *         devices may only read a range of it, or only write; "IVRS MEMORY IN HOLE": one has no way in the map. */
 static inline IpIommuAnswer ip_iommu_ask(const IpIommuAsked *asked, const IpIommuBlock *block, IpIommuDemand *d)
 {
     const IpIommuRegisters *r = asked->registers;
