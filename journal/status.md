@@ -54,6 +54,8 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 559 · Code that a device writes into a page that has run](trials/559.md).** Written-then-executed code is caught also when the disk writes it, and not a processor. In the fixture; the declared course under Windows follows.
+
 **[Trial 556 · Does an interrupted event arrive once, with the answer on the screen](trials/556.md).** The step between the measuring image and the first Windows on a real PC. On the bench only.
 
 **[Trial 504 · Would the loader take this machine's network port?](trials/504.md)** The program that only reads a machine now runs the loader's own check on its network port and prints the answer with the reason. [505](trials/505.md) has Windows behind it. It is what a real machine runs first.

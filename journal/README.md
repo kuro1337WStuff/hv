@@ -10,6 +10,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **[556 · Does an interrupted event arrive once, with the answer on the screen](trials/556.md) — `feature/real-pc-steps` at `6f078afe`.** Ten kinds of events, up to eight processors, three negatives, and one machine without a serial port. As declared.
 
+**[559 · Code that a device writes into a page that has run](trials/559.md) — `feature/track-device` at `241f47ef`.** Found by comparing, on one and four processors; each page in a copy of a process is read twice. Thirteen boots as declared.
+
 **[558 · The look program behind the network link](trials/558.md) — `feature/look-stops` joined with main, at `285445a1`.** The same image as in 557, with the right lines. As declared.
 
 **[557 · The look program behind the network link: my declaration was wrong](trials/557.md) — `feature/look-stops` joined with main, at `285445a1`.** A port with I/O ports is no refusal any more. Not as declared; the program was right.
