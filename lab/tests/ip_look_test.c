@@ -432,6 +432,16 @@ static const struct { const char *code, *what; } stays[] = {
      "another processor reads no memory type register that faulted"},
     {"mp->StartupThisAP(mp, ask_record_there, i, 0, 1000000, &ask_other, 0)", "another processor gets one second"},
     {"mp->StartupThisAP(mp, ask_tsc_there, i, 0, 1000000, &there, 0)", "the same for its TSC"},
+    {"mp->StartupThisAP(mp, shut_there, i, 0, 1000000, &other, 0)", "and for what it says about configuration space"},
+    {"    why = probe_begin(&probe);\n    if (why) return why;\n    first.has = !ip_msr_read(0xc0010058u, &first.base);\n"
+     "    probe_end(&probe);\n", "a processor without C001_0058h does not fault in the loader's question about `link`"},
+    {"    if (t->has) t->base = __readmsr(0xc0010058u);\n", "nor does another one there"},
+    {"    text(head); text(why ? why : \"OK\"); field(\":PORT=\", at);\n", "OK about `link` stands only where nothing refused"},
+    {"    const char *why = ask_link(at, 0);\n    link_said(\"HV:LOOK:WOULD:LINK=\", at, stand_in, why);\n"
+     "    if (why && ip_look_same(why, \"LINK NOT ALONE\")) {\n        why = ask_link(at, 1);\n"
+     "        link_said(\"HV:LOOK:WOULD:LINK:SHARED=\", at, stand_in, why);\n    }\n"
+     "    said(\"HV:LOOK:WOULD:LINK:NOT ASKED=\", \"GAP,TABLES,WINDOWS,IN USE,IOMMU\");\n}",
+     "each answer about `link` is the one that was given, and what was not asked stands below"},
     {"    said(head, why);\n    if (!go) go = why;\n", "the first refusal is the answer, not the last"},
     {"    watchdog();\n    wait_for_key(system_table);\n", "the last wait starts the watchdog"},
     {"if (limit < 14 * 16 - 1 || limit >= sizeof probe_idt) {", "no IDT is copied that is longer than ours"},
@@ -486,7 +496,8 @@ static void check_ask(void)
 static void check_never(void)
 {
     static const char *const holds[] = {"firmware/ip_look.c", "firmware/ip_log_card.h", "firmware/ip_firmware.h", "firmware/ip_ask.h",
-                                        "firmware/ip_same.h", "firmware/ip_loader.c", "firmware/ip_host.h", "firmware/ip_processors.h"};
+                                        "firmware/ip_same.h", "firmware/ip_loader.c", "firmware/ip_host.h", "firmware/ip_processors.h",
+                                        "firmware/ip_shut_ask.h"};
     enum { Holds = sizeof holds / sizeof holds[0] };
     for (unsigned i = 0; i < sizeof stays / sizeof stays[0]; ++i) {
         unsigned h = 0;
@@ -620,6 +631,28 @@ static int is_distance(const uint8_t *efi, uint32_t start, uint32_t length, uint
     const int64_t target = (int64_t)i + 4 + (int32_t)le32(efi + i);
     return target >= (int64_t)start && target < (int64_t)start + length;
 }
+/** The assembly that is linked in, before any distance is in it: every WRMSR of the code counts here, also
+ * one that is_distance() would take for a part of a CALL. Of C code the source is checked. */
+static void check_access(void)
+{
+    static const struct { const char *path; unsigned wrmsr; } from[] = {
+        {"build/ipk_ip_msr_access.obj", 1}, {"build/ipk_ip_selectors.obj", 0}, {"build/ipk_ip_pci_access.obj", 0}};
+    for (unsigned f = 0; f < sizeof from / sizeof from[0]; ++f) {
+        size_t size = 0;
+        const uint8_t *obj = file(from[f].path, &size);
+        unsigned code = 0, wrmsr = 0;
+        for (unsigned s = 0; obj && s < (obj[2] | (unsigned)obj[3] << 8); ++s) {
+            const uint8_t *h = obj + 20 + 40 * s; /* an object has no optional header */
+            if (!(le32(h + 36) & 0x20000000u)) continue; /* executable */
+            const uint32_t length = le32(h + 16), start = le32(h + 20);
+            code += length != 0;
+            for (uint32_t i = start; i + 2 <= start + length && i + 2 <= size; ++i) wrmsr += obj[i] == 0x0f && obj[i + 1] == 0x30;
+        }
+        if (code && wrmsr == from[f].wrmsr) continue;
+        printf("FAIL: %s has %u sections of code and %u of WRMSR, %u expected\n", from[f].path, code, wrmsr, from[f].wrmsr);
+        ++failures;
+    }
+}
 /** Instructions that the image must not hold. WRMSR stands once: ip_msr_write(), which
  * is linked with ip_msr_read() and which the object above does not ask for. */
 static void check_image(const uint8_t *efi, size_t size)
@@ -662,6 +695,7 @@ int main(void)
     if (obj && efi) {
         check_object(obj, obj_size);
         check_image(efi, efi_size);
+        check_access(); /* last: file() has room for two */
     } else printf("not run: the object and image checks (no build\\IPLOOK.obj and .EFI)\n");
     size_t loader_size = 0;
     const uint8_t *loader = file("build/IPLOAD0.EFI", &loader_size); /* SizeOfImage is what the loader copies */

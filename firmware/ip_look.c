@@ -42,11 +42,13 @@
  * OK or the first refusal, with the function and the value it was found at. If something shares the
  * bridge, HV:LOOK:WOULD:LINK:SHARED is the answer for a bridge that stays visible, as with the word
  * `shared`, so that the rest is asked as well. Neither changes GO, which is about a loader without
- * these words. The loader does not ask yet, so neither does this: LINK IOMMU, LINK NAMED, LINK
- * TABLES, LINK GAP, LINK WINDOWS ALONE and LINK IN USE. For these there are facts: the IOMMU's control
- * register, HEST, the load options that name a file (FILES, how many of how many), who has opened the
- * port's PCI I/O protocol. Each HV:LOOK:PCI:ROM line has the expansion ROM's register and the others
- * that a later step has to change (ip_look_shut.h).
+ * these words, and an OK counts only where GO is OK too. The loader does not ask yet, so neither does
+ * this: LINK IOMMU, LINK NAMED, LINK TABLES, LINK GAP, LINK WINDOWS ALONE and LINK IN USE. Right below
+ * the answers HV:LOOK:WOULD:LINK:NOT ASKED says so, for an OK is no more than that nothing asked today
+ * stands in the way; its TABLES is both LINK NAMED and LINK TABLES. For these there are facts: the
+ * IOMMU's control register, HEST, the load options that name a file (FILES, how many of how many), who
+ * has opened the port's PCI I/O protocol. Each HV:LOOK:PCI:ROM line has the expansion ROM's register
+ * and the others that a later step has to change (ip_look_shut.h).
  *
  * Left out, because it would be a write or no manual at hand describes it for every machine: the size
  * of an expansion ROM by its register; the processor's internal registers behind 60h and 64h; PM1
@@ -1267,9 +1269,11 @@ static void look_admit(const NetPort *p, int stand_in)
     look_hest(p);
     const char *why = ask_link(at, 0);
     link_said("HV:LOOK:WOULD:LINK=", at, stand_in, why);
-    if (!why || !ip_look_same(why, "LINK NOT ALONE")) return;
-    why = ask_link(at, 1);
-    link_said("HV:LOOK:WOULD:LINK:SHARED=", at, stand_in, why);
+    if (why && ip_look_same(why, "LINK NOT ALONE")) {
+        why = ask_link(at, 1);
+        link_said("HV:LOOK:WOULD:LINK:SHARED=", at, stand_in, why);
+    }
+    said("HV:LOOK:WOULD:LINK:NOT ASKED=", "GAP,TABLES,WINDOWS,IN USE,IOMMU");
 }
 
 /** What decides about a network port, together. */
