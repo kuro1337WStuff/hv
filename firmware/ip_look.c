@@ -46,9 +46,19 @@
  * this: LINK IOMMU, LINK NAMED, LINK TABLES, LINK GAP, LINK WINDOWS ALONE and LINK IN USE. Right below
  * the answers HV:LOOK:WOULD:LINK:NOT ASKED says so, for an OK is no more than that nothing asked today
  * stands in the way; its TABLES is both LINK NAMED and LINK TABLES. For these there are facts: the
- * IOMMU's control register, HEST, the load options that name a file (FILES, how many of how many), who
+ * IOMMU's registers, HEST, the load options that name a file (FILES, how many of how many), who
  * has opened the port's PCI I/O protocol. Each HV:LOOK:PCI:ROM line has the expansion ROM's register
  * and the others that a later step has to change (ip_look_shut.h).
+ *
+ * IOMMU (ip_look_iommu.h) says what there is, switched on in the setup or not. FUNCTION is each PCI
+ * function of the IOMMU's class, UNIT each capability block with its base and Enable; ON is whether it
+ * translates, or why its registers were not read: without Enable they do not answer at the base. Of the
+ * first unit there follow BLOCK, REGISTERS, FEATURES, and RANGE: the type of the range in the firmware's
+ * memory map, and how many of the DSDT and the SSDTs (AML) hold its address as bytes (NAMING). Of IVRS
+ * there are its units, memory ranges and aliases, a bounded number of each, and TABLE counts them all;
+ * PARSER is the answer of the hypervisor's own parser, which is stricter. HV:LOOK:PCI:ACS has ACS and ATS
+ * of the port and of each bridge above it. HV:LOOK:WOULD:IOMMU is OK or the first reason why the
+ * hypervisor could not take the unit as it is. No loader asks that yet, so it changes neither GO nor LINK.
  *
  * Left out, because it would be a write or no manual at hand describes it for every machine: the size
  * of an expansion ROM by its register; the processor's internal registers behind 60h and 64h; PM1
@@ -69,6 +79,7 @@
 #include <Protocol/LoadedImage.h>
 #include <Protocol/MpService.h>
 #include <intrin.h>
+#include "amd_vi_ivrs.h"
 #include "hv_config.h"
 #include "hv_sha256.h"
 #include "ip_admit.h"
@@ -79,6 +90,7 @@
 #include "ip_log_pci.h"
 #include "ip_look.h"
 #include "ip_look_boot.h"
+#include "ip_look_iommu.h"
 #include "ip_look_link.h"
 #include "ip_look_net.h"
 #include "ip_look_page.h"
@@ -429,18 +441,19 @@ static uint64_t published(const EFI_GUID *guid)
     }
     return 0;
 }
+static IpLinkTableList acpi_list; /* from look_hashes() on */
 /** One line for each table, to hold two starts of this machine against each other: another
  * setting may add, take away or change one. WRITTEN says which may differ without that
  * (ip_link_written()). AML is hashed like the rest and not interpreted. */
 static void look_hashes(void)
 {
-    static IpLinkTableList list;
-    ip_link_tables(rsdp, acpi_at, &memory_map, &list);
-    for (uint32_t i = 0; i < list.count; ++i) {
+    const IpLinkTableList *list = &acpi_list;
+    ip_link_tables(rsdp, acpi_at, &memory_map, &acpi_list);
+    for (uint32_t i = 0; i < list->count; ++i) {
         uint8_t hash[32];
-        const uint64_t pa = list.t[i].pa;
+        const uint64_t pa = list->t[i].pa;
         const uint8_t *header = acpi_at(&memory_map, pa, 36);
-        field("HV:LOOK:ACPI:HASH:AT=", pa); text(":FROM="); text(list.t[i].from);
+        field("HV:LOOK:ACPI:HASH:AT=", pa); text(":FROM="); text(list->t[i].from);
         if (!header) { text(":STOP=NOT READ"); end(); continue; }
         const uint32_t length = stock_smp_le32(header + 4);
         const uint8_t *whole = length >= 36 && length <= IpLinkHashMost ? acpi_at(&memory_map, pa, length) : 0;
@@ -455,9 +468,9 @@ static void look_hashes(void)
         ip_link_hash_brief(&brief, pa, header, whole ? hash : 0);
         end_brief();
     }
-    field("HV:LOOK:ACPI:TABLES=", list.count); text(":XSDT="); text(list.xsdt_stop ? list.xsdt_stop : "OK");
-    text(":RSDT="); text(list.rsdt_stop ? list.rsdt_stop : "OK");
-    if (list.lost) field(":CUT=", list.lost);
+    field("HV:LOOK:ACPI:TABLES=", list->count); text(":XSDT="); text(list->xsdt_stop ? list->xsdt_stop : "OK");
+    text(":RSDT="); text(list->rsdt_stop ? list->rsdt_stop : "OK");
+    if (list->lost) field(":CUT=", list->lost);
     end();
 }
 /** What see_table() has printed, and what it left out: an XSDT has room for thousands of names,
@@ -495,7 +508,7 @@ static void look_tables(void)
 /* ---- PCI ---- */
 enum { LookPorts = 8, LookUnits = 8, LookNamed = 32, LookBoots = 64 /**< of each at most so many are printed */ };
 static IpNetList functions;
-static struct { uint32_t at; IpLinkIommu block; } unit[LookUnits];
+static struct { uint32_t at; IpLinkIommu block; IpIommuBlock more; IpIommuRegisters registers; } unit[LookUnits];
 static uint32_t units;
 static void see_function(void *ctx, const IpLookFunction *f)
 {
@@ -675,19 +688,14 @@ static StockMemoryView view_of(const IpMapCpu *m)
                                   stock_smp_host_table_limit(m->mtrr.phys_bits, UINT64_C(1) << 47)};
     return view;
 }
-static const char *ivrs_stop;
-static uint32_t units_on, units_read; /* those that say 1; those that say 1 or 0 */
-/** Is it switched on: IommuEn, bit 0 of the register at 0018h (48882 Rev. 3.11 pp. 217, 222).
- * One aligned read of 64 bits (p. 214), and only where the block says that the registers answer,
- * the firmware has mapped the page to itself and the MTRRs have it uncached.
- * @param control receives the whole register; bit 2 is the event log (p. 222).
- * @return "1", "0", or why it was not read. */
-static const char *unit_on(const IpLinkIommu *u, uint64_t *control)
+/** May the page of this address, which belongs to a device, be read? Only where the firmware has mapped
+ * it to itself and the MTRRs have it uncached.
+ * @return NULL; "MTRR NOT KNOWN"; "NOT MAPPED"; "NOT UNCACHED". */
+static const char *device_closed(uint64_t at)
 {
     static IpMapCpu memory;
     uint32_t r1[4], r8[4], msr;
     uint64_t value;
-    if (!u->enabled) return "NOT ENABLED";
     op_cpuid(0, 0x80000001u, 0, r1);
     op_cpuid(0, 0x80000008u, 0, r8);
     ip_map_cpu_init(&memory, r1[3], r8[0], 0, msr_known(0x277, &value) ? value : 0);
@@ -696,31 +704,160 @@ static const char *unit_on(const IpLinkIommu *u, uint64_t *control)
         ip_map_cpu_set(&memory, msr, value);
     }
     const StockMemoryView view = view_of(&memory);
-    if (!u->base || stock_memory_pat_index(&view, u->base) < 0) return "NOT MAPPED";
-    if (stock_mtrr_type(&memory.mtrr, u->base) & 7) return "NOT UNCACHED";
-    *control = *(const volatile uint64_t *)(u->base + 0x18);
-    return *control & 1 ? "1" : "0";
+    if (!at || stock_memory_pat_index(&view, at) < 0) return "NOT MAPPED";
+    return stock_mtrr_type(&memory.mtrr, at) & 7 ? "NOT UNCACHED" : 0;
+}
+static const char *ivrs_stop;
+static const uint8_t *ivrs;           /* where ivrs_stop is NULL: the table, */
+static uint32_t ivrs_bytes;           /* and its length */
+static uint32_t units_on, units_read; /* those that are switched on; those that were read */
+/** IpIommuRead of one unit: one aligned read of 64 bits (48882 Rev. 3.11 p. 214), and only where the
+ * block says that the registers answer at the base (p. 207). Each page is asked for by itself: the status
+ * register lies two behind the others. @param ctx the IpLinkIommu. */
+static const char *unit_read(void *ctx, uint32_t offset, uint64_t *value)
+{
+    const IpLinkIommu *u = ctx;
+    if (!u->enabled) return "NOT ENABLED";
+    if (!u->base) return "NOT MAPPED";
+    const uint64_t at = u->base + offset;
+    const char *why = device_closed(at);
+    if (why) return why;
+    *value = *(const volatile uint64_t *)at;
+    return 0;
+}
+/** How many tables of AML there are, and how many hold the address of the range. */
+static void look_naming(uint64_t base)
+{
+    uint32_t tables = 0, naming = 0;
+    for (uint32_t i = 0; i < acpi_list.count; ++i) {
+        const uint8_t *t = acpi_at(&memory_map, acpi_list.t[i].pa, 36);
+        if (!t || (t[0] != 'D' && t[0] != 'S') || t[1] != 'S' || t[2] != 'D' || t[3] != 'T') continue;
+        const uint32_t length = stock_smp_le32(t + 4);
+        if (length < 36 || length > IpLinkHashMost || !(t = acpi_at(&memory_map, acpi_list.t[i].pa, length))) continue;
+        ++tables;
+        naming += ip_iommu_named(t, length, base) != 0;
+    }
+    small(":AML=", tables); small(":NAMING=", naming);
+}
+/** The first unit in full. A machine with more of them is refused by that already. */
+static void look_unit(void)
+{
+    const IpIommuBlock *b = &unit[0].more;
+    const IpIommuRegisters *r = &unit[0].registers;
+    const uint64_t base = unit[0].block.base;
+    field("HV:LOOK:IOMMU:BLOCK:HEAD=", b->head); field(":RANGE=", b->range); field(":MISC=", b->misc);
+    small(":EFRSUP=", b->head >> 27 & 1); small(":IOTLB=", b->head >> 24 & 1); small(":PABITS=", b->misc >> 8 & 0x7f);
+    small(":VABITS=", b->misc >> 15 & 0x7f); end();
+    if (r->stop) said("HV:LOOK:IOMMU:REGISTERS=", r->stop);
+    else {
+        field("HV:LOOK:IOMMU:REGISTERS:TABLE=", r->table); field(":EXCLUSION=", r->exclusion); field(":LIMIT=", r->limit);
+        if (r->status_stop) { text(":STATUS="); text(r->status_stop); }
+        else field(":STATUS=", r->status);
+        end();
+        if (b->head >> 27 & 1) {
+            field("HV:LOOK:IOMMU:FEATURES=", r->features); field(":AND=", r->features2);
+            small(":LEVELS=", ip_iommu_levels(r->features)); small(":HASUP=", r->features >> 49 & 1);
+            small(":HDSUP=", r->features >> 52 & 1); small(":IASUP=", r->features >> 6 & 1);
+            small(":PCSUP=", r->features >> 9 & 1); small(":HTIGNORE=", r->features2 >> 11 & 1); end();
+        }
+    }
+    if (!base) { said("HV:LOOK:IOMMU:RANGE=", "NO BASE"); return; }
+    const uint32_t type = ip_iommu_map_type(memory_map.at, memory_map.bytes, memory_map.stride, base);
+    field("HV:LOOK:IOMMU:RANGE:PA=", base);
+    if (!r->stop) field(":BYTES=", ip_iommu_bytes(r->features));
+    if (type == ~0u) text(":MAP=NOT LISTED");
+    else field(":MAP=", type);
+    look_naming(base);
+    end();
+}
+enum { LookIvrs = 4, LookIvrsMemory = 8 /**< lines: of units and of aliases, of memory ranges */ };
+static struct { uint32_t units, memory, aliases; } ivrs_holds;
+static void see_ivrs(void *ctx, const IpIvrsItem *i)
+{
+    (void)ctx;
+    if (i->kind == IpIvrsUnit) {
+        if (ivrs_holds.units++ >= LookIvrs) return;
+        small("HV:LOOK:IOMMU:IVRS:UNIT:TYPE=", i->type); field(":AT=", (uint64_t)i->first << 8); field(":BASE=", i->base);
+        small(":FLAGS=", i->flags); field(":SEGMENT=", i->segment); field(":ATTRIBUTES=", i->attributes);
+        field(":FEATURES=", i->features); field(":AND=", i->features2); end();
+    } else if (i->kind == IpIvrsMemory) {
+        if (ivrs_holds.memory++ >= LookIvrsMemory) return;
+        small("HV:LOOK:IOMMU:IVRS:MEMORY:TYPE=", i->type); field(":PA=", i->base); field(":BYTES=", i->bytes);
+        small(":FLAGS=", i->flags); field(":FIRST=", (uint64_t)i->first << 8); field(":LAST=", (uint64_t)i->last << 8); end();
+    } else {
+        if (ivrs_holds.aliases++ >= LookIvrs) return;
+        small("HV:LOOK:IOMMU:IVRS:ALIAS:TYPE=", i->type); field(":FIRST=", (uint64_t)i->first << 8);
+        field(":LAST=", (uint64_t)i->last << 8); field(":SOURCE=", (uint64_t)i->source << 8); end();
+    }
+}
+/** Places are printed like those of PCI: bus << 16 | device << 11 | function << 8. */
+static void look_ivrs(void)
+{
+    static AmdViIvrs parsed;
+    uint32_t where = 0;
+    if (ivrs_stop) return;
+    const char *why = ip_ivrs_walk(ivrs, ivrs_bytes, see_ivrs, 0, &where);
+    const uint32_t info = ivrs_bytes < 40 ? 0 : stock_smp_le32(ivrs + 36); /* IVinfo (48882 Rev. 3.11 p. 292) */
+    const AmdViIvrsStatus status = amd_vi_ivrs_parse(ivrs, ivrs_bytes, &parsed);
+    small("HV:LOOK:IOMMU:TABLE:REVISION=", ivrs[8]); field(":IVINFO=", info); small(":PREBOOT=", info >> 1 & 1);
+    small(":UNITS=", ivrs_holds.units); small(":MEMORY=", ivrs_holds.memory); small(":ALIASES=", ivrs_holds.aliases);
+    text(":WALK="); text(why ? why : "OK");
+    if (why) field(":OFFSET=", where);
+    text(":PARSER="); text(amd_vi_ivrs_status_name(status));
+    if (status != AMD_VI_IVRS_OK) field(":OFFSET=", parsed.error_offset);
+    end();
 }
 static void look_iommu(void)
 {
-    const uint8_t *table = 0;
-    uint32_t len = 0;
-    ivrs_stop = ip_acpi_find(rsdp, acpi_at, &memory_map, "IVRS", &table, &len);
-    text("HV:LOOK:IOMMU:IVRS="); text(ivrs_stop ? ivrs_stop : "OK"); field(":LENGTH=", len);
+    uint32_t of_class = 0;
+    for (uint32_t i = 0; i < functions.count; ++i) of_class += functions.f[i].class_code >> 16 == 0x0806; /* p. 205 */
+    ivrs_stop = ip_acpi_find(rsdp, acpi_at, &memory_map, "IVRS", &ivrs, &ivrs_bytes);
+    text("HV:LOOK:IOMMU:IVRS="); text(ivrs_stop ? ivrs_stop : "OK"); field(":LENGTH=", ivrs_bytes);
     if (cf8_stop()) text(":UNITS=NOT READ");
-    else field(":UNITS=", units);
+    else { field(":UNITS=", units); small(":FUNCTIONS=", of_class); }
     end();
+    for (uint32_t i = 0, said_of = 0; i < functions.count && said_of < LookUnits; ++i) {
+        const IpNetFunction *f = &functions.f[i];
+        if (f->class_code >> 16 != 0x0806) continue;
+        ++said_of;
+        field("HV:LOOK:IOMMU:FUNCTION:AT=", f->at); field(":ID=", f->id); end();
+    }
     for (uint32_t i = 0; i < units && i < LookUnits; ++i) {
-        uint64_t control = 0;
-        const char *on = unit_on(&unit[i].block, &control);
-        units_on += on[0] == '1';
-        units_read += on[0] == '1' || on[0] == '0';
+        IpIommuRegisters *r = &unit[i].registers;
+        unit[i].more = ip_iommu_block(ip_card_read, 0, unit[i].at, unit[i].block.capability);
+        ip_iommu_registers(unit_read, &unit[i].block, unit[i].more.head, r);
+        units_on += !r->stop && (r->control & 1);
+        units_read += !r->stop;
         field("HV:LOOK:IOMMU:UNIT:AT=", unit[i].at); small(":CAPABILITY=", unit[i].block.capability);
-        small(":ENABLE=", unit[i].block.enabled); field(":BASE=", unit[i].block.base); text(":ON="); text(on);
-        if (on[0] == '1' || on[0] == '0') field(":CONTROL=", control);
+        small(":ENABLE=", unit[i].block.enabled); field(":BASE=", unit[i].block.base);
+        text(":ON="); text(r->stop ? r->stop : r->control & 1 ? "1" : "0");
+        if (!r->stop) field(":CONTROL=", r->control);
         end();
     }
     if (units > LookUnits) { field("HV:LOOK:IOMMU:CUT=", units - LookUnits); end(); }
+    if (units) look_unit();
+    look_ivrs();
+}
+/** Could the hypervisor take the unit as it is? @param p its own port, NULL for none. */
+static void would_iommu(const NetPort *p)
+{
+    IpIommuAsked q;
+    const char *unread = cf8_stop();
+    if (unread) { said("HV:LOOK:WOULD:IOMMU=", unread); return; }
+    q.units = units;
+    q.id = unit[0].at >> 8;
+    q.block = unit[0].block;
+    q.head = unit[0].more.head;
+    q.registers = &unit[0].registers;
+    q.port = p ? p->f->at >> 8 : IP_IOMMU_NO_PORT;
+    q.ivrs = ivrs_stop;
+    q.table = ivrs;
+    q.len = ivrs_bytes;
+    const IpIommuAnswer a = ip_iommu_would(&q);
+    text("HV:LOOK:WOULD:IOMMU="); text(a.why ? a.why : "OK");
+    if (p) field(":PORT=", p->f->at);
+    if (a.name) { text(":"); text(a.name); field("=", a.value); }
+    end();
 }
 
 /* ---- sleep ---- */
@@ -1259,12 +1396,48 @@ static void look_hest(const NetPort *p)
     text("HV:LOOK:LINK:HEST="); text(why ? why : "OK"); small(":ENTRIES=", h.entries); small(":NAMED=", h.named);
     small(":GLOBAL=", h.global); small(":FIRMWAREFIRST=", h.first); end();
 }
+/** IpPciRead of one function's page. @param ctx its address. */
+static uint32_t page_read(void *ctx, uint32_t offset) { return ip_mmcfg_read(*(const uint64_t *)ctx + offset); }
+/** ACS and ATS of one function, capability and control of each (ip_look_iommu.h). They lie behind the
+ * first 256 bytes, which only the range of MCFG reaches, and only a PCI Express function has them. The
+ * range is used where its page may be read and shows the same first register as the ports do. */
+static void look_extended(uint32_t at)
+{
+    static IpPciHide one; /* for ip_pci_mcfg(), which then asks whether the range has this bus */
+    static IpIommuExtended x;
+    const uint8_t *table = 0;
+    uint32_t len = 0;
+    uint64_t page_at = 0;
+    const char *why = ip_pci_capability(ip_card_read, 0, at >> 8, 0x10) ? 0 : "NO EXPRESS";
+    SHUT_FRESH(one);
+    one.devices = 1;
+    one.device[0] = (uint16_t)(at >> 8 & 0xfff8);
+    if (!why) why = ip_acpi_find(rsdp, acpi_at, &memory_map, "MCFG", &table, &len);
+    if (!why) why = ip_pci_mcfg(table, len, &one);
+    if (!why) {
+        page_at = ip_pci_page(&one, at >> 8);
+        why = device_closed(page_at);
+    }
+    if (!why && ip_mmcfg_read(page_at) != ip_card_read(0, at)) why = "PCI MCFG DIFFERS";
+    field("HV:LOOK:PCI:ACS:AT=", at);
+    if (why) { text(":STOP="); text(why); end(); return; }
+    ip_iommu_extended(page_read, &page_at, &x);
+    small(":ENTRIES=", x.count);
+    if (!x.acs_at) text(":ACS=NONE");
+    else { field(":ACS=", x.acs & 0xffff); field(":CONTROL=", x.acs >> 16); }
+    if (!x.ats_at) text(":ATS=NONE");
+    else { field(":ATS=", x.ats & 0xffff); field(":CONTROL=", x.ats >> 16); }
+    if (x.cut) text(":LIST CUT");
+    end();
+}
 /** Everything about one port that ends in the loader's answer. */
 static void look_admit(const NetPort *p, int stand_in)
 {
     const uint32_t at = p->f->at;
     look_state(p->f);
     for (uint32_t i = 0; i < p->bridges; ++i) look_state(&functions.f[p->way[i]]);
+    look_extended(at);
+    for (uint32_t i = 0; i < p->bridges; ++i) look_extended(functions.f[p->way[i]].at);
     look_open(at);
     look_hest(p);
     const char *why = ask_link(at, 0);
@@ -1297,9 +1470,14 @@ static void look_link(void)
         small(":SMB=", p->named); small(":BOOT=", p->boots); end();
         const int wanted = (p->f->id & 0xffff) == 0x1d6a;
         if (wanted) look_port("HV:LOOK:LINK:1D6A:", p);
-        if (wanted || (!nets_1d6a && !i)) look_admit(p, !wanted);
+        if (!wanted && (nets_1d6a || i)) continue;
+        look_admit(p, !wanted);
+        would_iommu(p);
     }
-    if (!nets) said("HV:LOOK:WOULD:LINK=", unread ? unread : "NO NETWORK CONTROLLER");
+    if (!nets) {
+        said("HV:LOOK:WOULD:LINK=", unread ? unread : "NO NETWORK CONTROLLER");
+        would_iommu(0);
+    }
     text("HV:LOOK:LINK:IOMMU:IVRS="); text(ivrs_stop ? ivrs_stop : "OK");
     if (unread) text(":UNITS=NOT READ");
     else {

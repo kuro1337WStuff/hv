@@ -442,6 +442,13 @@ static const struct { const char *code, *what; } stays[] = {
      "        link_said(\"HV:LOOK:WOULD:LINK:SHARED=\", at, stand_in, why);\n    }\n"
      "    said(\"HV:LOOK:WOULD:LINK:NOT ASKED=\", \"GAP,TABLES,WINDOWS,IN USE,IOMMU\");\n}",
      "each answer about `link` is the one that was given, and what was not asked stands below"},
+    {"    const IpIommuAnswer a = ip_iommu_would(&q);\n    text(\"HV:LOOK:WOULD:IOMMU=\"); text(a.why ? a.why : \"OK\");\n",
+     "OK about the IOMMU stands only where nothing refused"},
+    {"        look_admit(p, !wanted);\n        would_iommu(p);\n    }\n    if (!nets) {\n", "the IOMMU is asked about for each port that is"},
+    {"        would_iommu(0);\n    }\n", "and without any port too"},
+    {"        if (ivrs_holds.memory++ >= LookIvrsMemory) return;\n", "the lines that a table can cause are bounded: memory ranges"},
+    {"        if (ivrs_holds.units++ >= LookIvrs) return;\n", "units"},
+    {"        if (ivrs_holds.aliases++ >= LookIvrs) return;\n", "aliases"},
     {"    said(head, why);\n    if (!go) go = why;\n", "the first refusal is the answer, not the last"},
     {"    watchdog();\n    wait_for_key(system_table);\n", "the last wait starts the watchdog"},
     {"if (limit < 14 * 16 - 1 || limit >= sizeof probe_idt) {", "no IDT is copied that is longer than ours"},
@@ -524,8 +531,8 @@ static void check_never(void)
     check_ask();
     /* The headers it takes code from: inline functions there write no register either. */
     static const char *const headers[] = {
-        "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_alike.h", "firmware/ip_ask.h", "firmware/ip_clock.h",
-        "firmware/ip_firmware.h", "firmware/ip_log_pci.h", "firmware/ip_look_boot.h", "firmware/ip_look_link.h",
+        "firmware/amd_vi_ivrs.h", "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_alike.h", "firmware/ip_ask.h", "firmware/ip_clock.h",
+        "firmware/ip_firmware.h", "firmware/ip_log_pci.h", "firmware/ip_look_boot.h", "firmware/ip_look_iommu.h", "firmware/ip_look_link.h",
         "firmware/ip_look_net.h", "firmware/ip_look_page.h", "firmware/ip_look_shut.h", "firmware/ip_look_smbios.h", "firmware/ip_map.h",
         "firmware/ip_msr.h", "firmware/ip_same.h", "firmware/ip_shut.h", "firmware/ip_shut_ask.h", "firmware/ip_shut_moves.h",
         "firmware/ip_shut_record.h", "firmware/ip_state.h", "firmware/ip_tables.h", "firmware/ip_volume.h", "firmware/stock_memory_type.h"};
@@ -565,10 +572,19 @@ static void check_never(void)
     /* One way back to the firmware, so the text mode is set again on each. */
     const char *entered = strstr(c, "EFI_STATUS EFIAPI EfiMain(");
     CHECK(entered && times(entered, "return ") == 1 && times(c, "SetMode(") == 2 && times(c, "->Exit(") == 0);
-    /* One read of a device's memory, behind the three questions. */
-    CHECK(times(c, "(const volatile uint64_t *)") == 2 && before(c, "if (!u->enabled) return", "(u->base + 0x18)") &&
-          before(c, "stock_memory_pat_index(&view, u->base) < 0) return", "(u->base + 0x18)") &&
-          before(c, "stock_mtrr_type(&memory.mtrr, u->base) & 7) return", "(u->base + 0x18)"));
+    /* One place reads the IOMMU's registers, behind three questions about that very address: Enable, mapped
+     * to itself, uncached. The other read is of the firmware's page tables. */
+    CHECK(times(c, "(const volatile uint64_t *)") == 2 && times(c, "ip_iommu_registers(unit_read, ") == 1 &&
+          strstr(c, "    if (!u->enabled) return \"NOT ENABLED\";\n    if (!u->base) return \"NOT MAPPED\";\n"
+                    "    const uint64_t at = u->base + offset;\n    const char *why = device_closed(at);\n    if (why) return why;\n"
+                    "    *value = *(const volatile uint64_t *)at;\n    return 0;\n}") &&
+          strstr(c, "    if (!at || stock_memory_pat_index(&view, at) < 0) return \"NOT MAPPED\";\n"
+                    "    return stock_mtrr_type(&memory.mtrr, at) & 7 ? \"NOT UNCACHED\" : 0;\n}"));
+    /* Configuration space by memory: behind the same two questions and the comparison with the ports. */
+    CHECK(times(c, "ip_mmcfg_read(") == 2 && times(c, "page_read") == 2 &&
+          strstr(c, "        why = device_closed(page_at);\n    }\n"
+                    "    if (!why && ip_mmcfg_read(page_at) != ip_card_read(0, at)) why = \"PCI MCFG DIFFERS\";\n") &&
+          before(c, "if (why) { text(\":STOP=\"); text(why); end(); return; }\n    ip_iommu_extended(", "ip_iommu_extended("));
     /* The answer about `link` is the loader's: its rule for the place, and its two steps in its order. */
     CHECK(strstr(c, "why = ip_shut_way(l, link_port.at, link_port.visible, s);") && times(c, "shut_choose(") == 1 &&
           times(c, "shut_ask(") == 1 && before(c, "shut_choose(", "shut_ask(") && strstr(c, "if (!ask_have) return \"NOT ASKED\";"));
