@@ -4,12 +4,16 @@
  * The hold. The gate of the nested map is closed (ip_smp.h), and every other processor is outside the guest
  * until it opens. Nothing of the guest runs then, so all that one hold reads was there at the same moment:
  *
- *   it runs guest code       a kick gets it out between two instructions
- *   it is in a delivery      the exit interrupts it, and behind the hold it is made again (ip_event.h)
+ *   it runs guest code       a kick gets it out between two instructions, or between two steps of a repeated
+ *                            string instruction, which can be interrupted there (p. 713)
+ *   it is in a delivery      the exit interrupts it (p. 993), and behind the hold it is made again (ip_event.h).
+ *                            A part of its frame can be on the stack by then: an inference, no page says it
  *   an interrupt is pending  it stays so: an exit clears GIF (p. 991), which holds it (p. 1015). A wait sets GIF
  *                            again for moments (ip_window()), and IF is 0 in them
  *   it sleeps in HLT         the kick gets it out as well
  *   it is being started      it has no guest code to run before it comes to the gate, and waits there
+ *   it was never started     it is where the firmware left it (IpSmpForeign), and is not held. It runs no code
+ *                            of the guest's, but it has the memory
  *
  * How long. IP_COPY_HOLD for the work, looked at behind every entry and every page, whatever was asked for.
  * Before it comes the time until all are out, most often far less; it has the bound of every closing
@@ -18,9 +22,9 @@
  * How often. A bound for one hold is none for a stream of them: with each hold right behind the last one the
  * guest would have next to no time. So behind a hold the gate stays open for as long as the hold was, with its
  * closing, and for IP_COPY_PAUSE at least. An order before that is refused (ip_copy_soon) and holds nobody. However
- * many copies are ordered, and by whatever carrier, they take at most half of the machine's time. That is a rule for
- * copies only. Other orders close the gate as well, for registers, a site or a watch, each for a short work, and
- * nothing but the speed of the line keeps them apart.
+ * many copies are ordered, and by whatever carrier, they take at most half of the machine's time. Behind every order
+ * of the PC, whatever it is for, the machine runs as long as it has lasted (ip_serial_rest()). That has no shortest
+ * time, and this one holds for whoever orders a copy.
  *
  * More than one hold can take. Two ways were compared:
  *
@@ -41,9 +45,16 @@
  *
  * What the analyst can conclude: two pages of the same part were in memory together. What he cannot: anything
  * about two pages of different parts; that a page was not there because it is missing from the list (an entry
- * of zero says nothing and is not listed); what a page in the page file holds. DMA goes on during a hold, so a
- * page that a device was writing can be half old. So does the firmware's SMM: an SMI is let in while a processor
+ * of zero says nothing and is not listed); that one with IpCopyAbsent was not in memory. DMA goes on during a hold,
+ * so a page that a device was writing can be half old. So does the firmware's SMM: an SMI is let in while a processor
  * waits, and what its handler writes is not seen here. The clocks run on, so the guest can notice a hold.
+ *
+ * Absent means that the entry is not present in the page tables, and no more. The page can still be in memory:
+ * Windows keeps one that it has taken from a process in RAM until it is used again or the frame is needed
+ * (learn.microsoft.com/en-us/windows/win32/memory/working-set), and a program can have its own pages taken, on
+ * purpose too, to hide them from a copy. So the record has the entry as it is. Whether it names a frame, and in which
+ * bits, is the format of that system and not known here. The analyst can take one from it and order that frame
+ * (IpSerialFrames). That is another hold, and by then the frame can belong to somebody else.
  *
  * Another process at the same address. The frame of a top table is given to somebody else when a process has
  * ended. So the entries of the top table are kept, and the next part of the same process counts those that
@@ -71,7 +82,7 @@ enum {
 typedef enum {
     IpCopyKept = 1, /**< in the store */
     IpCopyZero,     /**< all zeros, and so not in the store */
-    IpCopyAbsent,   /**< the entry is not present, and not zero. It is not fetched */
+    IpCopyAbsent,   /**< the entry is not present, and not zero. The page can still be in memory. It is not fetched */
     IpCopyRefused   /**< not read: not plain memory of the guest (ip_walk_plain()), or an entry that the
                      *   processor would not take or that is not WB (ip_walk_step()) */
 } IpCopyWhat;
@@ -107,14 +118,15 @@ typedef struct {
     uint64_t process; /**< 0: a copy of frames */
     uint64_t from, to; /**< as asked for; `to` is behind the last byte, 0 at the end of all addresses */
     uint64_t next;    /**< where the next part begins; 0 with IpCopyDone */
-    uint64_t records, kept;
-    uint64_t zero, absent, refused; /**< pages of 4 KiB */
+    uint64_t records;
+    uint64_t kept, zero, absent, refused; /**< pages of 4 KiB. More than there are records, where some share one */
     uint64_t moved;   /**< entries of the top table that were present in the last copy and lead elsewhere now; all
                        *   ones: the last copy was of something else */
     uint64_t tsc;     /**< the guest's, when all were out */
     uint64_t closing; /**< ticks until they were */
     uint64_t hold;    /**< ticks from the order to close until the gate opens, with `closing` */
-    uint64_t cr0, cr4, efer; /**< of the processor whose paging mode was used */
+    uint64_t cr0, cr4, efer; /**< of the processor whose paging mode was used; without EFER.SVME, which is the
+                              *   hypervisor's */
 } IpCopyTold;
 enum { IpCopyWords = sizeof(IpCopyTold) / 8 };
 
@@ -258,7 +270,7 @@ static inline void ip_copy_begin(IpCopy *s, const uint8_t *vmcb, uint64_t proces
     t->moved = same ? 0 : ~UINT64_C(0);
     t->cr0 = ip_vmcb64(vmcb, 0x558);
     t->cr4 = ip_vmcb64(vmcb, 0x548);
-    t->efer = ip_vmcb64(vmcb, 0x4d0);
+    t->efer = ip_vmcb64(vmcb, 0x4d0) & ~(uint64_t)IpEferSvme;
 }
 /** Words of the top table: in PAE mode it has four, and need not begin with a page (pp. 596, 600). */
 static inline unsigned ip_copy_tops(const IpCopy *s)

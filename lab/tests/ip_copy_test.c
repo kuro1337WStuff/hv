@@ -97,7 +97,7 @@ static int check_long(void)
     memory[4][I1 + 5] = 0x23457017; /* PCD: not WB */
     CHECK(!copy(0x1000, 0, LOWER, ALL) && t->number == 1 && t->end == IpCopyDone && !t->next && t->to == LOWER);
     CHECK(t->records == 4 && t->kept == 1 && t->zero == 1 && t->absent == 2 && t->refused == 1 && t->moved == ALL);
-    CHECK(t->process == 0x1000 && t->cr0 == 0x80010001 && t->cr4 == 0x20 && t->efer == 0x1d00);
+    CHECK(t->process == 0x1000 && t->cr0 == 0x80010001 && t->cr4 == 0x20 && t->efer == 0xd00); /* 1000h is not the guest's */
     CHECK(same(1, LINEAR, 0x123456789000, 0x8000123456789007, 1, 1, IpCopyKept, IpCopyW | IpCopyU, 12));
     CHECK(same(2, LINEAR + 0x1000, 0, away, 2, 0, IpCopyAbsent, 0, 12));
     CHECK(same(3, LINEAR + 0x4000, EMPTY, EMPTY | 5, 1, 0, IpCopyZero, IpCopyU | IpCopyX, 12));
