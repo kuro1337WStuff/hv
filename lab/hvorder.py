@@ -158,6 +158,7 @@ TOLD = ('number end process from to next records kept zero absent refused moved 
         'cr0 cr4 efer').split()                                                              # IpCopyTold
 PART_END = ('never', 'done', 'store full', 'list full', 'time over')                         # IpCopyEnd
 WHAT = ('?', 'kept', 'zero', 'absent', 'refused')                                            # IpCopyWhat
+PAGE_LINE = 'address frame entry pages size rights copy'.split()                             # page_line()
 UNKNOWN = 2**64 - 1  # `moved`, if the last copy was of something else
 COUNTS = 'session orders damaged listened looks busy gone bytes begun'.split()               # of State
 GENERAL = 'rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15'.split()
@@ -582,14 +583,23 @@ def part_path(folder, n, end='txt'):
 
 def read_part(folder, n):
     """@return its first line, the numbers of its IpCopyTold by their names, [(name of WHAT, address, pages, copy)]."""
-    with open(part_path(folder, n), encoding='ascii') as file:
-        text = file.read()
-    asked, head, *rest = text.splitlines() if text.count('\n') > 1 else ('', '')
-    told = {name: int(value, 0) for name, _, value in (word.partition('=') for word in head.split())}
-    if list(told) != TOLD or len(rest) != told['records'] or not text.endswith('\n'):
-        raise Refused(f'{part_path(folder, n)} is not a whole list of this program: take a new folder')
-    rows = ((line.split()[1], dict(word.partition('=')[::2] for word in line.split())) for line in rest)
-    return asked, told, [(what, *(int(row[name], 0) for name in ('address', 'pages', 'copy'))) for what, row in rows]
+    try:
+        with open(part_path(folder, n), encoding='ascii') as file:
+            text = file.read()
+        asked, head, *rest = text.splitlines()
+        told = {name: int(value, 0) for name, value in (word.split('=') for word in head.split())}
+        rows = []
+        for line in rest:
+            _, what, *some = line.split()
+            row = dict(word.split('=') for word in some)
+            if list(row) != PAGE_LINE:
+                raise ValueError(line)
+            rows.append((what, *(int(row[name], 0) for name in ('address', 'pages', 'copy'))))
+        if list(told) != TOLD or len(rows) != told['records'] or not text.endswith('\n'):
+            raise ValueError(head)
+    except ValueError:
+        raise Refused(f'{part_path(folder, n)} is not a whole list of this program: take a new folder') from None
+    return asked, told, rows
 
 
 def pages_there(folder, n, told):
@@ -1088,16 +1098,25 @@ class Analyst:
             file.write(page)
         return name
 
+    def span(self, text):
+        """@return the two numbers of FROM..TO, or None if it begins with no number: ..\\out has two points as well."""
+        first, points, last = text.partition('..')
+        if not points:
+            return None
+        try:
+            low = self.number(first)
+        except Refused:
+            return None
+        return low, self.number(last)
+
     def copy(self, process, *rest):
         low = high = 0
-        span = None
-        if len(rest) > 1:
-            first, _, last = rest[0].partition('..')
-            with contextlib.suppress(Refused):  # else it is a folder: ..\out has two points as well
-                span = self.number(first), self.number(last)
-                rest = rest[1:]
-        if len(rest) > 2:
-            raise Refused('copy: PROCESS [FROM..TO] FOLDER [SECONDS]')
+        span = self.span(rest[0])
+        if span:
+            rest = rest[1:]
+        # A range in the place of the folder would order all that a program can have.
+        if not 1 <= len(rest) <= 2 or self.span(rest[0]):
+            raise Refused('copy: PROCESS [FROM..TO] FOLDER [SECONDS], and a range is no FOLDER')
         if span:
             low, high = span[0] & -PAGE, (span[1] + PAGE - 1 & -PAGE) % 2**64
             if not 0 <= span[0] < span[1] <= 2**64 or low == high:  # both 0 would order all that a program can have

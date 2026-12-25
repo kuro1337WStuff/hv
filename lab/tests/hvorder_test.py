@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import io
 import os
+import re
 import struct
 import tempfile
 import unittest
@@ -670,15 +671,34 @@ class HvOrderTest(unittest.TestCase):
             self.assertEqual('', self.copying(board, f'copy {PROCESS:#x} 0xffffffffffffe000..0x10000000000000000 "{new}"'))
             self.assertEqual(self.holds(board), [(h.PART, PROCESS, 2**64 - 0x2000, 0)])
 
+    def test_copy_with_a_range_and_no_folder(self):
+        """The range does not become the folder of a copy of everything."""
+        with mock.patch.object(h.Analyst, 'parts') as parts:  # it would make the folder
+            for words, why in (('0x1000..0x3000', 'no FOLDER'), ('0x1000..0x3000 0x4000..0x5000', 'no FOLDER'),
+                               ('0x1000..0x3000 0x4000..0x5000 30', 'no FOLDER'), ('0x1000..0x30zz', 'not a number'),
+                               ('0x1000..0x30zz new', 'not a number'), ('0x1000..', 'not a number')):
+                self.assertIn(why, self.copying(Board(), f'copy {PROCESS:#x} {words}'), words)
+                parts.assert_not_called()
+            # Two points alone make no range.
+            for name in (r'..\out', '../out', 'out..2', r'.\1..2'):
+                self.assertEqual('', self.copying(Board(), f'copy {PROCESS:#x} {name}'), name)
+                parts.assert_called_once_with(h.PART, PROCESS, 0, 0, name)
+                parts.reset_mock()
+
     def test_copy_with_files_that_are_damaged(self):
         """Files that are not as they were written are named, and nobody goes on with them."""
         line = f'copy {PROCESS:#x} 0x10000..0x20000 "%s"'
         longer = lambda text: text + 'x' * 0x1000
+        without = lambda word: lambda text: re.sub(rf' {word}=\S+(?=[^\n]*\n\Z)', '', text)  # in the last line, which stays a line
         damages = {'without its last end': ('part-1.txt', str.rstrip),
                    'in a line': ('part-2.txt', lambda text: text[:text.rindex(' rights=')]),
                    'between two lines': ('part-1.txt', lambda text: text[:text.rindex('\n', 0, -1) + 1]),
                    'behind the first line': ('part-2.txt', lambda text: text[:text.index('\n') + 1]),
                    'empty': ('part-2.txt', lambda text: ''),
+                   **{f'without {word}': ('part-2.txt', without(word)) for word in h.PAGE_LINE},
+                   'with a word that is no number': ('part-1.txt', lambda text: text.replace(' pages=1 ', ' pages=? ', 1)),
+                   'without what it is': ('part-1.txt', lambda text: text.replace('page kept ', '', 1)),
+                   'with no number in the head': ('part-1.txt', lambda text: text.replace(' kept=0x', ' kept=?', 1)),
                    'a page more': ('part-2.bin', longer), 'a page more before': ('part-1.bin', longer)}
         for what, (name, damage) in damages.items():
             with tempfile.TemporaryDirectory() as folder:
