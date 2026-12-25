@@ -50,6 +50,25 @@ standard input, one in a line, and the session is kept until its end.
                                that were written and run again. Says what is missing, names the pages as
                                `tracking` does, and fails for it; again with the same FOLDER it goes on
                                where it was
+    copy PROCESS [FROM..TO] FOLDER [SECONDS]
+                               the memory of a process as it is at one moment. That machine stands still
+                               while its hypervisor copies the pages into a store of its own, 50 ms at most
+                               and the time until all processors have stopped; then they are fetched while
+                               it runs. Without FROM..TO all that a program can have; the kernel's half only
+                               by such a range. What one hold cannot take comes in further parts, each of a
+                               moment of its own: two pages of one part were in memory together, and of two
+                               parts nobody can say that. Give a range for what has to be in one part.
+                               Says before it fetches how long that takes: a page is 5.5 KB on the line,
+                               half a second at best. It can be broken off, by SECONDS too: again with the
+                               same FOLDER it goes on, and takes the rest of a part from the store as long
+                               as nobody has made another copy. Part N is part-N.txt, a line for each page
+                               and each entry that has none, and part-N.bin, the pages with copy=1, 2 and so
+                               on one after the other. Pages of zeros are in the list only. Not there, and
+                               told: pages that are not in memory, with what their entry says; devices and
+                               the hypervisor's own memory, which it never reads. Fails if the process seems
+                               to have ended between two parts
+    frames ADDRESS PAGES FOLDER [SECONDS]
+                               the same for physical pages, whoever they belong to
     arm [--view] ADDRESS [PROCESS [CPL]] | disarm SITE | again SITE | site SITE
                                with --view it hits only in the process that is watched, and the same
                                address costs nothing in any other. It goes down with the watch
@@ -98,16 +117,18 @@ import zlib
 BEGIN, END, TAKEN = 0xC0, 0xC1, 0xE0
 HELLO, BYE, STATE, PROCESSORS, REGISTERS, PHYSICAL, MEMORY, PROCESSES, RESUME = range(1, 10)
 ARM, DISARM, AGAIN, SITE, RECORD, WATCH, UNWATCH, WATCHING, TRACK, UNTRACK, TRACKING, CAUGHT, COPY, OPENED = range(16, 30)
+PART, FRAMES, PART_NOW, PART_LIST, PART_PAGE = range(30, 35)
 REFUSED = 0xFF
 KEEP, SILENCE = 1, 2  # of Bye
 VIEW = 0x100  # beside the privilege level of a site
 KEEP_FIRST, KEEP_LAST = 1, 2  # of Track
-VERSION, PAGE = 4, 0x1000
+VERSION, PAGE = 5, 0x1000
 LONGEST = 8 * (PAGE + 8) // 6  # six-bit values of the longest answer: a page of memory
 NAMES = {HELLO: 'hello', BYE: 'bye', STATE: 'state', PROCESSORS: 'processors', REGISTERS: 'registers', PHYSICAL: 'physical',
          MEMORY: 'memory', PROCESSES: 'processes', RESUME: 'resume', ARM: 'arm', DISARM: 'disarm', AGAIN: 'again', SITE: 'site', RECORD: 'record',
          WATCH: 'watch', UNWATCH: 'unwatch', WATCHING: 'watching', TRACK: 'track', UNTRACK: 'untrack', TRACKING: 'tracking',
-         CAUGHT: 'caught', COPY: 'copy', OPENED: 'opened'}
+         CAUGHT: 'caught', COPY: 'copy', OPENED: 'opened', PART: 'part', FRAMES: 'frames', PART_NOW: 'last part',
+         PART_LIST: 'list of a part', PART_PAGE: 'page of a part'}
 STATES = ('foreign', 'inited', 'starting', 'guest', 'leaving', 'ready', 'reset', 'stopped')  # IpSmpState
 DOWN = ('up', 'order', 'paused: breakpoint repeated', 'foreign hits', 'session', 'watch ended')  # IpDebugDown
 OVER = ('on', 'order', 'too many writes from outside', 'session')                            # IpViewOver
@@ -117,6 +138,11 @@ WHY = ('?', 'first', 'again', 'opened', 'closed')                               
 STORED = ('?', 'new', 'known', 'no room')                                                    # IpTrackStored
 SEEN = ('records copies full full_first skipped first again kernel written walked outside opened closed changed same '
         'longest stale blind frames spent').split()                                          # IpTrackSeen
+TOLD = ('number end process from to next records kept zero absent refused moved tsc closing hold '
+        'cr0 cr4 efer').split()                                                              # IpCopyTold
+PART_END = ('never', 'done', 'store full', 'list full', 'time over')                         # IpCopyEnd
+WHAT = ('?', 'kept', 'zero', 'absent', 'refused')                                            # IpCopyWhat
+UNKNOWN = 2**64 - 1  # `moved`, if the last copy was of something else
 COUNTS = 'session orders damaged listened looks busy gone bytes begun'.split()               # of State
 GENERAL = 'rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15'.split()
 OTHERS = 'rip rflags cr0 cr2 cr3 cr4 efer dr6 dr7'.split()
@@ -442,7 +468,8 @@ class Session:
 FORMS = {HELLO: (48, 0), RESUME: (48, 0), BYE: (0, 0), STATE: (72, 0), PROCESSORS: (0, 24), PROCESSES: (8, 32),
          REGISTERS: (392, 0), ARM: (16, 0), DISARM: (16, 0), AGAIN: (16, 0), SITE: (40, 48), RECORD: (16, 208),
          WATCH: (8, 0), UNWATCH: (8, 0), WATCHING: (40, 72), TRACK: (8, 0), UNTRACK: (8, 0), TRACKING: (48 + 8 * len(SEEN), 0),
-         CAUGHT: (8, 128), COPY: (PAGE, 0), OPENED: (8, 88)}
+         CAUGHT: (8, 128), COPY: (PAGE, 0), OPENED: (8, 88), PART: (8 * len(TOLD), 0), FRAMES: (8 * len(TOLD), 0),
+         PART_NOW: (8 * len(TOLD), 0), PART_LIST: (0, 40), PART_PAGE: (PAGE, 0)}
 
 
 def checked(kind, body):
@@ -505,6 +532,48 @@ def frame_line(f, hz=None):
             f'changed={f.changed} longest={time_text(f.longest, hz)} lost={f.lost}' + (' cannot be copied' if f.state == BLIND else ''))
 
 
+Page = collections.namedtuple('Page', 'linear frame entry pages copy what rights shift')
+
+
+def pages(body):
+    """The IpCopyRecords, 40 bytes each, in an answer to PART_LIST."""
+    return [Page(*struct.unpack_from('<4QI3Bx', body, at)) for at in range(0, len(body), 40)]
+
+
+def page_line(r):
+    rights = ''.join(name if r.rights & bit else '-' for bit, name in ((1, 'w'), (4, 'x'), (2, 'u')))
+    return (f'page {down_name(r.what, WHAT)} address={r.linear:#x} frame={r.frame:#x} entry={r.entry:#x} pages={r.pages} '
+            f'size={1 << r.shift:#x} rights={rights} copy={r.copy}')
+
+
+def part_line(told, hz=None):
+    t = dict(zip(TOLD, told))
+    moved = 'unknown' if t['moved'] == UNKNOWN else t['moved']
+    return (f'part number={t["number"]} {down_name(t["end"], PART_END)} process={t["process"]:#x} from={t["from"]:#x} to={t["to"]:#x} '
+            f'next={t["next"]:#x} records={t["records"]} kept={t["kept"]} zero={t["zero"]} absent={t["absent"]} refused={t["refused"]} '
+            f'moved={moved} tsc={t["tsc"]} closing={time_text(t["closing"], hz)} hold={time_text(t["hold"], hz)}')
+
+
+def on_line(size):
+    """Bytes on the line of an answer with so many in its body."""
+    return 2 + (8 * (size + 8) + 5) // 6
+
+
+def part_path(folder, n, end='txt'):
+    return os.path.join(folder, f'part-{n}.{end}')
+
+
+def read_part(folder, n):
+    """@return its first line, the numbers of its IpCopyTold by their names, {copy: address}."""
+    with open(part_path(folder, n), encoding='ascii') as file:
+        asked, head, *rest = file.read().splitlines()
+    told = {name: int(value, 0) for name, _, value in (word.partition('=') for word in head.split())}
+    if list(told) != TOLD:
+        raise Refused(f'{part_path(folder, n)} is not a list of this program')
+    rows = (dict(word.partition('=')[::2] for word in line.split()) for line in rest)
+    return asked, told, {int(row['copy']): int(row['address'], 0) for row in rows if row['copy'] != '0'}
+
+
 def list_path(folder, ident, every):
     """The name for the list of these records. A file with a record that is not among them stays: the IDs begin
     at 1 again when that machine starts anew, and with --last old records go."""
@@ -542,7 +611,7 @@ def show(kind, body, address=0, since=None, hz=None):
         return
     kind &= 0x7F
     w = words(body)
-    if kind in (PHYSICAL, MEMORY, COPY):
+    if kind in (PHYSICAL, MEMORY, COPY, PART_PAGE):
         yield from dump(address, body)
     elif kind in (HELLO, RESUME):
         yield f'{NAMES[kind]} version={w[0]} window={w[1]} processors={w[2]} hz={w[3]} tsc={w[4]} exits={w[5]}'
@@ -596,6 +665,11 @@ def show(kind, body, address=0, since=None, hz=None):
     elif kind == OPENED:
         for f in frames(body):
             yield frame_line(f, hz)
+    elif kind in (PART, FRAMES, PART_NOW):
+        yield part_line(w, hz)
+    elif kind == PART_LIST:
+        for r in pages(body):
+            yield page_line(r)
     elif kind == WATCHING and not w[0]:
         yield 'watching nothing so far'
     elif kind == WATCHING:
@@ -958,6 +1032,124 @@ class Analyst:
             file.write(page)
         return name
 
+    def copy(self, process, *rest):
+        low = high = 0
+        if len(rest) > 1:
+            first, _, last = rest[0].partition('..')
+            with contextlib.suppress(Refused):  # else it is a folder: ..\out has two points as well
+                low, high = self.number(first) & -PAGE, (self.number(last) + PAGE - 1 & -PAGE) % 2**64
+                rest = rest[1:]
+        if len(rest) > 2:
+            raise Refused('copy: PROCESS [FROM..TO] FOLDER [SECONDS]')
+        self.parts(PART, self.process(process), low, high, *rest)
+
+    def frames(self, address, count, folder, seconds=None):
+        low = self.number(address)
+        self.parts(FRAMES, 0, low, low + int(count, 0) * PAGE, folder, seconds)
+
+    def parts(self, kind, process, low, high, folder, seconds=None):
+        """Copy one part after the other, and go on with what the folder has.
+        @param high 0 with `low` 0: all that a program can have."""
+        end = time.monotonic() + float(seconds) if seconds else None
+        asked = f'copy process={process:#x} asked={low:#x}..{high:#x}'
+        os.makedirs(folder, exist_ok=True)
+        n = 0
+        while os.path.exists(part_path(folder, n + 1)):
+            n += 1
+            if read_part(folder, n)[0] != asked:
+                raise Refused(f'{folder} has another copy, of {read_part(folder, n)[0][5:]}: take a new folder')
+        if n:
+            self.out(f'goes on with part {n} of {folder}')
+        at, to = low, high
+        while True:
+            if n:
+                _, told, copies = read_part(folder, n)
+                if n > 1 and told['moved'] not in (0, UNKNOWN):
+                    raise Refused(f'copy: {told["moved"]} entries of the top page table lead elsewhere since part {n - 1}: the process has '
+                                  f'most likely ended, and part {n} is of another one. The parts before it are good')
+                got = self.fetch(folder, n, told, end)
+                at, to = told['next'], told['to']
+                if got < told['kept']:
+                    at = copies[got + 1]
+                    self.out(f'part {n} has only {got} of {told["kept"]} pages: that machine has made another copy since, or has started '
+                             f'anew. The rest comes from another moment, in part {n + 1}')
+                elif told['end'] == PART_END.index('done'):
+                    break
+            order = (process, at, to) if kind == PART else (at, (to - at) // PAGE)
+            told = words(self.s.ask(kind, *order))
+            n += 1
+            self.out(f'{part_line(told, self.s.hz)} file={os.path.basename(part_path(folder, n))}')
+            if n > 1 and told[TOLD.index('moved')] == UNKNOWN and kind == PART:
+                self.out(f'part {n}: nobody can tell that it is still the same process, as another copy was made since part {n - 1}')
+            self.list_part(folder, n, asked, told)
+        self.copied(folder, n)
+
+    def list_part(self, folder, n, asked, told):
+        """Fetch the list of the last part, and write it when it is whole."""
+        every = []
+        while len(every) < told[TOLD.index('records')]:
+            some = pages(self.s.ask(PART_LIST, told[0], len(every) + 1))
+            if not some:
+                raise Refused(f'copy: the list of part {n} ends behind {len(every)} records')
+            every += some
+        path = part_path(folder, n)
+        with contextlib.suppress(FileNotFoundError):  # of a list that was not whole
+            os.remove(part_path(folder, n, 'bin'))
+        with open(path + '.new', 'w', encoding='ascii') as file:
+            file.write(f'{asked}\n{" ".join(f"{name}={value:#x}" for name, value in zip(TOLD, told))}\n')
+            file.writelines(f'{page_line(r)}\n' for r in every)
+        os.replace(path + '.new', path)
+
+    def fetch(self, folder, n, told, end):
+        """Fetch the pages of a part that its file does not have yet.
+        @return how many it has. Fewer than there are: the store has another copy now."""
+        with open(part_path(folder, n, 'bin'), 'ab') as file:
+            got = file.tell() // PAGE
+            file.truncate(got * PAGE)
+            if got >= told['kept']:
+                return got
+            now = dict(zip(TOLD, words(self.s.ask(PART_NOW))))
+            if (now['number'], now['tsc']) != (told['number'], told['tsc']):  # the numbers begin anew with that machine
+                return got
+            begin = time.monotonic()
+            size = len(self.s.ask(PART_LIST, told['number'], 1))  # how fast is this line?
+            each = (time.monotonic() - begin) / on_line(size) * on_line(PAGE)
+            left = told['kept'] - got
+            self.out(f'part {n}: {left} pages to fetch, about {left * each / 60:.1f} minutes' +
+                     ('' if told['end'] == PART_END.index('done') else ', and more parts behind it'))
+            said = time.monotonic()
+            while got < told['kept']:
+                if end is not None and time.monotonic() >= end:
+                    raise Refused(f'copy: broken off, with {got} of {told["kept"]} pages of part {n}. The same command goes on')
+                try:
+                    page = self.s.ask(PART_PAGE, told['number'], got + 1)
+                except Refused as error:
+                    if 'COPY ANOTHER' not in str(error):
+                        raise
+                    return got
+                file.write(page)
+                file.flush()
+                got += 1
+                if time.monotonic() - said > 60:
+                    said = time.monotonic()
+                    self.out(f'part {n}: {got} of {told["kept"]} pages')
+        return got
+
+    def copied(self, folder, count):
+        """What is there, and what is missing."""
+        total = collections.Counter()
+        for n in range(1, count + 1):
+            told = read_part(folder, n)[1]
+            total.update({name: told[name] for name in ('zero', 'absent', 'refused')})
+            total['files'] += os.path.getsize(part_path(folder, n, 'bin')) // PAGE
+        self.out(f'copied parts={count} pages={total["files"]} zero={total["zero"]} folder={folder}')
+        if count > 1:
+            self.out(f'copied at {count} moments: pages of one part were in memory together, and of two parts nobody can say that')
+        if total['absent']:
+            self.out(f'missing absent={total["absent"]}: pages that are not in memory. The list has what their entries say')
+        if total['refused']:
+            self.out(f'missing refused={total["refused"]}: devices, memory of the hypervisor, or entries that no processor takes')
+
     def physical(self, address, size):
         self.show(PHYSICAL, self.number(address), int(size, 0), address=self.number(address))
 
@@ -973,6 +1165,7 @@ class Analyst:
         more = {'physical': (self.physical, 2, 2), 'memory': (self.memory, 3, 3), 'find': (self.find, 1, 2),
                 'arm': (self.arm, 1, 4), 'watch': (self.watch, 1, 2), 'records': (self.records, 0, 1),
                 'track': (self.track, 0, 1), 'tracking': (self.tracking, 0, 0), 'caught': (self.caught, 0, 1), 'save': (self.save, 1, 99),
+                'copy': (self.copy, 2, 4), 'frames': (self.frames, 3, 4),
                 'sleep': (lambda seconds: self.s.sleep(float(seconds)), 1, 1), 'leave': (self.leave, 1, 2), 'quiet': (self.quiet, 0, 0)}
         try:
             if name in plain and len(rest) == plain[name][1]:
@@ -984,9 +1177,9 @@ class Analyst:
         except (ValueError, struct.error) as error:
             raise Refused(f'{line}: {error}') from None
         except OSError as error:
-            if name != 'save':  # else it is --log or --raw, whose error ends the session
+            if name not in ('save', 'copy', 'frames'):  # else it is --log or --raw, whose error ends the session
                 raise
-            raise Refused(f'save: {error}') from None
+            raise Refused(f'{name}: {error}') from None
 
 
 def typed(session):

@@ -816,6 +816,8 @@ HOST_CASES = (
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_VIEW=5 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc2 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_TRACK=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xb9 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_TRACK=4 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xbc /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_COPY=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xb6 /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_COPY=3 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xb8 /DEXPECT_RESET=0'),
 )
 # Defines hv_config.h must refuse to compile, with the start of its #error text.
 INVALID_CASES = (
@@ -915,6 +917,11 @@ INVALID_CASES = (
     ('/DHV_INPLACE=1 /DHV_IP_TRACK=1 /DHV_IP_VIEW=1', 'hv_config.h: HV_IP_TRACK is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_TRACK=1 /DHV_IP_COST=1', 'hv_config.h: HV_IP_COST is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_TRACK=1 /DHV_WIRE=0', 'hv_config.h: HV_IP_TRACK needs HV_WIRE = 1'),
+    ('/DHV_INPLACE=1 /DHV_IP_COPY=4', 'hv_config.h: HV_IP_COPY is 0 to 3'),
+    ('/DHV_IP_COPY=1', 'hv_config.h: HV_IP_COPY is built with HV_INPLACE = 1 and no other variant'),
+    ('/DHV_INPLACE=1 /DHV_IP_COPY=1 /DHV_IP_TRACK=1', 'hv_config.h: HV_IP_COPY is built with HV_INPLACE = 1'),
+    ('/DHV_INPLACE=1 /DHV_IP_COPY=1 /DHV_IP_COST=1', 'hv_config.h: HV_IP_COST is built with HV_INPLACE = 1'),
+    ('/DHV_INPLACE=1 /DHV_IP_COPY=1 /DHV_WIRE=0', 'hv_config.h: HV_IP_COPY needs HV_WIRE = 1'),
 )
 
 
@@ -1590,6 +1597,7 @@ class Rules(unittest.TestCase):
             '(0xc7 + HV_IP_ORDERS)': upto('HV_IP_ORDERS'),
             '(0xcb + HV_IP_VIEW)': range(1, 5),       # 5 has a line of its own
             '(0xb8 + HV_IP_TRACK)': upto('HV_IP_TRACK'),
+            '(0xb5 + HV_IP_COPY)': upto('HV_IP_COPY'),
             '(0xd0 + HV_FAULT_IP)': range(17),        # from 17 on the branch below it
             '(0xea + HV_FAULT_IP)': upto('HV_FAULT_IP', 17),
             '(0xe2 + HV_FAULT_GUEST)': upto('HV_FAULT_GUEST', 0),

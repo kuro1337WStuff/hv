@@ -108,6 +108,9 @@
 #include "ip_listen.h"
 #include "ip_track_map.h"
 #endif
+#if HV_COPIES
+#include "ip_copy.h"
+#endif
 #if HV_WIRE
 #include "ip_orders.h"
 #endif
@@ -261,9 +264,15 @@ typedef struct {
 } IpHv;
 _Static_assert(offsetof(IpHv, block) % 0x1000 == 0, "pages are whole");
 #define IP_HV_BYTES ((sizeof(IpHv) + 0xfff) & ~(size_t)0xfff)
-/** What the tracking needs in the block: its record, and nested tables beside those of ip_map_pages(). */
+/** What the tracking needs in the block: its record, with the store of ip_copy.h behind it, and nested tables
+ * beside those of ip_map_pages(). */
 #if HV_TRACKS
-#define IP_TRACK_BYTES ((sizeof(IpTrack) + 0xfff) & ~(size_t)0xfff)
+#define IP_TRACK_OWN ((sizeof(IpTrack) + 0xfff) & ~(size_t)0xfff)
+#if HV_COPIES
+#define IP_TRACK_BYTES (IP_TRACK_OWN + ((sizeof(IpCopy) + 0xfff) & ~(size_t)0xfff))
+#else
+#define IP_TRACK_BYTES IP_TRACK_OWN
+#endif
 #define IP_TRACK_TABLES ((uint32_t)IpTrackTables)
 #else
 #define IP_TRACK_BYTES ((size_t)0)
@@ -564,6 +573,9 @@ static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }
 #if HV_VIEWS
 #include "ip_watch.h"
 #endif
+#if HV_COPIES
+#include "ip_copying.h"
+#endif
 #if HV_IP_ORDERS
 #include "ip_serial.h"
 #endif
@@ -828,6 +840,19 @@ static int ip_exit_call(IpCpu *c)
     case IpCallTold: {
         uint64_t value;
         if (!ip_track_word(hv->track, (IpTrackTell)part[0], part[1], part[2], &value)) value = ~UINT64_C(0);
+        ip_vmcb_put64(c->vmcb, 0x5f8, value);
+        return 1;
+    }
+#endif
+#if HV_IP_COPY
+    case IpCallCopy: {
+        const char *why = part[0] ? ip_copy_process(c, part[0], part[1], part[2]) : ip_copy_frames(c, part[1], part[2]);
+        if (why) ip_stop(why);
+        return 1;
+    }
+    case IpCallPart: {
+        uint64_t value;
+        if (!ip_copy_word(ip_copy_store(hv), (IpCopyTell)part[0], part[1], part[2], &value)) value = ~UINT64_C(0);
         ip_vmcb_put64(c->vmcb, 0x5f8, value);
         return 1;
     }

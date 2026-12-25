@@ -11,8 +11,8 @@
  * characters, goes out as any text does (ip_log_in()). An order may have to wait for the other
  * processors: ip_map_take() and ip_map_close(), whose waits have their bounds and their names there.
  *
- * Reasons why an order is refused, beside those of ip_order.h, ip_debug.h, ip_view.h, ip_watch() and
- * ip_track_order():
+ * Reasons why an order is refused, beside those of ip_order.h, ip_debug.h, ip_view.h, ip_watch(),
+ * ip_track_order(), ip_copy_process() and ip_copy_frames():
  *   ORDER PROCESSOR         there is no processor with this number
  *   PROCESSOR NOT IN GUEST  it has not started, or it is about to start anew
  *   SITE NUMBER, SITE NOT ARMED, SITE NO DECODE
@@ -22,6 +22,8 @@
  *                           is and as WB: a device, the hypervisor's own, or the first page of all
  *                           (ip_guest_word())
  *   TRACK NO COPY           the store does not have this one: never made, or overwritten since
+ *   COPY ANOTHER            the last copy has another number: the one that is asked for is gone
+ *   COPY NO PAGE            it has no page with this number
  *
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46. */
 #ifndef HV_IP_SERIAL_H
@@ -101,6 +103,7 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
     IpSerialAnswer *a = &hv->line.answer;
     const IpSerialSession *s = &hv->line.session;
     const IpTrack *t = hv->track;
+    const IpCopy *copy = ip_copy_store(hv); /* only this processor makes one: to read it needs no lock */
     const uint64_t first = o->word[0];
     const char *why = 0;
     ip_answer_open(a, o->kind | 0x80u, o->number);
@@ -287,6 +290,30 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
         }
         ip_serial_put(next, p ? at : 0, 8);
         ip_map_done(0);
+        break;
+    }
+    case IpSerialPart:
+    case IpSerialFrames:
+        why = o->kind == IpSerialPart ? ip_copy_process(c, first, o->word[1], o->word[2]) : ip_copy_frames(c, first, o->word[1]);
+        if (c->sx) return;
+        if (why) break;
+        /* fall through */
+    case IpSerialPartNow:
+        for (unsigned i = 0; i < IpCopyWords; ++i) ip_answer_word(a, ((const uint64_t *)&copy->told)[i]);
+        break;
+    case IpSerialPartList: {
+        const IpCopyRecord *r;
+        uint8_t *to;
+        if (first != copy->told.number) { why = "COPY ANOTHER"; break; }
+        for (uint64_t n = o->word[1]; (r = ip_copy_record(copy, n)) != 0 && (to = ip_answer_room(a, sizeof *r)) != 0; ++n)
+            __movsb(to, (const unsigned char *)r, sizeof *r);
+        break;
+    }
+    case IpSerialPartPage: {
+        const uint8_t *page = ip_copy_page(copy, o->word[1]);
+        if (first != copy->told.number) why = "COPY ANOTHER";
+        else if (!page) why = "COPY NO PAGE";
+        else __movsb(ip_answer_room(a, IpSerialPage), page, IpSerialPage);
         break;
     }
     }

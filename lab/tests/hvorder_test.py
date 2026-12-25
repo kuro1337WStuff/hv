@@ -53,6 +53,7 @@ class Board:
         self.records = []
         self.track = [1, 1, 0, 1, 7, 2] + [0] * 20  # the answer to Tracking
         self.runs, self.pages, self.opened = [], {}, []  # caught records; copies by their number; frames
+        self.part, self.parts = ((0,) * 18, [], {}), []  # the last copy of a process, as part() makes them; those to come
 
     def write(self, data):
         assert len(data) <= self.room, 'more than the port can keep'
@@ -101,7 +102,7 @@ class Board:
     def _answer(self, kind, words):
         if kind in (h.HELLO, h.RESUME):
             self.on, self.room = True, self.window
-            return struct.pack('<6Q', 4, self.window, 2, 1000, 5000, 77)
+            return struct.pack('<6Q', 5, self.window, 2, 1000, 5000, 77)
         if kind == h.BYE:
             self.on = False
             return b''
@@ -135,6 +136,16 @@ class Board:
         if kind == h.OPENED:
             at = words[0]
             return struct.pack('<Q', at + 1 if at + 1 < len(self.opened) else 0) + b''.join(self.opened[at:at + 1])
+        if kind in (h.PART, h.FRAMES):
+            self.part = self.parts.pop(0)
+        if kind in (h.PART, h.FRAMES, h.PART_NOW):
+            return struct.pack('<18Q', *self.part[0])
+        if kind in (h.PART_LIST, h.PART_PAGE) and words[0] != self.part[0][0]:
+            return 'COPY ANOTHER'
+        if kind == h.PART_LIST:  # two in one answer
+            return b''.join(self.part[1][words[1] - 1:][:2])
+        if kind == h.PART_PAGE:
+            return self.part[2].get(words[1], 'COPY NO PAGE')
         return 'ORDER UNKNOWN'
 
 
@@ -147,6 +158,19 @@ def run(number, page, copy, why=2, stored=1, linear=0x401000, opens=0, efer=0x50
     """An IpTrackRecord of ip_track.h, field by field."""
     return (struct.pack('<9Q', number, 5000 + 1000 * number, PROCESS, linear, 0x7000, linear + 0x10, 0, 0x80050033, efer) +
             struct.pack('<3I', cs, copy, 1) + bytes([why, stored, 3, 0]) + hashlib.sha256(page).digest() + struct.pack('<Q', opens))
+
+
+def part(number, low, high, following=0, moved=0, process=PROCESS, absent=0):
+    """A copy of the pages from `low` on up to `following` or `high`: the IpCopyTold, the IpCopyRecords and the store."""
+    store, rows = {}, []
+    for n, linear in enumerate(range(low, following or high, 0x1000), 1):
+        store[n] = bytes([number, n]) * 0x800
+        rows.append(struct.pack('<4QI4B', linear, 0x700000 + 0x1000 * n, 0x700007 + 0x1000 * n, 1, n, 1, 3, 12, 0))
+    if absent:
+        rows.append(struct.pack('<4QI4B', 0x900000, 0, 0xABC0E0, absent, 0, 3, 0, 12, 0))
+    told = (number, 4 if following else 1, process, low, high, following, len(rows), len(store), 0, absent, 0, moved, 5000 + number, 20, 70,
+            0x80050033, 0x6F8, 0xD01)
+    return told, rows, store
 
 
 class HvOrderTest(unittest.TestCase):
@@ -518,6 +542,97 @@ class HvOrderTest(unittest.TestCase):
             analyst.do(command)
         self.assertEqual(analyst.sites, {0: 4, 1: 2})
 
+    def copying(self, board, line):
+        """@return why it was refused, or None."""
+        self.lines = []
+        try:
+            h.Analyst(self.session(board), self.lines.append).do(line)
+        except h.Refused as error:
+            return str(error)
+
+    def holds(self, board):
+        return [order for order in board.done if order[0] in (h.PART, h.FRAMES)]
+
+    def test_copy(self):
+        end = 1 << 47
+        with tempfile.TemporaryDirectory() as folder:
+            board = Board()
+            first, second = part(1, 0x10000, end, 0x13000, moved=h.UNKNOWN), part(2, 0x13000, 0x15000, absent=7)
+            board.parts = [first, second]
+            self.assertIsNone(self.copying(board, f'copy {PROCESS:#x} "{folder}"'))
+            self.assertEqual(self.holds(board), [(h.PART, PROCESS, 0, 0), (h.PART, PROCESS, 0x13000, end)])
+            for n, (_, rows, store) in enumerate((first, second), 1):
+                with open(os.path.join(folder, f'part-{n}.bin'), 'rb') as file:
+                    self.assertEqual(file.read(), b''.join(store.values()))
+                with open(os.path.join(folder, f'part-{n}.txt'), encoding='ascii') as file:
+                    self.assertEqual(len(file.read().splitlines()), 2 + len(rows))
+            with open(os.path.join(folder, 'part-2.txt'), encoding='ascii') as file:
+                text = file.read()
+            self.assertIn('page kept address=0x14000 frame=0x702000 entry=0x702007 pages=1 size=0x1000 rights=w-u copy=2\n', text)
+            self.assertIn('page absent address=0x900000 frame=0x0 entry=0xabc0e0 pages=7 size=0x1000 rights=--- copy=0\n', text)
+            shown = '\n'.join(self.lines)
+            self.assertIn('hold=70.000ms', shown)
+            self.assertLess(shown.index('3 pages to fetch, about'), shown.index('part number=2'))
+            for word in ('and more parts behind it', 'copied parts=2 pages=5', 'copied at 2 moments', 'missing absent=7'):
+                self.assertIn(word, shown)
+            # All is there: no other hold, and nothing is fetched again.
+            board.done.clear()
+            self.assertIsNone(self.copying(board, f'copy {PROCESS:#x} "{folder}"'))
+            self.assertFalse([order for order in board.done if order[0] in (h.PART, h.PART_PAGE)])
+            # The folder is for this copy only.
+            self.assertIn('has another copy', self.copying(board, f'copy {PROCESS:#x} 0x10000..0x12000 "{folder}"'))
+            self.assertFalse(self.holds(board))
+
+    def test_copy_goes_on(self):
+        line = f'copy {PROCESS:#x} 0x10010..0x12001 "%s"'
+        with tempfile.TemporaryDirectory() as folder:
+            board = Board()
+            board.parts = [part(1, 0x10000, 0x13000), part(2, 0x11000, 0x13000, moved=h.UNKNOWN)]
+            self.assertIn('broken off, with 0 of 3 pages of part 1', self.copying(board, line % folder + ' 0'))
+            self.assertEqual(self.holds(board), [(h.PART, PROCESS, 0x10000, 0x13000)])  # whole pages
+            with open(os.path.join(folder, 'part-1.bin'), 'wb') as file:
+                file.write(board.part[2][1] + b'half of one')
+            # From the store, behind the page that is there, and without another hold.
+            whole = os.path.join(folder, 'whole')
+            os.mkdir(whole)
+            for name in ('part-1.bin', 'part-1.txt'):
+                with open(os.path.join(folder, name), 'rb') as one, open(os.path.join(whole, name), 'wb') as other:
+                    other.write(one.read())
+            board.done.clear()
+            self.assertIsNone(self.copying(board, line % whole))
+            self.assertEqual([order[2] for order in board.done if order[0] == h.PART_PAGE], [2, 3])
+            self.assertFalse(self.holds(board))
+            with open(os.path.join(whole, 'part-1.bin'), 'rb') as file:
+                self.assertEqual(file.read(), b''.join(board.part[2].values()))
+            # The store has another copy, with the same number as that machine has started anew: another part has the rest.
+            board.part = ((*board.part[0][:12], 99, *board.part[0][13:]), *board.part[1:])
+            self.assertIsNone(self.copying(board, line % folder))
+            self.assertEqual(self.holds(board), [(h.PART, PROCESS, 0x11000, 0x13000)])
+            shown = '\n'.join(self.lines)
+            self.assertIn('part 1 has only 1 of 3 pages', shown)
+            self.assertIn('nobody can tell that it is still the same process', shown)
+            self.assertIn('copied parts=2 pages=3', shown)
+
+    def test_copy_of_a_process_that_has_ended(self):
+        with tempfile.TemporaryDirectory() as folder:
+            board = Board()
+            board.parts = [part(1, 0x10000, 0x20000, 0x11000), part(2, 0x11000, 0x20000, moved=2)]
+            for _ in range(2):  # the next part would pass as the same process as the second one
+                self.assertIn('most likely ended', self.copying(board, f'copy {PROCESS:#x} 0x10000..0x20000 "{folder}"'))
+                self.assertEqual(len(self.holds(board)), 2)
+            self.assertFalse(os.path.exists(os.path.join(folder, 'part-2.bin')))
+
+    def test_copy_of_frames(self):
+        with tempfile.TemporaryDirectory() as folder:
+            board = Board()
+            board.parts = [part(1, 0x10000, 0x14000, 0x11000, process=0), part(2, 0x11000, 0x14000, moved=h.UNKNOWN, process=0)]
+            self.assertIsNone(self.copying(board, f'frames 0x10000 4 "{folder}"'))
+            self.assertEqual(self.holds(board), [(h.FRAMES, 0x10000, 4), (h.FRAMES, 0x11000, 3)])
+            self.assertNotIn('nobody can tell that it', '\n'.join(self.lines))
+            # A folder that cannot be made is an error of this command, and the session goes on.
+            self.assertTrue(self.copying(board, f'frames 0x10000 4 "{os.path.join(folder, "part-1.txt")}"').startswith('frames: '))
+            self.assertEqual(len(self.holds(board)), 2)
+
     def test_fifo_is_switched_off(self):
         """Behind Hello the port keeps one byte of those that come together, whatever Hello has said."""
         class Shut(Board):
@@ -677,7 +792,7 @@ class HvOrderTest(unittest.TestCase):
     def test_replay(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, 'raw')
-            hello = h.frame(h.HELLO | 0x80, 1, struct.pack('<6Q', 4, 15, 2, 1000, 5000, 77))
+            hello = h.frame(h.HELLO | 0x80, 1, struct.pack('<6Q', 5, 15, 2, 1000, 5000, 77))
             hit = h.frame(h.RECORD | 0x80, 2, struct.pack('<2Q', 0, 0) + record())
             for damage, code in ((0, 0), (4, 1)):
                 with open(path, 'wb') as file:
