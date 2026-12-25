@@ -17,9 +17,10 @@
  * is not our loader. One that names a disk or a CD only is none, because the files there are looked at, and
  * one that names a program inside the firmware (4, 6; p. 381) is none either.
  * An entry counts also if its file or its device is not there: it may be away for this start only, and the
- * next start without our medium would find it again. The firmware may remove such an entry (p. 153), but need
- * not: one for a network card was there at 23 starts without the card (observed on VMware nested SVM). So
- * a person has to delete it, and the loader shows its number and name.
+ * next start without our medium would find it again. The firmware may take an invalid one out of BootOrder
+ * (p. 152) and remove one that no list names (p. 153), but need not, and neither page says that one without
+ * its device is invalid. One for a network card was there at 23 starts without the card (observed on VMware
+ * nested SVM). So a person has to delete it, and the loader shows its number and name.
  * No file on a volume has to be there for these, and so they are another way by themselves:
  *   - a network node: a MAC address, IPv4, IPv6 or URI (3 and 11, 12, 13, 24; pp. 357, 358, 373). The image
  *     comes from the network (pp. 169, 170);
