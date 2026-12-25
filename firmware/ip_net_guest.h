@@ -85,19 +85,25 @@ static inline uint8_t *ip_net_room(IpNet *n)
 {
     return !n->rings || n->sent - n->gone == IpNetPlaces ? 0 : (uint8_t *)n->rings->put.word;
 }
+/** The cable as its other end sees it, from a frame that has come from here. */
+static inline void ip_net_back(const uint8_t *frame, IpUdpCable *cable, IpUdpPeer *to)
+{
+    const uint8_t *ip = frame + IpUdpEther, *udp = ip + IpUdpIp4;
+    ip_udp_copy(cable->mac, frame, 6);
+    ip_udp_copy(cable->ip, ip + 16, 4);
+    ip_udp_copy(cable->pc, ip + 12, 4);
+    cable->port = (uint16_t)ip_udp_get(udp + 2);
+    ip_udp_copy(to->mac, frame + 6, 6);
+    to->port = (uint16_t)ip_udp_get(udp);
+}
 /** The PC's answer to the packet with the key. */
 static inline void ip_net_ready(IpNet *n, const uint8_t *frame, uint32_t bytes)
 {
-    const uint8_t *ip = frame + IpUdpEther, *udp = ip + IpUdpIp4, *key = frame + IpUdpText + IpLinkHead;
+    const uint8_t *key = frame + IpUdpText + IpLinkHead;
     if (bytes != IpUdpText + IpLinkHead + IpHmacKey || frame[IpUdpText + 32] != IpLinkToPc || frame[IpUdpText + 33] != IpLinkKey) return;
     IpUdpCable cable;
     IpUdpPeer to;
-    ip_udp_copy(cable.mac, frame, 6);
-    ip_udp_copy(cable.ip, ip + 16, 4);
-    ip_udp_copy(cable.pc, ip + 12, 4);
-    cable.port = (uint16_t)ip_udp_get(udp + 2);
-    ip_udp_copy(to.mac, frame + 6, 6);
-    to.port = (uint16_t)ip_udp_get(udp);
+    ip_net_back(frame, &cable, &to);
     IpNetPlace *draft = &n->rings->draft;
     uint8_t *out = (uint8_t *)draft->word, *text = out + IpUdpText;
     text[32] = IpLinkToHv;
