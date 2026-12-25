@@ -707,8 +707,10 @@ static VOID EFIAPI boot_services_end(EFI_EVENT event, VOID *context)
  * that a driver for serial ports meets the model of ip_uart.h and does not set up the real
  * log port anew; with HV_IP_LINK in front of it (connect_before()). The line comes first: a driver that
  * hangs is then seen as such. With HV_IP_LINK a second one, HV:IP:CONNECT:ODD, says how many answers were
- * neither success nor "no driver for it" (UEFI p. 269), and STATUS is the first of them: a disk whose driver
- * did not start is missing behind it.
+ * neither success nor EFI_NOT_FOUND, and STATUS is the first of them. 0 does not say that every driver has
+ * started: EFI_NOT_FOUND comes as well if there was one and it did not start, and one that did hides another that did
+ * not behind EFI_SUCCESS (UEFI p. 269). The disk of such a driver is missing. alone_disks() refuses if no other
+ * disk is there, and HV:IP:ALONE:NODISK names the controllers that nothing was seen behind (ip_shut_start.h).
  * @return the firmware's answer to the question for all handles. */
 static EFI_STATUS connect_all(void)
 {

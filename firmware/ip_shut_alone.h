@@ -123,22 +123,26 @@ static inline int ip_alone_own(const IpAloneOwn *own, const uint8_t *path, const
     return 1;
 }
 
+/** Does a path begin with another one?
+ * @param count of `with`, without its end. 0: that path is not known, and nothing begins with it. */
+static inline int ip_alone_begins(const uint8_t *path, uint32_t bytes, const uint8_t *with, uint32_t count)
+{
+    if (!count || count > bytes) return 0;
+    for (uint32_t i = 0; i < count; ++i) if (path[i] != with[i]) return 0;
+    return 1;
+}
 /** Is this the disk that our own volume is on? Its path is the beginning of ours then.
  * @param bytes of `path`, without its end. */
 static inline int ip_alone_medium(const IpAloneOwn *own, const uint8_t *path, uint32_t bytes)
 {
-    if (!bytes || bytes > own->bytes) return 0;
-    for (uint32_t i = 0; i < bytes; ++i) if (path[i] != own->volume[i]) return 0;
-    return 1;
+    return ip_alone_begins(own->volume, own->bytes, path, bytes);
 }
 
 /** Is a volume with this path on our own medium?
  * @param bytes of `path`, without its end. */
 static inline int ip_alone_on(const IpAloneOwn *own, const uint8_t *path, uint32_t bytes)
 {
-    if (!own->medium || bytes < own->medium) return 0;
-    for (uint32_t i = 0; i < own->medium; ++i) if (path[i] != own->volume[i]) return 0;
-    return 1;
+    return ip_alone_begins(path, bytes, own->volume, own->medium);
 }
 
 /* ---- partition tables ---- */

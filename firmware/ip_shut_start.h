@@ -30,6 +30,8 @@
  *                                     STATUS says why
  *                          DISKS      no disk but ours was seen. STATUS is the answer to the question for all
  *                          VOLUMES, OPTIONS  that list did not come, or not to its end
+ *   HV:IP:ALONE:NODISK:AT= a mass storage controller with no disk and no drive behind it, by its place, segment
+ *                        << 16 | bus << 8 | device << 3 | function, and its CLASS (alone_controllers())
  *   HV:IP:ALONE:VOLUMES= once. OWN=1: our loader is the default file of its volume. END=1: the list of
  *                        variables was read to its end. DISKS: with a medium in, ours among them.
  *                        READONLY of our own volume: 1 the firmware calls it so, 0 not, 2 it does not say.
@@ -45,6 +47,7 @@
 #define HV_IP_SHUT_START_H
 #include <Guid/GlobalVariable.h>
 #include <Protocol/BlockIo.h>
+#include <Protocol/PciIo.h>
 #include "ip_shut_alone.h"
 
 /* ---- LINK WINDOWS ALONE ---- */
@@ -121,15 +124,20 @@ static UINTN alone_volumes(EFI_HANDLE handle, const IpAloneOwn *own, int usual)
 }
 
 /** Look through the partition tables of one disk for an EFI system partition or a bootable one. Reads only.
+ * What the firmware says about the medium holds as of the last access (p. 591), so one that was put in since then is
+ * not known yet. The first read is there for that alone: without a medium it answers so whatever the size of the
+ * read is (p. 594), and behind it the block size and the others are those of the medium that is there now.
  * @param entry receives its number in the table, counted from 1, or 0.
- * @return the firmware's answer to the last read, or EFI_UNSUPPORTED: blocks or a table of another form. */
+ * @return the firmware's answer to the last read, EFI_NO_MEDIA for a drive that is empty, or EFI_UNSUPPORTED: blocks
+ *         or a table of another form. */
 static EFI_STATUS alone_tables(EFI_BLOCK_IO_PROTOCOL *io, uint32_t *entry)
 {
     static __declspec(align(4096)) uint8_t block[4096];
+    *entry = 0;
+    if (io->ReadBlocks(io, io->Media->MediaId, 0, sizeof block, block) == EFI_NO_MEDIA) return EFI_NO_MEDIA;
     const EFI_BLOCK_IO_MEDIA *media = io->Media;
     const uint32_t bytes = media->BlockSize;
     const EFI_LBA head[2] = {1, media->LastBlock}; /* the primary header and its backup (pp. 202, 203) */
-    *entry = 0;
     if (bytes < 512 || bytes > sizeof block || bytes & (bytes - 1) || media->IoAlign > sizeof block) return EFI_UNSUPPORTED;
     EFI_STATUS status = io->ReadBlocks(io, media->MediaId, 0, bytes, block);
     if (status != EFI_SUCCESS || (*entry = ip_alone_mbr(block)) != 0) return status;
@@ -148,9 +156,41 @@ static EFI_STATUS alone_tables(EFI_BLOCK_IO_PROTOCOL *io, uint32_t *entry)
     }
     return status;
 }
+/** Name every mass storage controller, class 01h, without a disk or a drive behind it. The driver of its disks may not
+ * have started, and no answer to connect_all() need say so. Most often nothing is connected to it, and the firmware
+ * does not tell the two apart, so this is a line for a person and no refusal. What is behind it has a path that goes
+ * on from its own (p. 430).
+ * @param disk all handles with Block I/O, `disks` of them. */
+static void alone_controllers(const EFI_HANDLE *disk, UINTN disks)
+{
+    static EFI_GUID guid = EFI_PCI_IO_PROTOCOL_GUID, path_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
+    EFI_HANDLE *handles = 0;
+    UINTN count = 0;
+    if (bs->LocateHandleBuffer(ByProtocol, &guid, 0, &count, &handles) != EFI_SUCCESS) return;
+    for (UINTN i = 0; i < count; ++i) {
+        EFI_PCI_IO_PROTOCOL *io = 0;
+        const uint8_t *path = 0, *of = 0;
+        uint32_t class_code = 0;
+        UINTN segment = 0, bus = 0, device = 0, function = 0;
+        if (bs->HandleProtocol(handles[i], &guid, (void **)&io) != EFI_SUCCESS || !io ||
+            io->Pci.Read(io, EfiPciIoWidthUint32, 8, 1, &class_code) != EFI_SUCCESS || class_code >> 24 != 1) continue;
+        if (bs->HandleProtocol(handles[i], &path_guid, (void **)&path) != EFI_SUCCESS) path = 0;
+        const uint32_t bytes = alone_bytes(path);
+        int behind = 0;
+        for (UINTN d = 0; bytes && d < disks && !behind; ++d) {
+            if (bs->HandleProtocol(disk[d], &path_guid, (void **)&of) != EFI_SUCCESS) continue;
+            behind = ip_alone_begins(of, alone_bytes(of), path, bytes - 4);
+        }
+        if (behind) continue;
+        (void)io->GetLocation(io, &segment, &bus, &device, &function);
+        ip_field("HV:IP:ALONE:NODISK:AT=", segment << 16 | bus << 8 | device << 3 | function);
+        ip_field(":CLASS=", class_code >> 8); ip_out("\r\n");
+    }
+    bs->FreePool(handles);
+}
 /** Look on every disk but our own medium for an EFI system partition, empty or not. There has to be such a
- * disk: Windows is on it, and if the firmware does not show it, nobody has looked. Without a medium in it a
- * drive is empty only if the medium can be taken out (p. 591). Another one is a disk that is not ready.
+ * disk: Windows is on it, and if the firmware does not show it, nobody has looked. A drive is empty only if a read
+ * says so and the medium can be taken out (p. 591). Another one without a medium is a disk that is not ready.
  * @param own receives `medium`.
  * @return how many disks have a medium, ours among them. */
 static UINTN alone_disks(IpAloneOwn *own)
@@ -161,23 +201,24 @@ static UINTN alone_disks(IpAloneOwn *own)
     own->medium = 0;
     const EFI_STATUS listed = bs->LocateHandleBuffer(ByProtocol, &guid, 0, &count, &handles);
     if (listed != EFI_SUCCESS) count = 0;
+    alone_controllers(handles, count);
     for (UINTN i = 0; i < count; ++i) {
         EFI_BLOCK_IO_PROTOCOL *io = 0;
         const uint8_t *path = 0;
         uint32_t entry = 0;
         EFI_STATUS status = bs->HandleProtocol(handles[i], &guid, (void **)&io);
         if (status == EFI_SUCCESS && io && io->Media) {
-            const int present = io->Media->MediaPresent, removable = io->Media->RemovableMedia;
-            if (io->Media->LogicalPartition || (removable && !present)) continue; /* p. 591 */
-            disks += present ? 1 : 0;
+            if (io->Media->LogicalPartition) continue; /* p. 591 */
             if (bs->HandleProtocol(handles[i], &path_guid, (void **)&path) != EFI_SUCCESS) path = 0;
             const uint32_t bytes = alone_bytes(path);
             if (bytes && ip_alone_medium(own, path, bytes - 4)) {
                 if (own->medium < bytes - 4) own->medium = bytes - 4;
+                ++disks;
                 continue;
             }
-            status = present ? alone_tables(io, &entry) : EFI_NO_MEDIA;
-            if (status == EFI_NO_MEDIA && removable) continue;
+            status = alone_tables(io, &entry);
+            if (status != EFI_NO_MEDIA) ++disks;
+            else if (io->Media->RemovableMedia) continue;
             ++others;
             if (status == EFI_SUCCESS && !entry) continue;
         }
@@ -197,8 +238,9 @@ static uint64_t alone_read_only(EFI_HANDLE own)
     return io->Media->ReadOnly ? 1 : 0;
 }
 
-/** Characters in a line of the screen at most. It has 80 columns, and the firmware goes on in the next line in the
- * middle of a word. */
+/** Characters in a line of the screen at most. UEFI promises 80 columns and 25 rows and no more (p. 497). A longer
+ * line goes on in the next one in the middle of a word, and more rows scroll the first ones away (p. 500): the
+ * longest text of link_stays() leaves room for nine entries. */
 enum { LinkColumns = 78 };
 /** Show a load option on the screen, under the name that the firmware's setup has for it, so that a person
  * finds it there. A name that is too long for the line is cut off. The log has the number only: a name can say
@@ -280,9 +322,9 @@ static const char *link_advice(const char *name)
     if (ip_look_same(name, "LINK WINDOWS ALONE"))
         return "Something else on this PC could start Windows without the hypervisor: an entry\r\n"
                "of the firmware, also one for the network or for a device that is not there\r\n"
-               "now, or a partition that the firmware can read or start, even an empty one. A\r\n"
-               "USB drive that is still connected counts as well. Or the firmware did not show\r\n"
-               "the PC's disk. The log names it.\r\n"
+               "now, or a partition that the firmware can read or start, even an empty one.\r\n"
+               "A USB drive that is still connected counts as well. Or the firmware did not\r\n"
+               "show the PC's disk. The log names it.\r\n"
                "What to do with an entry shown above: delete it in the firmware's setup, where\r\n"
                "the boot options are. To switch it off there is not enough. With one for the\r\n"
                "network, switch network boot off first, or the firmware may write it again.\r\n"

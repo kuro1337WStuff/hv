@@ -10,6 +10,7 @@
 #include <Protocol/BlockIo.h>
 #include <Protocol/DevicePath.h>
 #include <Protocol/LoadedImage.h>
+#include <Protocol/PciIo.h>
 #include <Protocol/SimpleFileSystem.h>
 #include <setjmp.h>
 #include <stddef.h>
@@ -82,10 +83,14 @@ typedef struct {
     uint8_t path[64], at[40 * 512];
     EFI_LBA bad;     /* this block answers with `answers`, if that is not EFI_SUCCESS */
     EFI_STATUS answers;
+    int empty, put_in; /* what `media` says of a medium holds as of the last read. put_in: there is one since then */
     unsigned reads;
 } Disk;
 static Disk disk[3]; /* our medium, the PC's own disk, and one that is there in some cases only */
 static UINTN disks;
+typedef struct { EFI_PCI_IO_PROTOCOL io; uint8_t path[64]; uint32_t class_code; UINTN at; } Controller;
+static Controller controller[3];
+static UINTN controllers;
 static int files; /* open now */
 typedef struct { CHAR16 name[24]; EFI_GUID guid; EFI_STATUS status; UINTN size; uint8_t data[512]; } Variable;
 static Variable variable[40];
@@ -97,7 +102,7 @@ static void event(char c) { const size_t n = strlen(events); if (n + 1 < sizeof 
 static uint8_t own_volume[64], own_file[128];
 static EFI_GUID fs_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
 static EFI_GUID path_guid = EFI_DEVICE_PATH_PROTOCOL_GUID, global = EFI_GLOBAL_VARIABLE, vendor = {1, 2, 3, {4}};
-static EFI_GUID block_guid = EFI_BLOCK_IO_PROTOCOL_GUID;
+static EFI_GUID block_guid = EFI_BLOCK_IO_PROTOCOL_GUID, pci_guid = EFI_PCI_IO_PROTOCOL_GUID;
 
 static EFI_STATUS EFIAPI file_close(EFI_FILE_PROTOCOL *file) { (void)file; --files; return EFI_SUCCESS; }
 static EFI_FILE_PROTOCOL some_file = {.Close = file_close};
@@ -121,24 +126,50 @@ static EFI_STATUS EFIAPI read_blocks(EFI_BLOCK_IO_PROTOCOL *io, UINT32 media, EF
 {
     Disk *d = (Disk *)io;
     ++d->reads;
-    CHECK(media == d->media.MediaId && bytes == d->media.BlockSize && !((uintptr_t)to % 4096));
+    CHECK(!((uintptr_t)to % 4096) && bytes <= 4096);
+    if (d->put_in) {
+        d->put_in = 0;
+        d->media.MediaPresent = TRUE;
+        d->media.MediaId += 100;
+        d->media.BlockSize = 512;
+        d->media.LastBlock = 39;
+    }
+    if (d->empty) d->media.MediaPresent = FALSE;
+    /* these two in front of every other answer (p. 594) */
+    if (d->empty) return EFI_NO_MEDIA;
+    if (media != d->media.MediaId) return EFI_MEDIA_CHANGED;
     if (d->answers != EFI_SUCCESS && lba == d->bad) return d->answers;
-    if (lba > d->media.LastBlock) return EFI_INVALID_PARAMETER;
-    memcpy(to, d->at + lba * bytes, bytes);
+    if (!d->media.BlockSize || bytes % d->media.BlockSize) return EFI_BAD_BUFFER_SIZE;
+    if (lba + bytes / d->media.BlockSize > d->media.LastBlock + 1) return EFI_INVALID_PARAMETER;
+    memcpy(to, d->at + lba * d->media.BlockSize, bytes);
+    return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI pci_read(EFI_PCI_IO_PROTOCOL *io, EFI_PCI_IO_PROTOCOL_WIDTH width, UINT32 offset, UINTN count, VOID *to)
+{
+    const Controller *c = (const Controller *)io;
+    CHECK(width == EfiPciIoWidthUint32 && offset == 8 && count == 1);
+    const uint32_t value = c->class_code << 8 | 3; /* the revision */
+    memcpy(to, &value, sizeof value);
+    return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI pci_location(EFI_PCI_IO_PROTOCOL *io, UINTN *segment, UINTN *bus, UINTN *device, UINTN *function)
+{
+    const UINTN at = ((const Controller *)io)->at;
+    *segment = at >> 16; *bus = at >> 8 & 0xff; *device = at >> 3 & 0x1f; *function = at & 7;
     return EFI_SUCCESS;
 }
 static EFI_STATUS EFIAPI locate(EFI_LOCATE_SEARCH_TYPE type, EFI_GUID *guid, VOID *key, UINTN *count, EFI_HANDLE **handles)
 {
-    const int fs = same_guid(guid, &fs_guid);
+    const int fs = same_guid(guid, &fs_guid), pci = same_guid(guid, &pci_guid);
     (void)key;
-    CHECK(type == ByProtocol && (fs || same_guid(guid, &block_guid)));
-    *count = fs ? volumes : disks;
-    const EFI_STATUS told = fs ? volumes_told : disks_told;
+    CHECK(type == ByProtocol && (fs || pci || same_guid(guid, &block_guid)));
+    *count = fs ? volumes : pci ? controllers : disks;
+    const EFI_STATUS told = fs ? volumes_told : pci ? EFI_SUCCESS : disks_told;
     if (told != EFI_SUCCESS) return told;
     if (!*count) return EFI_NOT_FOUND;
     *handles = malloc(*count * sizeof **handles);
     for (UINTN i = 0; *handles && i < *count; ++i)
-        (*handles)[i] = fs ? (EFI_HANDLE)&volume[i] : (EFI_HANDLE)&disk[i];
+        (*handles)[i] = fs ? (EFI_HANDLE)&volume[i] : pci ? (EFI_HANDLE)&controller[i] : (EFI_HANDLE)&disk[i];
     return EFI_SUCCESS;
 }
 static EFI_STATUS EFIAPI handle(EFI_HANDLE of, EFI_GUID *guid, VOID **interface)
@@ -146,6 +177,7 @@ static EFI_STATUS EFIAPI handle(EFI_HANDLE of, EFI_GUID *guid, VOID **interface)
     if (same_guid(guid, &path_guid)) {
         for (unsigned i = 0; i < 3; ++i) {
             if (of == &disk[i]) *interface = disk[i].path;
+            else if (of == &controller[i] && controller[i].path[0]) *interface = controller[i].path;
             else if (of == &volume[i] && (!i || volume[i].path[0])) *interface = i ? volume[i].path : own_volume;
             else continue;
             return EFI_SUCCESS;
@@ -324,7 +356,11 @@ static void start(void)
         disk[i].media.BlockSize = 512;
         disk[i].media.LastBlock = 39;
         path_to(disk[i].path, i, 0);
+        memset(&controller[i], 0, sizeof controller[i]);
+        controller[i].io.Pci.Read = pci_read;
+        controller[i].io.GetLocation = pci_location;
     }
+    controllers = 0;
     /* a Windows disk whose system partition is gone */
     mbr(&disk[1], 1, 0xee, 39);
     gpt(&disk[1], 1, 2, 128, 128); part(&disk[1], 2, 2, 128, 0);
@@ -424,28 +460,60 @@ static void check_disks(void)
     start(); gpt(d, 1, 2, IpAloneEntries + 1, 128); CHECK(refused() && lines(PARTITION("00") "8000000000000003\r\n") == 1);
     start(); gpt(d, 1, 2, 128, 96); CHECK(refused());
     start(); gpt(d, 1, 2, 128, 192); CHECK(refused());
-    start(); d->media.BlockSize = 8192; CHECK(refused() && !d->reads);
+    /* blocks that do not fit: one read, which asks for a medium only */
+    start(); d->media.BlockSize = 8192; CHECK(refused() && lines(PARTITION("00") "8000000000000003\r\n") == 1 && d->reads == 1);
     /* the PC's own disk is not ready: it cannot be taken out, so this is no empty drive */
-    start(); d->media.MediaPresent = FALSE; CHECK(refused() && lines(PARTITION("00") "800000000000000C\r\n") == 1 && !d->reads);
-    start(); d->answers = EFI_NO_MEDIA; CHECK(refused() && lines(PARTITION("00") "800000000000000C\r\n") == 1);
+    start(); d->empty = 1; CHECK(refused() && lines(PARTITION("00") "800000000000000C\r\n") == 1 && lines(":DISKS=0000000000000001:") == 1);
+    CHECK(!lines("OTHER=DISKS:"));
     /* no disk but ours was seen */
     start(); disks = 1; CHECK(refused() && lines("OTHER=DISKS:STATUS=0000000000000000\r\n") == 1);
     start(); d->media.LogicalPartition = TRUE; CHECK(refused() && lines("OTHER=DISKS:") == 1 && !d->reads);
-    start(); d->media.RemovableMedia = TRUE; d->media.MediaPresent = FALSE; CHECK(refused() && lines("OTHER=DISKS:") == 1);
+    start(); d->media.RemovableMedia = TRUE; d->empty = 1; CHECK(refused() && lines("OTHER=DISKS:") == 1 && lines("OTHER=") == 1);
     start(); disks_told = EFI_OUT_OF_RESOURCES; CHECK(refused() && lines("OTHER=DISKS:STATUS=8000000000000009\r\n") == 1);
     start(); disks = 0; CHECK(refused() && lines("OTHER=DISKS:STATUS=800000000000000E\r\n") == 1);
     CHECK(lines(":DISKS=0000000000000000:READONLY=0000000000000002\r\n") == 1);
-    /* beside the PC's disk: an empty drive that says so, one that says so when it is read, and a partition,
-     * which has its disk. The same one with a medium counts */
+    /* beside the PC's disk a drive whose medium can be taken out. Its fields are as old as the last read: an empty one
+     * may still say that it has a medium, and one that has got one that it is empty, without a block size */
     Disk *third = &disk[2];
-    for (unsigned i = 0; i < 4; ++i) {
-        start(); disks = 3; mbr(third, 1, 0xef, 1);
-        third->media.RemovableMedia = i != 2;
-        third->media.MediaPresent = i != 0;
-        third->answers = i == 1 ? EFI_NO_MEDIA : EFI_SUCCESS;
-        third->media.LogicalPartition = i == 2;
-        CHECK(refused() == (i == 3) && !third->reads == (i == 0 || i == 2));
+    for (unsigned i = 0; i < 8; ++i) {
+        const int medium = i >> 0 & 1, says = i >> 1 & 1, system = i >> 2 & 1;
+        start(); disks = 3; mbr(third, 1, system ? 0xef : 0x0c, 1);
+        third->media.RemovableMedia = TRUE;
+        third->empty = !medium;
+        third->put_in = medium && !says;
+        third->media.MediaPresent = (BOOLEAN)says;
+        if (!says) { third->media.BlockSize = 0; third->media.LastBlock = 0; }
+        CHECK(refused() == (medium && system) && lines("OTHER=") == (medium && system ? 1u : 0u) && third->reads);
+        CHECK(lines("OTHER=PARTITION:DISK=0000000000000002:ENTRY=0000000000000001:STATUS=0000000000000000\r\n") == lines("OTHER="));
+        CHECK(lines(medium ? ":DISKS=0000000000000003:" : ":DISKS=0000000000000002:") == 1);
     }
+    /* a partition has its disk, and is not read */
+    start(); disks = 3; mbr(third, 1, 0xef, 1); third->media.LogicalPartition = TRUE; CHECK(!refused() && !third->reads);
+}
+
+/** A controller for disks that nothing is seen behind has a line, and nobody is refused for it. */
+static void check_controllers(void)
+{
+#define NODISK "HV:IP:ALONE:NODISK:"
+    start(); CHECK(!refused() && !lines(NODISK));
+    /* one with the PC's disk behind it, one with nothing, and a network card */
+    static const uint32_t classes[3] = {0x010601, 0x010802, 0x020000};
+    static const uint8_t none[6] = {9};
+    start(); controllers = 3;
+    for (unsigned i = 0; i < 3; ++i) {
+        controller[i].class_code = classes[i];
+        controller[i].at = (i + 1) << 8 | 3 << 3 | i;
+        const uint32_t at = put(controller[i].path, 1, 1, i ? none : ports[1], 6);
+        put(controller[i].path + at, 0x7f, 0xff, 0, 0);
+    }
+    uint32_t at = put(disk[1].path, 1, 1, ports[1], 6); /* the disk's path goes on from the first one's */
+    at += put(disk[1].path + at, 3, 18, ports[0], 6);
+    put(disk[1].path + at, 0x7f, 0xff, 0, 0);
+    CHECK(!refused() && lines(NODISK) == 1 && lines(NODISK "AT=0000000000000219:CLASS=0000000000010802\r\n") == 1);
+    said[0] = 0; controller[1].at |= 0x10000; CHECK(!refused() && lines(NODISK "AT=0000000000010219:") == 1);
+    /* one whose path is not known is named, not passed over */
+    said[0] = 0; controller[0].path[0] = 0; CHECK(!refused() && lines(NODISK) == 2 && lines(NODISK "AT=0000000000000118:") == 1);
+#undef NODISK
 }
 
 static void check_options(void)
@@ -520,7 +588,8 @@ static void check_stays(void)
     }
 }
 
-/** The screen has 80 columns, and a longer line goes on in the next one in the middle of a word. */
+/** The screen has 80 columns, and a longer line goes on in the next one in the middle of a word. It has 25 rows: with
+ * nine entries the whole text of a refusal is there, and the cursor in the last row. */
 static void check_width(void)
 {
     static const char *const names[] = {"LINK WINDOWS ALONE", "LINK IN USE", "LINK NO DEVICE", "LINK NO ADDRESSES",
@@ -529,6 +598,17 @@ static void check_width(void)
         start(); key_at = 5; key_is = 'p'; stay(names[i]); /* with the text for a machine that stays on */
         CHECK(fits(shown) && strstr(shown, link_advice(names[i])) && strstr(shown, "Use its power button."));
     }
+    start(); variables = 1;
+    for (wchar_t i = 0; i < 9; ++i) {
+        wchar_t name[] = L"Boot0010";
+        name[7] = (wchar_t)(L'0' + i);
+        option(name, &global, 1, WINDOWS);
+    }
+    CHECK(refused());
+    stay("LINK WINDOWS ALONE");
+    unsigned rows = 2; /* the name of the refusal and an empty line in front of it, by screen_stop() */
+    for (const char *at = shown; (at = strstr(at, "\r\n")) != 0; at += 2) ++rows;
+    CHECK(fits(shown) && rows == 24);
 #if HV_IP_PACKETS
     CHECK(fits(link_wait_text));
     for (unsigned i = 3; i < 7; ++i) CHECK(strcmp(link_advice(names[i]), link_advice("ANY OTHER NAME")));
@@ -544,6 +624,7 @@ int main(void)
     boot_services.Stall = stall;
     check_volumes();
     check_disks();
+    check_controllers();
     check_options();
     check_shown();
     check_stays();
