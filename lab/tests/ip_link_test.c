@@ -307,7 +307,11 @@ static void test_session(void)
     const IpSerialOrder *const first[2] = {&hello, &resume};
     for (unsigned i = 0; i < 2; ++i) {
         IpSerialSession s = {0};
-        CHECK(ip_link_turn(&s, &arm, 0, Quiet) == IpSerialAlone && !s.open && !s.on);
+        for (unsigned kind = 0; kind < 0x100; ++kind) {
+            const IpSerialOrder any = {.kind = (uint8_t)kind};
+            if (ip_serial_words(kind) < 0 || ip_serial_begins(kind) || kind == IpSerialState) continue;
+            CHECK(ip_link_turn(&s, &any, 0, Quiet) == IpSerialAlone && !s.open && !s.on);
+        }
         CHECK(ip_link_turn(&s, &state, 0, Quiet) == IpSerialDo && !s.open && !s.on && !ip_serial_over(&s, 10 * Quiet, 0));
         CHECK(ip_link_turn(&s, first[i], 100, Quiet) == IpSerialDo && s.open && s.on && s.orders == 1);
         CHECK(ip_link_turn(&s, &arm, 150, Quiet) == IpSerialDo && ip_link_turn(&s, &arm, 160, Quiet) == IpSerialDo && s.orders == 3);
