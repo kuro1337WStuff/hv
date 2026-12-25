@@ -691,6 +691,45 @@
 #error hv_config.h: HV_IP_COST is built with HV_INPLACE = 1 and no other variant
 #endif
 
+/** The in-place hypervisor that closes everything around a PCI device of its own, not only its pages
+ * of configuration space: ip_shut.h and ip_shut_moves.h, which also say what stays open. The device
+ * is the one of HV_IP_HIDE_CLASS. 1: for the system on the disk. 2: beneath the fixture, which tries
+ * each way to the device. The negatives, each without one rule, and the stop of the fixture that it
+ * has to end in:
+ *   3  open-range   the device's memory ranges answer: FIXTURE LINK RANGE
+ *   4  open-bridge  the bridge above it answers: FIXTURE LINK BRIDGE
+ *   5  open-buses   a write to a visible bridge has no exit: FIXTURE LINK BUSES
+ *   6  open-base    a write of C001_0058h has no exit: FIXTURE LINK BASE
+ *   7  open-sleep   a write of PM1 control has no exit: FIXTURE LINK SLEEP
+ * In the others every rule is there and the guest does what is forbidden:
+ *   8  move-buses   it gives a bridge another bus number: LINK BUSES MOVED
+ *   9  move-base    it writes another value to C001_0058h: LINK BASE MOVED
+ *   10 sleep        it asks for sleep with a waking vector: LINK SLEEP ASKED
+ *   11 power-off    the same without one: the machine is switched off, and that is no stop */
+#ifndef HV_IP_LINK
+#define HV_IP_LINK 0
+#endif
+#if HV_IP_LINK < 0 || HV_IP_LINK > 11
+#error hv_config.h: HV_IP_LINK is 0 to 11
+#endif
+#if HV_IP_LINK && (!HV_INPLACE || !HV_IP_HIDE_CLASS || HV_IP_HIDE_OPEN || HV_IP_LOOK || HV_GUEST_ALONE)
+#error hv_config.h: HV_IP_LINK is built with HV_INPLACE = 1 and HV_IP_HIDE_CLASS and no other variant
+#endif
+#if HV_IP_LINK && HV_WIRE
+#error hv_config.h: HV_IP_LINK is built with HV_WIRE = 0, its guest sends no orders
+#endif
+/** 1 in a test image of it for a device that shares the bridge above it with others: that bridge
+ * stays visible, where the rule would refuse with LINK NOT ALONE. */
+#ifndef HV_IP_LINK_SHARED
+#define HV_IP_LINK_SHARED 0
+#endif
+#if HV_IP_LINK_SHARED != 0 && HV_IP_LINK_SHARED != 1
+#error hv_config.h: HV_IP_LINK_SHARED is 0 or 1
+#endif
+#if HV_IP_LINK_SHARED && (!HV_IP_LINK || HV_IP_LINK == 4)
+#error hv_config.h: HV_IP_LINK_SHARED is built with HV_IP_LINK, but not with the negative of the bridge
+#endif
+
 /** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
  * board that starts at the reset vector, 0 with a guest of our own, a probe or
  * the observation of the processor start. Only the DEF field uses it here. It
@@ -737,7 +776,7 @@
 
 /** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.
  * A new component takes the next free bit; a bit is never reused. The next free
- * bit is 13 (2000h). */
+ * bit is 15 (8000h). */
 enum {
     HvCfgNpt      = 1 << 0,
     HvCfgEvent    = 1 << 1,
@@ -752,7 +791,9 @@ enum {
     HvCfgGuestReset = 1 << 9,  /* nor is this one, and never in DEF */
     HvCfgDiskCache  = 1 << 10, /* the same */
     HvCfgTripleFaultReset = 1 << 11, /* the same */
-    HvCfgNoWire     = 1 << 12  /* the same; set when HV_WIRE is 0 */
+    HvCfgNoWire     = 1 << 12, /* the same; set when HV_WIRE is 0 */
+    HvCfgLink       = 1 << 13, /* the same; HV_IP_LINK */
+    HvCfgLinkShared = 1 << 14  /* the same; HV_IP_LINK_SHARED */
 };
 /** Components compiled into this image. */
 #define HV_CFG_MASK (HV_DBG_NPT * HvCfgNpt | HV_DBG_EVENT * HvCfgEvent | HV_DBG_CPU * HvCfgCpu | \
@@ -760,7 +801,7 @@ enum {
                      HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile | \
                      HV_FORCED_EXIT * HvCfgForcedExit | HV_GUEST_RESET * HvCfgGuestReset | \
                      HV_DISK_CACHE * HvCfgDiskCache | HV_TRIPLE_FAULT_RESET * HvCfgTripleFaultReset | \
-                     !HV_WIRE * HvCfgNoWire)
+                     !HV_WIRE * HvCfgNoWire | (HV_IP_LINK != 0) * HvCfgLink | HV_IP_LINK_SHARED * HvCfgLinkShared)
 /** What HV_BUILD_DEBUG alone selects, and the forced exit where it is on by
  * default. MASK ^ DEF includes the profile bit in bench, whether selected by
  * name or by `release +profile`. */
@@ -798,7 +839,10 @@ enum {
  * pause (HV_IP_STARVE); C3h the in-place hypervisor with hidden breakpoints armed by its guest, C4h
  * to C7h its negatives (HV_IP_BREAKPOINT 1 to 5); C8h the one that takes orders by the serial port,
  * C9h the same beneath its fixture, CAh and CBh the negatives (HV_IP_ORDERS 1 to 4); CCh the one
- * with a second nested root, CDh to CFh and C2h its negatives (HV_IP_VIEW 1 to 5). */
+ * with a second nested root, CDh to CFh and C2h its negatives (HV_IP_VIEW 1 to 5);
+ * A3h the in-place hypervisor that closes everything around its device, A4h the same beneath its
+ * fixture, A5h to A9h the negatives and AAh to ADh the guests that do what is forbidden
+ * (HV_IP_LINK 1 to 11). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -848,6 +892,8 @@ enum {
 #define HV_CFG_FIXTURE (0xf8 + HV_IP_PAGE_FAULT)
 #elif HV_IP_STARVE
 #define HV_CFG_FIXTURE 0xfe
+#elif HV_IP_LINK
+#define HV_CFG_FIXTURE (0xa2 + HV_IP_LINK)
 #elif HV_IP_HIDE_CLASS
 #define HV_CFG_FIXTURE (0xe8 + HV_IP_HIDE_OPEN)
 #elif HV_FAULT_IP > 16
