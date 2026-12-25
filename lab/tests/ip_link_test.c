@@ -296,6 +296,28 @@ static void test_key(void)
     CHECK(take(text, IpLinkHead + 8) == IpLinkDrop && link_.forged == 1 && !link_.last);
 }
 
+static int is(const char *got, const char *want) { return got && !strcmp(got, want); }
+/** A session on a line without a knock: Hello and Resume open it, State is answered without one, and orders
+ * whose number is the same, which is 0 here always, are orders of their own. */
+static void test_session(void)
+{
+    enum { Quiet = 200 };
+    const IpSerialOrder hello = {.kind = IpSerialHello}, resume = {.kind = IpSerialResume}, state = {.kind = IpSerialState},
+                        arm = {.kind = IpSerialArm}, bye = {.kind = IpSerialBye};
+    const IpSerialOrder *const first[2] = {&hello, &resume};
+    for (unsigned i = 0; i < 2; ++i) {
+        IpSerialSession s = {0};
+        CHECK(ip_link_turn(&s, &arm, 0, Quiet) == IpSerialAlone && !s.open && !s.on);
+        CHECK(ip_link_turn(&s, &state, 0, Quiet) == IpSerialDo && !s.open && !s.on && !ip_serial_over(&s, 10 * Quiet, 0));
+        CHECK(ip_link_turn(&s, first[i], 100, Quiet) == IpSerialDo && s.open && s.on && s.orders == 1);
+        CHECK(ip_link_turn(&s, &arm, 150, Quiet) == IpSerialDo && ip_link_turn(&s, &arm, 160, Quiet) == IpSerialDo && s.orders == 3);
+        CHECK(!ip_serial_over(&s, 359, 0) && is(ip_serial_over(&s, 360, 0), "SESSION QUIET"));
+        CHECK(ip_link_turn(&s, &bye, 200, Quiet) == IpSerialDo && !ip_serial_over(&s, 201, 1) && is(ip_serial_over(&s, 201, 0), "BYE"));
+        ip_serial_close(&s);
+        CHECK(ip_link_turn(&s, &arm, 300, Quiet) == IpSerialAlone && !s.open);
+    }
+}
+
 /* ---- the hypervisor's end for hvlink_test.py ---- */
 static const IpUdpCable cable = {{2, 0, 0, 0, 0, 1}, {192, 168, 77, 1}, {192, 168, 77, 2}, 51000};
 static uint8_t in[65536], frame[IpUdpFrame];
@@ -401,6 +423,7 @@ int main(int count, char **argument)
     test_pieces();
     test_log();
     test_key();
+    test_session();
     if (!failed) puts("ip_link_test: ok");
     return failed;
 }
