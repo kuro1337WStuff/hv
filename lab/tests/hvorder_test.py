@@ -178,16 +178,20 @@ def run(number, page, copy, why=2, stored=1, linear=0x401000, opens=0, efer=0x50
             struct.pack('<3I', cs, copy, 1) + bytes([why, stored, 3, 0]) + hashlib.sha256(page).digest() + struct.pack('<Q', opens))
 
 
-def part(number, low, high, following=0, moved=0, process=PROCESS, absent=0):
-    """A copy of the pages from `low` on up to `following` or `high`: the IpCopyTold, the IpCopyRecords and the store."""
+ABSENT, REFUSED = 3, 4
+
+
+def part(number, low, high, following=0, moved=0, process=PROCESS, gaps=()):
+    """A copy of the pages from `low` on up to `following` or `high`: the IpCopyTold, the IpCopyRecords and the store.
+    @param gaps (ABSENT or REFUSED, address, pages): records of more than one page."""
     store, rows = {}, []
     for n, linear in enumerate(range(low, following or high, 0x1000), 1):
         store[n] = bytes([number, n]) * 0x800
         rows.append(struct.pack('<4QI4B', linear, 0x700000 + 0x1000 * n, 0x700007 + 0x1000 * n, 1, n, 1, 3, 12, 0))
-    if absent:
-        rows.append(struct.pack('<4QI4B', 0x900000, 0, 0xABC0E0, absent, 0, 3, 0, 12, 0))
-    told = (number, 4 if following else 1, process, low, high, following, len(rows), len(store), 0, absent, 0, moved, 5000 + number, 20, 70,
-            0x80050033, 0x6F8, 0xD01)
+    rows += [struct.pack('<4QI4B', linear, 0, 0xABC0E0, count, 0, what, 0, 12, 0) for what, linear, count in gaps]
+    absent, refused = (sum(count for what, _, count in gaps if what == kind) for kind in (ABSENT, REFUSED))
+    told = (number, 4 if following else 1, process, low, high, following, len(rows), len(store), 0, absent, refused, moved, 5000 + number, 20,
+            70, 0x80050033, 0x6F8, 0xD01)
     return told, rows, store
 
 
@@ -576,7 +580,8 @@ class HvOrderTest(unittest.TestCase):
         end = 1 << 47
         with tempfile.TemporaryDirectory() as folder:
             board = Board()
-            first, second = part(1, 0x10000, end, 0x13000, moved=h.UNKNOWN), part(2, 0x13000, 0x15000, absent=7)
+            first = part(1, 0x10000, end, 0x13000, moved=h.UNKNOWN)
+            second = part(2, 0x13000, 0x15000, gaps=[(ABSENT, 0x900000, 7), (ABSENT, 0x910000, 1), (REFUSED, 0xA00000, 5)])
             board.parts = [first, second]
             self.assertEqual('', self.copying(board, f'copy {PROCESS:#x} "{folder}"'))
             self.assertEqual(self.holds(board), [(h.PART, PROCESS, 0, 0), (h.PART, PROCESS, 0x13000, end)])
@@ -592,9 +597,11 @@ class HvOrderTest(unittest.TestCase):
             shown = '\n'.join(self.lines)
             self.assertIn('hold=70.000ms', shown)
             self.assertLess(shown.index('3 pages to fetch, about'), shown.index('part number=2'))
-            for word in ('and more parts behind it', 'copied parts=2 pages=5', 'copied at 2 moments', 'missing absent=7'):
+            for word in ('and more parts behind it', 'copied parts=2 pages=5', 'copied at 2 moments', 'part 2: records= counts lines',
+                         'missing absent=8: pages that are not present in the page tables, in 2 lines', 'missing refused=5: '):
                 self.assertIn(word, shown)
             self.assertNotIn('nobody can tell', shown)
+            self.assertNotIn('part 1: records=', shown)  # there the sum is right
             # All is there: no other hold, and nothing is fetched again.
             board.done.clear()
             self.assertEqual('', self.copying(board, f'copy {PROCESS:#x} "{folder}"'))
@@ -632,6 +639,59 @@ class HvOrderTest(unittest.TestCase):
             self.assertIn('part 1 has only 1 of 3 pages', shown)
             self.assertIn('nobody can tell that it is still the same process', shown)
             self.assertIn('copied parts=2 pages=3', shown)
+
+    def test_copy_counts_once_what_two_parts_have(self):
+        """The rest of a part comes again in the next one."""
+        with tempfile.TemporaryDirectory() as folder:
+            board = Board()
+            behind = [(ABSENT, 0x900000, 7), (REFUSED, 0xA00000, 5)]
+            board.parts = [part(1, 0x10000, 0x13000, gaps=[(ABSENT, 0xE000, 2), *behind]), part(3, 0x11000, 0x13000, gaps=behind)]
+            line = f'copy {PROCESS:#x} 0xe000..0x13000 "{folder}"'
+            self.assertIn('broken off', self.copying(board, line + ' 0'))
+            with open(os.path.join(folder, 'part-1.bin'), 'wb') as file:
+                file.write(board.part[2][1])
+            board.part = part(2, 0, 0x1000)
+            self.assertEqual('', self.copying(board, line))
+            shown = '\n'.join(self.lines)
+            for word in ('copied parts=2 pages=3', 'missing absent=9: ', 'in 2 lines', 'missing refused=5: '):
+                self.assertIn(word, shown)
+
+    def test_copy_with_a_range_that_is_none(self):
+        """No range of the analyst's becomes another one, least of all everything."""
+        with tempfile.TemporaryDirectory() as folder:
+            board, new = Board(), os.path.join(folder, 'new')
+            for span in ('0..0', '0x1000..0x1000', '0x1001..0x1001', '0x2000..0x1000', '0..0x10000000000000000', '5..0x10000000000000000',
+                         '0x1000..0x10000000000001000', '-0x2000..0x1000'):
+                self.assertIn('FROM..TO', self.copying(board, f'copy {PROCESS:#x} {span} "{new}"'), span)
+            self.assertFalse(self.holds(board) or os.path.exists(new))
+            board.parts = [part(1, 2**64 - 0x2000, 2**64)]
+            board.parts[0] = ((*board.parts[0][0][:4], 0, *board.parts[0][0][5:]), *board.parts[0][1:])  # as IpCopyTold has it
+            self.assertEqual('', self.copying(board, f'copy {PROCESS:#x} 0xffffffffffffe000..0x10000000000000000 "{new}"'))
+            self.assertEqual(self.holds(board), [(h.PART, PROCESS, 2**64 - 0x2000, 0)])
+
+    def test_copy_with_files_that_are_damaged(self):
+        """Files that are not as they were written are named, and nobody goes on with them."""
+        line = f'copy {PROCESS:#x} 0x10000..0x20000 "%s"'
+        longer = lambda text: text + 'x' * 0x1000
+        damages = {'in a line': ('part-2.txt', lambda text: text[:text.rindex(' rights=')]),
+                   'without its last end': ('part-1.txt', str.rstrip),
+                   'between two lines': ('part-1.txt', lambda text: text[:text.rindex('\n', 0, -1) + 1]),
+                   'behind the first line': ('part-2.txt', lambda text: text[:text.index('\n') + 1]),
+                   'empty': ('part-2.txt', lambda text: ''),
+                   'a page more': ('part-2.bin', longer), 'a page more before': ('part-1.bin', longer)}
+        for what, (name, damage) in damages.items():
+            with tempfile.TemporaryDirectory() as folder:
+                board = Board()
+                board.parts = [part(1, 0x10000, 0x20000, 0x13000), part(2, 0x13000, 0x20000)]
+                self.assertEqual('', self.copying(board, line % folder))
+                path = os.path.join(folder, name)
+                with open(path, encoding='latin-1', newline='') as file:
+                    text = file.read()
+                with open(path, 'w', encoding='latin-1', newline='') as file:
+                    file.write(damage(text))
+                board.done.clear()
+                self.assertIn(f'{name} ', self.copying(board, line % folder), what)
+                self.assertFalse(self.holds(board) or any(x.startswith('copied') for x in self.lines), what)
 
     def test_copy_of_a_process_that_has_ended(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -697,6 +757,26 @@ class HvOrderTest(unittest.TestCase):
                 board.parts = [part(1, 0x10000, 0x20000, 0x11000), part(number, 0x11000, 0x20000)]
                 self.assertEqual('', self.copying(board, f'copy {PROCESS:#x} 0x10000..0x20000 "{folder}"'))
                 self.assertEqual(any('nobody can tell' in x for x in self.lines), told)
+                # Whoever looks at the whole folder later is told as well.
+                self.assertEqual('', self.copying(board, f'copy {PROCESS:#x} 0x10000..0x20000 "{folder}"'))
+                self.assertEqual(sum('part 2: nobody can tell' in x for x in self.lines), told)
+
+    def test_copy_behind_a_new_start_of_that_machine(self):
+        """Its numbers begin anew: a copy into another folder can have made the one of part 1, and part 2 is the next one."""
+        line = f'copy {PROCESS:#x} 0x10000..0x20000 "%s"'
+        with tempfile.TemporaryDirectory() as folder:
+            board = Board()
+            board.parts = [part(1, 0x10000, 0x20000, 0x11000)]
+            with mock.patch.object(h.Analyst, 'hold', side_effect=[board.parts[0][0], h.Refused('broken off')]):
+                board.part = board.parts.pop()
+                self.assertIn('broken off', self.copying(board, line % folder))
+            self.assertEqual(os.path.getsize(os.path.join(folder, 'part-1.bin')), 0x1000)
+            other = part(1, 0x50000, 0x51000)
+            board.part = ((*other[0][:12], 99, *other[0][13:]), *other[1:])
+            board.parts = [part(2, 0x11000, 0x20000)]
+            self.assertEqual('', self.copying(board, line % folder))
+            self.assertTrue(any('part 2: nobody can tell' in x for x in self.lines))
+            self.assertTrue(any(x.startswith('part number=2') and ' moved=unknown ' in x for x in self.lines))
 
     def test_session_that_has_ended(self):
         """Every other command is refused in words that say what is gone, and the next one has a session."""

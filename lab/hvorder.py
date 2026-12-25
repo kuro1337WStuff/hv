@@ -66,9 +66,19 @@ standard input, one in a line, and the session is kept until its end.
                                begins another one and goes on. Part N is part-N.txt, a line for each page
                                and each entry that has none, and part-N.bin, the pages with copy=1, 2 and so
                                on one after the other. Pages of zeros are in the list only. Not there, and
-                               told: pages that are not in memory, with what their entry says; devices and
-                               the hypervisor's own memory, which it never reads. Fails if the process seems
-                               to have ended between two parts
+                               told: devices and the hypervisor's own memory, which it never reads
+                               (refused=), and pages that are not present in the page tables (absent=).
+                               Those can still be in memory: Windows keeps a page there for a time that it
+                               has taken from a program, and a program can have its own taken on purpose, so
+                               that they are missing here. The list has the entry of each as it is. If it
+                               names a frame, in the format of that system, `frames` fetches that, at a
+                               later moment: by then it can be somebody else's.
+                               records= counts lines of the list, and the others pages of 4 KiB: neighbours
+                               without a page that have the same entry share a line, with pages=.
+                               moved= counts entries of the top page table that lead elsewhere since the copy
+                               before. In part 1 that is one of another folder, and nothing follows from it.
+                               Fails if the process seems to have ended between two parts. What a device
+                               writes (DMA) goes on during a hold, so such a page can be half old
     frames ADDRESS PAGES FOLDER [SECONDS]
                                the same for physical pages, whoever they belong to
     arm [--view] ADDRESS [PROCESS [CPL]] | disarm SITE | again SITE | site SITE
@@ -571,14 +581,29 @@ def part_path(folder, n, end='txt'):
 
 
 def read_part(folder, n):
-    """@return its first line, the numbers of its IpCopyTold by their names, {copy: address}."""
+    """@return its first line, the numbers of its IpCopyTold by their names, [(name of WHAT, address, pages, copy)]."""
     with open(part_path(folder, n), encoding='ascii') as file:
-        asked, head, *rest = file.read().splitlines()
+        text = file.read()
+    asked, head, *rest = text.splitlines() if text.count('\n') > 1 else ('', '')
     told = {name: int(value, 0) for name, _, value in (word.partition('=') for word in head.split())}
-    if list(told) != TOLD:
-        raise Refused(f'{part_path(folder, n)} is not a list of this program')
-    rows = (dict(word.partition('=')[::2] for word in line.split()) for line in rest)
-    return asked, told, {int(row['copy']): int(row['address'], 0) for row in rows if row['copy'] != '0'}
+    if list(told) != TOLD or len(rest) != told['records'] or not text.endswith('\n'):
+        raise Refused(f'{part_path(folder, n)} is not a whole list of this program: take a new folder')
+    rows = ((line.split()[1], dict(word.partition('=')[::2] for word in line.split())) for line in rest)
+    return asked, told, [(what, *(int(row[name], 0) for name in ('address', 'pages', 'copy'))) for what, row in rows]
+
+
+def pages_there(folder, n, told):
+    """@return how many pages of a part its file has."""
+    path = part_path(folder, n, 'bin')
+    got = os.path.getsize(path) // PAGE
+    if got > told['kept']:
+        raise Refused(f'{path} has {got} pages, and its list {told["kept"]}: take a new folder')
+    return got
+
+
+def same_process(n):
+    return (f'part {n}: nobody can tell that it is still the same process, as another copy was made since part {n - 1}, or that machine '
+            'has started anew')
 
 
 def list_path(folder, ident, every):
@@ -1065,13 +1090,18 @@ class Analyst:
 
     def copy(self, process, *rest):
         low = high = 0
+        span = None
         if len(rest) > 1:
             first, _, last = rest[0].partition('..')
             with contextlib.suppress(Refused):  # else it is a folder: ..\out has two points as well
-                low, high = self.number(first) & -PAGE, (self.number(last) + PAGE - 1 & -PAGE) % 2**64
+                span = self.number(first), self.number(last)
                 rest = rest[1:]
         if len(rest) > 2:
             raise Refused('copy: PROCESS [FROM..TO] FOLDER [SECONDS]')
+        if span:
+            low, high = span[0] & -PAGE, (span[1] + PAGE - 1 & -PAGE) % 2**64
+            if not 0 <= span[0] < span[1] <= 2**64 or low == high:  # both 0 would order all that a program can have
+                raise Refused('copy: FROM..TO is empty, or not in one half of the addresses')
         self.parts(PART, self.process(process), low, high, *rest)
 
     def frames(self, address, count, folder, seconds=None):
@@ -1094,26 +1124,32 @@ class Analyst:
         at, to = low, high
         while True:
             if n:
-                _, told, copies = read_part(folder, n)
+                _, told, rows = read_part(folder, n)
                 if n > 1 and told['moved'] not in (0, UNKNOWN):
                     raise Refused(f'copy: {told["moved"]} entries of the top page table lead elsewhere since part {n - 1}: the process has '
                                   f'most likely ended, and part {n} is of another one. The parts before it are good')
                 got = self.fetch(folder, n, told, end)
                 at, to = told['next'], told['to']
                 if got < told['kept']:
-                    at = copies[got + 1]
+                    at = next(address for _, address, _, copy in rows if copy == got + 1)
                     self.out(f'part {n} has only {got} of {told["kept"]} pages: that machine has made another copy since, or has started '
                              f'anew. The rest comes from another moment, in part {n + 1}')
                 elif told['end'] == PART_END.index('done'):
                     break
             order = (process, at, to) if kind == PART else (at, (to - at) // PAGE)
-            last = told['number'] if n else 0
-            told = self.hold(kind, *order)
+            # `moved` counts since the copy before, whoever has ordered that. It has to be the last part.
+            before = told['number'] if n and kind == PART and self.stored(told) else None
+            now = dict(zip(TOLD, self.hold(kind, *order)))
+            if n and not now['moved'] and now['number'] - 1 != before:
+                now['moved'] = UNKNOWN
             n += 1
-            self.out(f'{part_line(told, self.s.hz)} file={os.path.basename(part_path(folder, n))}')
-            if n > 1 and kind == PART and (told[TOLD.index('moved')] == UNKNOWN or told[0] != last + 1):
-                self.out(f'part {n}: nobody can tell that it is still the same process, as another copy was made since part {n - 1}')
-            self.list_part(folder, n, asked, told)
+            self.out(f'{part_line(now.values(), self.s.hz)} file={os.path.basename(part_path(folder, n))}')
+            if now['records'] < sum(now[name] for name in WHAT[1:]):
+                self.out(f'part {n}: records= counts lines of the list, the others pages. Neighbours that are absent or refused and have the '
+                         'same entry share a line')
+            if n > 1 and kind == PART and now['moved'] == UNKNOWN:
+                self.out(same_process(n))
+            self.list_part(folder, n, asked, now)
         self.copied(folder, n)
 
     def hold(self, kind, *order):
@@ -1145,9 +1181,9 @@ class Analyst:
 
     def list_part(self, folder, n, asked, told):
         """Fetch the list of the last part, and write it when it is whole."""
-        every, part = [], dict(zip(TOLD, told))
-        while len(every) < part['records']:
-            body = self.of_part(part, PART_LIST, len(every) + 1)
+        every = []
+        while len(every) < told['records']:
+            body = self.of_part(told, PART_LIST, len(every) + 1)
             if body is None:
                 raise Refused(f'copy: that machine has another copy by now, and the list of part {n} is not whole. The same command goes on')
             some = pages(body)
@@ -1158,7 +1194,7 @@ class Analyst:
         with contextlib.suppress(FileNotFoundError):  # of a list that was not whole
             os.remove(part_path(folder, n, 'bin'))
         with open(path + '.new', 'w', encoding='ascii') as file:
-            file.write(f'{asked}\n{" ".join(f"{name}={value:#x}" for name, value in zip(TOLD, told))}\n')
+            file.write(f'{asked}\n{" ".join(f"{name}={value:#x}" for name, value in told.items())}\n')
             file.writelines(f'{page_line(r)}\n' for r in every)
         os.replace(path + '.new', path)
 
@@ -1166,7 +1202,7 @@ class Analyst:
         """Fetch the pages of a part that its file does not have yet.
         @return how many it has. Fewer than there are: the store has another copy now."""
         with open(part_path(folder, n, 'bin'), 'ab') as file:
-            got = file.tell() // PAGE
+            got = pages_there(folder, n, told)
             file.truncate(got * PAGE)
             if got >= told['kept'] or not self.stored(told):
                 return got
@@ -1195,18 +1231,28 @@ class Analyst:
 
     def copied(self, folder, count):
         """What is there, and what is missing."""
-        total = collections.Counter()
-        for n in range(1, count + 1):
-            told = read_part(folder, n)[1]
-            total.update({name: told[name] for name in ('zero', 'absent', 'refused')})
-            total['files'] += os.path.getsize(part_path(folder, n, 'bin')) // PAGE
-        self.out(f'copied parts={count} pages={total["files"]} zero={total["zero"]} folder={folder}')
+        total, lines, files, unknown = collections.Counter(), collections.Counter(), 0, []
+        parts = [read_part(folder, n) for n in range(1, count + 1)]
+        for n, (_, told, rows) in enumerate(parts, 1):
+            behind = parts[n][1]['from'] if n < count else 2**64  # the next part has all from there on, if this one is not whole
+            files += pages_there(folder, n, told)
+            for what, address, size, _ in rows:
+                if address < behind:
+                    total[what] += size
+                    lines[what] += 1
+            if n > 1 and told['process'] and told['moved'] == UNKNOWN:
+                unknown.append(n)
+        self.out(f'copied parts={count} pages={files} zero={total["zero"]} folder={folder}')
         if count > 1:
             self.out(f'copied at {count} moments: pages of one part were in memory together, and of two parts nobody can say that')
+        for n in unknown:
+            self.out(same_process(n))
         if total['absent']:
-            self.out(f'missing absent={total["absent"]}: pages that are not in memory. The list has what their entries say')
+            self.out(f'missing absent={total["absent"]}: pages that are not present in the page tables, in {lines["absent"]} lines of the list. '
+                     'They can still be in memory. If the entry of one names a frame, `frames` fetches that, at a later moment')
         if total['refused']:
-            self.out(f'missing refused={total["refused"]}: devices, memory of the hypervisor, or entries that no processor takes')
+            self.out(f'missing refused={total["refused"]}: devices, memory of the hypervisor, or entries that no processor takes, in '
+                     f'{lines["refused"]} lines of the list')
 
     def physical(self, address, size):
         self.show(PHYSICAL, self.number(address), int(size, 0), address=self.number(address))
