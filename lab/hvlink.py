@@ -25,6 +25,7 @@ State keeps the key and the counter, so that a program can be started again whil
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import socket
@@ -49,6 +50,27 @@ EARLY = 64       # packets with text under a candidate that wait with it. Full o
 #                  ring, short ones may not: what comes behind the 64 is dropped, and is a named gap
 HELD = 50        # tries to replace the file of State while another program has it open,
 HELD_PAUSE = 0.005  # and the seconds between them
+
+
+def addresses(path):
+    """Both ends for Udp, the hypervisor's first, from the file that also stands on its medium. The loader of the
+    hypervisor judges that file line by line (firmware/ip_link_file.h); here it is only read.
+    OSError; ValueError: a name is missing, or a value is none."""
+    said = {}
+    with open(path, encoding='ascii') as file:
+        for line in file:
+            name, *value = line.split() or '#'
+            if not name.startswith('#'):
+                said[name] = ' '.join(value)
+    ends = []
+    for name, port in (('hypervisor', 'port'), ('pc', 'pc-port')):
+        for one in (name, port):
+            if one not in said:
+                raise ValueError(f'{one} is missing')
+        if not said[port].isdecimal() or not 0 < int(said[port]) < 65536:
+            raise ValueError(f'{port} {said[port]}: not a port')
+        ends.append((str(ipaddress.IPv4Address(said[name])), int(said[port])))
+    return ends
 
 
 def seal(key, kind, number, body=b''):
