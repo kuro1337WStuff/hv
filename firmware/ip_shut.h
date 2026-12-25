@@ -91,7 +91,7 @@ static inline const char *ip_shut_way(const IpNetList *l, uint32_t at, int visib
 
 /** Choose a device for a test: the first of this class that ip_shut_way() takes.
  * @param class_code class << 8 | subclass.
- * @return NULL; "HIDE CLASS NOT FOUND": there is none; else why the first of them does not fit. */
+ * @return NULL; "LINK NO DEVICE": there is none; else why the first of them does not fit. */
 static inline const char *ip_shut_class(const IpNetList *l, uint32_t class_code, int visible, IpShut *s)
 {
     const char *first = 0;
@@ -101,7 +101,7 @@ static inline const char *ip_shut_class(const IpNetList *l, uint32_t class_code,
         if (!why) return 0;
         if (!first) first = why;
     }
-    return first ? first : "HIDE CLASS NOT FOUND";
+    return first ? first : "LINK NO DEVICE";
 }
 
 /** Is the function at this place closed? */

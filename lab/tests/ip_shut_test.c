@@ -64,8 +64,8 @@ static void check_choice(void)
     bench(8, 0); /* function 0 of several */
     CHECK(is(ip_shut_class(&l, 0x0c03, 0, &s), "LINK NOT ALONE") && !memcmp(&s, &before, sizeof s));
     CHECK(is(ip_shut_class(&l, 0x0403, 0, &s), "LINK NOT ALONE") && !memcmp(&s, &before, sizeof s));
-    CHECK(is(ip_shut_class(&l, 0x0200, 0, &s), "HIDE CLASS NOT FOUND") && !memcmp(&s, &before, sizeof s));
-    CHECK(is(ip_shut_class(&l, 0x0604, 0, &s), "HIDE CLASS NOT FOUND")); /* a bridge is no device to choose */
+    CHECK(is(ip_shut_class(&l, 0x0200, 0, &s), "LINK NO DEVICE") && !memcmp(&s, &before, sizeof s));
+    CHECK(is(ip_shut_class(&l, 0x0604, 0, &s), "LINK NO DEVICE")); /* a bridge is no device to choose */
 
     CHECK(!ip_shut_class(&l, 0x0403, 1, &s)); /* the test's word: the bridge stays, and is on the way */
     CHECK(s.places == 1 && s.place[0].at == PLACE(2, 1, 0) && s.bridges == 1 && s.bridge[0] == PLACE(0, 0x11, 0));
