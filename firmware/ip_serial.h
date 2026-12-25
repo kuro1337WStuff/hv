@@ -294,7 +294,7 @@ static void ip_serial_look(IpCpu *c)
     if (c->sx || c->used || code == 0x41) return;
     if (!s->open && (int64_t)(now - hv->look) < 0) return;
 #if HV_IP_ORDERS >= 2 /* the calls of the fixture must not do the work of the listening */
-    if (hv->listen != IpListenNo && code == 0x81) return;
+    if (hv->hears && code == 0x81) return;
 #endif
     hv->look = now + ip_clock_ticks(&hv->clock, IP_SERIAL_LOOK);
     const uint64_t quiet = ip_clock_ticks(&hv->clock, IP_SERIAL_QUIET);
@@ -332,7 +332,6 @@ static void ip_serial_look(IpCpu *c)
     }
     const char *why = ip_serial_over(s, __rdtsc(), ip_serial_waits(l));
     if (why) ip_serial_end(c, why);
-    const int listens = ip_serial_listens(s);
-    if (listens != (hv->listen != IpListenNo)) ip_listen_set(c->vmcb, &hv->listen, listens ? IpListenIntr : IpListenNo);
+    hv->hears = (uint8_t)ip_serial_listens(s); /* ip_enter() is next, and sets the VMCB */
 }
 #endif

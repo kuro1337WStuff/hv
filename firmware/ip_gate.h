@@ -14,10 +14,9 @@
  * either a processor would stay in the guest, or leave the hypervisor.
  *
  * Two kinds of entry may intercept INTR: the one that resumes a hit of a hidden breakpoint
- * with RF = 1 (ip_debug.h), and those of a processor that listens to the serial port
- * (ip_listen.h). The interrupt stays pending (p. 992) and gets in at the next entry. The
- * second kind also has a virtual interrupt pending in turn, which must never reach the guest:
- * only with its intercept.
+ * with RF = 1 (ip_debug.h), and those of a processor that listens (ip_listen.h). The interrupt
+ * stays pending (p. 992) and gets in at the next entry. The second kind also has a virtual
+ * interrupt pending in turn, which must never reach the guest: only with its intercept.
  *
  * Pure. Host test: lab/tests/ip_gate_test.c. */
 #ifndef HV_IP_GATE_H
@@ -41,7 +40,7 @@ enum {
     IpEferNxe = 1u << 11, IpEferSvme = 1u << 12
 };
 
-/** What a processor that listens to the serial port waits for: ip_listen.h. */
+/** What a processor that listens waits for: ip_listen.h. */
 typedef enum {
     IpListenNo,
     IpListenIntr, /**< the guest's next interrupt, which exits */

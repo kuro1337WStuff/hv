@@ -122,17 +122,31 @@ static int check_pairs(void)
         CHECK(fault(1, PAGE, IpTrackWrite, 0x300, (uint64_t)i * 2 * Hz + 5) == IpTrackMoves);
     }
 
-    /* No way forward: the same instruction faults again and again, and nothing is closed. */
+    /* No way forward: the same instruction faults again and again, and nothing is closed. At one page: */
     start(IpTrackKeepFirst);
     unsigned n = 0;
-    while (n < 1000 && fault(0, PAGE + 0x1000 * (n % 3), IpTrackFetch, 0x400, n) != IpTrackEnds) ++n;
+    while (n < 1000 && fault(0, PAGE, IpTrackFetch, 0x400, n) != IpTrackEnds) ++n;
     CHECK(n == 64 && over == IpTrackOverFlips);
-    /* a loop whose page is closed each time may go on for ever */
+    /* at two in turn, whose rights it needs in turn; */
+    start(IpTrackKeepFirst);
+    for (n = 0; n < 1000; ++n)
+        if (fault(0, PAGE + 0x1000 * (n % 2), n % 2 ? IpTrackWrite : IpTrackFetch, 0x400, n) == IpTrackEnds) break;
+    CHECK(n == 64 && over == IpTrackOverFlips);
+    /* and a fault at a third one between does not hide it. */
+    start(IpTrackKeepFirst);
+    for (n = 0; n < 1000; ++n)
+        if (fault(0, PAGE + 0x1000 * (n % 3 == 2), IpTrackFetch, 0x400, n) == IpTrackEnds) break;
+    CHECK(n > 64 && n < 200 && over == IpTrackOverFlips);
+    /* a loop whose page is closed each time may go on for ever, */
     start(IpTrackKeepFirst);
     for (n = 0; n < 1000; ++n) {
         ++t.closes;
-        CHECK(fault(0, PAGE + 0x1000 * (n % 3), IpTrackFetch, 0x400, n) != IpTrackEnds);
+        CHECK(fault(0, PAGE, IpTrackFetch, 0x400, n) != IpTrackEnds);
     }
+    /* and so may one that copies over many pages that have run */
+    start(IpTrackKeepFirst);
+    for (n = 0; n < 1000; ++n) CHECK(fault(1, PAGE + 0x1000 * n, IpTrackFetch, n, n) == IpTrackRuns);
+    for (n = 0; n < 1000; ++n) CHECK(fault(0, PAGE + 0x1000 * n, IpTrackWrite, 0x400, 1000 + n) == IpTrackMoves);
     return 0;
 }
 
@@ -292,6 +306,23 @@ static int check_store(void)
     return 0;
 }
 
+/* What the fixture reads, a quadword at a time. */
+static int check_word(void)
+{
+    uint64_t v = 0;
+    start(IpTrackKeepFirst);
+    CHECK(look(PAGE, IpTrackFirst, 77) && look(PAGE + 0x1000, IpTrackFirst, 78));
+    CHECK(ip_track_word(&t, IpTrackTellNow, 0, 0, &v) && v == 1 && ip_track_word(&t, IpTrackTellNow, 1, 0, &v) && v == t.number);
+    CHECK(!ip_track_word(&t, IpTrackTellNow, 5, 0, &v));
+    CHECK(ip_track_word(&t, IpTrackTellSeen, 0, 0, &v) && v == 2 && !ip_track_word(&t, IpTrackTellSeen, 0, IpTrackCounts, &v));
+    CHECK(ip_track_word(&t, IpTrackTellRecord, 2, 4, &v) && v == PAGE + 0x1000 && !ip_track_word(&t, IpTrackTellRecord, 3, 4, &v));
+    CHECK(!ip_track_word(&t, IpTrackTellRecord, 0, 0, &v) && !ip_track_word(&t, IpTrackTellRecord, 1, 16, &v));
+    CHECK(ip_track_word(&t, IpTrackTellCopy, 2, 0, &v) && v == 78 && !ip_track_word(&t, IpTrackTellCopy, 2, 512, &v));
+    CHECK(ip_track_word(&t, IpTrackTellFrame, PAGE, 0, &v) && v == PAGE && !ip_track_word(&t, IpTrackTellFrame, 0x9000, 0, &v));
+    CHECK(!ip_track_word(&t, IpTrackTellFrame, 0, 0, &v) && !ip_track_word(&t, (IpTrackTell)9, 0, 0, &v));
+    return 0;
+}
+
 /* ---- time, and the gate ---- */
 static int check_time(void)
 {
@@ -304,7 +335,7 @@ static int check_time(void)
 
     static uint8_t vmcb[0x1000];
     IpTrackCpu c = {.takes = t.takes};
-    CHECK(!ip_track_gate(&t, &c, vmcb));
+    CHECK(!ip_track_gate(&t, &c, vmcb) && c.was == t.number);
     ++t.takes;
     CHECK(is(ip_track_gate(&t, &c, vmcb), "TRACK STALE"));
     vmcb[0x5c] = 7; /* spares the global ones */
@@ -316,6 +347,8 @@ static int check_time(void)
     ++t.takes;
     vmcb[0x5c] = 1;
     CHECK(!ip_track_gate(&t, &c, vmcb));
+    ip_track_finish(&t, IpTrackOverOrder);
+    CHECK(!ip_track_gate(&t, &c, vmcb) && !c.was);
     CHECK(is(ip_track_over_name(IpTrackOverFlips), "FLIPS") && is(ip_track_over_name(7), "?"));
     return 0;
 }
@@ -469,8 +502,8 @@ static int check_roots(void)
 
 int main(void)
 {
-    if (check_states() || check_info() || check_pairs() || check_frames() || check_openings() || check_store() || check_time() ||
-        check_roots()) return 1;
+    if (check_states() || check_info() || check_pairs() || check_frames() || check_openings() || check_store() ||
+        check_word() || check_time() || check_roots()) return 1;
     puts("ip_track: all checks passed");
     return 0;
 }

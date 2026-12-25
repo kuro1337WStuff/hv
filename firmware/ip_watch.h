@@ -19,6 +19,10 @@ static const char *ip_watch(IpCpu *c, const uint64_t top[IpViewTops], IpViewOver
     BOOLEAN flush = FALSE;
     unsigned gone = 0;
     const char *why = 0;
+#if HV_TRACKS
+    IpTrackSeen tracked;
+    uint32_t number = 0, tables = 0; /* of the tracking that ends with the watch; 0: none does */
+#endif
     if (!(hv->admit.svm_edx >> 7 & 1)) return "VIEW NO DECODE ASSISTS";
     for (unsigned n = 0; top && n < IpViewTops; ++n)
         if (top[n] && top[n] == hv->apic) return "VIEW PAGE"; /* its rights change with the processors: ip_smp_page() */
@@ -30,7 +34,18 @@ static const char *ip_watch(IpCpu *c, const uint64_t top[IpViewTops], IpViewOver
         process = top[0];
         second = top[1];
     } else if (over == IpViewOverOutside && hv->view.id != c->view.id) why = "VIEW NONE";
-    else why = ip_view_end(&hv->map, &hv->view, over, &flush);
+    else {
+#if HV_TRACKS
+        /* First, while W still has the watched tables. It is on during a watch only. */
+        if (hv->track->on) {
+            ip_track_end(&hv->map, &hv->view, hv->track, IpTrackOverWatch, &flush);
+            __movsb((unsigned char *)&tracked, (const unsigned char *)&hv->track->seen, sizeof tracked);
+            number = hv->track->number;
+            tables = hv->track->pages;
+        }
+#endif
+        why = ip_view_end(&hv->map, &hv->view, over, &flush);
+    }
     if (!top && !why) gone = ip_view_disarm(&hv->sites);
     const uint32_t id = hv->view.id, pages = hv->view.pages;
     __movsb((unsigned char *)was, (const unsigned char *)hv->sites.site, sizeof was);
@@ -39,6 +54,9 @@ static const char *ip_watch(IpCpu *c, const uint64_t top[IpViewTops], IpViewOver
 #endif
     ip_map_give(flush);
     if (flush) ip_flush(c);
+#if HV_TRACKS
+    if (number) ip_track_line(c, IpTrackOverWatch, &tracked, number, tables);
+#endif
     if (why) return why;
     for (unsigned s = 0; s < IpDebugSites; ++s)
         if (gone >> s & 1) ip_site_line(c, "DOWN", s, &was[s], ip_debug_down_name(IpDebugDownView));

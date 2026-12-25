@@ -59,14 +59,15 @@
 enum {
     IpTrackCopies = 512,      /**< pages of 4 KiB in the store */
     IpTrackRecords = 1024,
-    IpTrackPlaces = 4096,     /**< of the table of frames, a power of two */
-    IpTrackFrames = 3072,     /**< of them in use at most, so that a search is short */
-    IpTrackTables = 2048,     /**< pages of the map's pool for all trackings of a run: ip_track_map.h */
+    IpTrackPlaces = 8192,     /**< of the table of frames, a power of two */
+    IpTrackFrames = 6144,     /**< of them in use at most, so that a search is short */
+    IpTrackTables = 4096,     /**< pages of the map's pool for all trackings of a run: ip_track_map.h */
     IpTrackOpenings = 16,     /**< pages open at the same time */
     IpTrackEach = 2,          /**< of them by one processor: an instruction lies in two pages at most */
     IpTrackCycles = 8,
     IpTrackTold = 16,
-    IpTrackAgainMost = 64,    /**< faults of a processor at one instruction with no opening closed between.
+    IpTrackAgainMost = 64,    /**< faults of a processor at one instruction with no way forward: at the same
+                               *   page as before or for the other right, and no opening closed between.
                                *   One that lies in two pages and writes to both needs six */
     IpTrackSteps = 3          /**< lengths of an opening */
 };
@@ -147,6 +148,8 @@ typedef struct {
     uint64_t began, due, last;
     uint32_t cpu;
     uint32_t guard;       /**< processor that looks after it because the opener has IF = 0; or `cpu` */
+    IpTrackRecord from;   /**< what the caller knows of the fault that has opened it, for the record at
+                           *   its end */
 } IpTrackOpening;
 
 /** Counts since tracking began. Quadwords only: the PC gets them in this order. */
@@ -204,6 +207,8 @@ typedef struct {
     uint32_t number, closes; /**< of the tracking then */
     uint32_t again;          /**< IpTrackAgainMost */
     uint32_t takes;          /**< at the last entry: ip_track_gate() */
+    uint32_t was;            /**< number of the tracking that was on at the last entry, 0 for none. A fault
+                              *   is judged by this, as the tracking may have ended since */
     uint8_t kind;
 } IpTrackCpu;
 
@@ -303,8 +308,9 @@ static inline IpTrackStep ip_track_fault(IpTrack *t, IpTrackCpu *c, const IpTrac
     IpTrackFrame *p = ip_track_find(t, f->frame, f->kind == IpTrackFetch);
     const int here = c->number == t->number && c->rip == f->rip && c->process == f->process;
     const int pair = here && c->frame == f->frame && c->kind != f->kind;
-    /* Between two closings only: a loop comes back to the same instruction for ever, and may. */
-    c->again = here && c->closes == t->closes ? c->again + 1 : 0;
+    /* Between two closings only: a loop comes back to the same instruction for ever, and may. One that
+     * copies to many pages needs the same right to another page each time: that is a way forward. */
+    c->again = here && c->closes == t->closes ? c->again + (c->frame == f->frame || c->kind != f->kind) : 0;
     c->number = t->number;
     c->closes = t->closes;
     c->frame = f->frame;
@@ -370,9 +376,10 @@ static inline IpTrackOpening *ip_track_crowded(IpTrack *t, uint32_t cpu)
     return mine >= IpTrackEach ? own : used == IpTrackOpenings ? all : 0;
 }
 /** Behind IpTrackOpens, and with room by ip_track_crowded().
- * @param guard as in IpTrackOpening. */
-static inline void ip_track_open(IpTrack *t, IpTrackFrame *p, uint32_t cpu, uint32_t guard, uint64_t rip, uint64_t count,
-                                 uint64_t now)
+ * @param guard as in IpTrackOpening.
+ * @return the opening. The caller fills `from`. */
+static inline IpTrackOpening *ip_track_open(IpTrack *t, IpTrackFrame *p, uint32_t cpu, uint32_t guard, uint64_t rip,
+                                            uint64_t count, uint64_t now)
 {
     IpTrackOpening *o = t->opening;
     while (o->frame) ++o;
@@ -389,6 +396,7 @@ static inline void ip_track_open(IpTrack *t, IpTrackFrame *p, uint32_t cpu, uint
     ++p->opens;
     ++t->seen.opened;
     ++t->opens;
+    return o;
 }
 /** Does this processor have to exit at its interrupts, for a page that is open? */
 static inline int ip_track_listens(const IpTrack *t, uint32_t cpu)
@@ -503,6 +511,42 @@ static inline const IpTrackRecord *ip_track_keep(IpTrack *t, IpTrackFrame *p, Ip
     return to;
 }
 
+/* ---- for whoever asks ---- */
+/** What IpCallTold can ask for, a quadword at a time. */
+typedef enum {
+    IpTrackTellNow,    /**< which: 0 on, 1 number, 2 IpTrackOver, 3 pages, 4 open now */
+    IpTrackTellSeen,   /**< word: of IpTrackSeen */
+    IpTrackTellRecord, /**< which: number of the record; word: of 16 */
+    IpTrackTellCopy,   /**< which: number of the copy; word: of 512 */
+    IpTrackTellFrame   /**< which: its address; word: of 11 */
+} IpTrackTell;
+/** @return 0: there is none. */
+static inline int ip_track_word(const IpTrack *t, IpTrackTell what, uint64_t which, uint64_t word, uint64_t *value)
+{
+    const uint64_t now[] = {t->on, t->number, t->over, t->pages, (uint64_t)t->opens};
+    const uint64_t *from = 0;
+    uint64_t words = 0;
+    switch (what) {
+    case IpTrackTellNow: from = now; word = which; words = sizeof now / 8; break;
+    case IpTrackTellSeen: from = (const uint64_t *)&t->seen; words = IpTrackCounts; break;
+    case IpTrackTellRecord: {
+        const IpTrackRecord *r = ip_track_next(t, which);
+        if (r && r->number == which) from = (const uint64_t *)r;
+        words = sizeof *r / 8;
+        break;
+    }
+    case IpTrackTellCopy: from = (const uint64_t *)ip_track_copy(t, which); words = 0x1000 / 8; break;
+    case IpTrackTellFrame:
+        for (unsigned i = 0; i < IpTrackPlaces && which && !from; ++i)
+            if (t->frame[i].frame == which) from = (const uint64_t *)&t->frame[i];
+        words = sizeof(IpTrackFrame) / 8;
+        break;
+    }
+    if (!from || word >= words) return 0;
+    *value = from[word];
+    return 1;
+}
+
 /* ---- the time, and the last check ---- */
 /** Work of the tracking is done, with the lock held. Whoever is watched can make faults as often as it
  * likes, and each may take every processor out of the guest. So tracking ends once it has taken half of
@@ -525,6 +569,7 @@ static inline const char *ip_track_gate(const IpTrack *t, IpTrackCpu *c, const u
 {
     if (c->takes != t->takes && vmcb[0x05c] != 1 && vmcb[0x05c] != 3) return "TRACK STALE";
     c->takes = t->takes;
+    c->was = t->on ? t->number : 0;
     return 0;
 }
 #endif

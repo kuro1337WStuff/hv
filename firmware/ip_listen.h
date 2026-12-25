@@ -1,6 +1,7 @@
-/** @file How one processor listens to the serial port while its guest runs: it exits at the guest's
- * interrupts, looks, and lets them in: from its first exit on, until the PC orders silence (ip_order.h).
- * Then nothing of this is in the VMCB, and no exit comes from here.
+/** @file How one processor listens while its guest runs: it exits at the guest's interrupts, looks, and
+ * lets them in. The first one does so for the serial port, from its first exit on until the PC orders
+ * silence (ip_order.h). Any does for a page that is open (ip_track_listens()), until it is closed. Else
+ * nothing of this is in the VMCB, and no exit comes from here.
  *
  * Two steps take turns:
  *
