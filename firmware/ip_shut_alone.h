@@ -2,8 +2,8 @@
  *
  * With a closed device (ip_shut.h) that must not happen, for such a system would find the device
  * open. So in an image with HV_IP_LINK our loader has to be the only thing that the firmware starts by
- * itself. This file judges what the firmware's variables name; the files on the volumes are looked at by
- * ip_loader.c, which asks the firmware for both.
+ * itself. This file judges what the firmware's variables name and what a partition table holds; the files
+ * on the volumes are looked at by ip_shut_start.h, which asks the firmware for all three.
  *
  * What counts:
  *   Boot####        if BootOrder (p. 153) or BootNext (p. 154) names it
@@ -17,13 +17,21 @@
  * that names a program inside the firmware (4, 6; p. 381) is none either. Whether an entry is active is not
  * asked: a setup program can switch it on again. One that cannot be read counts as another way.
  *
+ * An EFI system partition on a disk that is not our medium counts too, even an empty one: it is where
+ * Windows' own tools put its boot files, and the next start would find them there. It is looked for in the
+ * partition tables, not among the firmware's handles, for an entry can forbid the firmware to make one
+ * (bit 1 of its attributes, p. 204). Both GPT headers count, each by its signature alone: the firmware uses
+ * the backup if the primary one is damaged (p. 203), and a check sum that is wrong is no reason to look away.
+ *
  * Not seen: a Boot#### outside BootOrder, which a person can choose in the firmware's menu or by a key
  * (p. 157), and an order in which another entry comes first: our loader does not run then, and neither
- * does this check.
+ * does this check. Nor a system partition inside an extended MBR partition or on our own medium, nor the
+ * one of a CD (p. 549), whose files are looked at like those of every volume.
  *
  * "p." is a physical page of UEFI 2.11. Pure. Host test: lab/tests/ip_shut_alone_test.c. */
 #ifndef HV_IP_SHUT_ALONE_H
 #define HV_IP_SHUT_ALONE_H
+#include "ip_image.h"       /* ip_le32, ip_le64 */
 #include "ip_shut_record.h" /* ip_shut_names_file */
 
 enum { IpAloneName = 260 /**< characters of a file name with its directories; a longer one is not ours */ };
@@ -92,6 +100,51 @@ static inline int ip_alone_own(const IpAloneOwn *own, const uint8_t *path, const
     for (uint32_t at = 0, node; at != from; at += node) /* it begins where a node of ours begins */
         if (at > from || (node = ip_alone_node(own->volume, own->bytes, at)) == 0) return 0;
     for (uint32_t i = 0; i < p->device; ++i) if (path[i] != own->volume[from + i]) return 0;
+    return 1;
+}
+
+/** Is this the disk that our own volume is on? Its path is the beginning of ours then.
+ * @param bytes of `path`, without its end. */
+static inline int ip_alone_medium(const IpAloneOwn *own, const uint8_t *path, uint32_t bytes)
+{
+    if (!bytes || bytes > own->bytes) return 0;
+    for (uint32_t i = 0; i < bytes; ++i) if (path[i] != own->volume[i]) return 0;
+    return 1;
+}
+
+/* ---- partition tables ---- */
+enum { IpAloneEntries = 4096 /**< entries of a GPT that are looked through; one with more is not */ };
+/** Where a GPT has its entries. */
+typedef struct { uint64_t lba; uint32_t entries, size; } IpAloneGpt;
+
+/** Look for a system partition, type EFh, among the four records of an MBR (pp. 196, 197).
+ * @param block the first 512 bytes of the disk.
+ * @return its number, counted from 1, or 0. */
+static inline uint32_t ip_alone_mbr(const uint8_t *block)
+{
+    if (block[510] != 0x55 || block[511] != 0xaa) return 0;
+    for (uint32_t i = 0; i < 4; ++i) {
+        const uint8_t *record = block + 446 + 16 * i;
+        if (record[4] == 0xef && ip_le32(record + 12)) return i + 1;
+    }
+    return 0;
+}
+/** Read a GPT header (pp. 201, 202).
+ * @param block the first 512 bytes of its block.
+ * @return 0: there is none. -1: its entries have a form that is not looked through. */
+static inline int ip_alone_gpt(const uint8_t *block, IpAloneGpt *g)
+{
+    if (ip_le64(block) != UINT64_C(0x5452415020494645)) return 0; /* "EFI PART" */
+    g->lba = ip_le64(block + 72);
+    g->entries = ip_le32(block + 80);
+    g->size = ip_le32(block + 84);
+    return g->entries > IpAloneEntries || g->size < 128 || g->size > 4096 || g->size & (g->size - 1) ? -1 : 1;
+}
+/** Is this GPT entry an EFI system partition, C12A7328-F81F-11D2-BA4B-00A0C93EC93B (p. 204)? */
+static inline int ip_alone_system(const uint8_t *entry)
+{
+    static const uint8_t type[16] = {0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b};
+    for (uint32_t i = 0; i < 16; ++i) if (entry[i] != type[i]) return 0;
     return 1;
 }
 

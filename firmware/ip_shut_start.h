@@ -27,9 +27,13 @@
  *
  * Lines:
  *   HV:IP:ALONE:OTHER=   another way that was found, the first 16 of them: FILE with the name, the number of
- *                        the volume and what the firmware answered, or OPTION with the kind and the number
+ *                        the volume and what the firmware answered, or OPTION with the kind and the number,
+ *                        or PARTITION with the disk and the number of its EFI system partition in the table.
+ *                        ENTRY=0: the disk's tables were not looked through, STATUS says why
  *   HV:IP:ALONE:VOLUMES= once. OWN=1: our loader is the default file of its volume. END=1: the list of
- *                        variables was read to its end
+ *                        variables was read to its end. DISKS: with a medium in, ours among them.
+ *                        READONLY of our own volume: 1 the firmware calls it so, 0 not, 2 it does not say.
+ *                        Nothing is refused for it, because the field is only sure behind a write (p. 591)
  *   HV:IP:LINK:RELEASED= once: the device, the answers to the disconnection and to the question who still
  *                        holds it, how many drivers do, and its command register before and behind it
  *   HV:IP:LINK:BACK=     behind the stop's name, if the device had been released: its command register
@@ -43,6 +47,7 @@
 #ifndef HV_IP_SHUT_START_H
 #define HV_IP_SHUT_START_H
 #include <Guid/GlobalVariable.h>
+#include <Protocol/BlockIo.h>
 #include "ip_shut_alone.h"
 
 /* ---- LINK WINDOWS ALONE ---- */
@@ -109,6 +114,71 @@ static UINTN alone_volumes(EFI_HANDLE own, int usual)
     return count;
 }
 
+/** Look through the partition tables of one disk for an EFI system partition. Reads only.
+ * @param entry receives its number in the table, counted from 1, or 0.
+ * @return the firmware's answer to the last read, or EFI_UNSUPPORTED: blocks or a table of another form. */
+static EFI_STATUS alone_tables(EFI_BLOCK_IO_PROTOCOL *io, uint32_t *entry)
+{
+    static __declspec(align(4096)) uint8_t block[4096];
+    const EFI_BLOCK_IO_MEDIA *media = io->Media;
+    const uint32_t bytes = media->BlockSize;
+    const EFI_LBA head[2] = {1, media->LastBlock}; /* the primary header and its backup (pp. 202, 203) */
+    *entry = 0;
+    if (bytes < 512 || bytes > sizeof block || bytes & (bytes - 1) || media->IoAlign > sizeof block) return EFI_UNSUPPORTED;
+    EFI_STATUS status = io->ReadBlocks(io, media->MediaId, 0, bytes, block);
+    if (status != EFI_SUCCESS || (*entry = ip_alone_mbr(block)) != 0) return status;
+    for (unsigned h = 0; h < 2 && head[h] && head[h] <= media->LastBlock; ++h) {
+        IpAloneGpt gpt;
+        status = io->ReadBlocks(io, media->MediaId, head[h], bytes, block);
+        if (status != EFI_SUCCESS) return status;
+        const int form = ip_alone_gpt(block, &gpt);
+        if (form < 0) return EFI_UNSUPPORTED;
+        for (uint32_t i = 0; form && i < gpt.entries; ++i) {
+            const uint32_t at = i * gpt.size; /* at most 16 MiB */
+            if (!(at % bytes)) status = io->ReadBlocks(io, media->MediaId, gpt.lba + at / bytes, bytes, block);
+            if (status != EFI_SUCCESS) return status;
+            if (ip_alone_system(block + at % bytes)) { *entry = i + 1; return status; }
+        }
+    }
+    return status;
+}
+/** Look on every disk but our own medium for an EFI system partition, empty or not.
+ * @return how many disks have a medium, ours among them. */
+static UINTN alone_disks(const IpAloneOwn *own)
+{
+    static EFI_GUID guid = EFI_BLOCK_IO_PROTOCOL_GUID, path_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
+    EFI_HANDLE *handles = 0;
+    UINTN count = 0, disks = 0;
+    if (bs->LocateHandleBuffer(ByProtocol, &guid, 0, &count, &handles) != EFI_SUCCESS) return 0;
+    for (UINTN i = 0; i < count; ++i) {
+        EFI_BLOCK_IO_PROTOCOL *io = 0;
+        const uint8_t *path = 0;
+        uint32_t entry = 0;
+        EFI_STATUS status = bs->HandleProtocol(handles[i], &guid, (void **)&io);
+        if (status == EFI_SUCCESS && io && io->Media) {
+            if (io->Media->LogicalPartition || !io->Media->MediaPresent) continue; /* p. 591 */
+            ++disks;
+            if (bs->HandleProtocol(handles[i], &path_guid, (void **)&path) != EFI_SUCCESS) path = 0;
+            const uint32_t bytes = alone_bytes(path);
+            if (bytes && ip_alone_medium(own, path, bytes - 4)) continue;
+            status = alone_tables(io, &entry);
+            if (status == EFI_NO_MEDIA || (status == EFI_SUCCESS && !entry)) continue;
+        }
+        if (!alone_line("PARTITION:DISK=")) continue;
+        ip_field("", i); ip_field(":ENTRY=", entry); ip_field(":STATUS=", status); ip_out("\r\n");
+    }
+    bs->FreePool(handles);
+    return disks;
+}
+/** @return READONLY of the line HV:IP:ALONE:VOLUMES. */
+static uint64_t alone_read_only(EFI_HANDLE own)
+{
+    static EFI_GUID guid = EFI_BLOCK_IO_PROTOCOL_GUID;
+    EFI_BLOCK_IO_PROTOCOL *io = 0;
+    if (bs->HandleProtocol(own, &guid, (void **)&io) != EFI_SUCCESS || !io || !io->Media) return 2;
+    return io->Media->ReadOnly ? 1 : 0;
+}
+
 /** Read BootOrder or BootNext, UINT16 numbers of Boot#### options (p. 165).
  * @param size receives the bytes that were read.
  * @return 0: it is there and was not read. */
@@ -169,11 +239,12 @@ static const char *alone_ask(EFI_SYSTEM_TABLE *st, EFI_LOADED_IMAGE_PROTOCOL *lo
     if (bytes) { own.volume = volume; own.bytes = bytes - 4; }
     int usual = own.file.length == sizeof standard - 1;
     for (uint32_t i = 0; usual && i < own.file.length; ++i) usual = own.file.name[i] == (uint8_t)standard[i];
-    const UINTN volumes = alone_volumes(loaded->DeviceHandle, usual);
+    const UINTN volumes = alone_volumes(loaded->DeviceHandle, usual), disks = alone_disks(&own);
     const int whole = alone_options(st->RuntimeServices, &own, &names);
     ip_field("HV:IP:ALONE:VOLUMES=", volumes); ip_field(":VARIABLES=", names); ip_field(":OTHERS=", alone_others);
-    ip_field(":OWN=", (uint64_t)usual); ip_field(":END=", (uint64_t)whole); ip_out("\r\n");
-    return alone_others || !whole || !volumes ? "LINK WINDOWS ALONE" : 0;
+    ip_field(":OWN=", (uint64_t)usual); ip_field(":END=", (uint64_t)whole); ip_field(":DISKS=", disks);
+    ip_field(":READONLY=", alone_read_only(loaded->DeviceHandle)); ip_out("\r\n");
+    return alone_others || !whole || !volumes || !disks ? "LINK WINDOWS ALONE" : 0;
 }
 
 /* ---- the firmware's driver ---- */
@@ -246,7 +317,8 @@ static const char *link_advice(const char *name)
 {
     if (ip_look_same(name, "LINK WINDOWS ALONE"))
         return "Something else on this PC can start Windows without the hypervisor: Windows' boot files\r\n"
-               "on a disk, or an entry in the firmware's boot list. The log names it.\r\n"
+               "on a disk, an entry in the firmware's boot list, or an EFI system partition on a disk.\r\n"
+               "Even an empty one counts, for Windows may put its boot files there. The log names it.\r\n"
                "What to do: remove it, or restore it to a normal PC, as the guide describes.\r\n";
     if (ip_look_same(name, "LINK IN USE"))
         return "The PC's firmware still uses the network port that belongs to the hypervisor.\r\n"
