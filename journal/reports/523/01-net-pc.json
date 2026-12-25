@@ -1,0 +1,12 @@
+{
+ "answered": 1473,
+ "missing": [],
+ "tries": {
+  "1": 1473
+ },
+ "late": 1,
+ "wrong": 0,
+ "first wrong": [],
+ "burst packets": 400,
+ "burst lost": 0
+}
