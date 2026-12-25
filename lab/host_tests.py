@@ -64,6 +64,7 @@ ip_acpi ip_admit ip_alike ip_apic_store ip_clock ip_cost ip_cost_run ip_event ip
 ip_debug ip_fixture_breakpoint ip_fixture_serial ip_fixture_track ip_fixture_track_run ip_fixture_view ip_listen ip_order ip_orders ip_state ip_tables ip_uart
 ip_track ip_tracking ip_view ip_volume ip_walk ip_watch
 ip_fixture_aml ip_shut ip_shut_moves ip_shut_port ip_shut_record
+ip_shut_alone
 linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_discovery optical_read10
 ip_hmac ip_link ip_udp
 optical_select page_fixture_entry pit_channel2 pit_quick pit_shared pit_uart_pic platform_clock platform_s5 platform_s5_tx
