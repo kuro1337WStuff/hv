@@ -564,7 +564,8 @@
 /** 1 in the images of `build.cmd inplace delivery-screen` and its negatives, the same as those of
  * HV_IP_DELIVERY for a machine without a serial line: the hypervisor draws its log and the end on the
  * screen (ip_screen.h). They run without a port for the log, and let the firmware connect no further
- * drivers, for one of them could change the mode of the screen. */
+ * drivers, for one of them could change the mode of the screen. They start the test guest of their own
+ * medium or refuse before the entry (ip_volume_guest()), and test INT1 last (ip_fixture_delivery.h). */
 #ifndef HV_IP_SCREEN
 #define HV_IP_SCREEN 0
 #endif

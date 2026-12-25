@@ -412,8 +412,8 @@ static void check_firmware_timer(void)
 static void check_log_port(void)
 {
 #if HV_IP_SCREEN
-    /* The log is on a card or nowhere, and this machine has no UART here: nothing is hidden. */
-    if (__inbyte(0x3fd) == 0xff) { ip_say("IP:FIXTURE:LOGPORT:NONE\r\n"); return; }
+    /* The log is on a card or nowhere: what answers here is the machine's own, and not the model. */
+    if (ask(IpAskLogPort) != 0x3f8) { ip_say("IP:FIXTURE:LOGPORT:NONE\r\n"); return; }
 #endif
     const uint8_t lcr = __inbyte(0x3fb), mcr = __inbyte(0x3fc), scratch = __inbyte(0x3ff);
     for (unsigned i = 0; i < 2; ++i) {

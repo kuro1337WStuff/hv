@@ -64,7 +64,12 @@ typedef enum {
     IpAskMapTables, /**< table pages of the nested map in use: more after a split */
     IpAskHidden,    /**< the hidden PCI device: 10000h | bus << 8 | device << 3; 0 for none */
     IpAskBack,      /**< and the next ones, by IpBack: HV_IP_DELIVERY only, else 0 */
+#if HV_IP_SCREEN
+    IpAskLogPort = IpAskBack + IpBackCount, /**< the first port that is hidden for the log, 0 for none */
+    IpAskCount
+#else
     IpAskCount = IpAskBack + IpBackCount
+#endif
 } IpAsk;
 
 uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d);

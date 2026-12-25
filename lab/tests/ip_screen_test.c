@@ -103,6 +103,25 @@ static int list(void)
     CHECK(from == 0x80000000 && !(bytes & 0xfff) && from + bytes >= d.at + ip_display_bytes(&d));
     return 0;
 }
+/* The mode is asked for a second time before the entry. */
+static int alike(void)
+{
+    IpScreen a = {0}, b = {0};
+    IpDisplay d;
+    CHECK(ip_screen_alike(&a, &b));
+    CHECK(ip_display_set(&d, 0x80000000, 1920 * 1080 * 4, 1920, 1080, 1920) && ip_screen_add(&a, &d));
+    CHECK(!ip_screen_alike(&a, &b) && ip_screen_add(&b, &d) && ip_screen_alike(&a, &b));
+    a.display[0].row = 5;
+    a.display[0].col = 7;
+    CHECK(ip_screen_alike(&a, &b));                                          /* text was drawn in between */
+    static const struct { uint64_t at; uint32_t wide, high, pitch; } other[] = {
+        {0x90000000, 1920, 1080, 1920}, {0x80000000, 1024, 1080, 1920}, {0x80000000, 1920, 1000, 1920}, {0x80000000, 1920, 1080, 2048}};
+    for (unsigned i = 0; i < 4; ++i) {
+        CHECK(ip_display_set(&b.display[0], other[i].at, 2048 * 1080 * 4, other[i].wide, other[i].high, other[i].pitch));
+        CHECK(!ip_screen_alike(&a, &b));
+    }
+    return 0;
+}
 static int log_lines(void)
 {
     IpScreen s = {0};
@@ -117,6 +136,15 @@ static int log_lines(void)
     CHECK(!strcmp(row_of(d, 1), "A=A0E:B=0:C=F0"));
     line(&s, "A=0000000000000000");                                          /* a zero that ends the line */
     CHECK(!strcmp(row_of(d, 2), "A=0"));
+    /* The bytes of an instruction are no number, whatever stands around them. */
+    char out[2];
+    static const char from[] = "BBYTES=0F0B:N=00F0:YTES=000B:BYTES=00\r\nC=07", want[] = "BBYTES=0F0B:N=F0:YTES=B:BYTES=00\r\nC=7";
+    uint8_t zeros = 0;
+    unsigned used = 0;
+    for (const char *t = from; *t; ++t)
+        for (unsigned n = ip_screen_short(&zeros, *t, out), k = 0; k < n; ++k) text[used++] = out[k];
+    text[used] = 0;
+    CHECK(!strcmp(text, want));
     for (unsigned i = 3; i < d->rows + 2u; ++i) { snprintf(text, sizeof text, "LINE %u", i); line(&s, text); }
     snprintf(text, sizeof text, "LINE %u", d->rows + 1u);
     CHECK(!strcmp(row_of(d, 1), text));                                      /* from the top again */
@@ -126,6 +154,12 @@ static int log_lines(void)
     exact[d->cols] = 0;
     line(&s, exact);
     CHECK(!strcmp(row_of(d, 2), exact) && !strcmp(row_of(d, 3), "") && d->row == 3 && d->col == 0);
+    /* A processor in haste leaves the emptying to whoever has the next line. */
+    ip_screen_text(&s, "LEFT\r\n");
+    CHECK(ip_screen_pad(&s) && d->pad);
+    while (ip_screen_pad(&s)) {}
+    line(&s, "NEXT");
+    CHECK(!strcmp(row_of(d, 3), "LEFT") && !strcmp(row_of(d, 4), "NEXT") && !strcmp(row_of(d, 5), ""));
     CHECK(outside_untouched(d));
     return 0;
 }
@@ -145,7 +179,8 @@ static int page(void)
     ip_screen_page(&s, ring, Ring, written, "FIXTURE DONE", "FIXTURE DONE");
     CHECK(!strcmp(row_of(d, 1), "GOOD END: FIXTURE DONE"));
     CHECK(!strcmp(row_of(d, 3), "HV:CFG:FIX=81") && !strcmp(row_of(d, 4), "IP:DELIVERY:ALL:CPUS=20") && !strcmp(row_of(d, 5), ""));
-    CHECK(!strncmp(row_of(d, d->rows - 1u), "TAKE A PICTURE AND DISCONNECT THE DRIVE.", 40));
+    CHECK(!strcmp(row_of(d, d->rows - 1u), "TAKE A PICTURE. THEN REMOVE THE STICK OR DRIVE. THE PC RESETS IN A MINUTE."));
+    CHECK(strlen(row_of(d, d->rows - 1u)) <= 480 / IpCellWide);              /* the narrowest screen that is taken */
     /* A bad end keeps the line that says where, also behind more text than the ring holds. */
     for (unsigned i = 0; i < 1000; ++i) put("HV:IP:MSRGP:MSR=00000000C0000080\r\n");
     put("IP:DELIVERY:FAIL:CPU=0000000000000003:KIND=INT1\r\nHV:IP:STOP=DELIVERY LOST\r\nHV:IP:AT:EXITS=0000000000000009\r\n");
@@ -173,7 +208,7 @@ int main(void)
 {
     pixels = malloc(sizeof *pixels * Pitch * (High + 1));
     if (!pixels) return 2;
-    if (geometry() || list() || log_lines() || page()) return 1;
+    if (geometry() || list() || alike() || log_lines() || page()) return 1;
     puts("PASS");
     return 0;
 }

@@ -318,7 +318,8 @@ static int volume_has(EFI_BOOT_SERVICES *bs, EFI_HANDLE volume, UINTN index, int
  *               so only what more of them cannot change is a refusal (ip_volume_before()).
  * @param say    a line for each volume with the file; at two that nobody chooses between there
  *               are lines in any case.
- * @return NULL; "TOO MANY VOLUMES"; a name of ip_volume.h; without `before` also "NO VOLUMES". */
+ * @return NULL; "TOO MANY VOLUMES"; a name of ip_volume.h; without `before` also "NO VOLUMES". With
+ *         HV_IP_SCREEN the rule is ip_volume_guest(), with the same names before and behind the entry. */
 static const char *volumes_ask(EFI_BOOT_SERVICES *bs, EFI_HANDLE own, int before, int say, Volumes *v)
 {
     static EFI_GUID file_system = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
@@ -328,7 +329,7 @@ static const char *volumes_ask(EFI_BOOT_SERVICES *bs, EFI_HANDLE own, int before
     v->count = v->with = 0;
     if (bs->LocateHandleBuffer(ByProtocol, &file_system, 0, &v->count, &handles) != EFI_SUCCESS) {
         v->count = 0;
-        return before ? 0 : "NO VOLUMES";
+        return before && !HV_IP_SCREEN ? 0 : "NO VOLUMES";
     }
     if (v->count > AskVolumes) why = "TOO MANY VOLUMES";
     for (UINTN i = 0; i < v->count && !why; ++i) {
@@ -343,7 +344,11 @@ static const char *volumes_ask(EFI_BOOT_SERVICES *bs, EFI_HANDLE own, int before
         why = ip_volume_before(volume, 2);
     }
 #endif
+#if HV_IP_SCREEN /* the guest is a test program of our own medium, never the PC's Windows */
+    if (!why) why = ip_volume_guest(volume, (unsigned)v->count, &v->index);
+#else
     if (!why) why = before ? ip_volume_before(volume, (unsigned)v->count) : ip_volume_pick(volume, (unsigned)v->count, &v->index);
+#endif
     if (!why && !before) { v->pick = handles[v->index]; v->own = volume[v->index].own; }
     if (why && v->with > 1 && !say)
         for (UINTN i = 0; i < v->count; ++i) if (volume[i].has) (void)volume_has(bs, handles[i], i, volume[i].own, 1);

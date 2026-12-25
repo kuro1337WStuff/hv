@@ -10,7 +10,7 @@
  * firmware does not say which of them somebody looks at.
  *
  * Values lose their leading zeros here, or no picture could hold the text: "=0000000000000A0E" is
- * "=A0E". The log keeps them.
+ * "=A0E". The log keeps them. So does ":BYTES=", which can be the bytes of an instruction.
  *
  * Numbers only, as ip_log.h: the record is copied with the image. Black and white, which are the
  * same in both orders of the colours. Pure. Host test: lab/tests/ip_screen_test.c. */
@@ -123,6 +123,17 @@ static inline const uint8_t *ip_glyph(char c)
     }
 }
 
+/** Are these the same frame buffers with the same geometry? Where the next character goes does not count. */
+static inline int ip_screen_alike(const IpScreen *a, const IpScreen *b)
+{
+    if (a->count != b->count) return 0;
+    for (uint32_t i = 0; i < a->count; ++i) {
+        const IpDisplay *x = &a->display[i], *y = &b->display[i];
+        if (x->at != y->at || x->pitch != y->pitch || x->cols != y->cols || x->rows != y->rows || x->scale != y->scale) return 0;
+    }
+    return 1;
+}
+
 /** One character with its gaps, black where it is not white: what stood there is gone. */
 static inline void ip_screen_cell(const IpDisplay *d, uint32_t row, uint32_t col, char c)
 {
@@ -136,16 +147,21 @@ static inline void ip_screen_cell(const IpDisplay *d, uint32_t row, uint32_t col
         }
 }
 
-/** Leave the zeros in front of a value out: those behind '=', but for the last digit.
- * @param zeros 0 at the start of a text: 1 behind '=', 2 behind zeros that were left out.
+/** Leave the zeros in front of a value out: those behind '=', but for the last digit, and not behind "BYTES=".
+ * @param zeros 0 at the start of a text: 1 behind '=', 2 behind zeros that were left out, 2 + n behind the
+ *              first n letters of "BYTES".
  * @param out   what goes on the screen for `c`.
  * @return how many characters that are. */
 static inline unsigned ip_screen_short(uint8_t *zeros, char c, char out[2])
 {
+    static const char keep[] = "BYTES";
+    const unsigned letters = *zeros > 2 ? *zeros - 2u : 0;
     unsigned n = 0;
-    if (*zeros && c == '0') { *zeros = 2; return 0; }
+    if ((*zeros == 1 || *zeros == 2) && c == '0') { *zeros = 2; return 0; }
     if (*zeros == 2 && !((c >= '1' && c <= '9') || (c >= 'A' && c <= 'F'))) out[n++] = '0';
-    *zeros = c == '=';
+    if (c == '=') *zeros = letters != sizeof keep - 1;
+    else if (letters < sizeof keep - 1 && c == keep[letters]) *zeros = (uint8_t)(letters + 3);
+    else *zeros = c == keep[0] ? 3 : 0;
     out[n++] = c;
     return n;
 }
@@ -163,8 +179,8 @@ static inline void ip_display_char(IpDisplay *d, char c)
     }
     ip_screen_cell(d, d->row, d->col++, c);
 }
-/** A piece of a line. Behind the one that ends it ip_screen_pad() has to follow until it is done, or
- * the next line begins in the middle of a row. */
+/** A piece of a line. Behind the one that ends it ip_screen_pad() has to follow until it is done, at the latest
+ * in front of the next line, or that begins in the middle of a row. */
 static inline void ip_screen_text(IpScreen *s, const char *text)
 {
     char out[2];
@@ -267,7 +283,7 @@ static inline void ip_screen_page(const IpScreen *s, const char *ring, uint32_t 
         ip_screen_words(d, 1, 10, name);
         for (; first < lines; ++first)
             row += ip_screen_line(d, ring, size, line[first % IpScreenLines], written, row, 1);
-        ip_screen_words(d, d->rows - 1u, 0, "TAKE A PICTURE AND DISCONNECT THE DRIVE. THE PC RESETS ITSELF IN A MINUTE.");
+        ip_screen_words(d, d->rows - 1u, 0, "TAKE A PICTURE. THEN REMOVE THE STICK OR DRIVE. THE PC RESETS IN A MINUTE.");
     }
 }
 #endif

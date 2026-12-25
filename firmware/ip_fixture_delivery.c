@@ -26,6 +26,9 @@ static uint64_t base;               /* of all blocks */
 static uint32_t cpus;
 static volatile uint32_t go;        /* all processors are there */
 static volatile long done;          /* those that have run all chains */
+#if HV_IP_SCREEN
+static volatile long others;        /* those that have run all but INT1, the last kind */
+#endif
 
 /** One more kick for each of the others, and the page that this processor's next delivery meets. */
 static void arm(uint64_t page, unsigned rights) { (void)ip_call(IpCallArm, page, rights, 0, 0); }
@@ -42,6 +45,13 @@ __declspec(noreturn) static void fail(const DlCpu *me, const char *name, uint64_
     field(":WRONG=", me->wrong); field(":VECTOR=", vector); field(":RIP=", rip);
     field(":START=", me->frame[0]); field(":DR6=", me->dr6);
     ip_say("\r\n");
+#if HV_IP_SCREEN /* for the picture: what this end leaves open and what not */
+    if (me->kind == DlKinds - 1 && others == (long)cpus) {
+        ip_say("IP:DELIVERY:THE OTHER 9 KINDS ARRIVED ONCE ON EVERY PROCESSOR. ONLY INT1 FAILED.\r\n");
+        if (me->count < DlChain && vector == 1)
+            ip_say("IP:DELIVERY:A LOST INT1 IS KNOWN TO BE POSSIBLE: APM 24593 REV. 3.46, PAGES 712 AND 1004.\r\n");
+    }
+#endif
     stop(name);
 }
 
@@ -65,9 +75,20 @@ void dl_trap(DlTrap *t)
     if (!k->behind) t->rip += k->len;
 }
 
+/** Count this processor and wait until all are counted. Whoever is ready goes on kicking until then,
+ * with a pause between two: the others need the map lock too. */
+static void meet(volatile long *ready)
+{
+    _InterlockedIncrement(ready);
+    for (const uint64_t begin = ask(IpAskClock); *ready != (long)cpus;) {
+        arm(0, 0);
+        wait_us(50);
+        if (ask(IpAskClock) - begin > ms(60000)) stop("DELIVERY STUCK");
+    }
+}
+
 /** Load the tables of this processor and run every chain. The other processors do the same at
- * the same time. Whoever is ready goes on kicking until all are, with a pause between two: the
- * others need the map lock too. */
+ * the same time. */
 static void run(DlCpu *me)
 {
     uint64_t before[IpBackCount];
@@ -78,6 +99,11 @@ static void run(DlCpu *me)
     for (uint32_t kind = 0; kind < DlKinds; ++kind) {
 #if HV_IP_SCREEN /* the screen would stand still for the whole run */
         if (!me->head.index) { field("IP:DELIVERY:STEP=", kind + 1); field(":OF=", DlKinds); ip_say("\r\n"); }
+        if (kind == DlKinds - 1) { /* INT1, whose loss must not hide a failure of the others */
+            if (ask(IpAskBack + IpBackPageRerun) - before[IpBackPageRerun] != me->armed[0] ||
+                ask(IpAskBack + IpBackPageInject) - before[IpBackPageInject] != me->armed[1]) stop("DELIVERY NOT HIT");
+            meet(&others);
+        }
 #endif
         for (uint32_t place = 0; place < DlPlaces; ++place) {
             if (!(dl_kind[kind].places >> place & 1)) continue;
@@ -102,12 +128,7 @@ static void run(DlCpu *me)
     __writedr(7, 0x400);
     for (unsigned i = 0; i < IpBackCount; ++i) me->got[i] = ask(IpAskBack + i) - before[i];
     me->exits = ask(IpAskExits) - exits;
-    _InterlockedIncrement(&done);
-    for (const uint64_t begin = ask(IpAskClock); done != (long)cpus;) {
-        arm(0, 0);
-        wait_us(50);
-        if (ask(IpAskClock) - begin > ms(60000)) stop("DELIVERY STUCK");
-    }
+    meet(&done);
 }
 
 static void print(const DlCpu *c)

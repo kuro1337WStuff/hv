@@ -174,9 +174,10 @@ static const char *memory_checked(uint64_t at, uint64_t bytes, uint32_t *type)
 
 #if HV_IP_SCREEN
 /** Write down every frame buffer of 32 bits per pixel that the firmware shows.
- * @param s zeroed.
+ * @param s   zeroed.
+ * @param say a line for each.
  * @return NULL; "NO SCREEN"; "HOST PAT": the pages would not be UC (ip_host_map()). */
-static const char *screens_find(uint64_t pat, IpScreen *s)
+static const char *screens_find(uint64_t pat, IpScreen *s, int say)
 {
     static EFI_GUID guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
     EFI_HANDLE *handles = 0;
@@ -192,7 +193,7 @@ static const char *screens_find(uint64_t pat, IpScreen *s)
         if (mode->SizeOfInfo < sizeof *info || info->Version || (info->PixelFormat != PixelBlueGreenRedReserved8BitPerColor &&
             info->PixelFormat != PixelRedGreenBlueReserved8BitPerColor)) continue;
         if (!ip_display_set(&display, mode->FrameBufferBase, mode->FrameBufferSize, info->HorizontalResolution,
-                            info->VerticalResolution, info->PixelsPerScanLine) || !ip_screen_add(s, &display)) continue;
+                            info->VerticalResolution, info->PixelsPerScanLine) || !ip_screen_add(s, &display) || !say) continue;
         ip_field("HV:IP:SCREEN:AT=", display.at); ip_field(":WIDE=", info->HorizontalResolution);
         ip_field(":HIGH=", info->VerticalResolution); ip_field(":PITCH=", display.pitch); ip_out("\r\n");
     }
@@ -539,7 +540,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     if (!why) why = look_steady();
 #if HV_IP_SCREEN
     static IpScreen screens;
-    if (!why) why = screens_find(memory.pat, &screens);
+    if (!why) why = screens_find(memory.pat, &screens, 1);
 #endif
     if (why) return why;
 
@@ -648,6 +649,12 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     if (why) return why;
 #endif
     screen("HV:IP: taking over the machine\r\n");
+#if HV_IP_SCREEN /* that was the firmware's last text: no other one can change the mode behind this */
+    static IpScreen now;
+    why = screens_find(memory.pat, &now, 0);
+    if (!why && !ip_screen_alike(&screens, &now)) why = "SCREEN CHANGED";
+    if (why) return why;
+#endif
     ip_field("HV:IP:ENTER:RIP=", (uint64_t)IpTakeOver); ip_field(":ARRIVE=", c->start.arrive); ip_out("\r\n");
     ip_hv = hv;
     why = ip_image_copy((uint8_t *)block, image, &im, (uint64_t)image, block);
@@ -838,12 +845,16 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         if (!why) why = cost();
 #else
         if (!why) {
+#if !HV_IP_SCREEN /* the firmware writes no text over that of the hypervisor, and Windows does not start */
             screen("HV:IP: the hypervisor runs, Windows starts next\r\n");
+#endif
             why = boot(image, loaded);
         }
 #endif
     }
     if (!ip_inside) return refuse(why);
+#if !HV_IP_SCREEN
     screen_stop(why);
+#endif
     ip_stop(why);
 }

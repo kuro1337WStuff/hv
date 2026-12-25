@@ -60,18 +60,28 @@ typedef struct {
  * p. 1529). STEP is a NOP with TF: a real #DB, which must be told from that of INT1. SHADOW is an
  * INT3 behind an STI that has set IF, so inside an interrupt shadow (p. 1019). The two with TF
  * have no trap behind them, for these instructions clear it (p. 872). With RF there is a
- * breakpoint at the first instruction, which must not hit, the second time neither (p. 713). */
+ * breakpoint at the first instruction, which must not hit, the second time neither (p. 713).
+ *
+ * INT1 may be lost on a processor (ip_event.h, note (d)), and the first loss ends the run. So with
+ * HV_IP_SCREEN, for such a machine, it is the last kind, and begins when all processors are through with
+ * the others and the counts of those are right. The other images keep the order that they have run with. */
 static const DlKind dl_kind[] = {
     {"INTN",    {0xcd, DlVector},   2, DlVector, 1, 0, 7, 0},
     {"INT3",    {0xcc},             1, 3,        1, 0, 7, 0},
+#if !HV_IP_SCREEN
     {"INT1",    {0xf1},             1, 1,        1, 0, 7, 0},
+#endif
     {"INTO",    {0xce},             1, 4,        1, 0, 1 << DlCompat, DlOf},
     {"UD",      {0x0f, 0x0b},       2, 6,        0, 1, 7, 0},
     {"STEP",    {0x90},             1, 1,        1, 1, 7, DlTf},
     {"SHADOW",  {0xfa, 0xfb, 0xcc}, 3, 3,        1, 0, 1 << DlKernel, 0},
     {"INTN:TF", {0xcd, DlVector},   2, DlVector, 1, 0, 7, DlTf},
     {"INT3:TF", {0xcc},             1, 3,        1, 0, 7, DlTf},
-    {"INTN:RF", {0xcd, DlVector},   2, DlVector, 1, 0, 7, DlRf}};
+    {"INTN:RF", {0xcd, DlVector},   2, DlVector, 1, 0, 7, DlRf},
+#if HV_IP_SCREEN
+    {"INT1",    {0xf1},             1, 1,        1, 0, 7, 0},
+#endif
+};
 enum { DlKinds = sizeof dl_kind / sizeof dl_kind[0] };
 
 /** All chains, one after the other, each with INT DlEnd behind it.
