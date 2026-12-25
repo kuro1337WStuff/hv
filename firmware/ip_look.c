@@ -15,17 +15,22 @@
  *
  * Lines: HV:CFG, then HV:LOOK:<group>: LOG, CPUID, MSR, FW, MAP, ACPI, PCI, NET, then IOMMU with
  * SLEEP and SMBIOS, BOOT, CPU, CLOCK, WOULD, LINK, LOG once more, END, and
- * HV:STOCK:STOP:LOOK DONE. Unless the card takes the log, each group waits for a key, 20 seconds
- * at most. Numbers are 16 hexadecimal digits, small ones two. LINES of HV:LOOK:END counts the
+ * HV:STOCK:STOP:LOOK DONE. Unless the card takes the log, the program waits for a key, 20 seconds
+ * at most, behind each group and wherever the screen is full (ip_look_page.h). Behind a stop inside
+ * a group the screen, and only it, says HV:LOOK:PART=02 and so on. STOPS of HV:LOOK:LOG:SCREEN
+ * counts the stops so far; with the card, those that there would have been.
+ * Numbers are 16 hexadecimal digits, small ones two. LINES of HV:LOOK:END counts the
  * lines before it, LOST the characters that did not reach the serial port or found no room in a
  * line. Of a volume with a boot manager the label, the sizes and the place are printed (ip_ask.h).
  *
  * ACPI ends with a SHA-256 of every table that the XSDT or the RSDT names, of the DSDT and of the
- * FACS, so that two starts can be compared, and names those that may differ on one machine.
+ * FACS, so that two starts can be compared, and names those that may differ on one machine. The
+ * screen gets a short line for each, with the first 16 digits; the serial line has the whole one.
  *
  * NET to BOOT are the facts that decide whether a network port could belong to the hypervisor;
- * LINK says them again for one picture. No serial number, UUID, asset tag or MAC address is
- * printed, nor the name of a boot entry: ip_look_smbios.h and ip_look_boot.h do not hand them out.
+ * LINK says them again together, for a port of vendor 1D6A with each bridge above it. No serial
+ * number, UUID, asset tag or MAC address is printed, nor the name of a boot entry:
+ * ip_look_smbios.h and ip_look_boot.h do not hand them out.
  *
  * WOULD asks what the loader asks, with the loader's own code (ip_ask.h, ip_same.h) and in its
  * order. HV:LOOK:WOULD:GO, near the end, is OK or the first name with which the loader would
@@ -53,6 +58,7 @@
 #include "ip_look_boot.h"
 #include "ip_look_link.h"
 #include "ip_look_net.h"
+#include "ip_look_page.h"
 #include "ip_look_smbios.h"
 #include "ip_map.h"
 #include "ip_pci_hide.h"
@@ -85,6 +91,10 @@ static EFI_SYSTEM_TABLE *system_table;
 static EFI_BOOT_SERVICES *bs;
 static IpLog port; /* the serial port; ports 0, as before it is opened: console only */
 static IpLookLine line;
+static IpLookLine brief; /* what the screen gets in place of a long line (end_brief()) */
+static IpLookPage page;
+static const char *port_stop; /* NULL: a serial port is open */
+static IpLookPort choice;     /* and which */
 
 /* ---- output ---- */
 static void screen(const char *text)
@@ -95,6 +105,46 @@ static void screen(const char *text)
     for (; text[n]; ++n) wide[n] = (CHAR16)(uint8_t)text[n];
     wide[n] = 0;
     system_table->ConOut->OutputString(system_table->ConOut, wide);
+}
+/** The size of the screen, from the console's mode. That is -1 where the device is in none (p. 497). */
+static void page_open(void)
+{
+    EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out = system_table->ConOut;
+    UINTN columns = 0, rows = 0;
+    if (out && out->Mode->Mode >= 0 && out->QueryMode(out, (UINTN)out->Mode->Mode, &columns, &rows) != EFI_SUCCESS) columns = 0;
+    ip_look_page_size(&page, columns, rows);
+    ip_look_page_group(&page, 0);
+}
+/** The watchdog that the boot manager armed for 5 minutes (UEFI 2.11 p. 289), armed
+ * again from here; the codes up to FFFFh are the firmware's own. */
+static void watchdog(void) { (void)bs->SetWatchdogTimer(300, 0x10000, 0, 0); }
+/** Stop until the screen has been read, unless the card takes the log: 3F8h may answer with
+ * nobody on its wire. The question has no LF, which would take one row more. */
+static void pause(const char *question)
+{
+    if (!port_stop && choice.on_card) return;
+    screen(question);
+    watchdog();
+    wait_for_key(system_table);
+    screen("\r\n");
+}
+/** Every line comes to the screen through here.
+ * @param t with CR and LF. @param length without them. */
+static void show(const char *t, uint32_t length)
+{
+    if (ip_look_page_full(&page, length)) {
+        static IpLookLine head;
+        pause("Screen full. A key, or 20 seconds, for more of this group.");
+        ip_look_page_stop(&page);
+        const uint8_t part = page.part > 0xff ? 0xff : (uint8_t)page.part;
+        ip_look_text(&head, "HV:LOOK:PART=");
+        ip_look_bytes(&head, &part, 1);
+        ip_look_page_line(&page, head.used);
+        const char *said_part = ip_look_end(&head);
+        if (port_stop || !choice.on_card) screen(said_part);
+    }
+    ip_look_page_line(&page, length);
+    screen(t);
 }
 static void text(const char *s) { ip_look_text(&line, s); }
 static void field(const char *name, uint64_t value) { ip_look_field(&line, name, value); }
@@ -107,9 +157,17 @@ static void small(const char *name, uint32_t value)
 }
 static void end(void)
 {
+    const uint32_t length = line.used;
     const char *t = ip_look_end(&line);
-    screen(t);
+    show(t, length);
     ip_log_text(&port, t);
+}
+/** End the line, which goes to the serial port only; the screen gets `brief`. */
+static void end_brief(void)
+{
+    const uint32_t length = brief.used;
+    show(ip_look_end(&brief), length);
+    ip_log_text(&port, ip_look_end(&line));
 }
 /** A whole line: a head and a name. */
 static void said(const char *head, const char *name)
@@ -166,8 +224,7 @@ static const char *cf8_stop(void)
 /* What became of the choice of the serial port: said at the start and again at the end,
  * where the screen still shows it. */
 static IpLogPci card; /* zeros stay where the finder writes nothing */
-static const char *found, *port_stop;
-static IpLookPort choice;
+static const char *found;
 static EFI_STATUS card_status;
 static EFI_PCI_IO_PROTOCOL *card_switched;
 static int asked;
@@ -205,6 +262,7 @@ static void look_log(void)
     for (unsigned i = 0; i < card.bridges && i < IpLogPciPath; ++i) {
         field("HV:LOOK:LOG:PATH:N=", i); field(":AT=", card.path[i]); end();
     }
+    field("HV:LOOK:LOG:SCREEN:COLUMNS=", page.columns); small(":ROWS=", page.rows); small(":STOPS=", page.stops); end();
 }
 
 /* ---- CPUID and MSRs ---- */
@@ -321,13 +379,16 @@ static void look_hashes(void)
         if (!header) { text(":STOP=NOT READ"); end(); continue; }
         const uint32_t length = stock_smp_le32(header + 4);
         const uint8_t *whole = length >= 36 && length <= IpLinkHashMost ? acpi_at(&memory_map, pa, length) : 0;
-        text(":SIG="); ip_look_ascii(&line, header, 4); field(":LENGTH=", length); small(":REVISION=", ip_link_revision(header));
+        text(":SIG="); ip_look_ascii(&line, header, 4);
+        if (!ip_link_facs(header)) { text(":OEMTABLE="); ip_look_ascii(&line, header + 16, 8); } /* ACPI 6.6 p. 176 */
+        field(":LENGTH=", length); small(":REVISION=", ip_link_revision(header));
         text(":WRITTEN="); text(ip_link_written(header)); text(":SHA256=");
         if (whole) {
             hv_sha256(whole, length, hash);
             ip_look_bytes(&line, hash, sizeof hash);
         } else text("NOT READ");
-        end();
+        ip_link_hash_brief(&brief, pa, header, whole ? hash : 0);
+        end_brief();
     }
     field("HV:LOOK:ACPI:TABLES=", list.count); text(":XSDT="); text(list.xsdt_stop ? list.xsdt_stop : "OK");
     text(":RSDT="); text(list.rsdt_stop ? list.rsdt_stop : "OK");
@@ -364,7 +425,6 @@ static void look_tables(void)
     const char *why = ip_look_acpi(rsdp, acpi_at, &memory_map, see_table, &printed);
     if (why) said("HV:LOOK:ACPI:STOP=", why);
     if (printed.lost) { field("HV:LOOK:ACPI:CUT=", printed.lost); end(); }
-    look_hashes();
 }
 
 /* ---- PCI ---- */
@@ -414,7 +474,10 @@ typedef struct {
     const IpNetFunction *f;
     uint32_t way[IpNetWay], bridges; /**< numbers in `functions`, the nearest first */
     const char *stop;                /**< why the way is not known to its end */
-    int alone;                       /**< nothing else is behind the nearest bridge */
+    int alone;                       /**< nothing else is behind any bridge above it, up to the root bus */
+    int nearest;                     /**< nothing else is behind the nearest bridge */
+    uint32_t shared;                 /**< the first of `way` with something else behind it, as ip_net_shared() */
+    uint32_t with[IpNetNames], withs; /**< what that is, numbers in `functions`; more than fit are counted */
     uint32_t named, boots;           /**< SMBIOS entries and boot entries with its place */
 } NetPort;
 static NetPort net[LookPorts];
@@ -440,22 +503,22 @@ static EFI_PCI_IO_PROTOCOL *io_at(uint32_t at)
 }
 /** The ranges with their sizes, as the firmware knows them: the size of a BAR can be had from the
  * device itself only by writing to it. */
-static void look_ranges(uint32_t at)
+static void look_ranges(const char *head, uint32_t at)
 {
     static IpNetRange range[IpNetRanges];
     EFI_PCI_IO_PROTOCOL *io = io_at(at);
-    if (!io) { field("HV:LOOK:NET:RANGE:AT=", at); text(":STOP=NO PCI IO"); end(); return; }
+    if (!io) { text(head); field("RANGE:AT=", at); text(":STOP=NO PCI IO"); end(); return; }
     for (UINT8 bar = 0; bar < 6; ++bar) {
         void *list = 0;
         uint32_t count = 0;
         if (io->GetBarAttributes(io, bar, 0, &list) != EFI_SUCCESS) continue; /* there is no such BAR (p. 734) */
         const char *why = ip_net_ranges(list, range, &count);
         for (uint32_t i = 0; i < count; ++i) {
-            field("HV:LOOK:NET:RANGE:AT=", at); small(":BAR=", bar);
+            text(head); field("RANGE:AT=", at); small(":BAR=", bar);
             text(range[i].kind == 0 ? ":MEMORY=" : range[i].kind == 1 ? ":IO=" : ":BUS="); field("", range[i].base);
             field(":BYTES=", range[i].bytes); end();
         }
-        if (why) { field("HV:LOOK:NET:RANGE:AT=", at); small(":BAR=", bar); text(":STOP="); text(why); end(); }
+        if (why) { text(head); field("RANGE:AT=", at); small(":BAR=", bar); text(":STOP="); text(why); end(); }
         if (list) bs->FreePool(list);
     }
 }
@@ -466,34 +529,44 @@ static void look_express(uint32_t at)
     if (!e.there) { text(":EXPRESS=NONE"); return; }
     small(":TYPE=", e.type); small(":SPEED=", e.speed); small(":WIDTH=", e.width); small(":ACTIVE=", e.active);
 }
-static void look_way(NetPort *p)
+/** A controller, its link, its ranges and the bridges above it from the nearest on. NET says it of
+ * each, LINK again of a port of vendor 1D6A. BESIDE of a WAY line counts what else is behind that
+ * bridge. ALONE is about all of them; BRIDGE is the first with something else, WITH names that. */
+static void look_port(const char *head, const NetPort *p)
 {
     static uint32_t beside[IpNetNames];
     const uint32_t at = p->f->at;
-    p->stop = ip_net_way(&functions, at, p->way, &p->bridges);
+    /* 2Ch, subsystem ID << 16 | subsystem vendor ID, is from memory: the PCI specifications
+     * are not at hand. */
+    text(head); field("AT=", at); field(":ID=", p->f->id); field(":SUBSYSTEM=", ip_card_read(0, at | 0x2c));
+    field(":CLASS=", p->f->class_code >> 8); small(":REVISION=", p->f->class_code & 0xff); look_express(at); end();
+    look_ranges(head, at);
     for (uint32_t i = 0; i < p->bridges; ++i) {
         const IpNetFunction *b = &functions.f[p->way[i]];
-        field("HV:LOOK:NET:WAY:AT=", b->at); field(":FOR=", at); field(":ID=", b->id); field(":BUSES=", b->buses);
+        text(head); field("WAY:AT=", b->at); field(":FOR=", at); field(":ID=", b->id); field(":BUSES=", b->buses);
         look_express(b->at); small(":FUNCTIONS=", ip_net_siblings(&functions, b->at));
         field(":BESIDE=", ip_net_beside(&functions, p->way[i], at, p->way, p->bridges, beside)); end();
+    }
+    text(head); text(p->alone ? "ALONE=1" : "ALONE=0"); text(p->nearest ? ":NEAREST=1" : ":NEAREST=0"); field(":AT=", at);
+    if (p->stop) { text(":STOP="); text(p->stop); }
+    else if (!p->bridges) text(":STOP=NO BRIDGE");
+    if (p->withs) field(":BRIDGE=", functions.f[p->way[p->shared]].at);
+    for (uint32_t i = 0; i < p->withs && i < IpNetNames; ++i) {
+        field(":WITH=", functions.f[p->with[i]].at); field(":ID=", functions.f[p->with[i]].id);
+    }
+    if (p->withs > IpNetNames) field(":CUT=", p->withs - IpNetNames);
+    end();
+}
+static void look_windows(const NetPort *p)
+{
+    for (uint32_t i = 0; i < p->bridges; ++i) {
+        const IpNetFunction *b = &functions.f[p->way[i]];
         field("HV:LOOK:NET:WINDOW:AT=", b->at); field(":IO=", ip_card_read(0, b->at | 0x1c));
         field(":MEMORY=", ip_card_read(0, b->at | 0x20)); field(":PREFETCH=", ip_card_read(0, b->at | 0x24));
         field(":PREFETCHBASE=", ip_card_read(0, b->at | 0x28)); field(":PREFETCHLIMIT=", ip_card_read(0, b->at | 0x2c));
         field(":IOUPPER=", ip_card_read(0, b->at | 0x30)); end();
     }
-    const char *why = p->stop ? p->stop : !p->bridges ? "NO BRIDGE" : 0;
-    const uint32_t count = why ? 0 : ip_net_beside(&functions, p->way[0], at, p->way, p->bridges, beside);
-    p->alone = !why && !count;
-    text("HV:LOOK:NET:ALONE="); text(p->alone ? "1" : "0"); field(":AT=", at);
-    if (why) { text(":STOP="); text(why); }
-    for (uint32_t i = 0; i < count && i < IpNetNames; ++i) {
-        field(":WITH=", functions.f[beside[i]].at); field(":ID=", functions.f[beside[i]].id);
-    }
-    if (count > IpNetNames) field(":CUT=", count - IpNetNames);
-    end();
 }
-/** Each controller, its link, its ranges, and the bridges above it from the nearest on. ALONE is
- * about the nearest bridge; BESIDE of each WAY line counts what else is behind that one. */
 static void look_net(void)
 {
     const char *why = cf8_stop();
@@ -505,12 +578,13 @@ static void look_net(void)
         if (nets++ >= LookPorts) continue;
         NetPort *p = &net[nets - 1];
         p->f = f;
-        /* 2Ch, subsystem ID << 16 | subsystem vendor ID, is from memory: the PCI specifications
-         * are not at hand. */
-        field("HV:LOOK:NET:AT=", f->at); field(":ID=", f->id); field(":SUBSYSTEM=", ip_card_read(0, f->at | 0x2c));
-        field(":CLASS=", f->class_code >> 8); small(":REVISION=", f->class_code & 0xff); look_express(f->at); end();
-        look_ranges(f->at);
-        look_way(p);
+        p->stop = ip_net_way(&functions, f->at, p->way, &p->bridges);
+        p->shared = ip_net_shared(&functions, f->at, p->way, p->bridges, p->with, &p->withs);
+        /* A way that is not known to its end, or has no bridge, says nothing about being alone. */
+        p->alone = !p->stop && p->bridges && p->shared == p->bridges;
+        p->nearest = !p->stop && p->bridges && p->shared;
+        look_port("HV:LOOK:NET:", p);
+        look_windows(p);
     }
     field("HV:LOOK:NET:COUNT=", nets); field(":LOST=", functions.lost);
     if (nets > LookPorts) field(":CUT=", nets - LookPorts);
@@ -528,7 +602,7 @@ static NetPort *net_named(uint32_t place)
 /* ---- IOMMU ---- */
 static uint64_t table_entry(void *ctx, uint64_t table_pa, unsigned index);
 static const char *ivrs_stop;
-static uint32_t units_on;
+static uint32_t units_on, units_read; /* those that say 1; those that say 1 or 0 */
 /** Is it switched on: IommuEn, bit 0 of the register at 0018h (48882 Rev. 3.11 pp. 217, 222).
  * One aligned read of 64 bits (p. 214), and only where the block says that the registers answer,
  * the firmware has mapped the page to itself and the MTRRs have it uncached.
@@ -564,6 +638,7 @@ static void look_iommu(void)
     for (uint32_t i = 0; i < units && i < LookUnits; ++i) {
         const char *on = unit_on(&unit[i].block);
         units_on += on[0] == '1';
+        units_read += on[0] == '1' || on[0] == '0';
         field("HV:LOOK:IOMMU:UNIT:AT=", unit[i].at); small(":CAPABILITY=", unit[i].block.capability);
         small(":ENABLE=", unit[i].block.enabled); field(":BASE=", unit[i].block.base); text(":ON="); text(on); end();
     }
@@ -640,10 +715,11 @@ static void look_other(void)
 static EFI_GUID global_variable = EFI_GLOBAL_VARIABLE;
 static uint8_t boot_order[256];
 static UINTN boot_order_bytes;
+static int boot_order_known; /* 0: it is there, and was not read */
 static uint32_t boots, network_boots;
 static uint16_t network_boot[LookPorts];
 
-static void see_boot(uint16_t number, int listed)
+static void see_boot(uint16_t number)
 {
     static CHAR16 name[] = L"Boot0000";
     static uint8_t value[4096];
@@ -653,17 +729,12 @@ static void see_boot(uint16_t number, int listed)
     if (boots++ >= LookBoots) return;
     for (unsigned i = 0; i < 4; ++i) name[4 + i] = (CHAR16)"0123456789ABCDEF"[number >> (12 - 4 * i) & 15];
     const EFI_STATUS status = system_table->RuntimeServices->GetVariable(name, &global_variable, 0, &size, value);
-    text("HV:LOOK:BOOT:N="); ip_look_bytes(&line, digits, 2); text(listed ? ":LISTED=1" : ":LISTED=0");
+    text("HV:LOOK:BOOT:N="); ip_look_bytes(&line, digits, 2);
+    text(":LISTED="); text(ip_boot_listed(boot_order, boot_order_bytes, boot_order_known, number));
     if (status != EFI_SUCCESS) { field(":STATUS=", status); end(); return; }
     const char *why = ip_boot_option(value, (uint32_t)size, &o);
     text(o.attributes & 1 ? ":ACTIVE=1" : ":ACTIVE=0"); small(":CATEGORY=", o.attributes >> 8 & 0x1f);
-    text(":KIND="); text(o.kind); text(":NODES=");
-    for (uint32_t i = 0; i < o.nodes && i < IpBootNodes; ++i) {
-        if (i) text(",");
-        if (o.node[i][0] == 3 && o.node[i][1] == 11) text("MAC");
-        else ip_look_bytes(&line, o.node[i], 2);
-    }
-    if (o.nodes > IpBootNodes) field(":CUT=", o.nodes - IpBootNodes);
+    text(":KIND="); text(o.kind); text(":NODES="); ip_boot_nodes(&line, &o);
     if (o.kind[0] == 'N') {
         if (network_boots < LookPorts) network_boot[network_boots] = number;
         ++network_boots;
@@ -702,8 +773,9 @@ static void look_boots(void)
     boot_order_bytes = sizeof boot_order;
     EFI_STATUS status = system_table->RuntimeServices->GetVariable(order, &global_variable, 0, &boot_order_bytes, boot_order);
     if (status != EFI_SUCCESS) boot_order_bytes = 0;
+    boot_order_known = status == EFI_SUCCESS || status == EFI_NOT_FOUND;
     field("HV:LOOK:BOOT:ORDER:STATUS=", status); field(":ENTRIES=", boot_order_bytes / 2); end();
-    for (UINTN i = 0; i + 1 < boot_order_bytes; i += 2) see_boot((uint16_t)(boot_order[i] | boot_order[i + 1] << 8), 1);
+    for (UINTN i = 0; i + 1 < boot_order_bytes; i += 2) see_boot((uint16_t)(boot_order[i] | boot_order[i + 1] << 8));
     status = EFI_SUCCESS;
     unsigned variables = 0;
     for (; variables < 4096; ++variables) { /* a list that goes round ends as well */
@@ -714,10 +786,8 @@ static void look_boots(void)
         unsigned same = 0;
         while (same < sizeof guid && a[same] == b[same]) ++same;
         const int number = same == sizeof guid ? boot_number(name) : -1;
-        if (number < 0) continue;
-        UINTN i = 0;
-        while (i + 1 < boot_order_bytes && (boot_order[i] | boot_order[i + 1] << 8) != number) i += 2;
-        if (i + 1 >= boot_order_bytes) see_boot((uint16_t)number, 0);
+        if (number >= 0 && ip_boot_listed(boot_order, boot_order_bytes, boot_order_known, (uint32_t)number)[0] != '1')
+            see_boot((uint16_t)number);
     }
     field("HV:LOOK:BOOT:SEEN=", boots); field(":NETWORK=", network_boots); field(":VARIABLES=", variables);
     text(":END="); text(status == EFI_NOT_FOUND ? "OK" : "LIST CUT"); /* EFI_NOT_FOUND: there is no next one */
@@ -987,7 +1057,7 @@ static void look_would(void)
 
 static void look_cpuid(void) { ip_look_cpuid(op_cpuid, see_leaf, 0); }
 
-/** What decides about a network port, on one picture: lines of less than 80 characters. */
+/** What decides about a network port, together. */
 static void look_link(void)
 {
     const uint8_t *table = 0;
@@ -1006,10 +1076,15 @@ static void look_link(void)
         const NetPort *p = &net[i];
         field("HV:LOOK:LINK:AT=", p->f->at); field(":ID=", p->f->id); text(":ALONE="); text(p->alone ? "1" : "0");
         small(":SMB=", p->named); small(":BOOT=", p->boots); end();
+        if ((p->f->id & 0xffff) == 0x1d6a) look_port("HV:LOOK:LINK:1D6A:", p);
     }
     text("HV:LOOK:LINK:IOMMU:IVRS="); text(ivrs_stop ? ivrs_stop : "OK");
     if (unread) text(":UNITS=NOT READ");
-    else { small(":UNITS=", units); small(":ON=", units_on); }
+    else {
+        small(":UNITS=", units);
+        if (units_read == units) small(":ON=", units_on);
+        else text(":ON=NOT READ");
+    }
     end();
     const char *why = ip_acpi_find(rsdp, acpi_at, &memory_map, "MCFG", &table, &len);
     if (!why) why = ip_pci_mcfg(table, len, &config);
@@ -1021,7 +1096,9 @@ static void look_link(void)
             ++answered;
             same += others[n].cfg_base == value;
         }
-        field("HV:LOOK:LINK:C0010058=", base.base); small(":ENABLE=", base.enabled); field(":BUSES=", base.buses); end();
+        field("HV:LOOK:LINK:C0010058=", base.base); small(":ENABLE=", base.enabled);
+        if (base.enabled) field(":BUSES=", base.buses);
+        end();
         field("HV:LOOK:LINK:C0010058:OTHERS=", answered); field(":SAME=", same); end();
     } else said("HV:LOOK:LINK:C0010058=", "NOT READ");
     small("HV:LOOK:LINK:NETWORKBOOT=", network_boots); text(":N=");
@@ -1041,24 +1118,19 @@ static void look_link(void)
     }
 }
 
-/** The watchdog that the boot manager armed for 5 minutes (UEFI 2.11 p. 289), armed
- * again from here; the codes up to FFFFh are the firmware's own. */
-static void watchdog(void) { (void)bs->SetWatchdogTimer(300, 0x10000, 0, 0); }
-
-/** One group of lines. Unless the card takes the log, it waits to be read from the screen. */
+/** One group of lines, and a stop behind it. */
 static void group(void (*look)(void))
 {
     watchdog();
     look();
-    if (port_stop || !choice.on_card) { /* 3F8h may answer with nobody on its wire */
-        screen("A key, or 20 seconds, for the next group.\r\n");
-        watchdog();
-        wait_for_key(system_table);
-    }
+    pause("A key, or 20 seconds, for the next group.");
+    ip_look_page_group(&page, 1);
 }
 
 EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
+    static const char start[] = "HV:LOOK:START\r\n";
+    static const char next[] = "Windows starts next. If it does not, choose Windows in the firmware's boot menu.\r\n";
     static EFI_GUID loaded_image = EFI_LOADED_IMAGE_PROTOCOL_GUID;
     EFI_LOADED_IMAGE_PROTOCOL *loaded = 0;
     system_table = st;
@@ -1066,7 +1138,8 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     if (bs->HandleProtocol(image, &loaded_image, (void **)&loaded) == EFI_SUCCESS && loaded) own_volume = loaded->DeviceHandle;
     /* On the screen only and not counted: a machine that stands in the reads below has
      * shown that the program started. */
-    screen("HV:LOOK:START\r\n");
+    page_open();
+    show(start, sizeof start - 3);
     watchdog();
     msr_read_all(); /* before the log: the walk over PCI asks HWCR */
     log_open(); /* before the first line, so that it reaches the port */
@@ -1079,6 +1152,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     group(look_firmware);
     group(look_map);
     group(look_tables);
+    group(look_hashes);
     group(look_pci);
     group(look_net);
     group(look_other);
@@ -1094,7 +1168,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     const uint64_t lines = line.lines, lost = (uint64_t)port.lost + line.cut;
     field("HV:LOOK:END:LINES=", lines); field(":LOST=", lost); end();
     said("HV:STOCK:STOP:", "LOOK DONE");
-    screen("Windows starts next. If it does not, choose Windows in the firmware's boot menu.\r\n");
+    show(next, sizeof next - 3);
     ip_log_drain(&port);
     ip_card_back(card_switched);
     watchdog();

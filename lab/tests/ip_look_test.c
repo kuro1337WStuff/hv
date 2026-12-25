@@ -404,8 +404,21 @@ static const struct { const char *code, *what; } stays[] = {
     {"if (ip_look_mtrr(msr_number[i]) && !msr_fault[i]) mtrr_list[mtrr_count++] = msr_number[i];",
      "another processor reads no MTRR that faulted"},
     {"bs->SetWatchdogTimer(300, 0x10000, 0, 0)", "the watchdog gets 5 minutes"},
-    {"    watchdog();\n    look();\n    if (port_stop || !choice.on_card) {",
-     "each group starts the watchdog, and waits unless the card takes the log"},
+    {"    watchdog();\n    look();\n    pause(\"A key, or 20 seconds, for the next group.\");\n    ip_look_page_group(&page, 1);\n",
+     "each group starts the watchdog and ends with a stop"},
+    {"    if (!port_stop && choice.on_card) return;\n    screen(question);\n    watchdog();\n    wait_for_key(system_table);\n",
+     "a stop starts the watchdog and waits, unless the card takes the log"},
+    {"    if (ip_look_page_full(&page, length)) {\n        static IpLookLine head;\n        pause(", "a full screen stops, in every group"},
+    {"    const uint32_t length = line.used;\n    const char *t = ip_look_end(&line);\n    show(t, length);\n    ip_log_text(&port, t);\n",
+     "each line is counted, shown, and goes whole to the serial port"},
+    {"    show(ip_look_end(&brief), length);\n    ip_log_text(&port, ip_look_end(&line));\n", "the serial port gets the whole hash"},
+    {"out->QueryMode(out, (UINTN)out->Mode->Mode, &columns, &rows)", "the size of the screen is that of its mode"},
+    {"    group(look_log);\n    group(look_cpuid);\n    group(look_msr);\n    group(look_firmware);\n    group(look_map);\n"
+     "    group(look_tables);\n    group(look_hashes);\n    group(look_pci);\n    group(look_net);\n    group(look_other);\n"
+     "    group(look_boots);\n    group(look_cpus);\n    group(look_clock);\n    group(look_would);\n    group(look_link);\n",
+     "no group goes without its stop"},
+    {"text(\":LISTED=\"); text(ip_boot_listed(boot_order, boot_order_bytes, boot_order_known, number));",
+     "LISTED is what BootOrder says"},
     {"    watchdog();\n    look_log();\n    said(\"HV:LOOK:WOULD:GO=\", go);\n    const uint64_t lines",
      "the choice of the port and the loader's answer are said at the end"},
     {"if (ask_have >> i & 1) p->msr[i] = __readmsr(ip_alike_msr[i]);", "another processor reads only what the first read"},
@@ -495,8 +508,8 @@ static void check_never(void)
     static const char *const headers[] = {
         "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_alike.h", "firmware/ip_ask.h", "firmware/ip_clock.h",
         "firmware/ip_firmware.h", "firmware/ip_log_pci.h", "firmware/ip_look_boot.h", "firmware/ip_look_link.h",
-        "firmware/ip_look_net.h", "firmware/ip_look_smbios.h", "firmware/ip_map.h", "firmware/ip_msr.h", "firmware/ip_same.h",
-        "firmware/ip_state.h", "firmware/ip_tables.h", "firmware/ip_volume.h", "firmware/stock_memory_type.h"};
+        "firmware/ip_look_net.h", "firmware/ip_look_page.h", "firmware/ip_look_smbios.h", "firmware/ip_map.h",
+        "firmware/ip_msr.h", "firmware/ip_same.h", "firmware/ip_state.h", "firmware/ip_tables.h", "firmware/ip_volume.h", "firmware/stock_memory_type.h"};
     static const char *const writes[] = {"__writemsr", "__writecr", "__wbinvd", "__invd", "__svm_", "__out"};
     for (unsigned h = 0; h < sizeof headers / sizeof headers[0]; ++h) {
         const char *text = source(headers[h], 1);
@@ -520,6 +533,16 @@ static void check_never(void)
     const char *names = strstr(c, "static void look_names(void)"), *entry = strstr(c, "static void see_boot(");
     CHECK(names && times(c, "ip_smbios_walk(") == 1 && strstr(names, "ip_smbios_walk(table, bytes, see_named, 0, &count)"));
     CHECK(entry && times(c, "ip_boot_option(") == 1 && strstr(entry, "ip_boot_option(value, (uint32_t)size, &o)"));
+    static char body[4000];
+    const char *close = entry ? strstr(entry, "\n}\n") : 0;
+    CHECK(close && close - entry < (ptrdiff_t)sizeof body);
+    if (close && close - entry < (ptrdiff_t)sizeof body) {
+        memcpy(body, entry, (size_t)(close - entry)); /* its size, its reading, its parsing: no fourth use */
+        CHECK(times(body, "value") == 4 && strstr(body, "static uint8_t value[4096];") && strstr(body, "sizeof value;") &&
+              strstr(body, "&global_variable, 0, &size, value)"));
+    }
+    /* Nothing comes to the screen past the count of its rows but the questions and PART. */
+    CHECK(times(c, "OutputString(") == 1 && times(c, "screen(") == 5);
     /* One read of a device's memory, behind the three questions. */
     CHECK(times(c, "(const volatile uint64_t *)") == 2 && before(c, "if (!u->enabled) return", "(u->base + 0x18)") &&
           before(c, "stock_memory_pat_index(&view, u->base) < 0) return", "(u->base + 0x18)") &&
