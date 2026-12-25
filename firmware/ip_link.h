@@ -144,10 +144,12 @@ static inline IpLinkTook ip_link_take(IpLink *l, const uint8_t *text, uint32_t b
         return IpLinkDrop;
     }
     ip_hmac(&l->work, l->key, text + IpHmacBytes, bytes - IpHmacBytes);
+#if !defined(HV_IP_PACKETS) || HV_IP_PACKETS != 3 /* packet-forged: whoever is on the cable gives orders */
     if (!ip_hmac_same(l->work.mac, text)) {
         ++l->forged;
         return IpLinkDrop;
     }
+#endif
     const uint64_t number = ip_serial_get(text + 40, 8);
     const uint32_t body = bytes - IpLinkHead;
     if (text[33] == IpLinkReady && !number && !body) {
@@ -165,10 +167,12 @@ static inline IpLinkTook ip_link_take(IpLink *l, const uint8_t *text, uint32_t b
         l->next = 0;
         return IpLinkAgain;
     }
+#if !defined(HV_IP_PACKETS) || HV_IP_PACKETS != 4 /* packet-old: an order from before is carried out again */
     if (number <= l->last) {
         ++l->old;
         return IpLinkDrop;
     }
+#endif
     l->last = number; /* before anything is carried out */
     ip_udp_copy(l->mac, text, IpHmacBytes);
     l->peer = *from;
