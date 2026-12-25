@@ -143,8 +143,11 @@ static void check_machine(const Machine *m)
             if (at + bytes < reach) CHECK(leads(id, at + bytes, at + bytes));
         }
         CHECK(leads(id, UINT64_C(0xfcffffffff), UINT64_C(0xfcffffffff)));
-        CHECK(leads(id, UINT64_C(0xfd00000000), special ? ~UINT64_C(0) : UINT64_C(0xfd00000000)));
-        CHECK(leads(id, UINT64_C(0xffffffffff), special ? ~UINT64_C(0) : UINT64_C(0xffffffffff)));
+        /* Behind the first one the tables alone decide (p. 51 Table 3), so the model sees a hole that is missing. */
+        static const uint64_t by_table[] = {UINT64_C(0xfd00000000), UINT64_C(0xfdf9000000), UINT64_C(0xfdfb000000), UINT64_C(0xfdfe000000),
+                                            UINT64_C(0xfe00000000), UINT64_C(0xfe20000000), UINT64_C(0xffffffffff)};
+        for (uint32_t i = 0; i < sizeof by_table / sizeof *by_table; ++i)
+            CHECK(leads(id, by_table[i], special ? ~UINT64_C(0) : by_table[i]));
         CHECK(leads(id, reach, ~UINT64_C(0)) && leads(id, UINT64_C(1) << 52, ~UINT64_C(0)));
         CHECK(leads(id, 0xfee00000, 0xfee00000)); /* inside a large leaf; the unit takes writes there as interrupts */
         if (reach > UINT64_C(1) << 40) CHECK(leads(id, reach - 1, reach - 1) && leads(id, UINT64_C(1) << 40, UINT64_C(1) << 40));
@@ -333,6 +336,15 @@ static void check_tables(void)
     WRONG(slot_of(1, UINT64_C(0xfd00000000), 3), UINT64_C(0xfd00000000) | IP_IOMMU_WAY, "IOMMU HOLE MISSING", UINT64_C(0xfd00000000));
     WRONG(slot_of(1, UINT64_C(0xffc0000000), 3), UINT64_C(0xffc0000000) | IP_IOMMU_WAY, "IOMMU HOLE MISSING", UINT64_C(0xffc0000000));
     WRONG(slot_of(1, UINT64_C(1) << 40, 4), *d4, "IOMMU HOLE MISSING", UINT64_C(1) << 40); /* above the width */
+    /* And what such a leaf means: a device gets through where the tables alone decide. */
+    static const struct { uint64_t at; int memory; } part[] = {
+        {UINT64_C(0xfdf8000000), 0}, {UINT64_C(0xfdf9000000), 1}, {UINT64_C(0xfdf9100000), 0}, {UINT64_C(0xfdf9200000), 1},
+        {UINT64_C(0xfdfb000000), 1}, {UINT64_C(0xfdfc000000), 0}, {UINT64_C(0xfdfdffffff), 0}, {UINT64_C(0xfdfe000000), 1}};
+    uint64_t *open = slot_of(1, UINT64_C(0xfdc0000000), 3);
+    CHECK(!*open);
+    *open = UINT64_C(0xfdc0000000) | IP_IOMMU_WAY;
+    for (uint32_t i = 0; i < sizeof part / sizeof *part; ++i) CHECK(leads(1, part[i].at, part[i].memory ? part[i].at : ~UINT64_C(0)));
+    *open = 0;
     /* Ways that are closed, or lead elsewhere. */
     WRONG(g, 0, "IOMMU NO WAY", huge);
     WRONG(slot_of(1, 0xfec0f000, 1), 0, "IOMMU NO WAY", 0xfec0f000);
