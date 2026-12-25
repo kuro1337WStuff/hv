@@ -184,7 +184,7 @@ static void check_tables(void)
     CHECK(list.count == 5 && !list.xsdt_stop && is(list.rsdt_stop, "NO RSDT"));
     tables(); memory[0x109] ^= 1; walk(); /* the sum of the XSDT: the RSDT still has its names */
     CHECK(is(list.xsdt_stop, "NO XSDT") && !list.rsdt_stop && list.count == 5 && has(0, 0x1300, "RSDT") && has(1, 0x1600, "RSDT"));
-    tables(); put32(memory + 0x204, 36 + 15); walk();
+    tables(); put32(memory + 0x204, 36 + 15); sum(memory + 0x200, 36 + 15, 9); walk(); /* no whole entries, the sum is good */
     CHECK(is(list.rsdt_stop, "NO RSDT"));
     tables(); memory[0] = 'X'; walk();
     CHECK(!list.count && is(list.xsdt_stop, "NO RSDP") && is(list.rsdt_stop, "NO RSDP"));
