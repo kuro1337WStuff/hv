@@ -483,6 +483,7 @@ static void check_refusals(void)
 
 int main(void)
 {
+    setvbuf(stdout, 0, _IONBF, 0); /* a wrong table can end the test itself: what was found before is to be seen */
     pool_memory = malloc((size_t)PoolMost << 12);
     devices = malloc(IpIommuDeviceBytes);
     if (!pool_memory || !devices) { printf("FAIL: no memory\n"); return 1; }
