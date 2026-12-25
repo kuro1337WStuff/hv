@@ -56,6 +56,10 @@
 
 **[Trial 504 · Would the loader take this machine's network port?](trials/504.md)** The program that only reads a machine now runs the loader's own check on its network port and prints the answer with the reason. [505](trials/505.md) has Windows behind it. It is what a real machine runs first.
 
+**[Trial 528 · The look program asks about the IOMMU](trials/528.md).** The program that only reads a machine now says what the hypervisor could do with its IOMMU. [Trial 529](trials/529.md) is the rehearsal with Windows behind it.
+
+**[Trial 527 · A refusal that never starts Windows](trials/527.md).** With a port that is the hypervisor's alone, the loader looks for everything that could start another system. If it finds something it refuses, says why and stays, for ten minutes in one of the boots.
+
 **[Trial 523 · The hypervisor's own network port](trials/523.md).** A driver for one network card sends every packet back, on the card that VMware emulates, in a program without the hypervisor. The orders over it come next.
 
 **[Trial 509 · A program of Windows as it was at one moment](trials/509.md).** All processors are held for a bounded time, and the pages of a process are copied as they are at that moment. In Windows a whole process was taken in one hold, and no copy was torn while the program went on writing. The fixtures are [500](trials/500.md) and [507](trials/507.md); [508](trials/508.md) was not as declared, because its course stopped the machine too soon.
