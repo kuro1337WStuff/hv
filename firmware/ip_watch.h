@@ -1,10 +1,12 @@
 /** @file The watch of one process at work: what ip_view.h decides is carried out here. Included by
- * ip_host.h only, behind ip_processors.h, and only with HV_VIEWS. */
+ * ip_host.h only, behind ip_processors.h, and only with HV_VIEWS. Host test: lab/tests/ip_watch_test.c. */
 #ifndef HV_IP_WATCH_H
 #define HV_IP_WATCH_H
 
 /** Begin a watch, or end it, and with it the sites that were armed for it only. Every other processor
- * leaves the guest for it. One line, HV:IP:WATCH:ON or :OFF, within the bound of ip_gets_line().
+ * leaves the guest for it. One line, HV:IP:WATCH:ON or :OFF. What was ordered is within the bound of
+ * ip_gets_line(). An end without an order always has its line, for nothing else tells it to whoever
+ * reads the log; the orders bound these too, for each ends a watch that one of them has begun.
  * @param top  as for ip_view_begin(); NULL: end.
  * @param over why it ends. IpViewOverOutside ends only the watch that this processor has counted for.
  * @return NULL, also when an INIT was taken in the wait and nothing has changed: c->sx; a name of
@@ -41,7 +43,7 @@ static const char *ip_watch(IpCpu *c, const uint64_t top[IpViewTops], IpViewOver
     for (unsigned s = 0; s < IpDebugSites; ++s)
         if (gone >> s & 1) ip_site_line(c, "DOWN", s, &was[s], ip_debug_down_name(IpDebugDownView));
     const uint32_t line = (uint32_t)_InterlockedIncrement(&hv->watch_lines);
-    if (!ip_gets_line(line)) return 0;
+    if (!ip_gets_line(line) && (top || over == IpViewOverOrder)) return 0;
     ip_out("HV:IP:WATCH:"); ip_out(top ? "ON" : "OFF="); if (!top) ip_out(ip_view_over_name(over));
     ip_field(":ID=", id); ip_field(":CPU=", c->index); ip_field(":N=", line);
     ip_field(":PROCESS=", process); ip_field(":SECOND=", second); ip_field(":PAGES=", pages); ip_out("\r\n");

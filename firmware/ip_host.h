@@ -54,7 +54,8 @@
  *                a process is watched from here on (ip_view.h), or no longer: by ORDER, with the
  *                SESSION, or because others wrote too often to the frame of its top table (OUTSIDE).
  *                PROCESS and SECOND are its top tables, PAGES the tables that all watches have taken.
- *                The first 32, then each whose number N is a power of two
+ *                The first 32, then each whose number N is a power of two, and every end that is not
+ *                by ORDER
  *   HV:IP:SESSION:ON, HV:IP:SESSION:OFF=<why>
  *                the PC has begun a session by the serial port (ip_order.h), and it is over. The
  *                number is that of the knock; the first 32, then each power of two. OFF alone:
