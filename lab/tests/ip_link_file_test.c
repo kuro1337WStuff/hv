@@ -59,9 +59,9 @@ int main(void)
         "pc-mac ff:ff:ff:ff:ff:ff", "\xef\xbb\xbfport 51000"};
     for (unsigned i = 0; i < sizeof wrong / sizeof wrong[0]; ++i) {
         (void)snprintf(text, sizeof text, "# one\npc 10.0.0.9\n%s\n", wrong[i]);
-        if (read(text) != 3) { printf("taken, or another line: %s\n", wrong[i]); return 1; }
+        if (read(text) != 3) { printf("failed: taken, or another line: %s\n", wrong[i]); return 1; }
         (void)snprintf(text, sizeof text, "# one\npc 10.0.0.9\n%s", wrong[i]); /* the file ends in the middle of it */
-        if (read(text) != 3) { printf("taken at the end, or another line: %s\n", wrong[i]); return 1; }
+        if (read(text) != 3) { printf("failed: taken at the end, or another line: %s\n", wrong[i]); return 1; }
     }
     /* Addresses that differ in one half only are two. */
     CHECK(read("pc 10.0.0.9\nhypervisor 10.0.0.8\n") == 3 && read("pc 10.0.0.9\nhypervisor 10.1.0.9\n") == 3);
