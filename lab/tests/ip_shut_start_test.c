@@ -337,6 +337,7 @@ static void check_volumes(void)
     start(); volume[1].standard = EFI_SUCCESS; CHECK(refused() && lines("OTHER=FILE:NAME=BOOTX64:VOLUME=0000000000000001:") == 1);
     /* behind a program that is the default file of our volume */
     start(); own_name(L"\\EFI\\BOOT\\HVLOADER.EFI"); variables = 2; CHECK(refused() && lines("OTHER=") == 1);
+    start(); own_name(L"\\EFI\\BOOT\\LOADX64.EFI"); variables = 2; CHECK(refused() && lines("OTHER=") == 1); /* as long as it */
     /* nobody has looked */
     start(); volume[1].windows = EFI_DEVICE_ERROR; CHECK(refused());
     start(); volume[1].opens = EFI_VOLUME_CORRUPTED; CHECK(refused() && lines("OTHER=VOLUME:") == 1);
