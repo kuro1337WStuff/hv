@@ -820,7 +820,11 @@ static void alone(void)
     if (cpus > 1) ip_fixture_smp(&together);
 #endif
     field("IP:FIXTURE:PASS:EXITS=", ask(IpAskExits)); ip_say("\r\n");
+#if HV_IP_LINK
+    stop(link_done());
+#else
     stop("FIXTURE DONE");
+#endif
 #endif
 #endif
 }
