@@ -10,8 +10,9 @@
  *  - by the ports CF8h and CFCh. Both exit, for every device: ip_pci_port().
  *
  * CF8h is kept by the machine. PPR 57896 gives the register no instance of its own for a
- * thread or a core (p. 42), so it is one for all of them (p. 43). A second copy here would
- * have to imitate that. Instead the hypervisor reads the machine's own register at each
+ * thread or a core (p. 42), so on its one model it is one for all of them (p. 43). What another
+ * machine or a virtual one does is not known from there. A second copy here would have to
+ * imitate the machine. Instead the hypervisor reads the machine's own register at each
  * access to CFCh, on the processor that asks, and carries that access out before anybody can
  * write another address: every access to the pair holds `lock`. That is right as well on a
  * machine where each processor has its own.
@@ -23,7 +24,9 @@
  * Not hidden: the memory ranges of the device, which still answer; the bridges above, whose
  * registers show a link that is up; and the place itself, if the guest gives the buses other
  * numbers, for the list holds the numbers of the start, or if it moves the range in memory by a
- * write to C001_0058h (PPR p. 210), which is not intercepted.
+ * write to C001_0058h (PPR p. 210), which is not intercepted. In images with HV_IP_LINK the ranges
+ * and the bridge directly above are closed too, and both kinds of move are a stop: ip_shut.h and
+ * ip_shut_moves.h, which say what stays open there.
  *
  * "PPR p." is a physical page of 57896 Rev. 3.00, Family 1Ah Model 44h B0. "TI p." is a page of
  * the XIO2001 data sheet, SCPS212J. Other pages are of the APM volumes 1-5 PDF (24593 Rev. 3.46).
@@ -40,6 +43,10 @@
 #include "ip_msr.h"          /* IP_MSR_READ */
 #include "stock_exit_ioio.h"
 #include "stock_smp_roster.h" /* stock_smp_le32, stock_smp_le64 */
+#if HV_IP_LINK
+#include "ip_shut.h"
+#include "ip_shut_moves.h"
+#endif
 
 uint32_t ip_mmcfg_read(uint64_t at); /* ip_pci_access.asm; the contract is beside the label */
 
@@ -70,6 +77,9 @@ typedef struct {
     uint16_t device[IpPciDevices]; /**< places with function 0; the one that was chosen first */
     uint16_t port, ports;          /**< the card's I/O ports; ports 0: none */
     uint64_t memory;               /**< address of the page of place 0; whole MiB */
+#if HV_IP_LINK
+    IpShut shut;                   /**< what else is closed, and the bridges that are watched */
+#endif
 } IpPciHide;
 
 /* ---- what is hidden ---- */
@@ -181,7 +191,11 @@ static inline uint64_t ip_pci_page(const IpPciHide *h, uint32_t at) { return h->
 static inline int ip_pci_hidden(const IpPciHide *h, uint32_t at)
 {
     for (uint32_t i = 0; i < h->devices; ++i) if ((at & 0xfff8) == h->device[i]) return 1;
+#if HV_IP_LINK
+    return ip_shut_place(&h->shut, at);
+#else
     return 0;
+#endif
 }
 /** Is this physical address in a page of a hidden function? */
 static inline int ip_pci_by_memory(const IpPciHide *h, uint64_t where)
@@ -190,10 +204,12 @@ static inline int ip_pci_by_memory(const IpPciHide *h, uint64_t where)
     return h->devices && place < 0x10000 && ip_pci_hidden(h, (uint32_t)place);
 }
 
-/** The guest wrote to such a page: the write is lost, as where no function answers ("Writes are
- * dropped", PPR p. 41). It has not reached the page of ones, which is read-only in the map. A
- * store that runs out of the page is lost as a whole; one that crosses a doubleword has no
- * defined result (PPR p. 41). Its width is not judged, for nothing of it arrives: a field of
+/** The guest wrote to such a page: the write is lost, as where no function answers. The PPR says
+ * "Writes are dropped" of the functions that the processor itself could have, on its one model
+ * (section 2.1.6.3, p. 41); that an empty place on any other bus or machine does the same is an
+ * assumption. The write has not reached the page of ones, which is read-only in the map. A store
+ * that runs out of the page is lost as a whole; one that crosses a doubleword has no defined
+ * result on that model (p. 41). Its width is not judged, for nothing of it arrives: a field of
  * AML in SystemMemory may have accesses of 8 bytes (QWordAcc, ACPI 6.6 p. 1051).
  * @param next RIP behind the instruction, for ip_exit_done().
  * @return NULL; "PCI FAULT KIND", "PCI STORE BYTES", "PCI STORE FORM" for the answers of
@@ -208,6 +224,25 @@ static inline const char *ip_pci_store(const uint8_t *vmcb, const IpBank *bank, 
     default: return "PCI STORE FORM";
     }
 }
+
+#if HV_IP_LINK
+/** The guest wrote to the page of a bridge that stays visible: may the caller make this write?
+ * @param buses the bridge's register at 18h as it is now. @param first the same at the start.
+ * @param store what to write, and `next`.
+ * @return NULL; a name of ip_pci_store(), "PCI STORE FORM" also for one that crosses a doubleword;
+ *         "LINK BUSES MOVED". */
+static inline const char *ip_pci_bridge_store(const uint8_t *vmcb, const IpBank *bank, uint32_t buses, uint32_t first,
+                                              IpMovStore *store)
+{
+    static const char *const name[] = {0, "PCI FAULT KIND", "PCI STORE BYTES", "PCI STORE FORM"};
+    _Static_assert(IpMovKind == 1 && IpMovBytes == 2 && IpMovForm == 3, "the order of the names");
+    const char *why = name[ip_mov_store(vmcb, bank, store)];
+    if (why) return why; /* and `store` was not written */
+    const uint32_t offset = (uint32_t)store->where & 0xfff;
+    why = ip_shut_store_fits(offset, store->bytes);
+    return why ? why : ip_shut_bus_write(offset, store->bytes, (uint32_t)store->value, buses, first);
+}
+#endif
 
 /** Do these I/O traps raise an SMI for an access to CF8h to CFFh? C001_0050h to 53h name an
  * address each, C001_0054h has bit 15 for all and bits 1, 3, 5 and 7 for one of them (PPR
@@ -258,14 +293,26 @@ static inline int ip_pci_port_mine(const IpPciHide *h, uint64_t info1)
  *
  * @param rax   the guest's RAX; changed as IN changes it (vol. 1, p. 69).
  * @param fault 1: nothing was done, and the guest gets #GP(0), because HWCR[20], IoCfgGpFault, is
- *              set, with which any access to CF8h to CFFh faults (PPR p. 203). The guest may set
- *              the bit, and the hypervisor's own access would fault then.
+ *              set. On the model of the PPR a single IN or OUT that touches CF8h to CFFh faults
+ *              then, a string or REP one does not (p. 203); those never get here. That the bit
+ *              means the same on another machine is an assumption. The guest may set it, and the
+ *              hypervisor's own access would fault then.
+ * @param bridge only with HV_IP_LINK: 0, or for a write that was made to a visible bridge what CF8h
+ *              held, plus the distance of the first port from CFCh. Read with the lock held: behind it
+ *              CF8h may be another one.
  * @return NULL: go on at EXITINFO2; a name of stock_ioio_decode(); "PORT STRING": INS or OUTS. */
-static inline const char *ip_pci_port(IpPciHide *h, uint64_t info1, uint64_t *rax, int *fault)
+static inline const char *ip_pci_port(IpPciHide *h, uint64_t info1, uint64_t *rax, int *fault
+#if HV_IP_LINK
+                                      , uint32_t *bridge
+#endif
+                                      )
 {
     StockIoio io;
     const char *stop = stock_ioio_decode(info1, &io);
     *fault = 0;
+#if HV_IP_LINK
+    *bridge = 0;
+#endif
     if (stop) return stop;
     if (io.string) return "PORT STRING";
     const uint32_t port = io.port, end = port + io.bytes;
@@ -280,6 +327,17 @@ static inline const char *ip_pci_port(IpPciHide *h, uint64_t info1, uint64_t *ra
         if (end > IpPciData) {
             const uint32_t address = IP_PCI_IN(IpPciAddress, 4);
             function = address >> 31 && ip_pci_hidden(h, address >> 8 & 0xffff);
+#if HV_IP_LINK /* "LINK BUSES MOVED". With the lock held, so that CF8h still says what was judged */
+            const uint32_t *first = address >> 31 && !io.in ? ip_shut_bridge(&h->shut, address >> 8 & 0xffff) : 0;
+            if (first)
+                stop = ip_shut_port_write(address, port, io.bytes, value,
+                                          ip_mmcfg_read(ip_pci_page(h, address >> 8 & 0xffff) + IpShutBuses), *first);
+            if (stop) {
+                _InterlockedExchange(&h->lock, 0);
+                return stop;
+            }
+            if (first) *bridge = (address & ~3u) + port - IpPciData;
+#endif
         }
     }
     for (unsigned i = 0; i < io.bytes; ++i)

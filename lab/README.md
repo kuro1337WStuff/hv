@@ -930,6 +930,12 @@ It prints the facts that are the same within an arm and differ between the arms,
 - `--com COMn` opens that serial port and reads its modem lines, and asks WMI for the serial ports, which opens all of them. It is off by default, because opening a port can change its outputs.
 - Costs are printed side by side without a verdict. In a virtual machine they say nothing about bare metal.
 
+### Which PCI functions a kernel driver finds (`hvconfig.sys`)
+
+`lab\guest\build_hvconfig.cmd` builds `build\hvconfig.sys`, a driver for a test Windows. It reads the header of every PCI function by the ports CF8h and CFCh and by the memory window that the ACPI table MCFG names, writes both lists to `%SystemRoot%\Temp\hvconfig.txt` and is unloaded again. The driver kit is not needed. The file is not signed: give it a signature of your own (`signtool sign /fd sha256 /f <pfx>`), and Windows loads it after `bcdedit /set testsigning on` and a restart, with Secure Boot off. Use it in a virtual machine or on a test PC only. The commands and the lines of the file are at the top of [`hvconfig.c`](guest/hvconfig.c).
+
+One list alone proves nothing. Compare it with a list of the same machine without the hypervisor: only the hidden functions may be missing, by both ways.
+
 ### W01: pinned guest firmware reset to SEC (bench A)
 
 `l1-w01` is an opt-in standalone AMD SVM/NPT profile, not a Windows installer. Build the split OVMF image with `bash lab/w01/build.sh` in the pinned CI container, or download `w01-split-flash` from the corresponding successful project workflow into `build/w01`. Use the CODE and VARS SHA-256 values **from that build’s log**, not values first calculated from the download.

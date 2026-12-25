@@ -37,6 +37,9 @@ _Static_assert(HvCfgForcedExit == 0x100, "the forced exit's bit is above every c
 _Static_assert(HvCfgGuestReset == 0x200 && HvCfgTripleFaultReset == 0x800, "so are those of the guest's reset");
 _Static_assert(HvCfgDiskCache == 0x400, "and the disk cache's");
 _Static_assert(HvCfgNoWire == 0x1000, "the bit of an image without the wire is no component's either");
+#if HV_IP_LINK
+_Static_assert(HvCfgLink == 0x2000 && HvCfgLinkShared == 0x4000, "nor are those of the closed device");
+#endif
 #ifndef EXPECT_FIX
 #define EXPECT_FIX 0 /* no fixture guest and no fault */
 #endif

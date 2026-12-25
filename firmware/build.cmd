@@ -26,6 +26,7 @@ set "IP_FAULT="
 set "IP_TAG="
 set "HIDE_WORD="
 set "HIDE_OPEN="
+set "IP_LINK="
 set "IP_LOOK="
 set "GUEST_FAULT="
 set "IP_REFUSE="
@@ -479,6 +480,17 @@ rem first PCI device of this class and subclass, four hexadecimal digits, is
 rem hidden from the guest (HV_IP_HIDE_CLASS). Alone it is build\hv-inplace-hide-
 rem <class>.iso, behind fixture build\hv-inplace-fixture-hide-<class>.iso. After
 rem that open-memory or open-port gives a negative (HV_IP_HIDE_OPEN).
+rem Behind hide-<class> the word link closes everything around that device, its
+rem memory ranges and the bridge above it too, and watches what could bring it
+rem back (HV_IP_LINK, HV_WIRE=0): build\hv-inplace-hide-<class>-link.iso, and
+rem behind fixture build\hv-inplace-fixture-hide-<class>-link.iso. The fixture's
+rem negatives are open-range, open-bridge, open-buses, open-base and open-sleep;
+rem with move-buses, move-base, sleep and power-off its guest does what is
+rem forbidden. A last word shared is for a test device that shares the bridge
+rem above it with others: the bridge stays visible (HV_IP_LINK_SHARED).
+rem off-stop in the place of link is that image, behind fixture the one of
+rem power-off, but the machine is not switched off where the guest asks for it:
+rem it stops with LINK OFF SEEN (HV_FAULT_IP=19). For the bench only.
 rem A word refuse-<what> gives a loader that gets one false answer and has to
 rem refuse before it takes the machine (HV_IP_REFUSE). It is alone on its medium,
 rem build\hv-inplace-refuse-<what>.iso: the system on the disk starts afterwards.
@@ -651,6 +663,20 @@ if "%HIDE_CLASS%"=="0000" (echo Class 0000 is no device to hide & exit /b 1)
 set "HIDE_NEXT=%~3"
 set "HIDE_REST=%~4"
 if /i "%~2"=="fixture" set "HIDE_NEXT=%~4" & set "HIDE_REST=%~5"
+if /i "%HIDE_NEXT%"=="link" set "IP_LINK=1"
+if /i "%HIDE_NEXT%"=="link" if /i "%~2"=="fixture" set "IP_LINK=2"
+if /i "%HIDE_NEXT%"=="open-range" set "IP_LINK=3"
+if /i "%HIDE_NEXT%"=="open-bridge" set "IP_LINK=4"
+if /i "%HIDE_NEXT%"=="open-buses" set "IP_LINK=5"
+if /i "%HIDE_NEXT%"=="open-base" set "IP_LINK=6"
+if /i "%HIDE_NEXT%"=="open-sleep" set "IP_LINK=7"
+if /i "%HIDE_NEXT%"=="move-buses" set "IP_LINK=8"
+if /i "%HIDE_NEXT%"=="move-base" set "IP_LINK=9"
+if /i "%HIDE_NEXT%"=="sleep" set "IP_LINK=10"
+if /i "%HIDE_NEXT%"=="power-off" set "IP_LINK=11"
+if /i "%HIDE_NEXT%"=="off-stop" set "IP_LINK=1"
+if /i "%HIDE_NEXT%"=="off-stop" if /i "%~2"=="fixture" set "IP_LINK=11"
+if defined IP_LINK goto :inplace_link
 if not "%HIDE_REST%"=="" (echo Unexpected inplace firmware build argument: %HIDE_REST% & exit /b 1)
 if "%HIDE_NEXT%"=="" set "HIDE_OPEN=0"
 if /i "%HIDE_NEXT%"=="open-memory" set "HIDE_OPEN=1"
@@ -664,6 +690,27 @@ set "ISO=hv-inplace-hide-%HIDE_CLASS%"
 if /i "%~2"=="fixture" set "ISO=hv-inplace-fixture-hide-%HIDE_CLASS%" & set "BOOT_MANAGER=build\IPFIX%IP_TAG%.EFI"
 if not "%HIDE_OPEN%"=="0" set "ISO=%ISO%-%HIDE_NEXT%"
 set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_HIDE_CLASS=0x%HIDE_CLASS% /DHV_IP_HIDE_OPEN=%HIDE_OPEN% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+exit /b 0
+:inplace_link
+set "LINK_LAST=%~5"
+if /i "%~2"=="fixture" set "LINK_LAST=%~6"
+if not "%LINK_LAST%"=="" (echo Unexpected inplace firmware build argument: %LINK_LAST% & exit /b 1)
+set "LINK_SHARED=0"
+if /i "%HIDE_REST%"=="shared" set "LINK_SHARED=1"
+if "%LINK_SHARED%"=="0" if not "%HIDE_REST%"=="" (echo Unexpected inplace firmware build argument: %HIDE_REST% & exit /b 1)
+if not "%IP_LINK%"=="1" if /i not "%~2"=="fixture" (echo %HIDE_NEXT% belongs to the fixture & exit /b 1)
+set "HIDE_OPEN=0"
+set "IP_FAULT=0"
+set "IP_TAG=%IP_LINK%"
+if "%IP_LINK%"=="10" set "IP_TAG=A"
+if "%IP_LINK%"=="11" set "IP_TAG=B"
+if /i "%HIDE_NEXT%"=="off-stop" set "IP_FAULT=19" & set "IP_TAG=O"
+if "%LINK_SHARED%"=="0" (set "IP_TAG=L%IP_TAG%") else set "IP_TAG=M%IP_TAG%"
+set "EFI=IPLOAD%IP_TAG%"
+set "ISO=hv-inplace-hide-%HIDE_CLASS%-%HIDE_NEXT%"
+if /i "%~2"=="fixture" set "ISO=hv-inplace-fixture-hide-%HIDE_CLASS%-%HIDE_NEXT%" & set "BOOT_MANAGER=build\IPFIX%IP_TAG%.EFI"
+if "%LINK_SHARED%"=="1" set "ISO=%ISO%-shared"
+set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=%IP_FAULT% /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x%HIDE_CLASS% /DHV_IP_LINK=%IP_LINK% /DHV_IP_LINK_SHARED=%LINK_SHARED% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
 exit /b 0
 :inplace_cost
 set "IP_FAULT=0"
@@ -680,6 +727,10 @@ cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64"
 set "IPX_PCI="
 if defined HIDE_OPEN set "IPX_PCI=build\ipl_ip_pci_access.obj build\ipl_ip_msr_access.obj"
 set "IPX_DELIVERY="
+if defined IP_LINK (
+  ml64 /nologo /c /Fo"build\ipx_link.obj" firmware\ip_fixture_link.asm || exit /b 1
+  set "IPX_DELIVERY=build\ipx_link.obj"
+)
 if defined DELIVERY (
   ml64 /nologo /c /Fo"build\ipx_delivery.obj" firmware\ip_fixture_delivery.asm || exit /b 1
   cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\ipx_c_delivery.obj firmware\ip_fixture_delivery.c || exit /b 1
