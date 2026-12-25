@@ -90,14 +90,15 @@ static void machine(void)
 }
 
 /* ---- the guest ---- */
+static uint32_t bridge; /* what the last access said about a visible bridge */
 static const char *go(int in, uint32_t port, unsigned bytes, uint64_t *rax)
 {
     int fault = 1;
     const uint64_t info = (uint64_t)port << 16 | 0x200 | bytes << 4 | (unsigned)in;
     writes = 0;
     CHECK(ip_pci_port_mine(&h, info));
-    const char *why = ip_pci_port(&h, info, rax, &fault);
-    CHECK(!fault && !h.lock);
+    const char *why = ip_pci_port(&h, info, rax, &fault, &bridge);
+    CHECK(!fault && !h.lock && !(bridge && (in || why))); /* only for a write that was made */
     return why;
 }
 static void check_hidden(void)
@@ -148,6 +149,7 @@ static void check_ports(void)
                                 } else {
                                     for (unsigned i = 0; i < bytes; ++i) same &= *port_byte(port + i) == (uint8_t)(rax >> 8 * i);
                                     if (why || writes != 1 || !same) CHECK(0);
+                                    if (bridge != (who == Visible ? (address & ~3u) + port - 0xcfc : 0)) CHECK(0);
                                     ++carried;
                                 }
                                 if (writes == 0 && memcmp(before, space[who], sizeof before)) CHECK(0);
@@ -162,7 +164,7 @@ static void check_ports(void)
     CHECK(!go(1, 0xcfc, 4, &rax) && rax == *(uint32_t *)&space[Visible][0x18]);
     address &= 0x7fffffff;
     rax = 0;
-    CHECK(!go(0, 0xcfc, 4, &rax) && writes == 1);
+    CHECK(!go(0, 0xcfc, 4, &rax) && writes == 1 && !bridge);
 }
 
 /** The visible bridge was reset, and the guest gives it its numbers back by CFCh, in one write or byte

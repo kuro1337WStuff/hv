@@ -16,15 +16,37 @@
  *   LINK BASE MOVED   CPL 0 only, by WRMSR
  *   LINK SLEEP ASKED, LINK SLEEP WAIT, LINK NOT OFF
  *                     by a port, as CF8h
+ *   PORT STRING       the same port: INS or OUTS that touches the upper byte of PM1 control
+ *   LINK OFF SEEN     the same port, only in the bench's image off-stop (HV_FAULT_IP 19): instead of
+ *                     the write that switches the machine off
  * Every wait here has a bound: IP_WAIT_STATE for the other processors, IP_RESET_WAIT for the machine
  * to go off.
  *
- * Line: HV:IP:LINK:OFF, once, before the machine is switched off, with what the guest wrote to PM1a and
- * PM1b control (IpShutSleep.asked).
+ * Lines:
+ *   HV:IP:LINK:OFF    once, before the machine is switched off, with what the guest wrote to PM1a and
+ *                     PM1b control (IpShutSleep.asked)
+ *   HV:IP:LINK:WROTE  a write of the guest that was judged and let through, printed behind it. MEMORY
+ *                     and PORT: to a visible bridge, AT is the address, or what CF8h held plus the
+ *                     distance of the port from CFCh. PM1: to PM1 control without SLP_EN, AT is the
+ *                     port. BASE: to C001_0058h with the value that it has, which is not written again.
+ *                     The first 32 of each kind on all processors together, then each whose number N is
+ *                     a power of two. Without such a line nobody came that way, and that no stop came
+ *                     says nothing about it. A read of PM1 control exits too and has no line
  *
  * "p." is a physical page of the AMD APM volumes 1-5 PDF (24593 Rev. 3.46). */
 #ifndef HV_IP_SHUT_HOST_H
 #define HV_IP_SHUT_HOST_H
+
+/** HV:IP:LINK:WROTE. Behind the write and not before it: the output has windows, and what was judged
+ * before one may be different behind it. An INIT in the output came behind the instruction then.
+ * @param count of its kind, in IpHv. @param name the line up to the value of AT. */
+static void ip_link_wrote(volatile long *count, const char *name, uint64_t at, uint32_t bytes, uint64_t value)
+{
+    const uint32_t n = (uint32_t)_InterlockedIncrement(count);
+    if (!ip_gets_line(n)) return;
+    if (bytes < 8) value &= (UINT64_C(1) << 8 * bytes) - 1;
+    ip_field(name, at); ip_field(":BYTES=", bytes); ip_field(":VALUE=", value); ip_field(":N=", n); ip_out("\r\n");
+}
 
 /** A nested page fault at an address of ip_shut.h. A write to a closed range is lost, as one to a
  * hidden page of configuration space is. One to a visible bridge is made if no bus number changes.
@@ -44,6 +66,7 @@ static int ip_exit_shut_store(IpCpu *c, const char **why)
     *why = ip_pci_bridge_store(c->vmcb, &c->bank, ip_mmcfg_read((where & ~UINT64_C(0xfff)) + IpShutBuses), *first, &store);
     if (*why) return 1;
     IP_WAY_WRITE(where, store.bytes, (uint32_t)store.value);
+    ip_link_wrote(&ip_hv->wrote.memory, "HV:IP:LINK:WROTE=MEMORY:AT=", where, store.bytes, store.value);
     *why = ip_done(c, store.next);
     return 1;
 }
@@ -52,7 +75,9 @@ static int ip_exit_shut_store(IpCpu *c, const char **why)
 static const char *ip_exit_link_base(IpCpu *c, uint64_t value, uint64_t next)
 {
     const char *why = ip_shut_base_write(ip_hv->link_base, value);
-    return why ? why : ip_done(c, next);
+    if (why) return why;
+    ip_link_wrote(&ip_hv->wrote.base, "HV:IP:LINK:WROTE=BASE:AT=", 0xc0010058u, 8, value);
+    return ip_done(c, next);
 }
 
 /** The guest has asked for sleep or for power-off, with all writes that this takes. First every other
@@ -114,7 +139,10 @@ static const char *ip_exit_pm1(IpCpu *c, uint64_t info1, uint32_t block)
             /* IN leaves the rest of RAX alone, but one of 4 bytes clears the upper half. */
             const uint64_t kept = io.bytes == 4 ? 0 : ~UINT64_C(0) << 8 * io.bytes;
             ip_vmcb_put64(c->vmcb, 0x5f8, (rax & kept) | IP_PCI_IN(io.port, io.bytes));
-        } else IP_PCI_OUT(io.port, io.bytes, (uint32_t)rax);
+        } else {
+            IP_PCI_OUT(io.port, io.bytes, (uint32_t)rax);
+            ip_link_wrote(&ip_hv->wrote.pm1, "HV:IP:LINK:WROTE=PM1:AT=", io.port, io.bytes, rax);
+        }
     }
     return ip_done(c, ip_vmcb64(c->vmcb, 0x080));
 }

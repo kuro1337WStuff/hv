@@ -213,6 +213,7 @@ typedef struct {
 #if HV_IP_LINK
     IpShutSleep sleep;             /**< ip_shut_host.h */
     uint64_t link_base;            /**< C001_0058h, the same on every processor */
+    struct { volatile long memory, port, pm1, base; } wrote; /**< HV:IP:LINK:WROTE by kind, with those without a line */
 #endif
 #if HV_SITES
     volatile long types;           /**< writes of the guest to registers that decide memory types */
@@ -989,14 +990,25 @@ static const char *ip_exit_apic_base(IpCpu *c, uint64_t value, uint64_t next)
     return ip_done(c, next);
 }
 
+#if HV_IP_LINK
+static void ip_link_wrote(volatile long *count, const char *name, uint64_t at, uint32_t bytes, uint64_t value); /* ip_shut_host.h */
+#endif
 /** The ports of ip_pci_hide.h. */
 static const char *ip_exit_pci_port(IpCpu *c, uint64_t info1)
 {
     uint64_t rax = ip_vmcb64(c->vmcb, 0x5f8);
     int fault;
+#if HV_IP_LINK
+    uint32_t bridge;
+    const char *why = ip_pci_port(&ip_hv->hide, info1, &rax, &fault, &bridge);
+#else
     const char *why = ip_pci_port(&ip_hv->hide, info1, &rax, &fault);
+#endif
     if (why) return why;
     if (fault) return ip_exit_fault(c->vmcb, IP_EVENT_GP0);
+#if HV_IP_LINK
+    if (bridge) ip_link_wrote(&ip_hv->wrote.port, "HV:IP:LINK:WROTE=PORT:AT=", bridge, (uint32_t)(info1 >> 4) & 7, rax);
+#endif
     ip_vmcb_put64(c->vmcb, 0x5f8, rax);
     return ip_done(c, ip_vmcb64(c->vmcb, 0x080));
 }

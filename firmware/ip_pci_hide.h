@@ -297,12 +297,22 @@ static inline int ip_pci_port_mine(const IpPciHide *h, uint64_t info1)
  *              then, a string or REP one does not (p. 203); those never get here. That the bit
  *              means the same on another machine is an assumption. The guest may set it, and the
  *              hypervisor's own access would fault then.
+ * @param bridge only with HV_IP_LINK: 0, or for a write that was made to a visible bridge what CF8h
+ *              held, plus the distance of the first port from CFCh. Read with the lock held: behind it
+ *              CF8h may be another one.
  * @return NULL: go on at EXITINFO2; a name of stock_ioio_decode(); "PORT STRING": INS or OUTS. */
-static inline const char *ip_pci_port(IpPciHide *h, uint64_t info1, uint64_t *rax, int *fault)
+static inline const char *ip_pci_port(IpPciHide *h, uint64_t info1, uint64_t *rax, int *fault
+#if HV_IP_LINK
+                                      , uint32_t *bridge
+#endif
+                                      )
 {
     StockIoio io;
     const char *stop = stock_ioio_decode(info1, &io);
     *fault = 0;
+#if HV_IP_LINK
+    *bridge = 0;
+#endif
     if (stop) return stop;
     if (io.string) return "PORT STRING";
     const uint32_t port = io.port, end = port + io.bytes;
@@ -326,6 +336,7 @@ static inline const char *ip_pci_port(IpPciHide *h, uint64_t info1, uint64_t *ra
                 _InterlockedExchange(&h->lock, 0);
                 return stop;
             }
+            if (first) *bridge = (address & ~3u) + port - IpPciData;
 #endif
         }
     }
