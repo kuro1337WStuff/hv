@@ -55,9 +55,35 @@ static const char *kind(uint8_t type, uint8_t sub, uint32_t bytes, uint8_t four)
     return o.kind;
 }
 
+/** The number in a variable's name, or -1; `kind` as ip_boot_name() leaves it. */
+static uint32_t named;
+static int number(const char *name)
+{
+    uint16_t *wide = malloc((strlen(name) + 1) * 2); /* so that a read behind the end is outside the block */
+    if (!wide) exit(1);
+    for (size_t i = 0; i <= strlen(name); ++i) wide[i] = (uint8_t)name[i];
+    named = 99;
+    const int n = ip_boot_name(wide, &named);
+    free(wide);
+    return n;
+}
+static void check_names(void)
+{
+    CHECK(number("Boot0000") == 0 && named == 0);
+    CHECK(number("Boot00AF") == 0xaf && number("BootFFFF") == 0xffff);
+    CHECK(number("Driver0012") == 0x12 && named == 1);
+    CHECK(number("SysPrep0001") == 1 && named == 2);
+    CHECK(number("OsRecovery0002") == 2 && named == IpBootOsRecovery);
+    CHECK(number("PlatformRecovery0000") == 0 && named == 4);
+    static const char *const other[] = {"BootOrder", "BootNext", "BootCurrent", "Boot00af", "Boot000", "Boot00000", "boot0000",
+                                        "DriverOrder", "Driver", "Key0000", "XBoot0000", "", "B"};
+    for (unsigned i = 0; i < sizeof other / sizeof other[0]; ++i) CHECK(number(other[i]) == -1 && named == 99);
+}
+
 int main(void)
 {
     IpBootOption o;
+    check_names();
     start(0x101);
     node(2, 1, 12, 0xd0, 0x41);
     node(1, 1, 6, 1, 2); /* function 1, device 2 */

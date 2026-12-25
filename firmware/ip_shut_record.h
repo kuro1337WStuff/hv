@@ -2,8 +2,9 @@
  * outside it: a recording of the same machine with the device switched off in the firmware's setup,
  * and what the firmware's boot entries would start.
  *
- * Nothing calls them yet. The loader still has to read the recording from its medium, and to look at
- * the volumes and the entries, before LINK GAP and LINK WINDOWS ALONE can refuse a start.
+ * The loader calls none of them yet. It still has to read the recording from its medium, and to look at
+ * the volumes and the entries, before LINK GAP and LINK WINDOWS ALONE can refuse a start. The look
+ * program (ip_look.c) counts the entries that name a file.
  *
  * "TI p." is a page of the XIO2001 data sheet, SCPS212J, one bridge of many: that others have the
  * registers at the same places is from memory. "UEFI p." is a physical page of UEFI 2.11.

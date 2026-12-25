@@ -37,6 +37,24 @@
  * number, UUID, asset tag or MAC address is printed, nor the name of a boot entry:
  * ip_look_smbios.h and ip_look_boot.h do not hand them out.
  *
+ * LINK then asks for each such port, and without one for the first network controller (STAND IN),
+ * what the loader asks with the word `link`, with its own code: ip_shut_ask.h. HV:LOOK:WOULD:LINK is
+ * OK or the first refusal, with the function and the value it was found at. If something shares the
+ * bridge, HV:LOOK:WOULD:LINK:SHARED is the answer for a bridge that stays visible, as with the word
+ * `shared`, so that the rest is asked as well. Neither changes GO, which is about a loader without
+ * these words, and an OK counts only where GO is OK too. The loader does not ask yet, so neither does
+ * this: LINK IOMMU, LINK NAMED, LINK TABLES, LINK GAP, LINK WINDOWS ALONE and LINK IN USE. Right below
+ * the answers HV:LOOK:WOULD:LINK:NOT ASKED says so, for an OK is no more than that nothing asked today
+ * stands in the way; its TABLES is both LINK NAMED and LINK TABLES. For these there are facts: the
+ * IOMMU's control register, HEST, the load options that name a file (FILES, how many of how many), who
+ * has opened the port's PCI I/O protocol. Each HV:LOOK:PCI:ROM line has the expansion ROM's register
+ * and the others that a later step has to change (ip_look_shut.h).
+ *
+ * Left out, because it would be a write or no manual at hand describes it for every machine: the size
+ * of an expansion ROM by its register; the processor's internal registers behind 60h and 64h; PM1
+ * control in memory; the registers of the network chip, known from drivers only. AML is not
+ * interpreted, so whether S3 is offered stays open.
+ *
  * WOULD asks what the loader asks, with the loader's own code (ip_ask.h, ip_same.h) and in its
  * order. HV:LOOK:WOULD:GO, near the end, is OK or the first name with which the loader would
  * refuse. Not asked, for it takes the allocation: whether the firmware grants the memory, and
@@ -64,11 +82,13 @@
 #include "ip_look_link.h"
 #include "ip_look_net.h"
 #include "ip_look_page.h"
+#include "ip_look_shut.h"
 #include "ip_look_smbios.h"
 #include "ip_map.h"
 #include "ip_pci_hide.h"
 #include "ip_pci_way.h"
 #include "ip_selectors.h"
+#include "ip_shut_record.h"
 #include "ip_state.h"
 #include "ip_tables.h"
 #include "stock_memory_type.h"
@@ -86,6 +106,21 @@ static void op_wrmsr(void *ctx, uint32_t msr, uint64_t value);
 #define ASK_END() end()
 #include "ip_ask.h"
 #include "ip_same.h"
+/* What ip_shut_ask.h judges, and last judged: `judged` belongs to its refusal. */
+static struct { uint32_t at; int visible; } link_port;
+static IpLookShut judged;
+static const char *link_pick(const IpNetList *l, IpShut *s)
+{
+    const char *why = ip_shut_way(l, link_port.at, link_port.visible, s);
+    if (why) judged = ip_look_shut_way(l, link_port.at);
+    return why;
+}
+#define SHUT_PICK(list, shut) link_pick(list, shut)
+#define SHUT_FRESH(record) __stosb((unsigned char *)&(record), 0, sizeof(record))
+#define SHUT_AT(place) (judged.at = (place), judged.name = 0)
+#define SHUT_NOTE(what, number) (judged.name = (what), judged.value = (number))
+#define SHUT_NEXT(why, what, number) do { if (!(why)) SHUT_NOTE(what, number); } while (0)
+#include "ip_shut_ask.h"
 
 #if !HV_IP_LOOK
 #error ip_look.c is built with HV_IP_LOOK = 1
@@ -513,20 +548,22 @@ typedef struct {
 static NetPort net[LookPorts];
 static uint32_t nets, nets_1d6a; /* nets counts those without room as well */
 
-/** The firmware's interface to a function, NULL for none. */
-static EFI_PCI_IO_PROTOCOL *io_at(uint32_t at)
+static EFI_GUID pci_io_guid = EFI_PCI_IO_PROTOCOL_GUID;
+/** The firmware's interface to a function, NULL for none. @param on receives its handle, may be NULL. */
+static EFI_PCI_IO_PROTOCOL *io_at(uint32_t at, EFI_HANDLE *on)
 {
-    static EFI_GUID guid = EFI_PCI_IO_PROTOCOL_GUID;
     EFI_PCI_IO_PROTOCOL *found_io = 0;
     EFI_HANDLE *handles = 0;
     UINTN count = 0;
-    if (bs->LocateHandleBuffer(ByProtocol, &guid, 0, &count, &handles) != EFI_SUCCESS) return 0;
+    if (bs->LocateHandleBuffer(ByProtocol, &pci_io_guid, 0, &count, &handles) != EFI_SUCCESS) return 0;
     for (UINTN i = 0; i < count && !found_io; ++i) {
         EFI_PCI_IO_PROTOCOL *io = 0;
         UINTN segment = 0, bus = 0, device = 0, function = 0;
-        if (bs->HandleProtocol(handles[i], &guid, (void **)&io) != EFI_SUCCESS || !io ||
+        if (bs->HandleProtocol(handles[i], &pci_io_guid, (void **)&io) != EFI_SUCCESS || !io ||
             io->GetLocation(io, &segment, &bus, &device, &function) != EFI_SUCCESS) continue;
-        if (!segment && (bus << 16 | device << 11 | function << 8) == at) found_io = io;
+        if (segment || (bus << 16 | device << 11 | function << 8) != at) continue;
+        found_io = io;
+        if (on) *on = handles[i];
     }
     bs->FreePool(handles);
     return found_io;
@@ -536,7 +573,7 @@ static EFI_PCI_IO_PROTOCOL *io_at(uint32_t at)
 static void look_ranges(const char *head, uint32_t at)
 {
     static IpNetRange range[IpNetRanges];
-    EFI_PCI_IO_PROTOCOL *io = io_at(at);
+    EFI_PCI_IO_PROTOCOL *io = io_at(at, 0);
     if (!io) { text(head); field("RANGE:AT=", at); text(":STOP=NO PCI IO"); end(); return; }
     for (UINT8 bar = 0; bar < 6; ++bar) {
         void *list = 0;
@@ -631,13 +668,21 @@ static NetPort *net_named(uint32_t place)
 
 /* ---- IOMMU ---- */
 static uint64_t table_entry(void *ctx, uint64_t table_pa, unsigned index);
+/** The firmware's own page tables, to ask how an address is mapped. */
+static StockMemoryView view_of(const IpMapCpu *m)
+{
+    const StockMemoryView view = {table_entry, 0, &m->mtrr, m->pat, __readcr3(), __readcr4(),
+                                  stock_smp_host_table_limit(m->mtrr.phys_bits, UINT64_C(1) << 47)};
+    return view;
+}
 static const char *ivrs_stop;
 static uint32_t units_on, units_read; /* those that say 1; those that say 1 or 0 */
 /** Is it switched on: IommuEn, bit 0 of the register at 0018h (48882 Rev. 3.11 pp. 217, 222).
  * One aligned read of 64 bits (p. 214), and only where the block says that the registers answer,
  * the firmware has mapped the page to itself and the MTRRs have it uncached.
+ * @param control receives the whole register; bit 2 is the event log (p. 222).
  * @return "1", "0", or why it was not read. */
-static const char *unit_on(const IpLinkIommu *u)
+static const char *unit_on(const IpLinkIommu *u, uint64_t *control)
 {
     static IpMapCpu memory;
     uint32_t r1[4], r8[4], msr;
@@ -650,11 +695,11 @@ static const char *unit_on(const IpLinkIommu *u)
         if (!msr_known(msr, &value)) return "MTRR NOT KNOWN";
         ip_map_cpu_set(&memory, msr, value);
     }
-    const StockMemoryView view = {table_entry, 0, &memory.mtrr, memory.pat, __readcr3(), __readcr4(),
-                                  stock_smp_host_table_limit(memory.mtrr.phys_bits, UINT64_C(1) << 47)};
+    const StockMemoryView view = view_of(&memory);
     if (!u->base || stock_memory_pat_index(&view, u->base) < 0) return "NOT MAPPED";
     if (stock_mtrr_type(&memory.mtrr, u->base) & 7) return "NOT UNCACHED";
-    return *(const volatile uint64_t *)(u->base + 0x18) & 1 ? "1" : "0";
+    *control = *(const volatile uint64_t *)(u->base + 0x18);
+    return *control & 1 ? "1" : "0";
 }
 static void look_iommu(void)
 {
@@ -666,11 +711,14 @@ static void look_iommu(void)
     else field(":UNITS=", units);
     end();
     for (uint32_t i = 0; i < units && i < LookUnits; ++i) {
-        const char *on = unit_on(&unit[i].block);
+        uint64_t control = 0;
+        const char *on = unit_on(&unit[i].block, &control);
         units_on += on[0] == '1';
         units_read += on[0] == '1' || on[0] == '0';
         field("HV:LOOK:IOMMU:UNIT:AT=", unit[i].at); small(":CAPABILITY=", unit[i].block.capability);
-        small(":ENABLE=", unit[i].block.enabled); field(":BASE=", unit[i].block.base); text(":ON="); text(on); end();
+        small(":ENABLE=", unit[i].block.enabled); field(":BASE=", unit[i].block.base); text(":ON="); text(on);
+        if (on[0] == '1' || on[0] == '0') field(":CONTROL=", control);
+        end();
     }
     if (units > LookUnits) { field("HV:LOOK:IOMMU:CUT=", units - LookUnits); end(); }
 }
@@ -678,6 +726,14 @@ static void look_iommu(void)
 /* ---- sleep ---- */
 static IpLinkSleep asleep;
 static const char *sleep_stop;
+/** The waking vectors of one FACS, 32 bits at 12 and 64 bits at 24 (ACPI 6.6 pp. 198, 199). */
+static void look_wake(uint64_t at)
+{
+    const uint8_t *facs = at ? acpi_at(&memory_map, at, 64) : 0;
+    if (!facs || !ip_link_facs(facs)) return;
+    field("HV:LOOK:SLEEP:WAKE:AT=", at); field(":WAKE32=", stock_smp_le32(facs + 12));
+    field(":WAKE64=", stock_smp_le64(facs + 24)); end();
+}
 static void look_block(const char *name, const IpLinkBlock *b)
 {
     text(name);
@@ -699,6 +755,8 @@ static void look_sleep(void)
     if (asleep.facs_stop) { text(":STOP="); text(asleep.facs_stop); }
     else small(":S4BIOS=", asleep.s4bios);
     end();
+    look_wake(asleep.facs);
+    if (stock_smp_le32(table + 36) != asleep.facs) look_wake(stock_smp_le32(table + 36)); /* a second one */
     said("HV:LOOK:SLEEP:S3=", "NOT KNOWN: ONLY AML SAYS IT, AND THAT IS NOT INTERPRETED");
 }
 
@@ -746,25 +804,34 @@ static EFI_GUID global_variable = EFI_GLOBAL_VARIABLE;
 static uint8_t boot_order[256];
 static UINTN boot_order_bytes;
 static int boot_order_known; /* 0: it is there, and was not read */
-static uint32_t boots, network_boots;
+/** Of each kind in ip_boot_kind: how many there are, and how many name a file or could not be read. */
+static struct { uint32_t seen, files; } options[IpBootKinds];
+static int options_cut; /* 1: the firmware's list of variables was not read to its end */
+static uint32_t network_boots;
 static uint16_t network_boot[LookPorts];
 
-static void see_boot(uint16_t number)
+/** One load option. FILE=1: it names a file on a volume, which would start without anybody having
+ * looked at it (ip_shut_names_file()). Nothing but Boot#### is in BootOrder. */
+static void see_option(uint32_t kind, uint16_t number, CHAR16 *name, EFI_GUID *guid)
 {
-    static CHAR16 name[] = L"Boot0000";
     static uint8_t value[4096];
     static IpBootOption o;
     const uint8_t digits[2] = {(uint8_t)(number >> 8), (uint8_t)number};
     UINTN size = sizeof value;
-    if (boots++ >= LookBoots) return;
-    for (unsigned i = 0; i < 4; ++i) name[4 + i] = (CHAR16)"0123456789ABCDEF"[number >> (12 - 4 * i) & 15];
-    const EFI_STATUS status = system_table->RuntimeServices->GetVariable(name, &global_variable, 0, &size, value);
-    text("HV:LOOK:BOOT:N="); ip_look_bytes(&line, digits, 2);
-    text(":LISTED="); text(ip_boot_listed(boot_order, boot_order_bytes, boot_order_known, number));
-    if (status != EFI_SUCCESS) { field(":STATUS=", status); end(); return; }
+    if (options[kind].seen++ >= LookBoots) { ++options[kind].files; return; }
+    const EFI_STATUS status = system_table->RuntimeServices->GetVariable(name, guid, 0, &size, value);
+    text("HV:LOOK:BOOT:");
+    if (kind) { text("OPTION="); text(ip_boot_kind[kind]); text(":"); }
+    text("N="); ip_look_bytes(&line, digits, 2);
+    if (!kind) { text(":LISTED="); text(ip_boot_listed(boot_order, boot_order_bytes, boot_order_known, number)); }
+    if (status != EFI_SUCCESS) { ++options[kind].files; field(":STATUS=", status); end(); return; }
     const char *why = ip_boot_option(value, (uint32_t)size, &o);
-    text(o.attributes & 1 ? ":ACTIVE=1" : ":ACTIVE=0"); small(":CATEGORY=", o.attributes >> 8 & 0x1f);
+    const int file = why || ip_shut_names_file(&o);
+    options[kind].files += (uint32_t)file;
+    text(o.attributes & 1 ? ":ACTIVE=1" : ":ACTIVE=0"); text(why ? ":FILE=?" : file ? ":FILE=1" : ":FILE=0");
+    small(":CATEGORY=", o.attributes >> 8 & 0x1f);
     text(":KIND="); text(o.kind); text(":NODES="); ip_boot_nodes(&line, &o);
+    if (kind) { if (why) { text(":STOP="); text(why); } end(); return; }
     if (o.kind[0] == 'N') {
         if (network_boots < LookPorts) network_boot[network_boots] = number;
         ++network_boots;
@@ -782,20 +849,14 @@ static void see_boot(uint16_t number)
     if (why) { text(":STOP="); text(why); }
     end();
 }
-/** Boot#### with four uppercase hexadecimal digits (pp. 163, 165). @return the number, or -1. */
-static int boot_number(const CHAR16 *name)
+static void see_boot(uint16_t number)
 {
-    static const char head[] = "Boot";
-    int number = 0;
-    for (unsigned i = 0; i < 4; ++i) if (name[i] != (CHAR16)head[i]) return -1;
-    for (unsigned i = 4; i < 8; ++i) {
-        if (name[i] >= '0' && name[i] <= '9') number = number << 4 | (name[i] - '0');
-        else if (name[i] >= 'A' && name[i] <= 'F') number = number << 4 | (name[i] - 'A' + 10);
-        else return -1;
-    }
-    return name[8] ? -1 : number;
+    static CHAR16 name[] = L"Boot0000";
+    for (unsigned i = 0; i < 4; ++i) name[4 + i] = (CHAR16)"0123456789ABCDEF"[number >> (12 - 4 * i) & 15];
+    see_option(0, number, name, &global_variable);
 }
-/** The entries of BootOrder in its order, then those that exist and are not in it. */
+/** The entries of BootOrder in its order, then those that exist and are not in it, and the load options
+ * of the other kinds. */
 static void look_boots(void)
 {
     static CHAR16 order[] = L"BootOrder", name[512];
@@ -815,13 +876,16 @@ static void look_boots(void)
         const uint8_t *a = (const uint8_t *)&guid, *b = (const uint8_t *)&global_variable;
         unsigned same = 0;
         while (same < sizeof guid && a[same] == b[same]) ++same;
-        const int number = same == sizeof guid ? boot_number(name) : -1;
-        if (number >= 0 && ip_boot_listed(boot_order, boot_order_bytes, boot_order_known, (uint32_t)number)[0] != '1')
-            see_boot((uint16_t)number);
+        uint32_t kind = 0;
+        const int number = ip_boot_name(name, &kind);
+        if (number < 0 || (same != sizeof guid && kind != IpBootOsRecovery)) continue;
+        if (kind || ip_boot_listed(boot_order, boot_order_bytes, boot_order_known, (uint32_t)number)[0] != '1')
+            see_option(kind, (uint16_t)number, name, &guid);
     }
-    field("HV:LOOK:BOOT:SEEN=", boots); field(":NETWORK=", network_boots); field(":VARIABLES=", variables);
+    options_cut = status != EFI_NOT_FOUND;
+    field("HV:LOOK:BOOT:SEEN=", options[0].seen); field(":NETWORK=", network_boots); field(":VARIABLES=", variables);
     text(":END="); text(status == EFI_NOT_FOUND ? "OK" : "LIST CUT"); /* EFI_NOT_FOUND: there is no next one */
-    if (boots > LookBoots) field(":CUT=", boots - LookBoots);
+    if (options[0].seen > LookBoots) field(":CUT=", options[0].seen - LookBoots);
     end();
 }
 
@@ -1004,12 +1068,16 @@ static void would_state(void)
     field(":GDT=", live.gdt_base); field(":LIMIT=", live.gdt_limit); end();
 }
 
+/* What the loader has when it asks about the port, from look_would() for ask_link(). */
+static IpAdmit admit;
+static IpMsrGuest guest;
+static IpMapCpu memory;
+static uint32_t madt_cpus;
+static const char *link_processors; /* what ask_processors() says where a device is hidden */
+
 static void look_would(void)
 {
-    static IpAdmit admit;
     static IpMsrCpu cpu;
-    static IpMsrGuest guest;
-    static IpMapCpu memory;
     static uint32_t ids[AskCpus];
     static Volumes volumes;
     static IpPciHide hide;
@@ -1043,8 +1111,16 @@ static void look_would(void)
     if (!why) why = ip_acpi_processors(table, len, ids, AskCpus, &census);
     if (!why) why = ip_alike_first(ids, census.count, r1[1] >> 24);
     would("HV:LOOK:WOULD:PROCESSORS=", why);
+    madt_cpus = census.count;
     if (why) said("HV:LOOK:WOULD:ALIKE=", "NOT ASKED");
-    else would("HV:LOOK:WOULD:ALIKE=", ask_processors(bs, &memory, ids, census.count, choice.on_card && !port_stop));
+    else {
+        /* With `link` the loader always hides something, so it asks for the I/O traps too. Without a
+         * card the plain loader does not, and is asked for again where only they refuse. */
+        why = link_processors = ask_processors(bs, &memory, ids, census.count, 1);
+        if (why && ip_look_same(why, "CF8 TRAPS") && !(choice.on_card && !port_stop))
+            why = ask_processors(bs, &memory, ids, census.count, 0);
+        would("HV:LOOK:WOULD:ALIKE=", why);
+    }
 
     why = volumes_ask(bs, own_volume, 1, 1, &volumes);
     text("HV:LOOK:WOULD:VOLUMES="); text(why ? why : "OK"); field(":SEEN=", volumes.count);
@@ -1061,8 +1137,7 @@ static void look_would(void)
     text("HV:LOOK:WOULD:MAP="); text(why ? why : "OK"); field(":NESTED=", nested); field(":BYTES=", bytes); end();
     if (!go) go = why;
 
-    const StockMemoryView view = {table_entry, 0, &memory.mtrr, memory.pat, __readcr3(), __readcr4(),
-                                  stock_smp_host_table_limit(memory.mtrr.phys_bits, UINT64_C(1) << 47)};
+    const StockMemoryView view = view_of(&memory);
     why = ask_hide(choice.on_card && !port_stop ? &card : 0, admit.svm_edx, memory.pat, guest.hwcr, &view, rsdp,
                    &memory_map, &hide, &way);
     text("HV:LOOK:WOULD:HIDE="); text(why ? why : "OK"); field(":DEVICES=", hide.devices); field(":AT=", hide.device[0]);
@@ -1087,6 +1162,120 @@ static void look_would(void)
 
 static void look_cpuid(void) { ip_look_cpuid(op_cpuid, see_leaf, 0); }
 
+/* ---- the loader's checks with the word `link` ---- */
+/** Ask them of one port, in the loader's order (preflight() of ip_loader.c). `judged` then says what a
+ * refusal is about. What the loader refuses without the word `link` too is in GO and is no answer here,
+ * so that it does not hide one about the port.
+ * @param visible 1: as with the word `shared`, the bridge above the port stays visible.
+ * @return NULL, a name of ip_shut_ask.h, ip_map.h or ask_hide(), or "NOT ASKED": the other processors
+ *         may read only what ask_processors() has read on this one, and it did not get so far. */
+static const char *ask_link(uint32_t at, int visible)
+{
+    static IpPciHide hide;
+    static IpPciWay way;
+    static IpShutSleep sleep;
+    const uint8_t *table = 0;
+    uint32_t len = 0, nested = 0;
+    uint64_t base = 0;
+    link_port.at = at;
+    link_port.visible = visible;
+    SHUT_AT(at);
+    if (!ask_have) return "NOT ASKED";
+    if (link_processors && ip_look_same(link_processors, "CF8 TRAPS")) return link_processors;
+    SHUT_FRESH(hide);
+    SHUT_FRESH(way);
+    SHUT_FRESH(sleep);
+    const IpLogPci *on = choice.on_card && !port_stop ? &card : 0;
+    const StockMemoryView view = view_of(&memory);
+    const char *why = ip_acpi_find(rsdp, acpi_at, &memory_map, "FACP", &table, &len);
+    if (!why) why = ip_map_cpu_refused(&memory);
+    if (!why) why = shut_choose(bs, guest.hwcr, UINT64_C(1) << ip_map_reach_bits(&memory), on != 0, &hide);
+    if (why) return why;
+    SHUT_AT(at);
+    why = ip_map_pages(&memory, ip_look_block(madt_cpus ? madt_cpus : 1) + 0x1000, 2,
+                       IpMapLaterPlaces + shut_cuts(&hide.shut), &nested);
+    if (!why) why = ask_hide(on, admit.svm_edx, memory.pat, guest.hwcr, &view, rsdp, &memory_map, &hide, &way);
+    return why ? why : shut_ask(bs, &view, rsdp, &memory_map, table, len, madt_cpus, &hide, &base, &sleep);
+}
+/** The answer, and behind a refusal the function and the value it was found at. */
+static void link_said(const char *head, uint32_t at, int stand_in, const char *why)
+{
+    text(head); text(why ? why : "OK"); field(":PORT=", at);
+    if (stand_in) text(":STAND IN");
+    if (why) {
+        field(":AT=", judged.at);
+        if (judged.name) { text(":"); text(judged.name); field("=", judged.value); }
+    }
+    end();
+}
+/** Registers of one function that a later step has to change. */
+static void look_state(const IpNetFunction *f)
+{
+    const uint32_t pm = ip_pci_capability(ip_card_read, 0, f->at >> 8, 0x01);
+    const uint32_t express = ip_pci_capability(ip_card_read, 0, f->at >> 8, 0x10);
+    const IpLookState s = ip_look_state(ip_card_read, 0, f->at, f->header == 1, pm, express);
+    field("HV:LOOK:PCI:ROM:AT=", f->at); field(":ROM=", s.rom); field(":COMMAND=", s.command);
+    if (s.power == IpLookNoPower) text(":POWER=NONE");
+    else small(":POWER=", s.power);
+    field(":CONTROL=", s.control);
+    if (f->header == 1) { field(":SLOT=", s.slot); field(":ROOT=", s.root); }
+    end();
+}
+/** Who has opened the port's PCI I/O protocol (UEFI 2.11 pp. 261, 266, 267). COUNT is every entry, those
+ * by HandleProtocol() too, and this program makes such calls. DRIVER counts those with BY_DRIVER: one is
+ * a driver of the firmware that a later step has to disconnect. ROMBYTES is the size of the ROM image
+ * that the firmware has, from the device or from elsewhere (p. 710). */
+static void look_open(uint32_t at)
+{
+    EFI_HANDLE on = 0;
+    EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *entry = 0;
+    UINTN count = 0;
+    uint32_t drivers = 0, children = 0;
+    const EFI_PCI_IO_PROTOCOL *io = io_at(at, &on);
+    field("HV:LOOK:LINK:OPEN:AT=", at);
+    if (!io) { text(":STOP=NO PCI IO"); end(); return; }
+    const EFI_STATUS status = bs->OpenProtocolInformation(on, &pci_io_guid, &entry, &count);
+    if (status != EFI_SUCCESS) field(":STATUS=", status);
+    else {
+        for (UINTN i = 0; i < count; ++i) {
+            drivers += entry[i].Attributes & EFI_OPEN_PROTOCOL_BY_DRIVER ? 1 : 0;
+            children += entry[i].Attributes & EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER ? 1 : 0;
+        }
+        small(":COUNT=", (uint32_t)count); small(":DRIVER=", drivers); small(":CHILDREN=", children);
+        if (entry) bs->FreePool(entry);
+    }
+    field(":ROMBYTES=", io->RomSize); end();
+}
+/** Does the firmware's table of error sources name the port or a bridge above it? */
+static void look_hest(const NetPort *p)
+{
+    const uint8_t *table = 0;
+    uint32_t len = 0, place[IpNetWay + 1], places = 0;
+    IpLookHest h = {0, 0, 0, 0};
+    place[places++] = p->f->at;
+    for (uint32_t i = 0; i < p->bridges; ++i) place[places++] = functions.f[p->way[i]].at;
+    const char *why = ip_acpi_find(rsdp, acpi_at, &memory_map, "HEST", &table, &len);
+    if (!why) why = ip_look_hest(table, len, place, places, &h);
+    text("HV:LOOK:LINK:HEST="); text(why ? why : "OK"); small(":ENTRIES=", h.entries); small(":NAMED=", h.named);
+    small(":GLOBAL=", h.global); small(":FIRMWAREFIRST=", h.first); end();
+}
+/** Everything about one port that ends in the loader's answer. */
+static void look_admit(const NetPort *p, int stand_in)
+{
+    const uint32_t at = p->f->at;
+    look_state(p->f);
+    for (uint32_t i = 0; i < p->bridges; ++i) look_state(&functions.f[p->way[i]]);
+    look_open(at);
+    look_hest(p);
+    const char *why = ask_link(at, 0);
+    link_said("HV:LOOK:WOULD:LINK=", at, stand_in, why);
+    if (why && ip_look_same(why, "LINK NOT ALONE")) {
+        why = ask_link(at, 1);
+        link_said("HV:LOOK:WOULD:LINK:SHARED=", at, stand_in, why);
+    }
+    said("HV:LOOK:WOULD:LINK:NOT ASKED=", "GAP,TABLES,WINDOWS,IN USE,IOMMU");
+}
+
 /** What decides about a network port, together. */
 static void look_link(void)
 {
@@ -1106,8 +1295,11 @@ static void look_link(void)
         const NetPort *p = &net[i];
         field("HV:LOOK:LINK:AT=", p->f->at); field(":ID=", p->f->id); text(":ALONE="); text(p->alone ? "1" : "0");
         small(":SMB=", p->named); small(":BOOT=", p->boots); end();
-        if ((p->f->id & 0xffff) == 0x1d6a) look_port("HV:LOOK:LINK:1D6A:", p);
+        const int wanted = (p->f->id & 0xffff) == 0x1d6a;
+        if (wanted) look_port("HV:LOOK:LINK:1D6A:", p);
+        if (wanted || (!nets_1d6a && !i)) look_admit(p, !wanted);
     }
+    if (!nets) said("HV:LOOK:WOULD:LINK=", unread ? unread : "NO NETWORK CONTROLLER");
     text("HV:LOOK:LINK:IOMMU:IVRS="); text(ivrs_stop ? ivrs_stop : "OK");
     if (unread) text(":UNITS=NOT READ");
     else {
@@ -1138,7 +1330,18 @@ static void look_link(void)
         ip_look_bytes(&line, digits, 2);
     }
     end();
-    small("HV:LOOK:LINK:SMBIOS=", named); end();
+    text("HV:LOOK:LINK:FILES");
+    for (uint32_t k = 0; k < IpBootKinds; ++k) {
+        text(":"); text(ip_boot_kind[k]); small("=", options[k].files); small("/", options[k].seen);
+    }
+    if (options_cut) text(":LIST CUT");
+    end();
+    /* RDSEED is bit 18 of EBX of leaf 7 (APM volumes 1-5 PDF, 24594 Rev. 3.39, pp. 1960, 1961). */
+    uint32_t r[4];
+    op_cpuid(0, 0, 0, r);
+    if (r[0] >= 7) op_cpuid(0, 7, 0, r);
+    else r[1] = 0;
+    small("HV:LOOK:LINK:SMBIOS=", named); small(":RDSEED=", r[1] >> 18 & 1); end();
     if (sleep_stop) said("HV:LOOK:LINK:SLEEP=", sleep_stop);
     else {
         look_block("HV:LOOK:LINK:PM1A=", &asleep.control[0]); small(":REDUCED=", asleep.reduced); small(":S0IDLE=", asleep.idle);
