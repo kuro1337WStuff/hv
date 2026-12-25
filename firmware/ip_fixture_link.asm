@@ -15,7 +15,8 @@ fx_link_base PROC
     ret
 fx_link_base ENDP
 
-; The same with bit 20 changed, the lowest one of the base (PPR 57896 Rev. 3.00, physical p. 210).
+; The same with bit 20 changed, the lowest one of the base on Family 1Ah Model 44h B0 (PPR 57896
+; Rev. 3.00, physical p. 210). On another machine it is only another value, and that has to stop too.
 PUBLIC fx_link_base_move
 fx_link_base_move PROC
     mov ecx, 0C0010058h
