@@ -30,8 +30,10 @@
  *                     distance of the port from CFCh. PM1: to PM1 control without SLP_EN, AT is the
  *                     port. BASE: to C001_0058h with the value that it has, which is not written again.
  *                     The first 32 of each kind on all processors together, then each whose number N is
- *                     a power of two. Without such a line nobody came that way, and that no stop came
- *                     says nothing about it. A read of PM1 control exits too and has no line
+ *                     a power of two. One is left out while the log's card is behind a bridge that the
+ *                     guest has closed, because the line would open it again (ip_way_shut()): the next N
+ *                     shows the gap. Otherwise nobody came that way without such a line, and that no stop
+ *                     came says nothing about it. A read of PM1 control exits too and has no line
  *
  * "p." is a physical page of the AMD APM volumes 1-5 PDF (24593 Rev. 3.46). */
 #ifndef HV_IP_SHUT_HOST_H
@@ -43,7 +45,7 @@
 static void ip_link_wrote(volatile long *count, const char *name, uint64_t at, uint32_t bytes, uint64_t value)
 {
     const uint32_t n = (uint32_t)_InterlockedIncrement(count);
-    if (!ip_gets_line(n)) return;
+    if (!ip_gets_line(n) || ip_way_shut(&ip_hv->way, &ip_log)) return;
     if (bytes < 8) value &= (UINT64_C(1) << 8 * bytes) - 1;
     ip_field(name, at); ip_field(":BYTES=", bytes); ip_field(":VALUE=", value); ip_field(":N=", n); ip_out("\r\n");
 }
