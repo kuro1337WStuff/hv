@@ -210,9 +210,10 @@ class HvOrderTest(unittest.TestCase):
         return session
 
     def main(self, board, *commands):
-        out = io.StringIO()
-        with mock.patch.object(h, 'open_link', lambda name: board), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        out, errors = io.StringIO(), io.StringIO()
+        with mock.patch.object(h, 'open_link', lambda name: board), contextlib.redirect_stdout(out), contextlib.redirect_stderr(errors):
             code = h.main(['x', '--wait', '2', '--log', os.devnull, *commands])
+        self.errors = errors.getvalue()
         return code, out.getvalue().splitlines()
 
     def test_frames(self):
@@ -718,6 +719,30 @@ class HvOrderTest(unittest.TestCase):
                 self.assertIn(f'{name} ', why, what)
                 self.assertFalse(self.holds(board) or any(x.startswith('copied') for x in self.lines), what)
 
+    def test_copy_with_other_numbers_in_its_list(self):
+        """The numbers of the pages lead from the list into the file, which has only the first page yet."""
+        line = f'copy {PROCESS:#x} 0x10000..0x13000 "%s"'
+        for what, old, new in (('a gap', 'copy=2\n', 'copy=9\n'), ('one twice', 'copy=2\n', 'copy=1\n'), ('one less', 'copy=2\n', 'copy=0\n'),
+                               ('another count', ' kept=0x3 ', f' kept={2**63:#x} ')):
+            with tempfile.TemporaryDirectory() as folder:
+                board = Board()
+                board.parts = [part(1, 0x10000, 0x13000), part(2, 0x11000, 0x13000)]
+                self.assertEqual('', self.copying(board, line % folder))
+                with open(os.path.join(folder, 'part-1.txt'), encoding='ascii') as file:
+                    text = file.read()
+                self.assertEqual(text.count(old), 1, what)
+                with open(os.path.join(folder, 'part-1.txt'), 'w', encoding='ascii') as file:
+                    file.write(text.replace(old, new))
+                os.truncate(os.path.join(folder, 'part-1.bin'), 0x1000)
+                board.part = (0,) * 18, [], {}  # that machine has started anew
+                board.done.clear()
+                try:
+                    why = self.copying(board, line % folder)
+                except Exception as error:  # it would end the program, and the session with it
+                    self.fail(f'{what}: {error!r}')
+                self.assertIn('part-1.txt is not a whole list', why, what)
+                self.assertFalse(self.holds(board), what)
+
     def test_copy_of_a_process_that_has_ended(self):
         with tempfile.TemporaryDirectory() as folder:
             board = Board()
@@ -1017,6 +1042,60 @@ class HvOrderTest(unittest.TestCase):
         # Only for `quiet`.
         for command in ('state', 'leave 1'):
             self.assertEqual(self.main(Cut(answer + len(log(0)), log(0)), command)[0], 2, command)
+
+    def test_quiet_behind_the_end_of_a_session(self):
+        """ORDER ALONE: the session was over before Bye came, and that machine listens on. Only its log can say that
+        this was the order itself, whose answer was lost."""
+        class Cut(Quiet):
+            """The line goes away so many bytes behind the first Bye, whose session has ended by itself."""
+            left = None
+
+            def __init__(self, cut):
+                super().__init__(h.BYE)
+                self.cut = cut
+
+            def _frame(self, whole):
+                if whole and whole[0] == h.BYE and self.left is None:
+                    self.left = len(self.out) + self.cut
+                super()._frame(whole)
+
+            def read(self):
+                if self.left == 0:
+                    raise h.Nobody('the line is gone: cut')
+                data = super().read()[:self.left]
+                if self.left:
+                    self.left -= len(data)
+                return data
+
+        class Logs(Board):
+            """The answer to the first Bye is lost, and a line of the log comes in its place."""
+            def __init__(self, log):
+                super().__init__(mute=(3,))
+                self.log = log
+
+            def _frame(self, whole):
+                super()._frame(whole)
+                if self.frames == 3:
+                    self.out += self.log
+
+        bye = (h.BYE, h.SILENCE)
+        board = Quiet(h.BYE)
+        code, lines = self.main(board, 'quiet')
+        self.assertEqual((code, board.done), (0, [(h.HELLO,), (h.STATE,), bye, (h.HELLO,), bye]))
+        self.assertTrue(any(line.startswith('session again') for line in lines))
+        for cut in range(1000):
+            board = Cut(cut)
+            code, _ = self.main(board, 'quiet')
+            if code == 0:
+                break
+            self.assertEqual((code, 'still listens' in self.errors), (2, True), cut)
+        self.assertEqual((code, board.on, board.done.count(bye)), (0, False, 2))
+        board = Quiet(*[h.BYE] * 99)
+        self.assertEqual((self.main(board, 'quiet')[0], board.done.count(bye), 'still listens' in self.errors), (2, h.TRIES, True))
+        for silent, times in ((1, 1), (0, 2)):
+            board = Logs(b'\r\nHV:IP:SESSION:OFF=BYE:N=%016X:SILENT=%016X\r\n' % (1, silent))
+            code, lines = self.main(board, 'quiet')
+            self.assertEqual((code, sum(order == (h.HELLO,) for order in board.done), 'as the log says' in lines[-1]), (0, times, silent == 1))
 
     def test_full_disk(self):
         """The error is told, and the session ends all the same, though the disk stays full."""

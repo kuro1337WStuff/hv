@@ -522,6 +522,30 @@ class LinkTest(Made):
             self.assertEqual(counters, sorted(set(counters)))
             self.assertGreater(l.State(self.place).count(), counters[-1])
 
+    def test_quiet_behind_the_end_of_a_session(self):
+        """ORDER ALONE: the session was over before Bye came, and that machine listens on. Another session, and again."""
+        class Ends(Guest):
+            def __init__(self, times):
+                super().__init__()
+                self.times = times
+
+            def order(self, kind, *words):
+                if kind == h.BYE and self.times:
+                    self.times -= 1
+                    self.on = False
+                return super().order(kind, *words)
+
+        bye = (h.BYE, h.SILENCE)
+        for times, want, byes in ((0, 0, 1), (1, 0, 2), (99, 2, h.TRIES)):
+            line, told = Machine(KEY), io.StringIO()
+            line.guest = Ends(times)
+            state = self.session(line).state
+            with mock.patch.object(h, 'open_link', lambda name: line), \
+                    mock.patch.object(h, 'Session', lambda link, text, raw: l.Session(h, link, state, text, raw)), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(told):
+                code = h.main(['x', '--wait', '5', '--log', os.devnull, 'quiet'])
+            self.assertEqual((code, line.guest.done.count(bye), 'still listens' in told.getvalue()), (want, byes, want == 2), times)
+
     # ---- answers ----
     def test_answer_in_pieces(self):
         body = bytes(range(256)) * 16

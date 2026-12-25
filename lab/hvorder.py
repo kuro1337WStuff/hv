@@ -114,9 +114,10 @@ knock until that machine starts anew.
 Lines of the hypervisor's log can come between any two bytes of a frame. They go to --log, or to the
 standard error. --raw keeps every byte that came, which --replay reads again without a hypervisor.
 
-Exit code: 0; 1 an order was refused or a command failed; 2 nobody has answered, the line is gone, or
---log or --raw cannot be written. A line that goes away behind `quiet` is no failure, if the answer or the
-log has said that the order was carried out: then the code is that of what came before."""
+Exit code: 0; 1 an order was refused or a command failed; 2 nobody has answered, the line is gone, nothing
+shows that `quiet` was carried out, or --log or --raw cannot be written. A line that goes away behind `quiet`
+is no failure, if the answer or the log has said that the order was carried out: then the code is that of what
+came before."""
 import argparse
 import collections
 import contextlib
@@ -457,7 +458,8 @@ class Session:
         """End the session, then send nothing and read the log for so long.
         `how`: KEEP leaves the sites armed, SILENCE ends the listening. Behind SILENCE nothing is left to be
         done, so that machine may be switched off at once, and the line goes with it.
-        @return '', or for SILENCE what is missing although the order was carried out: its answer, or the line."""
+        @return '', or for SILENCE what is missing although the order was carried out: its answer, or the line.
+        Refused, ORDER ALONE, only for SILENCE: the session was over before, and that machine listens on."""
         self.kept = bool(how & KEEP)  # first: Ctrl+C can come when the order is carried out already
         log, tell, lost = bytearray(), self.ear.text, ''
 
@@ -468,16 +470,13 @@ class Session:
         self.ear.text = text
         try:
             self.ask(BYE, how)
-        except Refused as error:  # the answer to the first one was lost, and the session is over
-            if 'ORDER ALONE' not in str(error):
-                raise
-        except Nobody as error:
+        except (Nobody, Refused) as error:
             if how & SILENCE and re.search(rb'HV:IP:SESSION:OFF=BYE:[^\r\n]*:SILENT=0{15}1', log):
                 lost = f'carried out, as the log says, but the answer was lost: {error}'
             elif how & SILENCE and isinstance(error, Deaf):  # what SILENCE asks for, if the first answer was lost
                 lost = 'the answer was lost, but the whole order was taken, and since then nobody has listened'
-            else:
-                raise
+            elif how & SILENCE or not isinstance(error, Refused) or 'ORDER ALONE' not in str(error):
+                raise  # else the session is over, whoever has ended it, and that is all that was asked for
         finally:
             self.ear.text = tell
         self.on = False
@@ -614,7 +613,9 @@ def read_part(folder, n):
             if list(row) != PAGE_LINE:
                 raise ValueError(line)
             rows.append((what, *(int(row[name], 0) for name in ('address', 'pages', 'copy'))))
-        if list(told) != TOLD or len(rows) != told['records'] or not text.endswith('\n'):
+        copies = [copy for *_, copy in rows if copy]  # the store has them in the order of the list
+        if list(told) != TOLD or len(rows) != told['records'] or not text.endswith('\n') or \
+                len(copies) != told['kept'] or copies != list(range(1, len(copies) + 1)):
             raise ValueError(head)
     except ValueError:
         raise Refused(f'{part_path(folder, n)} is not a whole list of this program: take a new folder') from None
@@ -974,9 +975,24 @@ class Analyst:
             self.renew()
         self.out('quiet: from now on the hypervisor hears a knock only at an exit that comes anyway, and a quiet Windows makes next to '
                  'none, so to come back let this program knock until it is heard, at the latest when that machine starts anew')
-        lost = self.s.bye(LAST, SILENCE)
+        try:
+            lost = self.silence()
+        except Nobody as error:
+            raise Nobody(f'quiet: nothing shows that it was carried out, so take it that that machine still listens: {error}') from None
         if lost:
             self.out(f'quiet: {lost}')
+
+    def silence(self):
+        """Bye with SILENCE, in another session if this one was over before it came. @return as Session.bye()."""
+        for n in range(TRIES):
+            if n:
+                self.renew()
+            try:
+                return self.s.bye(LAST, SILENCE)
+            except Refused as error:
+                if 'ORDER ALONE' not in str(error):
+                    raise
+        raise Nobody(f'the session was over before the order came, {TRIES} times')
 
     def arm(self, *rest):
         view = rest[0] == '--view'
