@@ -1,17 +1,12 @@
 /** @file What the loader does in an image with HV_IP_LINK beside the checks of ip_shut_ask.h: it asks
- * whether anything else on this machine can start an operating system, takes the closed device away from
- * the firmware's driver, and stays after a refusal. Included by ip_loader.c only, because unlike the
- * headers that the look program shares it changes the machine.
+ * whether anything else on this machine can start an operating system, and stays after a refusal. Included
+ * by ip_loader.c only, because unlike the headers that the look program shares it changes the machine.
  *
  * The rule behind all three: while the device is open to it, no operating system may run here.
  *   alone_ask()      behind connect_all(), so that every disk has its volumes: LINK WINDOWS ALONE
- *   port_release()   behind the choice of the device: LINK IN USE
+ *   port_take()      of ip_port_take.h, behind every question about the device: LINK IN USE
  *   link_stays()     in the place of the return to the firmware, which would start the next boot option
  *                    (p. 153)
- *
- * Not done here: the reset of the device's own chip and its rings. They belong to the driver of that chip,
- * which is not written yet. It comes behind port_release(), and has to stop them before refuse() in
- * ip_loader.c gives the memory back.
  *
  * Two more refusals will hook in behind shut_ask(), before anything is allocated: LINK GAP, the bridges
  * that stay visible are not as in a recording of this machine with the device switched off in the
@@ -39,9 +34,6 @@
  *                        variables was read to its end. DISKS: with a medium in, ours among them.
  *                        READONLY of our own volume: 1 the firmware calls it so, 0 not, 2 it does not say.
  *                        Nothing is refused for it, because the field is only sure behind a write (p. 591)
- *   HV:IP:LINK:RELEASED= once: the device, the answers to the disconnection and to the question who still
- *                        holds it, how many drivers do, and its command register before and behind it.
- *                        Behind it bit 1 is on and bit 2 off: it answers, and starts no transfer
  *   HV:IP:LINK:WATCHDOG= once behind a refusal: what the firmware answered when its watchdog was switched
  *                        off. 0, or EFI_UNSUPPORTED: there is none. After another answer (p. 290) the
  *                        machine may reset itself 5 minutes after our start, and our loader comes again
@@ -273,67 +265,6 @@ static const char *alone_ask(EFI_SYSTEM_TABLE *st, EFI_LOADED_IMAGE_PROTOCOL *lo
     ip_field(":OWN=", (uint64_t)usual); ip_field(":END=", (uint64_t)whole); ip_field(":DISKS=", disks);
     ip_field(":READONLY=", alone_read_only(loaded->DeviceHandle)); ip_out("\r\n");
     return alone_others ? "LINK WINDOWS ALONE" : 0;
-}
-
-/* ---- the firmware's driver ---- */
-enum { /* the command register */
-    PortMemory = 2, /**< bit 1: the function answers in its memory ranges */
-    PortMaster = 4  /**< bit 2: it may start transfers */
-};
-static uint32_t port_command(uint32_t at) { return ip_card_read(0, at << 8 | 4) & 0xffff; }
-
-/** Take the device away from the firmware's driver, and let it start no transfer any more. Whatever that
- * driver gave the device to write to is free memory behind the disconnection, and soon the guest's.
- * The driver's children, such as a network interface, go first (p. 272).
- * It answers in its memory ranges afterwards, also if the driver has switched that off (observed on VMware
- * nested SVM: the register was 0). The hypervisor's own driver needs its registers. And only a device that
- * answers shows whether its ranges are closed: another one reads as ones for everybody. So the register is
- * judged and not the firmware's two answers, for EFI_UNSUPPORTED is an allowed one (p. 732).
- * Nothing here is taken back behind a later refusal: the memory that the driver gave the device is free, and
- * the machine waits with it until it is switched off.
- * @param at bus << 8 | device << 3 | function.
- * @return NULL, or "LINK IN USE": a driver or a program still holds it (BY_DRIVER, EXCLUSIVE; p. 261), the
- *         firmware does not say so or has no interface for it, or the command register does not end with
- *         bit 1 on and bit 2 off. */
-static const char *port_release(uint32_t at)
-{
-    static EFI_GUID guid = EFI_PCI_IO_PROTOCOL_GUID;
-    EFI_OPEN_PROTOCOL_INFORMATION_ENTRY *entry = 0;
-    EFI_PCI_IO_PROTOCOL *io = 0;
-    EFI_HANDLE *handles = 0, handle = 0;
-    UINTN count = 0;
-    uint32_t drivers = 0;
-    if (bs->LocateHandleBuffer(ByProtocol, &guid, 0, &count, &handles) != EFI_SUCCESS) return "LINK IN USE";
-    for (UINTN i = 0; i < count && !handle; ++i) {
-        UINTN segment = 0, bus = 0, device = 0, function = 0;
-        if (bs->HandleProtocol(handles[i], &guid, (void **)&io) == EFI_SUCCESS && io &&
-            io->GetLocation(io, &segment, &bus, &device, &function) == EFI_SUCCESS && !segment &&
-            (bus << 8 | device << 3 | function) == at) handle = handles[i];
-    }
-    bs->FreePool(handles);
-    if (!handle) return "LINK IN USE";
-    const uint32_t before = port_command(at);
-#if HV_IP_LINK_START == 2
-    const EFI_STATUS gone = EFI_SUCCESS; /* the negative: nobody asks the driver to go */
-#else
-    const EFI_STATUS gone = bs->DisconnectController(handle, 0, 0);
-#endif
-    count = 0;
-    const EFI_STATUS told = bs->OpenProtocolInformation(handle, &guid, &entry, &count);
-    if (told == EFI_SUCCESS) {
-        for (UINTN i = 0; i < count; ++i)
-            drivers += entry[i].Attributes & (EFI_OPEN_PROTOCOL_BY_DRIVER | EFI_OPEN_PROTOCOL_EXCLUSIVE) ? 1 : 0;
-        if (entry) bs->FreePool(entry);
-    }
-    const int held = gone != EFI_SUCCESS || told != EFI_SUCCESS || drivers;
-    if (!held) {
-        (void)io->Attributes(io, EfiPciIoAttributeOperationDisable, EFI_PCI_IO_ATTRIBUTE_BUS_MASTER, 0); /* p. 732 */
-        (void)io->Attributes(io, EfiPciIoAttributeOperationEnable, EFI_PCI_IO_ATTRIBUTE_MEMORY, 0); /* p. 714 */
-    }
-    const uint32_t now = port_command(at);
-    ip_field("HV:IP:LINK:RELEASED=", at); ip_field(":GONE=", gone); ip_field(":TOLD=", told); ip_field(":DRIVERS=", drivers);
-    ip_field(":BEFORE=", before); ip_field(":COMMAND=", now); ip_out("\r\n");
-    return held || (now & (PortMemory | PortMaster)) != PortMemory ? "LINK IN USE" : 0;
 }
 
 /* ---- behind a refusal ---- */

@@ -66,7 +66,7 @@ ip_debug ip_fixture_breakpoint ip_fixture_serial ip_fixture_track ip_fixture_tra
  ip_fixture_aml ip_shut ip_shut_moves ip_shut_port ip_shut_record
  ip_shut_alone
 linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_discovery optical_read10
-ip_fixture_packets ip_hmac ip_link ip_link_file ip_link_port ip_net_82574 ip_net_above ip_net_guest ip_packets ip_random ip_udp
+ip_fixture_packets ip_hmac ip_link ip_link_card ip_link_file ip_link_port ip_net_82574 ip_net_above ip_net_guest ip_packets ip_random ip_udp
 optical_select page_fixture_entry pit_channel2 pit_quick pit_shared pit_uart_pic platform_clock platform_s5 platform_s5_tx
 power_event power_request power_sci power_tables q35_rtc shared_sci_pic stock_apstart stock_board_lock stock_clock
 stock_clock_fault stock_cpu_exit
@@ -131,10 +131,10 @@ STAGED = {
                                        # A board without the diagnostic wire, as a product image is.
                                        '/DHV_WIRE=0 /DHV_FORCED_EXIT=1', f'/DHV_WIRE=0 {RELEASE}')),
     'stock_smp_join_test.c': ((EDK2,), ('', '/DHV_STOCK_SMP=1')),
-    'ip_link_card_test.c': ((EDK2,), ('',)),
+    'ip_port_take_test.c': ((EDK2,), ('', '/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=1 /DHV_IP_LINK_START=2')),
     'ip_net_echo_test.c': ((EDK2,), ('/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1 /DHV_IP_NET=1',
                                      '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1 /DHV_IP_NET=2')),
-    'ip_shut_start_test.c': ((EDK2,), ('', '/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=1 /DHV_IP_LINK_START=2')),
+    'ip_shut_start_test.c': ((EDK2,), ('',)),
     'ip_loader_test.c': ((EDK2,), ('/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=1 '
                                    '/DHV_IP_LINK_SHARED=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1',)),
     'stock_vcpu_cold_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),

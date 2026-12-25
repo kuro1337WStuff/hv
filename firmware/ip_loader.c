@@ -62,6 +62,11 @@
 #if HV_IP_PACKETS
 #include "ip_link_ask.h"
 #endif
+/** The hypervisor has a device of its own, which the firmware's driver has to leave. */
+#define PORT_TAKES (HV_IP_PACKETS == 1 || HV_IP_LINK)
+#if PORT_TAKES
+#include "ip_port_take.h"
+#endif
 #if HV_IP_PACKETS == 1
 #include "ip_link_card.h"
 #endif
@@ -373,7 +378,7 @@ static void cost_turn(void) { (void)bs->SetWatchdogTimer(300, 0x10000, 0, 0); }
 #if HV_IP_LINK
 static EFI_STATUS connect_all(void);
 /** connect_all() in front of every question, for LINK WINDOWS ALONE has to see all disks, and behind
- * port_release() a second one would give the device back to its driver through the bus above it (UEFI
+ * port_take() a second one would give the device back to its driver through the bus above it (UEFI
  * p. 268). A driver for serial ports meets the real log port here. What it leaves there is what the
  * guest finds, if it is not our own setting, and the port is set up again.
  * @return NULL; "LINK NO HANDLES": the firmware did not list them, so that no disk was connected; or "NO LOG
@@ -506,20 +511,23 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     if (!why) why = shut_ask(bs, &view, rsdp, &memory_map, table, len, cpus, &hide, &link_base, &sleep);
     /* LINK GAP and LINK TABLES belong here: ip_shut_start.h says from what file. */
     if (!why) why = alone_ask(system_table, loaded);
-    if (!why) why = port_release(hide.shut.place[0].at); /* the first change, behind every question about it */
+#endif
+#if PORT_TAKES
+#if HV_IP_LINK
+    const uint32_t port = hide.shut.place[0].at;
+#else /* with a serial card for the log that card is the hidden one, and link_card_ask() refuses: NET CARD */
+    const uint32_t port = hide.device[0];
+#endif
+#if HV_IP_PACKETS == 1
+    const uint64_t chip_config = ip_pci_page(&hide, port);
+    uint64_t chip_registers = 0;
+    if (!why) why = link_card_ask(&memory.mtrr, chip_config, &chip_registers);
+#endif
+    /* The first change, behind every question about the device. Where a refusal returns, refuse() gives it back. */
+    if (!why) why = port_take(bs, port, HV_IP_PACKETS == 1);
 #endif
     if (!why) why = ask_state(&live);
     if (!why) why = look_steady();
-#if HV_IP_PACKETS == 1 /* the last question, as it takes something: refuse() gives it back */
-#if HV_IP_LINK
-    const uint32_t chip = hide.shut.place[0].at;
-#else /* with a serial card for the log that card is the hidden one, and link_card_take() refuses: NET CARD */
-    const uint32_t chip = hide.device[0];
-#endif
-    const uint64_t chip_config = ip_pci_page(&hide, chip);
-    uint64_t chip_registers = 0;
-    if (!why) why = link_card_take(bs, chip, chip_config, &chip_registers);
-#endif
     if (why) return why;
 
     /* Nothing was allocated so far but pool, and from here on a refusal may cost a reset more. */
@@ -726,8 +734,8 @@ static const char *boot(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #if !HV_IP_LINK
     (void)connect_all();
 #endif
-#if HV_IP_PACKETS == 1
-    const char *held = link_card_still(bs);
+#if PORT_TAKES
+    const char *held = port_still(bs);
     if (held) return held;
 #endif
     const char *why = volumes_ask(bs, loaded->DeviceHandle, 0, 0, &volumes);
@@ -782,14 +790,14 @@ static EFI_STATUS refuse(const char *name)
     if (own_block.pages) bs->FreePages(own_block.at, own_block.pages);
 #if HV_IP_LINK && HV_IP_LINK_START != 1
     map_drop(bs, &memory_map);
-    (void)wait_for_key; (void)ip_card_back; /* for a loader that returns */
+    (void)wait_for_key; (void)ip_card_back; (void)port_back; /* for a loader that returns */
     link_stays(system_table, name);
 }
 #else
     map_drop(bs, &memory_map);
     ip_card_back(card_switched);
-#if HV_IP_PACKETS == 1
-    link_card_back(bs);
+#if PORT_TAKES
+    port_back(bs);
 #endif
     screen("The hypervisor did not start. Windows starts next: a key, or 20 seconds.\r\n");
     wait_for_key(system_table);

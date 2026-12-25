@@ -1,16 +1,13 @@
-/** @file Host test of firmware/ip_shut_start.h on a firmware made here: volumes, disks, variables, a PCI
- * device with a driver, a keyboard. It asks what the loader does with every answer that firmware can give, in
- * which order it lets the device go, and that nothing but the end of the test leaves link_stays().
+/** @file Host test of firmware/ip_shut_start.h on a firmware made here: volumes, disks, variables, a keyboard. It
+ * asks what the loader does with every answer that firmware can give, and that nothing but the end of the test
+ * leaves link_stays().
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
- *    /Ibuild\tools\edk2\MdePkg\Include\X64 lab\tests\ip_shut_start_test.c
- * Add /DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=1 /DHV_IP_LINK_START=2 for the
- * negative that does not ask the driver to go. */
+ *    /Ibuild\tools\edk2\MdePkg\Include\X64 lab\tests\ip_shut_start_test.c */
 #include <Uefi.h>
 #include <Protocol/BlockIo.h>
 #include <Protocol/DevicePath.h>
 #include <Protocol/LoadedImage.h>
-#include <Protocol/PciIo.h>
 #include <Protocol/SimpleFileSystem.h>
 #include <setjmp.h>
 #include <stddef.h>
@@ -18,9 +15,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef HV_IP_LINK_START
-#define HV_IP_LINK_START 0
-#endif
 static unsigned touched; /* the log is a text here, and nothing may use a port or an MSR */
 static uint8_t touch(uint32_t what) { (void)what; ++touched; return 0xff; }
 #define IP_LOG_IN(port) touch(port)
@@ -46,7 +40,6 @@ static void ip_field(const char *name, uint64_t value)
 }
 static void screen(const char *text) { strcat_s(shown, sizeof shown, text); }
 static int same_guid(const EFI_GUID *a, const EFI_GUID *b) { return !memcmp(a, b, sizeof *a); }
-static uint32_t ip_card_read(void *ctx, uint32_t address);
 #include "../../firmware/ip_shut_start.h"
 
 static unsigned lines(const char *text)
@@ -82,20 +75,10 @@ static Variable variable[40];
 static unsigned variables, asked;
 static int endless;
 static EFI_STATUS last_name;
-typedef struct {
-    EFI_PCI_IO_PROTOCOL io;
-    UINTN segment, bus, device, function;
-    uint32_t command;
-    int drivers, stays, sticky, fixed; /* fixed: the firmware switches nothing on */
-    EFI_STATUS gone, told;
-    UINT32 as; /* how the driver holds it */
-} Device;
-static Device device[2];
-static UINTN devices;
-static char events[32]; /* D driver sent away, I asked who holds it, M and N bus mastering off and on, E and F memory on and off, W watchdog, R reset */
+static char events[32]; /* W watchdog, R reset */
 static void event(char c) { const size_t n = strlen(events); if (n + 1 < sizeof events) events[n] = c; }
 static uint8_t own_volume[64], own_file[128];
-static EFI_GUID fs_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, pci_guid = EFI_PCI_IO_PROTOCOL_GUID;
+static EFI_GUID fs_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
 static EFI_GUID path_guid = EFI_DEVICE_PATH_PROTOCOL_GUID, global = EFI_GLOBAL_VARIABLE, vendor = {1, 2, 3, {4}};
 static EFI_GUID block_guid = EFI_BLOCK_IO_PROTOCOL_GUID;
 
@@ -129,16 +112,16 @@ static EFI_STATUS EFIAPI read_blocks(EFI_BLOCK_IO_PROTOCOL *io, UINT32 media, EF
 }
 static EFI_STATUS EFIAPI locate(EFI_LOCATE_SEARCH_TYPE type, EFI_GUID *guid, VOID *key, UINTN *count, EFI_HANDLE **handles)
 {
-    const int fs = same_guid(guid, &fs_guid), block = same_guid(guid, &block_guid);
+    const int fs = same_guid(guid, &fs_guid);
     (void)key;
-    CHECK(type == ByProtocol && (fs || block || same_guid(guid, &pci_guid)));
-    *count = fs ? volumes : block ? disks : devices;
-    const EFI_STATUS told = fs ? volumes_told : block ? disks_told : EFI_SUCCESS;
+    CHECK(type == ByProtocol && (fs || same_guid(guid, &block_guid)));
+    *count = fs ? volumes : disks;
+    const EFI_STATUS told = fs ? volumes_told : disks_told;
     if (told != EFI_SUCCESS) return told;
     if (!*count) return EFI_NOT_FOUND;
     *handles = malloc(*count * sizeof **handles);
     for (UINTN i = 0; *handles && i < *count; ++i)
-        (*handles)[i] = fs ? (EFI_HANDLE)&volume[i] : block ? (EFI_HANDLE)&disk[i] : (EFI_HANDLE)&device[i];
+        (*handles)[i] = fs ? (EFI_HANDLE)&volume[i] : (EFI_HANDLE)&disk[i];
     return EFI_SUCCESS;
 }
 static EFI_STATUS EFIAPI handle(EFI_HANDLE of, EFI_GUID *guid, VOID **interface)
@@ -184,54 +167,6 @@ static EFI_STATUS EFIAPI get_variable(CHAR16 *name, EFI_GUID *guid, UINT32 *attr
         return EFI_SUCCESS;
     }
     return EFI_NOT_FOUND;
-}
-
-static uint32_t ip_card_read(void *ctx, uint32_t address)
-{
-    (void)ctx;
-    for (UINTN i = 0; i < devices; ++i)
-        if (address == ((uint32_t)(device[i].bus << 8 | device[i].device << 3 | device[i].function) << 8 | 4))
-            return device[i].command | 0x100000; /* the status register is above it */
-    return 0xffffffff;
-}
-static EFI_STATUS EFIAPI location(EFI_PCI_IO_PROTOCOL *io, UINTN *segment, UINTN *bus, UINTN *dev, UINTN *function)
-{
-    const Device *d = (const Device *)io;
-    *segment = d->segment; *bus = d->bus; *dev = d->device; *function = d->function;
-    return EFI_SUCCESS;
-}
-static EFI_STATUS EFIAPI attributes_of(EFI_PCI_IO_PROTOCOL *io, EFI_PCI_IO_PROTOCOL_ATTRIBUTE_OPERATION operation, UINT64 bits, UINT64 *result)
-{
-    Device *d = (Device *)io;
-    (void)result;
-    const int on = operation == EfiPciIoAttributeOperationEnable, memory = bits == EFI_PCI_IO_ATTRIBUTE_MEMORY;
-    CHECK((memory || bits == EFI_PCI_IO_ATTRIBUTE_BUS_MASTER) && (on || operation == EfiPciIoAttributeOperationDisable) && !d->drivers);
-    event(memory ? on ? 'E' : 'F' : on ? 'N' : 'M');
-    if (on && d->fixed) return EFI_UNSUPPORTED;
-    if (on) d->command |= memory ? 2 : 4;
-    else if (memory) d->command &= ~2u;
-    else if (!d->sticky) d->command &= ~4u;
-    return EFI_SUCCESS;
-}
-static EFI_STATUS EFIAPI disconnect(EFI_HANDLE of, EFI_HANDLE driver, EFI_HANDLE child)
-{
-    Device *d = of;
-    CHECK(!driver && !child);
-    event('D');
-    if (!d->stays) d->drivers = 0;
-    return d->gone;
-}
-static EFI_STATUS EFIAPI information(EFI_HANDLE of, EFI_GUID *guid, EFI_OPEN_PROTOCOL_INFORMATION_ENTRY **entry, UINTN *count)
-{
-    const Device *d = of;
-    event('I');
-    CHECK(same_guid(guid, &pci_guid));
-    if (d->told != EFI_SUCCESS) return d->told;
-    *count = 1 + (UINTN)d->drivers;
-    *entry = calloc(*count, sizeof **entry);
-    for (UINTN i = 0; *entry && i < *count; ++i) /* the first only looks at it, as this test does */
-        (*entry)[i].Attributes = i ? d->as : EFI_OPEN_PROTOCOL_GET_PROTOCOL;
-    return EFI_SUCCESS;
 }
 
 /* ---- the time behind a refusal ---- */
@@ -392,16 +327,6 @@ static void start(void)
     volume_on(1, 0); /* a second one on our own medium */
     volumes_told = disks_told = EFI_SUCCESS;
 
-    memset(device, 0, sizeof device);
-    for (unsigned i = 0; i < 2; ++i) {
-        device[i].io.GetLocation = location;
-        device[i].io.Attributes = attributes_of;
-        device[i].bus = 3 + i;
-        device[i].command = 7;
-        device[i].drivers = 1;
-        device[i].as = EFI_OPEN_PROTOCOL_BY_DRIVER;
-    }
-    devices = 2;
     memset(events, 0, sizeof events);
     said[0] = shown[0] = 0;
     stalls = key_at = before = resets = 0;
@@ -549,35 +474,6 @@ static void check_shown(void)
     start(); CHECK(!refused() && !shown[0]);
 }
 
-static int in_use(uint32_t at)
-{
-    const char *why = port_release(at);
-    CHECK(!why || !strcmp(why, "LINK IN USE"));
-    return why != 0;
-}
-static void check_release(void)
-{
-#if HV_IP_LINK_START == 2
-    start(); CHECK(in_use(0x400) && !strcmp(events, "I") && device[1].drivers == 1 && device[1].command == 7);
-#else
-    start(); CHECK(!in_use(0x400) && !strcmp(events, "DIME") && device[1].command == 3 && !device[1].drivers);
-    CHECK(device[0].command == 7 && device[0].drivers == 1); /* the other one keeps its driver */
-    /* the driver has switched everything off: the device answers behind the release */
-    start(); device[1].command = 0; CHECK(!in_use(0x400) && device[1].command == 2);
-    /* a firmware that does not switch memory decoding on: only a device that has it already is released */
-    start(); device[1].command = 0; device[1].fixed = 1; CHECK(in_use(0x400) && !device[1].command);
-    start(); device[1].fixed = 1; CHECK(!in_use(0x400) && device[1].command == 3);
-    start(); device[1].stays = 1; CHECK(in_use(0x400) && !strcmp(events, "DI"));
-    start(); device[1].stays = 1; device[1].as = EFI_OPEN_PROTOCOL_EXCLUSIVE; CHECK(in_use(0x400) && !strcmp(events, "DI")); /* a program */
-    start(); device[1].gone = EFI_DEVICE_ERROR; CHECK(in_use(0x400) && !strcmp(events, "DI"));
-    start(); device[1].told = EFI_OUT_OF_RESOURCES; CHECK(in_use(0x400) && !strcmp(events, "DI"));
-    start(); device[1].sticky = 1; CHECK(in_use(0x400));
-    start(); device[1].segment = 1; CHECK(in_use(0x400) && !events[0]); /* the same place on another segment */
-    start(); CHECK(in_use(0x500) && !events[0]);
-    start(); devices = 0; CHECK(in_use(0x400) && !events[0]);
-#endif
-}
-
 /** Refuse and wait until the test's time is over. */
 static void stay(const char *name)
 {
@@ -600,10 +496,6 @@ static void check_stays(void)
         CHECK(resets == 1 && reset_type == EfiResetShutdown && lines("HV:IP:LINK:OFF KEY\r\n") == 1);
         CHECK(stalls == limit && lines("WAITS") == 1); /* the machine is still on, and still nothing starts */
     }
-#if HV_IP_LINK_START != 2
-    start(); CHECK(!in_use(0x400)); stay("NO MEMORY BELOW 4 GIB"); /* a refusal behind the release */
-    CHECK(!strcmp(events, "DIMEW") && device[1].command == 3); /* it still starts no transfer */
-#endif
 }
 
 int main(void)
@@ -611,15 +503,12 @@ int main(void)
     boot_services.LocateHandleBuffer = locate;
     boot_services.HandleProtocol = handle;
     boot_services.FreePool = free_pool;
-    boot_services.DisconnectController = disconnect;
-    boot_services.OpenProtocolInformation = information;
     boot_services.SetWatchdogTimer = watchdog;
     boot_services.Stall = stall;
     check_volumes();
     check_disks();
     check_options();
     check_shown();
-    check_release();
     check_stays();
     CHECK(!touched);
     if (failures) return 1;
