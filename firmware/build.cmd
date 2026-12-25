@@ -536,7 +536,8 @@ rem The dash in front keeps the variable defined: a substring of none is no synt
 set "HIDE_WORD=-%~2"
 if /i "%~2"=="fixture" set "HIDE_WORD=-%~3"
 if /i "%HIDE_WORD:~0,6%"=="-hide-" goto :inplace_hide
-if /i "%HIDE_WORD:~0,6%"=="-port-" goto :inplace_port
+rem port-ones is a negative further down and names no port.
+if /i "%HIDE_WORD:~0,6%"=="-port-" if /i not "%HIDE_WORD%"=="-port-ones" goto :inplace_port
 if not "%~3"=="" (echo Unexpected inplace firmware build argument: %3 & exit /b 1)
 if /i "%~2"=="look" (
   set "IP_LOOK=1"
