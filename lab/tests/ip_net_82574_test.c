@@ -1,8 +1,10 @@
 /** @file Host test of firmware/ip_net_82574.h against a model of the chip: its registers, its configuration
  * space, its two rings and a clock. The model is made from the pages that the header names. Where they leave
  * a value open behind a reset, it takes the one that does harm. It refuses what the data sheet forbids: an
- * access too early behind a reset, a ring moved while it runs, an address that is not in the caller's memory.
- * It shows nothing of a PHY, of ASPM or of the errata.
+ * access too early behind a reset, a ring moved while it runs, an address that is not in the caller's memory,
+ * a tail before its descriptor, transfers cut off before the chip has said that none is open.
+ * Kinder than a chip may be: it writes each descriptor back at once and alone, and fetches none ahead. It shows
+ * nothing of a PHY, of half duplex, of ASPM or of the errata.
  *
  * From the repository root:
  *   cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_net_82574_test.c && ip_net_82574_test.exe */
@@ -41,6 +43,9 @@ static struct {
     uint32_t phy, phy16, page, bias[2], mask; /* the PHY's registers 0, 16 on page 0, 22, and 29 with 30 */
     uint32_t receives, buffers;               /* PBA and PBS as the last reset found them, in KB */
     uint64_t reset_end, settled, nvm_end, phy_end, awake;
+    uint64_t quiet;    /* CTRL has forbidden new transfers, and the open ones last until then */
+    uint64_t phy_free; /* until then the hardware has the PHY (p. 78, 312) */
+    int loading;       /* the NVM has not been read since the reset */
     uint32_t low, high; /* the address in the NVM, as RAL and RAH get it */
     /* what is wrong with it */
     int gone, reset_stuck, nvm_stuck, master_stuck, mask_stuck, command_stuck, power_stuck, loses, phy_held, phy_stuck,
@@ -71,6 +76,17 @@ static void note(uint32_t at, uint32_t value)
 {
     if (chip.count < sizeof chip.write / sizeof *chip.write) chip.write[chip.count++] = (Write){at, value};
 }
+/** Has the chip ended its transfers, as p. 37 describes it? */
+static int no_transfers(void) { return !chip.master_stuck && reg(IpNetCtrl) & IpNetNoMaster && chip_time >= chip.quiet; }
+/** What the NVM holds gets into the registers only when its reading ends, and over what was written before. */
+static void nvm_read(void)
+{
+    if (!chip.loading || chip.nvm_stuck || chip_time < chip.nvm_end) return;
+    chip.loading = 0;
+    chip.reg[IpNetRal / 4] = chip.low;
+    chip.reg[IpNetRah / 4] = chip.high;
+    chip.reg[IpNetWuc / 4] |= 1; /* APME */
+}
 static int our_rings(void)
 {
     const uint64_t in = (uint64_t)reg(IpNetRdbah) << 32 | reg(IpNetRdbal);
@@ -97,6 +113,8 @@ static void pci_write16(uint32_t at, uint32_t value)
         if (chip.command_stuck) return;
         value &= 0x547;
         if (value & 4 && !(old & 4)) RULE(our_rings(), "transfers on before the rings are ours");
+        if (!(value & 4) && old & 4 && !chip.gone && !chip.master_stuck)
+            RULE(no_transfers(), "transfers cut off before the chip has ended them");
         break;
     case 0xcc: /* PMCSR */
         if (chip.power_stuck) return;
@@ -121,14 +139,14 @@ static uint32_t chip_read(uint32_t at)
     RULE(command() & 2 && !(chip.config[0xcc / 4] & 3), "a register without memory decoding or outside of D0");
     RULE(chip_time >= chip.settled, "no access within 1 us behind a reset");
     RULE(at != 0xc0, "ICR is not read");
+    nvm_read();
     uint32_t value = reg(at);
     switch (at) {
     case IpNetCtrl:
         if (!chip.reset_stuck && chip_time >= chip.reset_end) value = chip.reg[0] &= ~(uint32_t)IpNetReset;
         break;
     case IpNetStatus:
-        value = (chip.cable ? 0x83u : 0) |
-                (command() & 4 && (chip.master_stuck || !(reg(IpNetCtrl) & IpNetNoMaster)) ? IpNetMasters : 0);
+        value = (chip.cable ? 0x83u : 0) | (no_transfers() ? 0 : IpNetMasters); /* p. 300: "Set otherwise" */
         break;
     case IpNetEec: value = !chip.nvm_stuck && chip_time >= chip.nvm_end ? IpNetNvmRead : 0; break;
     case IpNetMdic:
@@ -145,7 +163,7 @@ static void chip_reset(void)
     chip.receives = reg(IpNetPba);
     chip.buffers = reg(IpNetPbs);
     if (!chip.mask_stuck) RULE(!(chip.mask & IpNetCauses), "interrupts off before the reset");
-    if (!chip.master_stuck) RULE(!(command() & 4), "transfers ended before the reset");
+    if (!chip.master_stuck && !chip.command_stuck) RULE(!(command() & 4), "transfers ended before the reset");
     static const uint32_t cleared[] = {IpNetRctl, IpNetTctl, IpNetRdbal, IpNetRdbah, IpNetRdlen, IpNetRdh, IpNetRdt,
                                        IpNetTdbal, IpNetTdbah, IpNetTdlen, IpNetTdh, IpNetTdt, IpNetTxdctl};
     for (unsigned i = 0; i < sizeof cleared / sizeof *cleared; ++i) chip.reg[cleared[i] / 4] = 0;
@@ -154,13 +172,14 @@ static void chip_reset(void)
     chip.reg[IpNetGcr / 4] = 1u << 27 | 0x3f;
     chip.reg[IpNetGcr2 / 4] = 0;
     chip.reg[IpNetCtrlExt / 4] = 0;
-    chip.reg[IpNetRal / 4] = chip.low;
-    chip.reg[IpNetRah / 4] = chip.high;
-    chip.reg[IpNetWuc / 4] |= 1; /* APME, from the NVM */
+    chip.reg[IpNetRal / 4] = chip.reg[IpNetRah / 4] = 0;
+    chip.reg[IpNetExtcnf / 4] = 0;
+    chip.loading = 1;
     chip.mask = 1u << 18 | 1u << 19; /* "X" on p. 328 */
     chip.settled = chip_time + Us;
     chip.reset_end = chip_time + 30 * Us;
     chip.nvm_end = chip_time + 2000 * Us;
+    chip.phy_free = chip.nvm_end + 300 * Us;
 }
 
 static void chip_write(uint32_t at, uint32_t value)
@@ -173,6 +192,7 @@ static void chip_write(uint32_t at, uint32_t value)
     chip_time += Us / 10;
     if (chip.gone) return;
     note(at, value);
+    nvm_read();
     RULE(command() & 2 && !(chip.config[0xcc / 4] & 3), "a register without memory decoding or outside of D0");
     RULE(chip_time >= chip.settled, "no access within 1 us behind a reset");
     int known = 0;
@@ -195,6 +215,7 @@ static void chip_write(uint32_t at, uint32_t value)
     case IpNetCtrl:
         known = 1;
         if (value & IpNetReset) { chip_reset(); return; }
+        if (value & IpNetNoMaster && !(reg(at) & IpNetNoMaster)) chip.quiet = chip_time + 40 * Us;
         break;
     case IpNetMdic: {
         const uint32_t which = value >> 16 & 31;
@@ -216,7 +237,7 @@ static void chip_write(uint32_t at, uint32_t value)
     }
     case IpNetExtcnf:
         known = 1;
-        if (chip.phy_held) value &= ~(uint32_t)IpNetPhyMine;
+        if (chip.phy_held || chip_time < chip.phy_free) value &= ~(uint32_t)IpNetPhyMine;
         break;
     case IpNetImc:
         known = 1;
@@ -247,6 +268,9 @@ static void chip_write(uint32_t at, uint32_t value)
     case IpNetTdt:
         known = 1;
         RULE(value < IpNetPlaces, "the tail is inside the ring");
+        for (uint32_t i = reg(IpNetTdh); i != value % IpNetPlaces; i = (i + 1) % IpNetPlaces) /* p. 162: fetched at once */
+            RULE(rings.out[i].rest >> 24 == 0x0b && rings.out[i].at == (uint64_t)(uintptr_t)rings.put[i],
+                 "a place given to the chip before it was filled");
         break;
     }
     RULE(known, "a write to a register that the driver has no reason for");
@@ -377,6 +401,8 @@ static void test_start(void)
     CHECK((reg(IpNetCtrl) & 0xfc1018ec) == 0x100048);
     CHECK((reg(IpNetCtrlExt) & 0x8901c000) == 0 && reg(IpNetCtrlExt) >> 28 & 1);
     CHECK(reg(IpNetTxdctl) == 1u << 22 && reg(IpNetTidv) && reg(IpNetTarc) >> 26 & 1 && reg(IpNetTarc) & 0x7f);
+    /* A received descriptor is written back alone, and the timers that this needs run, at their shortest. */
+    CHECK(reg(IpNetRxdctl) == (1u << 24 | 1u << 16) && reg(IpNetRdtr) == 1 && reg(IpNetRadv) == 1);
     CHECK(reg(IpNetRxcsum) == 0 && reg(IpNetRfctl) == 0 && reg(IpNetMrqc) == 0);
     /* the order */
     CHECK(first(IpNetImc) < first(IpNetCtrl) && last(IpNetImc) > first(IpNetCtrl));
@@ -599,23 +625,44 @@ static void stopped(void)
     CHECK(!chip_hears(made(frame, own, 60, 1), 60, 0));
     CHECK(rings.in[0].rest == UINT64_C(0xeeeeeeeeeeeeeeee));
 }
+/** A stop that fails says so, in time, each time it is asked, and touches the chip only once. */
+static void not_stopped(const char *name, int *wrong)
+{
+    IpNet n;
+    good_start(&n);
+    *wrong = 1;
+    const uint64_t from = chip_time;
+    const char *why = ip_net_stop(&n);
+    if (!why || strcmp(why, name)) printf("line %d: failed: %s, but the stop says %s\n", __LINE__, name, why ? why : "0"), failed = 1;
+    CHECK(chip_time - from < UINT64_C(350000) * Us);
+    CHECK(!(command() & 4) || chip.command_stuck);
+    const unsigned count = chip.count;
+    CHECK(ip_net_stop(&n) == why && chip.count == count);
+}
 static void test_stop(void)
 {
     IpNet n;
     good_start(&n);
     const unsigned resets = chip.resets;
-    ip_net_stop(&n);
+    CHECK(!ip_net_stop(&n));
     CHECK(chip.resets == resets + 1);
     stopped();
     const unsigned count = chip.count;
-    ip_net_stop(&n);
+    CHECK(!ip_net_stop(&n));
     CHECK(chip.count == count);
+    not_stopped("NET MASTER", &chip.master_stuck);
+    not_stopped("NET RESET", &chip.reset_stuck);
+    not_stopped("NET NVM", &chip.nvm_stuck);
+    not_stopped("NET COMMAND", &chip.command_stuck);
+    not_stopped("NET NO ANSWER", &chip.gone);
+    /* The name does not outlive the next start. */
     good_start(&n);
-    chip.master_stuck = 1;
-    const uint64_t from = chip_time;
-    ip_net_stop(&n);
-    CHECK(chip_time - from < UINT64_C(350000) * Us);
-    CHECK(!(command() & 4));
+    CHECK(!ip_net_stop(&n));
+    /* One that never got an address has nothing to stop, whatever the memory of `n` held before. */
+    left_by_firmware();
+    chip.config[0] = 0x100f8086;
+    memset(&n, 0xa5, sizeof n);
+    CHECK(start(&n) && !ip_net_stop(&n) && !chip.count);
 }
 
 /** One thing wrong with the card: the start has to say its name, in time, and a stop behind it is safe. */
@@ -627,7 +674,10 @@ static void refused(const char *name, int *wrong)
     const char *why = start(&n);
     if (!why || strcmp(why, name)) printf("line %d: failed: %s, but the start says %s\n", __LINE__, name, why ? why : "0"), failed = 1;
     CHECK(chip_time - from < UINT64_C(450000) * Us);
-    ip_net_stop(&n);
+    /* Bus mastering is off by now. Where the chip itself has failed, that alone is no answer: the stop still says so. */
+    const int open = wrong == &chip.master_stuck || wrong == &chip.reset_stuck || wrong == &chip.nvm_stuck || wrong == &chip.gone;
+    const char *left = ip_net_stop(&n);
+    CHECK(open ? left && !strcmp(left, name) : !left);
     CHECK(chip_time - from < UINT64_C(800000) * Us);
     if (n.registers || !(reg(IpNetRctl) & 2) || our_rings()) CHECK(!(command() & 4) || chip.command_stuck);
     CHECK(!(reg(IpNetRctl) & 2) || !our_rings());
