@@ -65,7 +65,7 @@ ip_debug ip_fixture_breakpoint ip_fixture_serial ip_fixture_track ip_fixture_tra
  ip_copy ip_copying ip_fixture_copy_run ip_serial ip_track ip_tracking ip_view ip_volume ip_walk ip_watch
  ip_fixture_aml ip_shut ip_shut_moves ip_shut_port ip_shut_record
 linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_discovery optical_read10
-ip_hmac ip_link ip_random ip_udp
+ip_hmac ip_link ip_link_port ip_random ip_udp
 optical_select page_fixture_entry pit_channel2 pit_quick pit_shared pit_uart_pic platform_clock platform_s5 platform_s5_tx
 power_event power_request power_sci power_tables q35_rtc shared_sci_pic stock_apstart stock_board_lock stock_clock
 stock_clock_fault stock_cpu_exit
