@@ -56,7 +56,7 @@
 
 **[Trial 483 · A device that the guest neither reaches nor finds](trials/483.md).** A network port of its own will carry the hypervisor's orders. With a sound card and a USB controller as stand-ins, the guest finds nothing where the device is, and each way that is left open on purpose is found by the fixture. Windows has not run on it yet.
 
-**[Trial 479 · Each layer of a packer, copied before it runs](trials/479.md).** Not as declared, by a mistake in the plan of five boots. In the logs every layer of a small packer was copied before it ran, byte for byte. The review found a way for a program to hide later layers, which is repaired before the series comes again.
+**[Trial 489 · What a program unpacks in Windows, on the analyst's PC](trials/489.md).** Each page that a watched program has written is copied before it runs. In Windows both layers of a small packer arrived whole, and nothing of a second copy that was not watched. The fixture is [486](trials/486.md); its first try, [479](trials/479.md), was not as declared, by a mistake in its plan. A device that writes into a page is still not seen.
 
 **[Trial 478 · The look program, joined with main](trials/478.md).** The merged tree on one and four processors.
 
