@@ -435,6 +435,13 @@ static int check_devices(void)
     CHECK(fault(0, PAGE, IpTrackFetch, 0x100, 1000) == IpTrackRuns && why == IpTrackAgain && stored(PAGE, why, 20) == IpTrackKnown);
     ip_track_compared(&t, p[0], 0, 0, 1100);
     CHECK(stored(PAGE, IpTrackDevice, 10) == IpTrackKnown && t.seen.device == 2 && t.seen.copies == 4);
+    CHECK(p[0]->copy == 1); /* the next look compares with the copy of this content, not with the one before */
+    /* What has run below CPL 3 only has no record: a closing makes one, though the content is the same. The next does not. */
+    uint8_t kernel[32];
+    hash_of(kernel, 30);
+    ip_track_below(p[3], kernel);
+    CHECK(stored(PAGE + 0x3000, IpTrackClosed, 30) == IpTrackKept && p[3]->copy == 5);
+    CHECK(stored(PAGE + 0x3000, IpTrackClosed, 30) == -1 && t.seen.copies == 5);
 
     /* All together rest for fifteen times what it took. */
     start(IpTrackKeepFirst);
