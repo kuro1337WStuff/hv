@@ -12,10 +12,13 @@
  *
  * What it changes, and what of it is as before when it returns:
  *  - the firmware's driver leaves the port, with everything on top of it, and is asked to come back;
- *  - the command register, Link Control and the enable bits of MSI and MSI-X are put back;
+ *  - the command register, Link Control and the enable bits of MSI and MSI-X are put back, and L0s at the port
+ *    above the card (ip_net_above.h);
  *  - not put back: the chip has been reset, and Wake on LAN is off, in its own registers and by PME_En in its
  *    power management register (data sheet physical p. 270, 371). A driver may switch it on again, and so
  *    may a reset, which reads the card's NVM anew (physical p. 64);
+ *  - not given back: the memory of the rings, if the chip does not say that it has stopped. The name of that is
+ *    in the line HV:NET:BACK, and in the last line if nothing else went wrong;
  *  - the firmware's watchdog timer is off, as it has to be behind a return (p. 289);
  *  - as in ip_look.c: the registers of the serial port, port CF8h, the serial card's I/O decode until the
  *    return, and IDTR for the time of some RDMSRs. No MSR, variable, disk or file is written.
@@ -24,15 +27,18 @@
  * is printed, for a line takes longer than the ring lasts; HV:NET:SEEN follows a quiet second.
  * No hardware address is printed.
  *
- * Stops, besides those of ip_net_start(), ip_acpi_find(), ip_pci_mcfg(), ip_clock_measure(), probe_begin():
+ * Stops, besides those of ip_net_start(), ip_net_stop(), ip_net_above(), ip_net_l0s(), ip_acpi_find(),
+ * ip_pci_mcfg(), ip_clock_measure(), probe_begin():
  *   CF8 FAULTS, NET MTRR      this processor does not let us ask;
  *   NET LIST CUT, NET NO CARD, NET TWO CARDS;
  *   PCI MCFG DIFFERS          the two ways to configuration space lead to different functions;
  *   NET NOT MAPPED, NET NOT UNCACHED   registers that the firmware's page tables do not give us as we need them;
+ *   NET ENABLE                the firmware refuses memory or transfers to the card; its driver was left alone;
  *   LINK IN USE               the firmware's driver has not left the port;
  *   NET MEMORY, NET DEVICE ADDRESS     no memory for the rings, or the card would see it at another address;
- *   NET ENABLE                the firmware does not let the card's transfers through.
+ *   NET NOT WRITE-BACK        the firmware gave memory of another type for them.
  *
+ * Host test of taking the port and giving it back: lab/tests/ip_net_echo_test.c.
  * "p." is a physical page of UEFI 2.11 where nothing else is said. */
 #include <Uefi.h>
 #include <Guid/Acpi.h>
@@ -53,6 +59,7 @@
 #include "ip_udp.h"
 #include "stock_memory_type.h"
 #include "ip_net_82574.h"
+#include "ip_net_above.h"
 
 #if !HV_IP_NET
 #error ip_net_echo.c is built with HV_IP_NET
@@ -131,14 +138,20 @@ static uint64_t table_entry(void *ctx, uint64_t table_pa, unsigned index)
     (void)ctx;
     return ((const volatile uint64_t *)table_pa)[index];
 }
+/** The firmware's page tables, with this processor's memory types. */
+static StockMemoryView memory_view(void)
+{
+    const StockMemoryView view = {table_entry, 0, &memory.mtrr, memory.pat, __readcr3(), __readcr4(),
+                                  stock_smp_host_table_limit(memory.mtrr.phys_bits, UINT64_C(1) << 47)};
+    return view;
+}
 /** May these registers be used at their physical address? What the memory map does not describe need not be
  * mapped to itself (p. 112), so the firmware's page tables are asked. With an MTRR of type UC the access is
  * UC, unless the PAT says WC (APM vol. 2, Table 7-11, physical pp. 694, 695).
  * @return NULL, "NET NOT MAPPED" or "NET NOT UNCACHED". */
 static const char *registers_open(uint64_t at, uint32_t bytes)
 {
-    const StockMemoryView view = {table_entry, 0, &memory.mtrr, memory.pat, __readcr3(), __readcr4(),
-                                  stock_smp_host_table_limit(memory.mtrr.phys_bits, UINT64_C(1) << 47)};
+    const StockMemoryView view = memory_view();
     for (uint64_t page = at & ~UINT64_C(0xfff); page < at + bytes; page += 4096) {
         const int index = stock_memory_pat_index(&view, page);
         const char *why = 0;
@@ -229,8 +242,10 @@ static const char *card_find(void)
 static EFI_GUID pci_io_guid = EFI_PCI_IO_PROTOCOL_GUID;
 static EFI_HANDLE handle;
 static EFI_PCI_IO_PROTOCOL *io;
+static const UINT64 memory_and_master = EFI_PCI_IO_ATTRIBUTE_MEMORY | EFI_PCI_IO_ATTRIBUTE_BUS_MASTER;
 static uint32_t drivers_before; /* that held the port when we came */
-static int released;            /* the port is ours: from here on something has to be put back */
+static int asked;               /* they were told to go: whatever came of it, they have to be asked back */
+static int released;            /* none holds it any more: from here on its registers have to be put back */
 static struct { uint32_t at, value; } kept[4]; /* words of configuration space that our driver changes */
 static uint32_t keeps;
 
@@ -265,41 +280,62 @@ static uint32_t drivers_now(void)
     if (entry) bs->FreePool(entry);
     return drivers;
 }
-/** Take the port from the firmware's driver. What is on top of it goes first (p. 272). Behind that the card
- * may start no transfer any more: what the driver gave it to write to is free memory now.
- * @return NULL, or "LINK IN USE", and then the port is as it was, if the driver has not left it. */
+/** Take the port from the firmware's driver. The firmware is asked for memory and bus mastering while the driver
+ * is still there: it refuses if a bridge above cannot (p. 732). What is on top of the driver goes before the
+ * driver does, so it may be gone although the driver has stayed (p. 272): card_back() has both connected again.
+ * Behind the driver the card may start no transfer any more: what it was given to write to is free memory now.
+ * @return NULL; "NET ENABLE": the firmware refuses, and the driver was left alone; "LINK IN USE". */
 static const char *port_release(void)
 {
     interface_find();
     if (!handle) return "LINK IN USE";
     drivers_before = drivers_now();
-    const uint32_t before = config_word(EchoCommand);
+    keep(EchoCommand); /* first, so that it is put back first: card_back() reads it again */
+    const EFI_STATUS on = io->Attributes(io, EfiPciIoAttributeOperationEnable, memory_and_master, 0);
+    if (on != EFI_SUCCESS) {
+        field("HV:NET:ENABLED=", on); end();
+        return "NET ENABLE";
+    }
 #if HV_IP_NET == 2
     const EFI_STATUS gone = EFI_SUCCESS; /* the negative: nobody asks the driver to go */
 #else
+    asked = 1;
     const EFI_STATUS gone = bs->DisconnectController(handle, 0, 0);
 #endif
     const uint32_t drivers = drivers_now();
-    released = gone == EFI_SUCCESS && !drivers;
-    if (released) {
-        keep(EchoCommand); /* first, so that it is put back first: card_back() reads it again */
-        (void)io->Attributes(io, EfiPciIoAttributeOperationDisable, EFI_PCI_IO_ATTRIBUTE_BUS_MASTER, 0); /* p. 732 */
-    }
+    released = !drivers;
+    if (released) (void)io->Attributes(io, EfiPciIoAttributeOperationDisable, EFI_PCI_IO_ATTRIBUTE_BUS_MASTER, 0); /* p. 732 */
     const uint32_t now = config_word(EchoCommand);
-    field("HV:NET:RELEASED=", place); field(":GONE=", gone); field(":BEFORE=", drivers_before); field(":DRIVERS=", drivers);
-    field(":COMMANDBEFORE=", before); field(":COMMAND=", now); end();
-    return !released || now & EchoMaster ? "LINK IN USE" : 0;
+    field("HV:NET:RELEASED=", place); field(":ENABLED=", on); field(":GONE=", gone); field(":BEFORE=", drivers_before);
+    field(":DRIVERS=", drivers); field(":COMMANDBEFORE=", kept[0].value); field(":COMMAND=", now); end();
+    return gone != EFI_SUCCESS || !released || now & EchoMaster ? "LINK IN USE" : 0;
+}
+
+static IpNetAbove above;
+/** The bridges above the card, and L0s off at the nearest one. */
+static const char *way_open(void)
+{
+    const char *why = ip_net_above(&list, place << 8, ip_card_read, 0, &above);
+    for (uint32_t i = 0; i < above.bridges; ++i) {
+        field("HV:NET:BRIDGE:AT=", above.at[i]); field(":COMMAND=", above.command[i]); end();
+    }
+    if (!why) why = ip_net_l0s(ip_card_read, ip_net_port_write, 0, &above, 0);
+    text("HV:NET:WAY="); text(why ? why : "OK"); field(":LINK=", above.link); field(":L0S=", above.l0s); end();
+    return why;
 }
 
 static IpNetRings *rings;
 static void *mapping;
 /** The rings, in the only memory that may be mapped for both sides at once (p. 725). The driver gives the
- * card the address that the processor uses, so the card has to find the same memory there. */
+ * card the address that the processor uses, so the card has to find the same memory there. The type of the
+ * memory is the firmware's choice, "including write combining" (p. 727), so it is looked at: the driver needs
+ * write-back. It is asked for as runtime memory, one of the two kinds that this call knows (p. 727), for the
+ * sake of card_back(). */
 static const char *rings_make(void)
 {
     UINTN bytes = sizeof(IpNetRings);
     EFI_PHYSICAL_ADDRESS seen = 0;
-    if (io->AllocateBuffer(io, AllocateAnyPages, EfiBootServicesData, EchoPages, (void **)&rings, 0) != EFI_SUCCESS) {
+    if (io->AllocateBuffer(io, AllocateAnyPages, EfiRuntimeServicesData, EchoPages, (void **)&rings, 0) != EFI_SUCCESS) {
         rings = 0;
         return "NET MEMORY";
     }
@@ -308,7 +344,13 @@ static const char *rings_make(void)
         return "NET MEMORY";
     }
     field("HV:NET:RINGS=", (uint64_t)rings); field(":SEEN=", seen); field(":BYTES=", bytes); end();
-    return seen != (uint64_t)rings || bytes < sizeof(IpNetRings) ? "NET DEVICE ADDRESS" : 0;
+    if (seen != (uint64_t)rings || bytes < sizeof(IpNetRings)) return "NET DEVICE ADDRESS";
+    const StockMemoryView view = memory_view();
+    const StockMemorySpan span = {"RINGS", (uint64_t)rings, EchoPages, 0};
+    StockMemoryRefusal bad;
+    if (stock_memory_wb(&view, &span, 1, &bad)) return 0;
+    field("HV:NET:RINGS:PAGE=", bad.pa); field(":PATTYPE=", bad.pat); field(":MTRRTYPE=", bad.mtrr); end();
+    return "NET NOT WRITE-BACK";
 }
 
 /* ---- the port ---- */
@@ -326,22 +368,18 @@ static const char *card_start(void)
     if (express) keep(express + 16);
     const char *why = registers ? registers_open(registers, IpNetRegisters) : "NET BAR";
     if (!why) why = ip_net_start(&net, config, registers, rings, &clock);
-    field("HV:NET:START:BAR=", registers); text(":STOP="); text(why ? why : "OK"); end();
-    if (why) return why;
-    ip_udp_copy(cable.mac, net.mac, 6);
-    /* Our rings are in place, so the firmware may switch the card's transfers on as well: it knows the bridges
-     * above, and refuses if one of them cannot (p. 732). That it switches them on is not said there, so the log
-     * gets their command registers. From memory: bit 1 memory, bit 2 transfers from below. */
-    const EFI_STATUS on = io->Attributes(io, EfiPciIoAttributeOperationEnable,
-                                         EFI_PCI_IO_ATTRIBUTE_MEMORY | EFI_PCI_IO_ATTRIBUTE_BUS_MASTER, 0);
-    uint32_t way[IpNetWay], bridges = 0;
-    const char *cut = ip_net_way(&list, place << 8, way, &bridges);
-    field("HV:NET:ENABLED=", on); field(":COMMAND=", config_word(EchoCommand)); text(":WAY="); text(cut ? cut : "OK"); end();
-    for (uint32_t i = 0; i < bridges; ++i) {
-        const uint32_t at = list.f[way[i]].at;
-        field("HV:NET:BRIDGE:AT=", at); field(":COMMAND=", ip_card_read(0, at | EchoCommand) & 0xffff); end();
-    }
-    return on == EFI_SUCCESS ? 0 : "NET ENABLE";
+    field("HV:NET:START:BAR=", registers); field(":COMMAND=", config_word(EchoCommand));
+    text(":STOP="); text(why ? why : "OK"); end();
+    if (!why) ip_udp_copy(cable.mac, net.mac, 6);
+    return why;
+}
+/** From the firmware's driver to ours. The way above is open before the chip can start anything. */
+static const char *port_take(void)
+{
+    const char *why = port_release();
+    if (!why) why = way_open();
+    if (!why) why = rings_make();
+    return why ? why : card_start();
 }
 
 static struct { uint32_t frames, arp, echoed, dropped; const char *last; } seen;
@@ -429,23 +467,34 @@ static void serve(void)
 #endif
 }
 
-/** Everything back, whatever was reached. The card is silent first; then its memory goes. */
-static void card_back(void)
+/** Everything back, whatever was reached. The card is silent first; then its memory goes. If the chip does not say
+ * that it is silent, that memory stays taken, as it may still be written to: under the next system too, which
+ * preserves memory of this kind (p. 237). A driver that has stayed keeps the port as it is.
+ * @return NULL, or the name of what did not end as it should. */
+static const char *card_back(void)
 {
-    if (!released) return;
-    ip_net_stop(&net);
-    if (mapping) (void)io->Unmap(io, mapping);
-    if (rings) (void)io->FreeBuffer(io, EchoPages, rings);
+    if (!asked && !released) return 0;
     const uint32_t was = kept[0].value;
-    const UINT64 both = EFI_PCI_IO_ATTRIBUTE_MEMORY | EFI_PCI_IO_ATTRIBUTE_BUS_MASTER;
-    const UINT64 on = (was & EchoMemory ? EFI_PCI_IO_ATTRIBUTE_MEMORY : 0) | (was & EchoMaster ? EFI_PCI_IO_ATTRIBUTE_BUS_MASTER : 0);
-    (void)io->Attributes(io, EfiPciIoAttributeOperationDisable, both & ~on, 0);
-    (void)io->Attributes(io, EfiPciIoAttributeOperationEnable, on, 0);
-    for (uint32_t i = 0; i < keeps; ++i) ip_mmcfg_write16(config + kept[i].at, kept[i].value);
+    const char *stop = 0, *link = 0;
+    if (released) {
+        const UINT64 on = (was & EchoMemory ? EFI_PCI_IO_ATTRIBUTE_MEMORY : 0) |
+                          (was & EchoMaster ? EFI_PCI_IO_ATTRIBUTE_BUS_MASTER : 0);
+        stop = ip_net_stop(&net);
+        if (!stop && mapping) (void)io->Unmap(io, mapping);
+        if (!stop && rings) (void)io->FreeBuffer(io, EchoPages, rings);
+        (void)io->Attributes(io, EfiPciIoAttributeOperationDisable, memory_and_master & ~on, 0);
+        (void)io->Attributes(io, EfiPciIoAttributeOperationEnable, on, 0);
+        for (uint32_t i = 0; i < keeps; ++i) ip_mmcfg_write16(config + kept[i].at, kept[i].value);
+        link = ip_net_l0s(ip_card_read, ip_net_port_write, 0, &above, 1);
+    }
     field("HV:NET:BACK=", place); field(":COMMAND=", config_word(EchoCommand)); field(":WAS=", was);
+    text(":STOP="); text(stop ? stop : "OK"); text(":L0S="); text(link ? link : "OK");
     /* EFI_NOT_FOUND: no driver has taken it (p. 269). Without one before us there is nobody to ask. */
-    if (drivers_before) { field(":CONNECT=", bs->ConnectController(handle, 0, 0, TRUE)); field(":DRIVERS=", drivers_now()); }
+    if (asked && drivers_before) {
+        field(":CONNECT=", bs->ConnectController(handle, 0, 0, TRUE)); field(":DRIVERS=", drivers_now());
+    }
     end();
+    return stop ? stop : link;
 }
 
 EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
@@ -464,14 +513,13 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     if (!why) why = map_read(bs, &memory_map);
     if (!why) why = clock_start();
     if (!why) why = card_find();
-    if (!why) why = port_release();
-    if (!why) why = rings_make();
-    if (!why) why = card_start();
+    if (!why) why = port_take();
     if (!why) {
         watchdog(300);
         serve();
     }
-    card_back();
+    const char *left = card_back();
+    if (!why) why = left;
     map_drop(bs, &memory_map);
     said("HV:STOCK:STOP:", why ? why : "NET DONE");
     ip_log_drain(&port);
