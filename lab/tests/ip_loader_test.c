@@ -8,7 +8,9 @@
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403
  *    /DHV_IP_LINK=1 /DHV_IP_LINK_SHARED=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1 /Ibuild\tools\edk2\MdePkg\Include
- *    /Ibuild\tools\edk2\MdePkg\Include\X64 lab\tests\ip_loader_test.c */
+ *    /Ibuild\tools\edk2\MdePkg\Include\X64 lab\tests\ip_loader_test.c
+ * With /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_PACKETS=1 in the place of the class and of SHARED it is the image that takes
+ * orders as packets: two questions more, and a machine without a serial port is good enough. */
 #include <Uefi.h>
 #include <Guid/Acpi.h>
 #include <Pi/PiMultiPhase.h>
@@ -31,10 +33,12 @@ typedef struct { uint8_t dll, dlm, ier, fcr, lcr, mcr, scr; } Uart;
 static Uart com1;
 static unsigned busy; /* a character is still on its way: so many reads of LSR */
 static int uart_gone;
+static unsigned touched; /* accesses to any port */
 static char said[65536];
 static size_t said_bytes;
 static uint8_t port_in(uint16_t port)
 {
+    ++touched;
     if (uart_gone) return 0xff;
     switch (port - 0x3f8) {
     case 0: return com1.lcr & 0x80 ? com1.dll : 0;
@@ -49,6 +53,7 @@ static uint8_t port_in(uint16_t port)
 }
 static void port_out(uint16_t port, uint8_t value)
 {
+    ++touched;
     if (uart_gone) return;
     switch (port - 0x3f8) {
     case 0:
@@ -81,7 +86,11 @@ static void port_out(uint16_t port, uint8_t value)
 #include "../../firmware/stock_memory_type.h"
 
 /* ---- the steps ---- */
+#if HV_IP_PACKETS
+typedef enum { Map, Processors, Volumes1, Addresses, Look1, Choose, Hide, Shut, Alone, Card, Take, State, Steady, Steps } Step;
+#else
 typedef enum { Map, Processors, Volumes1, Look1, Choose, Hide, Shut, Alone, Take, State, Steady, Steps } Step;
+#endif
 static unsigned asked[Steps], connects;
 static int refuses; /* this step, or Steps: none */
 static int driver;  /* the firmware's driver holds the device */
@@ -170,6 +179,26 @@ static const char *port_take(EFI_BOOT_SERVICES *services, uint32_t at, int l0s_o
 static const char *port_still(EFI_BOOT_SERVICES *services) { return 0; }
 static void port_back(EFI_BOOT_SERVICES *services) { CHECK(!"such an image does not return"); }
 
+#if HV_IP_PACKETS
+/* in place of ip_link_ask.h and ip_link_card.h */
+#define HV_IP_LINK_ASK_H
+#define HV_IP_LINK_CARD_H
+static const char *link_addresses(EFI_BOOT_SERVICES *services, EFI_HANDLE own, IpUdpCable *cable, IpUdpPeer *peer)
+{
+    memset(cable, 0, sizeof *cable);
+    memset(peer, 0, sizeof *peer);
+    return step(Addresses);
+}
+static const char *link_card_ask(const StockMtrr *mtrr, uint64_t config, uint64_t *registers)
+{
+    CHECK(config == 0xe0000000u + (0x208u << 12)); /* of the device that was chosen */
+    *registers = 0xf0000000u;
+    return step(Card);
+}
+static int random_there = 1;
+#define ip_random_there() random_there
+#endif
+
 /* the tables and the processor of this machine, which are not asked */
 static const char *one_processor(StockSmpCensus *c) { memset(c, 0, sizeof *c); c->count = 1; return 0; }
 static const char *some_timer(IpPmTimer *t) { memset(t, 0, sizeof *t); return 0; }
@@ -243,6 +272,7 @@ static EFI_STATUS EFIAPI no_pages(EFI_ALLOCATE_TYPE type, EFI_MEMORY_TYPE memory
     return EFI_OUT_OF_RESOURCES;
 }
 
+static int no_port; /* log_open() has found none, and EfiMain() went on */
 static const char *run(int refuse_at)
 {
     static EFI_BOOT_SERVICES services = {.LocateHandleBuffer = locate, .ConnectController = connect, .FreePool = free_pool, .AllocatePages = no_pages};
@@ -261,7 +291,8 @@ static const char *run(int refuse_at)
     memset(said, 0, sizeof said);
     refuses = refuse_at;
     com1 = left;
-    CHECK(!ip_log_open(&ip_log, 0x3f8, 1, 8));
+    if (!no_port) CHECK(!ip_log_open(&ip_log, 0x3f8, 1, 8));
+    touched = 0;
     ip_out("HV:CFG:\r\n"); /* EfiMain() has written lines by then, and the last character is still on its way */
     return take_over(&loaded);
 }
@@ -311,6 +342,22 @@ int main(void)
     CHECK(is(run(Steps), "NO MEMORY BELOW 4 GIB") && strstr(said, "HV:IP:CONNECT:ODD=0000000000000001:STATUS=8000000000000007\r\n"));
     connect_says = EFI_NOT_FOUND;
     CHECK(is(run(Steps), "NO MEMORY BELOW 4 GIB") && strstr(said, "HV:IP:CONNECT:ODD=0000000000000000:STATUS=0000000000000000\r\n"));
+
+#if HV_IP_PACKETS
+    /* no serial port: the same questions in the same order, and no port is touched */
+    no_port = 1;
+    CHECK(is(run(Steps), "NO MEMORY BELOW 4 GIB") && allocations == 1 && connects == 1 && away && !driver && !touched);
+    for (int i = 0; i < Steps; ++i) CHECK(asked[i] == 1);
+    for (int i = 0; i < Steps; ++i) CHECK(is(run(i), refusal) && !allocations && !touched && (i > Take) == away);
+    unlisted = 1;
+    CHECK(is(run(Steps), "LINK NO HANDLES") && !connects && !away && !touched);
+    unlisted = no_port = 0;
+
+    /* no key without random numbers: nothing has been taken by then */
+    random_there = 0;
+    CHECK(is(run(Steps), "LINK NO RANDOM") && !away && driver && !allocations && !asked[Look1]);
+    random_there = 1;
+#endif
 
     if (failures) return 1;
     puts("ip_loader: all checks passed");

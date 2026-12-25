@@ -380,12 +380,16 @@ static EFI_STATUS connect_all(void);
 /** connect_all() in front of every question, for LINK WINDOWS ALONE has to see all disks, and behind
  * port_take() a second one would give the device back to its driver through the bus above it (UEFI
  * p. 268). A driver for serial ports meets the real log port here. What it leaves there is what the
- * guest finds, if it is not our own setting, and the port is set up again.
+ * guest finds, if it is not our own setting, and the port is set up again. An image with HV_IP_PACKETS may have
+ * no such port at all, and then none is touched.
  * @return NULL; "LINK NO HANDLES": the firmware did not list them, so that no disk was connected; or "NO LOG
  *         PORT": behind the drivers no UART answers there any more. */
 static const char *connect_before(void)
 {
     static IpUart ours, now;
+#if HV_IP_PACKETS /* EfiMain() goes on without a serial port: there is no setting to keep */
+    if (!ip_log.ports) return connect_all() == EFI_SUCCESS ? 0 : "LINK NO HANDLES";
+#endif
     ip_log_drain(&ip_log);
     ip_log_take(&ours, ip_log.base);
     if (connect_all() != EFI_SUCCESS) return "LINK NO HANDLES";
