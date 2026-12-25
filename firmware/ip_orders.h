@@ -15,8 +15,8 @@
  *   Ask            -                            the process that asks, as Arm takes it; processors;
  *                                               exits of this processor so far
  *   Arm            RDX = linear address,        site; its ID; 0. With 1 in the place of the processor
- *                  R8 = process, CPL            it hits only in the root of a watched process, in an
- *                                               image with HV_VIEWS
+ *                  R8 = process, CPL            it hits only in the root of a watched process; an image
+ *                                               without HV_VIEWS refuses that: "SITE NO VIEWS"
  *   Disarm         site                         site; its ID; 0
  *   Site           site                         IpDebugDown; ID, 0 for never armed; processors
  *                                               that have it in a register now
@@ -79,6 +79,14 @@ static inline int ip_order_next(StockHvSession *session, uint64_t rcx, uint64_t 
     order->index = (unsigned)(data >> 8) & 0xffff;
     session->next_seq = seq + 1;
     return 1;
+}
+/** Can this image carry out an Arm? A site for a watched process only must not become an ordinary one: whoever
+ * asks for it relies on other processes having no exits there.
+ * @param views HV_VIEWS
+ * @return NULL or the name of the refusal. */
+static inline const char *ip_order_views(const IpOrder *order, int views)
+{
+    return order->index && !views ? "SITE NO VIEWS" : 0;
 }
 /** A name in two registers. The rest behind 16 characters is cut. */
 static inline void ip_order_name(const char *name, uint64_t part[2])

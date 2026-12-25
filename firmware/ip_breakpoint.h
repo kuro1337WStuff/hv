@@ -431,8 +431,9 @@ static int ip_exit_order(IpCpu *c)
         return 1;
     }
     if (o.kind == IpOrderArm) {
-        const IpDebugSite want = {.process = b->r8, .address = b->rdx, .cpl = (uint8_t)o.cpl, .view = HV_VIEWS && o.index};
-        why = ip_site_change(c, &want, 0, answer);
+        const IpDebugSite want = {.process = b->r8, .address = b->rdx, .cpl = (uint8_t)o.cpl, .view = o.index != 0};
+        why = ip_order_views(&o, HV_VIEWS);
+        if (!why) why = ip_site_change(c, &want, 0, answer);
     } else if (o.kind == IpOrderDisarm) {
         answer[0] = o.site;
         why = ip_site_change(c, 0, 0, answer);
