@@ -54,6 +54,8 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 479 · Each layer of a packer, copied before it runs](trials/479.md).** Not as declared, by a mistake in the plan of five boots. In the logs every layer of a small packer was copied before it ran, byte for byte. The review found a way for a program to hide later layers, which is repaired before the series comes again.
+
 **[Trial 478 · The look program, joined with main](trials/478.md).** The merged tree on one and four processors.
 
 **[Trial 477 · The look program in front of Windows](trials/477.md).** The program that only reads a machine now also says whether a network port could belong to the hypervisor, and can be read from the screen alone. It is what a real machine runs first. [475](trials/475.md) has the program by itself; the first rehearsal, [476](trials/476.md), was cut off by its driver.
