@@ -16,6 +16,10 @@
  *
  * Not closed, and no check can tell whether somebody uses it:
  *  - a system that starts without the hypervisor sees the device;
+ *  - the way to the device's I/O ports: the device does not answer there, but a guest's IN or OUT has no exit,
+ *    so it leaves the processor, unlike an access to the pages above. That it goes as far as the closed bridge
+ *    rests on the PCI specifications. What such an IN reads, and whether the board notes an error, is in none
+ *    of the manuals at hand;
  *  - the processor's internal register network, by registers 60h and 64h of the root device;
  *  - DMA: the nested map binds processors only (APM p. 1026). A disk controller can be told to read
  *    the device's registers;
