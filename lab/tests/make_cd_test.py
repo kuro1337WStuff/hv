@@ -14,7 +14,7 @@ from pyfatfs.PyFatFS import PyFatBytesIOFS
 
 from lab import make_cd
 
-LOADER, WINDOWS = b'our loader', b'the boot manager of Windows'
+LOADER, WINDOWS = b'our loader\0HV:IP:LINK:FOR:ID=\0', b'the boot manager of Windows'
 KEPT = {'/efi/microsoft/boot/hvbootmg.efi': WINDOWS, '/efi/microsoft/boot/bcd': bytes(range(256)) * 97,
         '/efi/microsoft/boot/de-de/bootmgr.efi.mui': b'text', '/efi/microsoft/recovery/bcd': b'another BCD',
         '/hvlink.txt': b'the addresses that the loader reads in the root of its volume'}
@@ -82,6 +82,11 @@ class MakeCd(unittest.TestCase):
         (boot / 'bootmgfw.efi').unlink()
         (boot / 'hvbootmg.efi').unlink()
         self.refused('has to be renamed')
+
+    def test_a_loader_of_the_bench(self):
+        for loader in (b'packets-card, which hides the port and leaves it open', b'hide-0200 link\0HV:IP:LINK:FOR:CLASS=\0'):
+            self.loader.write_bytes(loader)
+            self.refused('not the loader of')
 
 
 if __name__ == '__main__':
