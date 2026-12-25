@@ -283,6 +283,14 @@ static inline void ip_track_times(IpTrackTicks *t, uint64_t hz)
     t->window = t->busy = 5 * hz;
     t->end = hz / 20;
 }
+/** Ticks from `then` to `now`, which can be the TSCs of two processors. The order of its values is promised for
+ * one TSC, and with TscInvariant the rate (24593 Rev. 3.46, physical pp. 887, 888); that two agree is not in
+ * these sections, and ip_alike_tsc() does not find a small difference. So a TSC that is behind gives 0. */
+static inline uint64_t ip_track_since(uint64_t now, uint64_t then)
+{
+    const uint64_t ticks = now - then;
+    return (int64_t)ticks > 0 ? ticks : 0;
+}
 /** Begin with empty stores. The caller has seen that none is on, and does the tables. */
 static inline void ip_track_begin(IpTrack *t, IpTrackKeep keep, uint64_t hz, uint64_t now)
 {
@@ -383,7 +391,7 @@ static inline IpTrackStep ip_track_fault(IpTrack *t, IpTrackCpu *c, const IpTrac
     if (c->again >= IpTrackAgainMost) { *over = IpTrackOverFlips; return IpTrackEnds; }
     if (!p && f->kind == IpTrackFetch) { *over = IpTrackOverFrames; return IpTrackEnds; }
     if (has) { ++t->seen.stale; return IpTrackStale; }
-    if (now - p->busy > t->ticks.quiet) p->cycles = p->step = 0;
+    if (ip_track_since(now, p->busy) > t->ticks.quiet) p->cycles = p->step = 0;
     p->busy = now;
 #if !defined(HV_IP_TRACK) || HV_IP_TRACK != 3 /* no-open: nothing has both rights, ever */
     if (!f->blind && (pair || (f->kind == IpTrackFetch && p->cycles >= IpTrackCycles))) {
@@ -491,8 +499,8 @@ static inline int ip_track_listens(const IpTrack *t, uint32_t cpu, int in)
  * `last`. If none is in W, none can run the page, and the way back into W is an exit (ip_view.h), at which
  * a page behind `last` is closed before anything runs.
  *
- * Code at CPL 0 can put the exit off, with IF = 0 or with a high CR8 (24593 Rev. 3.46, physical pp. 731,
- * 1018). If it is such code which opens the page, all processors listen, and the closing takes the opener
+ * Code at CPL 0 can put the exit off, with IF = 0 (24593 Rev. 3.46, physical p. 708) or with a high CR8
+ * (pp. 731, 1018). If it is such code which opens the page, all processors listen, and the closing takes the opener
  * out of the guest with an NMI, which no TPR holds back (p. 1123): open until the first interrupt of any
  * processor behind `last`. On a machine with one processor nobody can do that: open until the code lets
  * interrupts in or exits by itself. The same holds for code that opens the page at CPL 3 and goes on in a
@@ -509,7 +517,7 @@ static inline int ip_track_due(const IpTrackOpening *o, uint32_t cpu, uint64_t r
 static inline IpTrackFrame *ip_track_close(IpTrack *t, IpTrackOpening *o, uint64_t now)
 {
     IpTrackFrame *p = ip_track_find(t, o->frame, 0);
-    const uint64_t ticks = now - o->began;
+    const uint64_t ticks = ip_track_since(now, o->began);
     if (ticks > p->longest) p->longest = ticks;
     if (ticks > t->seen.longest) t->seen.longest = ticks;
     p->state = IpTrackWritten;
@@ -658,7 +666,8 @@ static inline IpTrackFrame *ip_track_turn(IpTrack *t, int hashed, uint64_t *fram
 static inline void ip_track_compared(IpTrack *t, IpTrackFrame *p, int hashed, int same, uint64_t now)
 {
     uint64_t *const longest = hashed ? &t->seen.gap_hashed : &t->seen.gap;
-    if (now - p->checked > *longest) *longest = now - p->checked;
+    const uint64_t ticks = ip_track_since(now, p->checked);
+    if (ticks > *longest) *longest = ticks;
     ++t->seen.compared;
     t->seen.hashed += hashed != 0;
     if (same) { p->checked = now; return; }
@@ -724,8 +733,9 @@ static inline int ip_track_word(const IpTrack *t, IpTrackTell what, uint64_t whi
  * @return 1: it has to end, IpTrackOverBusy. */
 static inline int ip_track_spent(IpTrack *t, uint64_t now, uint64_t ticks)
 {
-    if (now - t->window >= t->ticks.window) {
-        t->before = now - t->window < 2 * t->ticks.window ? t->busy : 0;
+    const uint64_t ran = ip_track_since(now, t->window);
+    if (ran >= t->ticks.window) {
+        t->before = ran < 2 * t->ticks.window ? t->busy : 0;
         t->window = now;
         t->busy = 0;
     }

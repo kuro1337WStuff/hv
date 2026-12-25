@@ -233,6 +233,15 @@ static int check_openings(void)
     for (o->cpl = 0; o->cpl < 3; ++o->cpl)
         CHECK(ip_track_listens(&t, 0, 0) && ip_track_listens(&t, 1, 0) && ip_track_listens(&t, 2, 1));
 
+    /* Two more processors, each with a TSC behind the last one's: no opening of centuries, and no quiet second. */
+    start(IpTrackKeepFirst);
+    o = open_at(0, PAGE, 1000);
+    CHECK(o);
+    const IpTrackFrame *const early = ip_track_close(&t, o, 900);
+    CHECK(!early->longest && !t.seen.longest && early->busy == 900);
+    o = open_at(1, PAGE, 800);
+    CHECK(o && o->due == 800 + 10000);
+
     /* a third one of the same processor: its oldest goes first */
     start(IpTrackKeepFirst);
     CHECK(!ip_track_crowded(&t, 0));
@@ -413,6 +422,9 @@ static int check_devices(void)
     ip_track_compared(&t, p[3], 1, 1, 1103);
     CHECK(p[0]->checked == 600 && p[0]->state == IpTrackRun && t.seen.gap == 500 && t.seen.gap_hashed == 1000);
     CHECK(t.seen.compared == 2 && t.seen.hashed == 1 && !t.seen.device && !ip_track_missed(&t, &at));
+    /* the last look was that of a processor whose TSC is ahead */
+    ip_track_compared(&t, p[2], 0, 1, 50);
+    CHECK(p[2]->checked == 50 && t.seen.gap == 500);
     /* another one: the page cannot run, has its name, and `checked` is that of the last look with the old content */
     ip_track_compared(&t, p[0], 0, 0, 900);
     CHECK(p[0]->checked == 600 && p[0]->state == IpTrackWritten && p[0]->device == 1 && t.seen.device == 1 && t.seen.gap == 500);
@@ -614,6 +626,10 @@ static int check_time(void)
     CHECK(!ip_track_spent(&t, 4 * Hz, 4 * Hz) && ip_track_spent(&t, 6 * Hz, Hz));
     start(IpTrackKeepFirst);
     CHECK(!ip_track_spent(&t, 9 * Hz, 4 * Hz) && ip_track_spent(&t, 11 * Hz, 4 * Hz));
+    /* a processor whose TSC is behind the begin of the window does not begin another one, which would forget the time */
+    start(IpTrackKeepFirst);
+    t.window = 1000;
+    CHECK(!ip_track_spent(&t, 1100, 4999999) && ip_track_spent(&t, 900, 1));
 
     static uint8_t vmcb[0x1000];
     IpTrackCpu c = {.takes = t.takes};
@@ -810,8 +826,8 @@ static int check_reserve(void)
 
 int main(void)
 {
-    if (check_states() || check_info() || check_pairs() || check_frames() || check_openings() || check_store() || check_half() || check_program() ||
-        check_word() || check_time() || check_roots() || check_reserve()) return 1;
+    if (check_states() || check_info() || check_pairs() || check_frames() || check_openings() || check_store() || check_devices() || check_half() ||
+        check_program() || check_word() || check_time() || check_roots() || check_reserve()) return 1;
     puts("ip_track: all checks passed");
     return 0;
 }

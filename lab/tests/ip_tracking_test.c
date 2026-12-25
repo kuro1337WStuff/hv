@@ -73,6 +73,7 @@ static char steps[64];     /* t: lock taken, l: taken without a wait, c: gate cl
 static char told[0x8000];
 static int held, wrong, leaves; /* wrong: out of order; leaves: an INIT comes in the wait */
 static int taken;               /* another processor has the lock */
+static uint64_t unreadable;     /* a page that is no plain memory any more */
 
 static void step(char what)
 {
@@ -113,7 +114,7 @@ static void ip_field(const char *name, uint64_t value)
 static int ip_guest_word(IpCpu *c, uint64_t at, uint64_t *value)
 {
     (void)c;
-    if (at < Ram || at >= Ram + RamPages * 0x1000) return 0;
+    if (at < Ram || at >= Ram + RamPages * 0x1000 || (at & ~UINT64_C(0xfff)) == unreadable) return 0;
     /* With the gate open another processor could still write there, unless the page is one that none may write. */
     const int open = board.cpus > 1 && !board.board.closed;
     const IpTrackFrame *p = open ? ip_track_find(&store, at & ~UINT64_C(0xfff), 0) : 0;
@@ -451,6 +452,21 @@ static int check_devices(void)
     /* When it runs, that is a run like any other. */
     CHECK(fault(&one, frame_of(0), LINEAR, Fetch) == 1 && store.seen.records == 3);
     CHECK(ip_track_next(&store, 3)->why == IpTrackAgain && ip_track_next(&store, 3)->stored == IpTrackKnown && !ip_track_next(&store, 3)->since);
+
+    /* The last word of a page counts as each other one does. */
+    OK(has_run(3));
+    ram[Code][511] ^= 1;
+    clock_now = 3000;
+    ip_track_look(&one);
+    CHECK(!strcmp(steps, "lkcrGf") && store.seen.device == 1 && store.seen.records == 2 && !wrong);
+    /* A page that cannot be read any more is not one with the old content: it loses the right to run, and has its name. */
+    OK(has_run(3));
+    unreadable = frame_of(0);
+    clock_now = 3000;
+    ip_track_look(&one);
+    unreadable = 0;
+    CHECK(!strcmp(steps, "lcGf") && state(frame_of(0)) == IpTrackWritten && store.seen.device == 1 && store.seen.records == 1 && !wrong);
+    CHECK(ip_track_find(&store, frame_of(0), 0)->lost == 1);
 
     /* A processor writes to the page before anybody has compared it: the last look comes first. */
     OK(has_run(3));
