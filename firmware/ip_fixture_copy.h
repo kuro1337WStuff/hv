@@ -26,7 +26,9 @@
  *                                 copies while all others run the program and take interrupts of their timers.
  *                                 CHANGED: how many had another number than the one before. RAN: before how many
  *                                 the processor that did so least had made a turn or taken an interrupt
- *   IP:COPY:SLEEP:...             the same while they sleep in HLT, but for one if there are three
+ *   IP:COPY:SLEEP:...             the same while they sleep in HLT, but for one if there are three. With two
+ *                                 processors nobody runs the program, and CHANGED is 1, the first copy: the part
+ *                                 shows then that a sleeper is held and comes back (RAN), and nothing of the pages
  *   IP:COPY:START:COPIES=         copies while a processor is between its INIT and its first instruction
  *   IP:COPY:LIST:RECORDS=:KEPT=:ZERO=:ABSENT=:REFUSED=
  *                                 pages of every kind, compared with what the tables say
