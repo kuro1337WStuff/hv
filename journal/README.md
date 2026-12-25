@@ -8,6 +8,12 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[509 · A program of Windows as it was at one moment](trials/509.md) — `feature/inplace-copy` at `a61675e6`.** A whole process in one hold, and no copy torn while the program writes. Two boots as declared.
+
+**[508 · A program of Windows at one moment, and a line that was cut too soon](trials/508.md) — `feature/inplace-copy` at `50167412`.** Not as declared: the copies are right, but the course stopped the machine before the last answer had come.
+
+**[507 · The copy of a process, behind the review](trials/507.md) — `feature/inplace-copy` at `50167412`.** Ten boots as declared.
+
 **[505 · The check of the network port in front of Windows](trials/505.md) — `feature/look-admit` at `40a26856`.** Windows starts behind the program with the same settings. As declared.
 
 **[504 · Would the loader take this machine's network port?](trials/504.md) — `feature/look-admit` at `40a26856`.** The look program runs the loader's own check. Two boots as declared.
