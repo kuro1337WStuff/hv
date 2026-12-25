@@ -64,9 +64,12 @@ standard input, one in a line, and the session is kept until its end.
                                writes the copies into files named by their SHA-256, and the records to
                                caught-ID.txt, or to caught-ID-2.txt and so on if that one has records of
                                another start of that machine, or older ones. With FROM..TO only pages at
-                               these addresses, and those whose address is not known. Takes no more
-                               copies behind SECONDS (300): one is 5.5 KB on a serial line. First those of pages
-                               that were written and run again. Says what is missing, names the pages as
+                               these addresses, and those whose address is not known. What a device wrote
+                               has the address of the last run in its page, which can have been another one:
+                               it is taken too if a record from these addresses has the same frame, or if
+                               the page `ran at CPL 0 before`. Takes no more copies behind SECONDS (300):
+                               one is 5.5 KB on a serial line. First those of pages that were written and
+                               run again. Says what is missing, names the pages as
                                `tracking` does, and fails for it; again with the same FOLDER it goes on
                                where it was
     copy PROCESS [FROM..TO] FOLDER [SECONDS]
@@ -590,7 +593,8 @@ def hit(body):
 
 Run = collections.namedtuple('Run', 'number tsc process linear frame rip cs_base cr0 efer cs copy cpu why stored cpl marks hash opens since')
 DEVICE = 5  # IpTrackWhy
-MARKS = (1, 'frame passed on'), (2, 'ran at CPL 0 before')  # IpTrackMark
+KERNEL = 2  # of the marks: IpTrackKernel
+MARKS = (1, 'frame passed on'), (KERNEL, 'ran at CPL 0 before')  # IpTrackMark
 
 
 def runs(body):
@@ -614,6 +618,7 @@ def run_line(r, since=None, hz=None):
 Frame = collections.namedtuple('Frame', 'frame rip linear longest opens changed lost state flags device')
 BLIND = 4  # IpTrackState
 LEFT = 8  # of the flags: IpTrackLeft
+BELOW = 4  # IpTrackBelow: what it has was seen to run at CPL 0 only
 
 
 def frames(body):
@@ -1136,7 +1141,10 @@ class Analyst:
         def asked(linear):  # 0: not known, so it can be one of them
             return not ranges or not linear or any(low <= linear < high for low, high in ranges)
 
-        wanted = [r for r in every if asked(r.linear)]
+        # A page has the address of its last run, also of one at CPL 0 or by another mapping. So what a device wrote goes by the
+        # frame as well, and an address that only CPL 0 has used leaves nothing out.
+        near = {r.frame for r in every if asked(r.linear)}
+        wanted = [r for r in every if asked(r.linear) or r.why == DEVICE and (r.frame in near or r.marks & KERNEL)]
         missing = collections.Counter()
         files = {}  # by hash: the name, or why there is none
         os.makedirs(folder, exist_ok=True)
@@ -1160,7 +1168,7 @@ class Analyst:
         seen = dict(zip(SEEN, state[6:]))
         missing['left out, as what comes into open pages or from devices has half of the store'] = seen['skipped']
         for f in self.missed():
-            if asked(f.linear):
+            if asked(f.linear) or f.frame in near or f.flags & BELOW:
                 self.out(frame_line(f, self.s.hz))
         if seen['records'] > made:
             self.out(f'saved without the {seen["records"] - made} records made meanwhile: they are for the next `save`')

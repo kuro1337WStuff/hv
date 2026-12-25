@@ -173,9 +173,9 @@ def record():
             struct.pack('<4Q', 0xAA, 0xBB, 0xCC, 0xDD) + struct.pack('<IiBBBxi', 1, 5, 0, 3, 2, 4))
 
 
-def run(number, page, copy, why=2, stored=1, linear=0x401000, opens=0, efer=0x500, cs=0x29B, since=0, marks=0):
+def run(number, page, copy, why=2, stored=1, linear=0x401000, opens=0, efer=0x500, cs=0x29B, since=0, marks=0, frame=0x7000):
     """An IpTrackRecord of ip_track.h, field by field."""
-    return (struct.pack('<9Q', number, 5000 + 1000 * number, PROCESS, linear, 0x7000, linear + 0x10, 0, 0x80050033, efer) +
+    return (struct.pack('<9Q', number, 5000 + 1000 * number, PROCESS, linear, frame, linear + 0x10, 0, 0x80050033, efer) +
             struct.pack('<3I', cs, copy, 1) + bytes([why, stored, 3, marks]) + hashlib.sha256(page).digest() + struct.pack('<2Q', opens, since))
 
 
@@ -541,6 +541,20 @@ class HvOrderTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             save(board, folder, '0x401000..0x402000')
             self.assertEqual(sorted(os.listdir(folder)), sorted([name[a], 'caught-1.txt']))
+        # What a device wrote has the address of the page's last run, here 0x409010. It is taken if the frame had a run at the
+        # addresses asked for (2), or if only CPL 0 was seen to run there (3). Not one of another page (4), nor a run elsewhere (5).
+        board = Board()
+        board.runs = [run(1, a, 1, 1, linear=0x400010), run(2, b, 2, 5, linear=0x409010),
+                      run(3, c, 3, 5, linear=0x409010, marks=2, frame=0x9000), run(4, d, 4, 5, linear=0x409010, frame=0xB000),
+                      run(5, d, 4, linear=0x409010)]
+        board.pages = {1: a, 2: b, 3: c, 4: d}
+        board.opened = [struct.pack('<4Q3I4BQ32xQ2I', frame, 0, 0x409010, 0, 0, 0, 0, 1, 0, 0, flags, 0, 0, 0, 1)
+                        for frame, flags in ((0x7000, 0), (0xB000, 0), (0xC000, 4))]
+        with tempfile.TemporaryDirectory() as folder:
+            save(board, folder, '0x400000..0x401000')
+            self.assertEqual(sorted(os.listdir(folder)), sorted([name[a], name[b], name[c], 'caught-1.txt']))
+        self.assertTrue(self.lines[0].startswith('saved records=3 of=5 files=3 '), self.lines)
+        self.assertEqual([line.split()[4] for line in self.lines if line.startswith('may have missed ')], ['frame=0x7000', 'frame=0xc000'])
         board = Board()
         board.track, board.runs = [0] * 34, [run(1, a, 1)]
         with self.assertRaisesRegex(h.Refused, 'nothing was tracked so far'):
