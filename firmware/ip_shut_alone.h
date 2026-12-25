@@ -6,9 +6,9 @@
  * ip_loader.c, which asks the firmware for both.
  *
  * What counts:
- *   Boot####        if BootOrder or BootNext names it (p. 153)
+ *   Boot####        if BootOrder (p. 153) or BootNext (p. 154) names it
  *   Driver####, SysPrep####, OsRecovery####
- *                   always: they run before a boot option or in place of one (pp. 153, 159, 167)
+ *                   always: they run before a boot option or in place of one (pp. 154, 159, 167)
  *   PlatformRecovery####
  *                   never: it is the firmware's own and holds the default file (p. 168), which is looked
  *                   at on every volume
