@@ -288,6 +288,9 @@ int main(void)
             line = strchr(line, '\n') + 1;
         }
         if (*line) lost("more lines than parts");
+        /* The first layer of LATER was written while its page was open, or the part shows less than it says. */
+        const char *inside = strstr(mc.log, ":INSIDE=");
+        if (!inside || strtoull(inside + 8, 0, 16) != mc.cpus) lost("LATER has no layer from an opening");
         for (uint32_t i = 1; i < mc.cpus; ++i) DeleteFiber(mc.cpu[i].fiber);
     }
     puts("ip_fixture_track_run: each part finds the pages that it needs, on 1, 4 and 8 processors");
