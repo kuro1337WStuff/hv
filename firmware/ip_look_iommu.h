@@ -109,10 +109,11 @@ static inline uint32_t ip_iommu_named(const uint8_t *table, uint32_t length, uin
 }
 
 /* ---- the table IVRS ---- */
-enum { IpIvrsUnit, IpIvrsMemory, IpIvrsAlias };
+enum { IpIvrsUnit, IpIvrsMemory, IpIvrsAlias, IpIvrsListed };
 /** One thing that the table says. DeviceIDs are bus << 8 | device << 3 | function. */
 typedef struct {
-    uint32_t kind;         /**< IpIvrsUnit: an IVHD; IpIvrsMemory: an IVMD; IpIvrsAlias: an entry 42h or 43h */
+    uint32_t kind;         /**< IpIvrsUnit: an IVHD; IpIvrsMemory: an IVMD; IpIvrsAlias: an entry 42h or 43h;
+                            *   IpIvrsListed: 1, 2, 3, 46h or 47h, devices that use their own DeviceID */
     uint32_t type;         /**< of the block; 10h, 11h and 40h can describe one unit (p. 290) */
     uint32_t flags;        /**< of the block; of memory: Unity 0, IR 1, IW 2, ExclusionRange 3 (p. 309) */
     uint32_t segment;
@@ -127,14 +128,14 @@ typedef void (*IpIvrsSee)(void *ctx, const IpIvrsItem *item);
 
 static inline uint32_t ip_ivrs_16(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8; }
 
-/** The device entries of an IVHD, for the aliases among them: 4 bytes below type 40h, 8 below 80h, of F0h 22
- * and the length of its name; no other type has a length (pp. 302, 306, 307). 43h starts a range that the
- * next entry 04h ends (p. 304). @param item the block; `kind` and the IDs are overwritten. */
+/** The device entries of an IVHD: 4 bytes below type 40h, 8 below 80h, of F0h 22 and the length of its name;
+ * no other type has a length (pp. 302, 306, 307). 1 is every device, 2, 42h and 46h are one, and 3, 43h and
+ * 47h start a range that the next entry 04h ends (pp. 303-305). 48h and F0h name no function of PCI and are
+ * passed over. @param item the block; `kind` and the IDs are overwritten. */
 static inline const char *ip_ivrs_entries(const uint8_t *t, uint32_t at, uint32_t end, IpIvrsItem *item, IpIvrsSee see,
                                           void *ctx, uint32_t *where)
 {
     int open = 0;
-    item->kind = IpIvrsAlias;
     while (at < end) {
         const uint8_t *e = t + at;
         const uint32_t left = end - at, type = e[0];
@@ -143,10 +144,13 @@ static inline const char *ip_ivrs_entries(const uint8_t *t, uint32_t at, uint32_
         if (type == 0xf0 && left >= 22) bytes = 22u + e[21];
         if (!bytes || bytes > left) return "IVRS ENTRY";
         if (open && type && type != 4) return "IVRS RANGE";
-        if (type == 0x42 || type == 0x43) {
-            item->first = item->last = ip_ivrs_16(e + 1);
-            item->source = ip_ivrs_16(e + 5);
-            open = type == 0x43;
+        const int alias = type == 0x42 || type == 0x43;
+        if (alias || (type >= 1 && type <= 3) || type == 0x46 || type == 0x47) {
+            item->kind = alias ? IpIvrsAlias : IpIvrsListed;
+            item->first = type == 1 ? 0 : ip_ivrs_16(e + 1);
+            item->last = type == 1 ? 0xffff : item->first;
+            item->source = alias ? ip_ivrs_16(e + 5) : 0;
+            open = type == 3 || type == 0x43 || type == 0x47;
             if (!open) see(ctx, item);
         } else if (type == 4 && open) {
             item->last = ip_ivrs_16(e + 1);
@@ -164,7 +168,7 @@ static inline const char *ip_ivrs_entries(const uint8_t *t, uint32_t at, uint32_
  * @param see   gets each thing in the order of the table, those before a refusal too.
  * @param where behind a refusal the offset it was found at.
  * @return NULL; "IVRS BLOCK": one that does not fit; "IVRS ENTRY": a device entry without a known length, or
- *         that does not fit; "IVRS RANGE": an alias range without its end, or that runs backwards. */
+ *         that does not fit; "IVRS RANGE": a range without its end, or that runs backwards. */
 static inline const char *ip_ivrs_walk(const uint8_t *t, uint32_t len, IpIvrsSee see, void *ctx, uint32_t *where)
 {
     static const IpIvrsItem none = {0};
@@ -233,15 +237,17 @@ typedef struct {
     const char *ivrs;                  /**< the answer of ip_acpi_find() */
     const uint8_t *table;              /**< where that is NULL, IVRS and its length */
     uint32_t len;
+    uint64_t own, own_bytes;           /**< memory that the hypervisor would take; 0 bytes: not known, not asked */
 } IpIommuAsked;
 
-typedef struct { const IpIommuAsked *asked; uint32_t units; IpIommuAnswer answer; } IpIvrsJudge;
+typedef struct { const IpIommuAsked *asked; uint32_t units, listed; IpIommuAnswer answer; } IpIvrsJudge;
 /** What the table may not say: IpIvrsSee of ip_iommu_would(). */
 static inline void ip_ivrs_judge(void *ctx, const IpIvrsItem *i)
 {
     IpIvrsJudge *j = ctx;
     const IpIommuAsked *q = j->asked;
     j->units += i->kind == IpIvrsUnit;
+    j->listed |= i->kind == IpIvrsListed && q->port >= i->first && q->port <= i->last;
     if (j->answer.why) return;
     if (i->kind == IpIvrsUnit) {
         if (i->segment || i->first != q->id || i->base != q->block.base)
@@ -250,7 +256,10 @@ static inline void ip_ivrs_judge(void *ctx, const IpIvrsItem *i)
     } else if (i->kind == IpIvrsMemory) {
         /* IR = IW = 0: not to be mapped (p. 308); with ExclusionRange both are ignored (p. 309). */
         if (!(i->flags & 0xe)) j->answer = ip_iommu_no("IVRS MEMORY NOT TO MAP", "PA", i->base);
-    } else if (!i->segment && q->port != IP_IOMMU_NO_PORT) {
+        /* Any other range is one that devices must reach, and the hypervisor's own memory is none of these. */
+        else if (i->base < q->own + q->own_bytes && (i->base >= q->own || q->own - i->base < i->bytes))
+            j->answer = ip_iommu_no("IVRS MEMORY IN BLOCK", "PA", i->base);
+    } else if (i->kind == IpIvrsAlias && !i->segment && q->port != IP_IOMMU_NO_PORT) {
         if (q->port >= i->first && q->port <= i->last) j->answer = ip_iommu_no("IVRS ALIAS OF PORT", "SOURCE", i->source);
         else if (q->port == i->source) j->answer = ip_iommu_no("IVRS PORT IS ALIAS", "FIRST", i->first);
     }
@@ -259,13 +268,16 @@ static inline void ip_ivrs_judge(void *ctx, const IpIvrsItem *i)
  * needs one unit whose registers answer at a base that is set (Enable: base and block are then locked until
  * a reset, pp. 206, 207), whose translation, logs and exclusion range are off, and that says how many levels
  * a table may have. IVRS may be missing: then it demands nothing. Where it is there it has to describe this
- * unit only, name no memory that must stay unmapped, and give the port an entry of its own, in both
- * directions (p. 304).
- * Not asked, for only a loader with its memory can: does an IVMD overlap the hypervisor's block.
+ * unit only, name no memory that must stay unmapped or that lies in the hypervisor's own, and list the port,
+ * for all devices that the unit serves have to be in it (p. 293), under a DeviceID that no other one uses
+ * (p. 304).
+ * The hypervisor's memory is the block where it would lie now. A loader has to ask again with what it was
+ * given, and about its page below 1 MiB, which is not asked about here.
  * @return the first refusal in this order: "NO IOMMU"; "MORE THAN ONE IOMMU"; the `stop` of the registers;
  *         "IOMMU IS ON"; "IOMMU STILL RUNS": a log or the command buffer; "IOMMU EXCLUSION RANGE"; "IOMMU NO
  *         FEATURES": no EFRSup; "IOMMU LEVELS"; what ip_acpi_find() says but "NO ACPI TABLE"; those of
- *         ip_ivrs_judge() in the order of the table; those of ip_ivrs_walk(); "IVRS NO UNIT". */
+ *         ip_ivrs_judge() in the order of the table; those of ip_ivrs_walk(); "IVRS NO UNIT"; "IVRS PORT NOT
+ *         LISTED". */
 static inline IpIommuAnswer ip_iommu_would(const IpIommuAsked *q)
 {
     const IpIommuRegisters *r = q->registers;
@@ -282,12 +294,14 @@ static inline IpIommuAnswer ip_iommu_would(const IpIommuAsked *q)
     IpIvrsJudge j;
     uint32_t where;
     j.asked = q;
-    j.units = 0;
+    j.units = j.listed = 0;
     j.answer = ip_iommu_no(0, 0, 0);
     const char *why = ip_ivrs_walk(q->table, q->len, ip_ivrs_judge, &j, &where);
     if (j.answer.why) return j.answer;
     if (why) return ip_iommu_no(why, "OFFSET", where);
-    return j.units ? j.answer : ip_iommu_no("IVRS NO UNIT", 0, 0);
+    if (!j.units) return ip_iommu_no("IVRS NO UNIT", 0, 0);
+    if (!j.listed && q->port != IP_IOMMU_NO_PORT) return ip_iommu_no("IVRS PORT NOT LISTED", 0, 0);
+    return j.answer;
 }
 
 /* ---- ACS and ATS ---- */

@@ -786,7 +786,7 @@ static void see_ivrs(void *ctx, const IpIvrsItem *i)
         if (ivrs_holds.memory++ >= LookIvrsMemory) return;
         small("HV:LOOK:IOMMU:IVRS:MEMORY:TYPE=", i->type); field(":PA=", i->base); field(":BYTES=", i->bytes);
         small(":FLAGS=", i->flags); field(":FIRST=", (uint64_t)i->first << 8); field(":LAST=", (uint64_t)i->last << 8); end();
-    } else {
+    } else if (i->kind == IpIvrsAlias) {
         if (ivrs_holds.aliases++ >= LookIvrs) return;
         small("HV:LOOK:IOMMU:IVRS:ALIAS:TYPE=", i->type); field(":FIRST=", (uint64_t)i->first << 8);
         field(":LAST=", (uint64_t)i->last << 8); field(":SOURCE=", (uint64_t)i->source << 8); end();
@@ -840,6 +840,7 @@ static void look_iommu(void)
     if (units) look_unit();
     look_ivrs();
 }
+static uint64_t own_at, own_bytes; /* the memory that the loader would ask for, from look_would(); 0: none */
 /** Could the hypervisor take the unit as it is? @param p its own port, NULL for none. */
 static void would_iommu(const NetPort *p)
 {
@@ -855,6 +856,8 @@ static void would_iommu(const NetPort *p)
     q.ivrs = ivrs_stop;
     q.table = ivrs;
     q.len = ivrs_bytes;
+    q.own = own_at;
+    q.own_bytes = own_bytes;
     const IpIommuAnswer a = ip_iommu_would(&q);
     text("HV:LOOK:WOULD:IOMMU="); text(a.why ? a.why : "OK");
     if (p) field(":PORT=", p->f->at);
@@ -1289,6 +1292,8 @@ static void look_would(void)
 
     /* The loader asks for the block, what is shown in its place and one page more in one piece. */
     const uint64_t block = free_below(UINT64_C(1) << 32, (2 * bytes + 0x1000) >> 12), low = free_below(0x100000, 1);
+    own_at = block;
+    own_bytes = block ? 2 * bytes + 0x1000 : 0;
     const StockMemorySpan span[] = {{"BLOCK", block, (UINT32)(bytes >> 12), 1}, {"LOW PAGE", low, 1, 0}};
     why = !block ? "NO MEMORY BELOW 4 GIB" : !low ? "NO PAGE BELOW 1 MIB" :
           !stock_memory_wb(&view, span, 2, &bad) ? "CONTROL MEMORY TYPE" : 0;

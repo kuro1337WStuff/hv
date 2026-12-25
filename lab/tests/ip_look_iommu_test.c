@@ -181,17 +181,18 @@ static void check_walk(void)
     ivmd(0x20, 9, 0x1234, 0x5678, 0x1000, 0x2000);
     ivmd(0x21, 7, 0x0100, 0x5678, 0x3000, 0x4000);
     put16(table + ivmd(0x22, 3, 0x0200, 0x0207, UINT64_C(0x123456789000), 0x5000) + 8, 1);
-    CHECK(!walk(used) && seen_count == 7);
+    CHECK(!walk(used) && seen_count == 9);
     CHECK(seen[0].kind == IpIvrsUnit && seen[0].type == 0x10 && seen[0].first == 2 && seen[0].base == BASE && seen[0].capability == 0x40 &&
           !seen[0].features && !seen[0].attributes && seen[0].flags == 0x30);
-    CHECK(seen[1].kind == IpIvrsAlias && seen[1].type == 0x10 && seen[1].first == 0xff00 && seen[1].last == 0xffff && seen[1].source == 0xa5);
-    CHECK(seen[2].kind == IpIvrsUnit && seen[2].type == 0x11 && seen[2].attributes == 0x00048000 && seen[2].features2 == 0x800 &&
-          seen[2].features == UINT64_C(0x246577efa2254afa));
-    CHECK(seen[3].kind == IpIvrsAlias && seen[3].type == 0x11);
-    CHECK(seen[4].kind == IpIvrsMemory && !seen[4].first && seen[4].last == 0xffff && seen[4].flags == 9 && seen[4].base == 0x1000 &&
-          seen[4].bytes == 0x2000);
-    CHECK(seen[5].first == 0x100 && seen[5].last == 0x100 && seen[5].type == 0x21);
-    CHECK(seen[6].first == 0x200 && seen[6].last == 0x207 && seen[6].segment == 1 && seen[6].base == UINT64_C(0x123456789000));
+    CHECK(seen[1].kind == IpIvrsListed && seen[1].type == 0x10 && seen[1].first == 3 && seen[1].last == 0xfffe && !seen[1].source);
+    CHECK(seen[2].kind == IpIvrsAlias && seen[2].type == 0x10 && seen[2].first == 0xff00 && seen[2].last == 0xffff && seen[2].source == 0xa5);
+    CHECK(seen[3].kind == IpIvrsUnit && seen[3].type == 0x11 && seen[3].attributes == 0x00048000 && seen[3].features2 == 0x800 &&
+          seen[3].features == UINT64_C(0x246577efa2254afa));
+    CHECK(seen[4].kind == IpIvrsListed && seen[5].kind == IpIvrsAlias && seen[5].type == 0x11);
+    CHECK(seen[6].kind == IpIvrsMemory && !seen[6].first && seen[6].last == 0xffff && seen[6].flags == 9 && seen[6].base == 0x1000 &&
+          seen[6].bytes == 0x2000);
+    CHECK(seen[7].first == 0x100 && seen[7].last == 0x100 && seen[7].type == 0x21);
+    CHECK(seen[8].first == 0x200 && seen[8].last == 0x207 && seen[8].segment == 1 && seen[8].base == UINT64_C(0x123456789000));
 
     /* One device behind a bridge, an ACPI device with a name of three characters, and a block of a new type. */
     static const uint8_t mixed[] = {0x42, 0x08, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -210,7 +211,7 @@ static void check_walk(void)
     CHECK(is(walk(47), "IVRS BLOCK"));
     const uint32_t first = ivhd(0x11, 2, BASE, board, sizeof board), next = used;
     ivmd(0x20, 7, 0, 0, 0x1000, 0x1000);
-    CHECK(is(walk(used - 1), "IVRS BLOCK") && where == next && seen_count == 2);
+    CHECK(is(walk(used - 1), "IVRS BLOCK") && where == next && seen_count == 3);
     CHECK(is(walk(next + 3), "IVRS BLOCK") && where == next);
     put16(table + next + 2, 0); /* would never end */
     CHECK(is(walk(used), "IVRS BLOCK") && where == next);
@@ -229,6 +230,9 @@ static void check_walk(void)
         {{0x43, 0, 1, 0, 0, 0, 1, 0}, 8, "IVRS RANGE"},                             /* no end */
         {{0x43, 0, 1, 0, 0, 0, 1, 0, 0x02, 0, 0, 0, 0x04, 9, 1, 0}, 16, "IVRS RANGE"},
         {{0x43, 0, 1, 0, 0, 0, 1, 0, 0x04, 0xff, 0, 0}, 12, "IVRS RANGE"},          /* backwards */
+        {{0x03, 0, 1, 0}, 4, "IVRS RANGE"},                                         /* the same of plain ranges */
+        {{0x03, 0, 1, 0, 0x04, 0xff, 0, 0}, 8, "IVRS RANGE"},
+        {{0x47, 0, 1, 0, 0, 0, 0, 0}, 8, "IVRS RANGE"},
     };
     for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
         begin();
@@ -262,6 +266,7 @@ static void good(void)
     question.port = 0x0a00;
     question.ivrs = 0;
     question.table = table;
+    question.own = question.own_bytes = 0;
 }
 static int no(const char *why, const char *name, uint64_t value)
 {
@@ -316,6 +321,10 @@ static void check_would(void)
     CHECK(no("IVRS OTHER UNIT", "BASE", BASE));
     good(); ivhd(0x40, 2, BASE + 0x80000, plain, sizeof plain);
     CHECK(no("IVRS OTHER UNIT", "BASE", BASE + 0x80000));
+    good(); question.block.base = BASE + (UINT64_C(1) << 32); /* the upper half counts too */
+    CHECK(no("IVRS OTHER UNIT", "BASE", BASE));
+    begin(); ivhd(0x11, 2, BASE + (UINT64_C(1) << 32), plain, sizeof plain);
+    CHECK(no(0, 0, 0));
     good(); table[ivhd(0x40, 2, BASE, plain, sizeof plain) + 20] = 1;
     CHECK(no("IOMMU NO HOST TABLES", "ATTRIBUTES", 1));
     good(); table[ivhd(0x10, 2, BASE, plain, sizeof plain) + 20] = 1; /* there these bytes are something else */
@@ -325,6 +334,51 @@ static void check_would(void)
     good(); ivmd(0x20, 1, 0, 0, 0x7000, 0x1000); /* Unity alone is no right */
     CHECK(no("IVRS MEMORY NOT TO MAP", "PA", 0x7000));
     good(); ivmd(0x20, 2, 0, 0, 0x7000, 0x1000); ivmd(0x20, 4, 0, 0, 0x7000, 0x1000); ivmd(0x20, 8, 0, 0, 0x7000, 0x1000);
+    CHECK(no(0, 0, 0));
+
+    /* Memory that devices must reach, around and in what the hypervisor would take. */
+    static const struct { uint64_t base, bytes; int in; } range[] = {
+        {0x10000000 - 0x1000, 0x1000, 0}, {0x10000000 - 0x1000, 0x1001, 1}, {0x10000000, 0x1000, 1}, {0x10001000, 0x1000, 1},
+        {0x10001fff, 1, 1}, {0x10002000, 0x1000, 0}, {0x1000, 0x20000000, 1}, {0x1000, ~UINT64_C(0), 1}};
+    for (unsigned i = 0; i < sizeof range / sizeof range[0]; ++i) {
+        for (uint8_t flags = 2; flags <= 8; flags *= 2) {
+            good();
+            question.own = 0x10000000;
+            question.own_bytes = 0x2000;
+            ivmd(0x20, flags, 0, 0, range[i].base, range[i].bytes);
+            CHECK(no(range[i].in ? "IVRS MEMORY IN BLOCK" : 0, "PA", range[i].base));
+            question.own = question.own_bytes = 0; /* not known */
+            CHECK(no(0, 0, 0));
+        }
+    }
+
+    /* Each entry that lists a device, with the first and the last one of it and their neighbours. */
+    static const struct { uint8_t entry[12]; uint32_t bytes, first, last; } lists[] = {
+        {{0x01, 0x34, 0x12, 0}, 4, 0, 0xffff},
+        {{0x02, 0x00, 0x0a, 0}, 4, 0xa00, 0xa00},
+        {{0x03, 0x01, 0x0a, 0, 0x04, 0x07, 0x0a, 0}, 8, 0xa01, 0xa07},
+        {{0x46, 0x00, 0x0a, 0, 0, 0, 0, 0}, 8, 0xa00, 0xa00},
+        {{0x47, 0x01, 0x0a, 0, 0, 0, 0, 0, 0x04, 0x07, 0x0a, 0}, 12, 0xa01, 0xa07}};
+    for (unsigned i = 0; i < sizeof lists / sizeof lists[0]; ++i) {
+        good(); begin();
+        ivhd(0x11, 2, BASE, lists[i].entry, lists[i].bytes);
+        question.port = lists[i].first;
+        CHECK(no(0, 0, 0));
+        question.port = lists[i].last;
+        CHECK(no(0, 0, 0));
+        question.port = lists[i].first - 1; /* of 0 it is IP_IOMMU_NO_PORT, which is not asked about */
+        CHECK(no(lists[i].first ? "IVRS PORT NOT LISTED" : 0, 0, 0));
+        question.port = lists[i].last + 1;
+        CHECK(no("IVRS PORT NOT LISTED", 0, 0));
+        question.port = IP_IOMMU_NO_PORT;
+        CHECK(no(0, 0, 0));
+    }
+    /* A pad, and a timer and an ACPI device that use the port's ID, list no port. One of two blocks is enough. */
+    static const uint8_t others[] = {0, 0, 0, 0, 0x48, 0, 0, 0, 0, 0x00, 0x0a, 2,
+                                     0xf0, 0x00, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    good(); begin(); ivhd(0x11, 2, BASE, others, sizeof others);
+    CHECK(no("IVRS PORT NOT LISTED", 0, 0));
+    ivhd(0x40, 2, BASE, plain, sizeof plain);
     CHECK(no(0, 0, 0));
 
     /* The port uses another ID, or another device uses the port's. */

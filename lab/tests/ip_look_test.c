@@ -446,6 +446,28 @@ static const struct { const char *code, *what; } stays[] = {
      "OK about the IOMMU stands only where nothing refused"},
     {"        look_admit(p, !wanted);\n        would_iommu(p);\n    }\n    if (!nets) {\n", "the IOMMU is asked about for each port that is"},
     {"        would_iommu(0);\n    }\n", "and without any port too"},
+    {"    q.units = units;\n    q.id = unit[0].at >> 8;\n    q.block = unit[0].block;\n    q.head = unit[0].more.head;\n"
+     "    q.registers = &unit[0].registers;\n    q.port = p ? p->f->at >> 8 : IP_IOMMU_NO_PORT;\n    q.ivrs = ivrs_stop;\n"
+     "    q.table = ivrs;\n    q.len = ivrs_bytes;\n    q.own = own_at;\n    q.own_bytes = own_bytes;\n"
+     "    const IpIommuAnswer a = ip_iommu_would(&q);\n",
+     "the IOMMU is judged by what was read of it, with its place and the port's as DeviceIDs"},
+    {"block = free_below(UINT64_C(1) << 32, (2 * bytes + 0x1000) >> 12), low = free_below(0x100000, 1);\n"
+     "    own_at = block;\n    own_bytes = block ? 2 * bytes + 0x1000 : 0;\n",
+     "the memory that IVRS may not name is the piece that the loader would ask for"},
+    {"        for (uint32_t i = 0; i < blocks; ++i, ++units) {\n", "each capability block counts as an IOMMU"},
+    {"            unit[units].at = f->at;\n            unit[units].block = block[i];\n", "and is kept with its function"},
+    {"of_class += functions.f[i].class_code >> 16 == 0x0806;", "the functions that are counted have the IOMMU's class"},
+    {"        unit[i].more = ip_iommu_block(ip_card_read, 0, unit[i].at, unit[i].block.capability);\n"
+     "        ip_iommu_registers(unit_read, &unit[i].block, unit[i].more.head, r);\n", "each unit is read at its own place"},
+    {"    small(\":EFRSUP=\", b->head >> 27 & 1); small(\":IOTLB=\", b->head >> 24 & 1); small(\":PABITS=\", b->misc >> 8 & 0x7f);\n"
+     "    small(\":VABITS=\", b->misc >> 15 & 0x7f); end();\n", "the fields of the block (48882 Rev. 3.11 pp. 206, 209, 210)"},
+    {"            small(\":LEVELS=\", ip_iommu_levels(r->features)); small(\":HASUP=\", r->features >> 49 & 1);\n"
+     "            small(\":HDSUP=\", r->features >> 52 & 1); small(\":IASUP=\", r->features >> 6 & 1);\n"
+     "            small(\":PCSUP=\", r->features >> 9 & 1); small(\":HTIGNORE=\", r->features2 >> 11 & 1); end();\n",
+     "the fields of the feature registers (48882 Rev. 3.11 pp. 225-228, 250)"},
+    {"    look_extended(at);\n    for (uint32_t i = 0; i < p->bridges; ++i) look_extended(functions.f[p->way[i]].at);\n",
+     "ACS and ATS of the port and of each bridge above it"},
+    {"        page_at = ip_pci_page(&one, at >> 8);\n", "from the page of that very function"},
     {"        if (ivrs_holds.memory++ >= LookIvrsMemory) return;\n", "the lines that a table can cause are bounded: memory ranges"},
     {"        if (ivrs_holds.units++ >= LookIvrs) return;\n", "units"},
     {"        if (ivrs_holds.aliases++ >= LookIvrs) return;\n", "aliases"},
