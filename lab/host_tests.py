@@ -131,6 +131,8 @@ STAGED = {
                                        '/DHV_WIRE=0 /DHV_FORCED_EXIT=1', f'/DHV_WIRE=0 {RELEASE}')),
     'stock_smp_join_test.c': ((EDK2,), ('', '/DHV_STOCK_SMP=1')),
     'ip_shut_start_test.c': ((EDK2,), ('', '/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=1 /DHV_IP_LINK_START=2')),
+    'ip_loader_test.c': ((EDK2,), ('/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=1 '
+                                   '/DHV_IP_LINK_SHARED=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1',)),
     'stock_vcpu_cold_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
     'stock_vcpu_init_test.c': (HARNESS, ('',)),
     'stock_vcpu_state_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
