@@ -220,7 +220,8 @@ static void check_walk(void)
     put16(table + first + 2, 39);
     CHECK(is(walk(used), "IVRS BLOCK") && where == first && !seen_count);
     static const struct { uint8_t entry[24]; uint32_t bytes; const char *why; } bad[] = {
-        {{0x80, 0, 0, 0}, 4, "IVRS ENTRY"},                                         /* no length is defined */
+        {{0x80, 0, 0, 0}, 4, "IVRS ENTRY"},                                         /* no length is defined, */
+        {{0x80, 0, 0, 0, 0, 0, 0, 0}, 8, "IVRS ENTRY"},                             /* not that of 40h to 7Fh either */
         {{0x42, 0, 0, 0}, 4, "IVRS ENTRY"},                                         /* half of an entry */
         {{0x02, 0}, 2, "IVRS ENTRY"},
         {{0xf0, 0, 0, 0, 0, 0, 0, 0}, 8, "IVRS ENTRY"},                             /* its length lies behind the block */
