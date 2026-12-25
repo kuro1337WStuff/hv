@@ -135,7 +135,8 @@ static inline const char *ip_iommu_pages(uint32_t misc, uint64_t hidden, uint32_
 {
     const uint32_t width = ip_iommu_width(misc);
     if (!width) return "IOMMU WIDTH";
-    if (!hiddens || hiddens > IpMapHiddenMost || closeds > IpIommuClosedMost || hidden >> width || rings > hidden) return "IOMMU RANGE";
+    if (!hiddens || hiddens > IpMapHiddenMost || closeds > IpIommuClosedMost || hidden >> width || rings > hidden)
+        return "IOMMU RANGE";
     /* The root and level 3. A range that leads nowhere cuts at each end at most a leaf of 1 GiB and one of 2
      * MiB. One of b bytes that leads to spare pages touches at most b / 1 GiB + 2 and b / 2 MiB + 2 of them. */
     uint64_t least = 1 + (UINT64_C(1) << (width - 39)) + 4 * (closeds + 2) + 4 * hiddens;
