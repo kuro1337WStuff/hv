@@ -8,6 +8,22 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[478 · The look program, joined with main](trials/478.md) — `feature/look-link` at `8cf59f23`.** Two boots as declared.
+
+**[477 · The look program in front of Windows](trials/477.md) — `feature/look-link` at `e606a60a`.** The program gives the screen back as it was, and Windows starts behind it with the same settings. As declared.
+
+**[476 · The rehearsal that was cut off](trials/476.md) — `feature/look-link` at `e606a60a`.** Not as declared: the driver gave up while the program was still in its second run.
+
+**[475 · The look program stops at a full screen](trials/475.md) — `feature/look-link` at `e606a60a`.** Two boots as declared.
+
+**[474 · Two copies of one program, and only one is watched](trials/474.md) — `feature/inplace-views` at `3d8e1837`.** In Windows on four processors the breakpoint of the watched copy had 86 and 89 hits, none of them from the other copy. Two boots as declared.
+
+**[473 · A memory map for one process, with the plan put right](trials/473.md) — `feature/inplace-views` at `3d8e1837`.** Ten boots as declared.
+
+**[472 · What decides about the network port, on one screen](trials/472.md) — `feature/look-link` at `c4024221`.** The program that only reads a machine says whether a network port could belong to the hypervisor. Two boots as declared.
+
+**[470 · A memory map for one process, and a plan that forbade what it asked for](trials/470.md) — `feature/inplace-views` at `31f554f4`.** Not as declared: nine of ten boots are. The plan of the first forbade a line that the new phase has to print.
+
 **[469 · A probe: does a program ever run where it must not?](trials/469.md) — `feature/inplace-views` at `ca54c49b`.** Not once in seven phases on one, two and four processors. The design of the next step stands.
 
 **[468 · Watched from outside, left alone, and found again](trials/468.md) — `feature/inplace-orders` at `4fc48751`.** Three sessions without help from inside; the breakpoint went on while nobody was connected. Two boots as declared.

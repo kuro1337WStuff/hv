@@ -988,6 +988,8 @@ def give_up(session):
             session.bye(LAST)
         except (Nobody, Refused, KeyboardInterrupt):
             pass
+        except OSError as error:  # hvlink.py: Bye goes out also if its counter cannot be stored
+            print(f'hvorder: at the end: {error}', file=sys.stderr)
 
 
 def main(argv=None):
@@ -1036,7 +1038,7 @@ def main(argv=None):
     except (Nobody, Refused) as error:
         print(f'hvorder: {error}', file=sys.stderr)
         code = 2 if isinstance(error, Nobody) else 1
-    except OSError as error:  # of --log or --raw: the disk is full, for example
+    except OSError as error:  # of --log, --raw or the state of hvlink.py: the disk is full, for example
         print(f'hvorder: {error}', file=sys.stderr)
         code = 2
         if session:
