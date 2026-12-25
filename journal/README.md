@@ -8,6 +8,12 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[469 · A probe: does a program ever run where it must not?](trials/469.md) — `feature/inplace-views` at `ca54c49b`.** Not once in seven phases on one, two and four processors. The design of the next step stands.
+
+**[468 · Watched from outside, left alone, and found again](trials/468.md) — `feature/inplace-orders` at `4fc48751`.** Three sessions without help from inside; the breakpoint went on while nobody was connected. Two boots as declared.
+
+**[467 · Orders again, and a hypervisor that listens until it is told not to](trials/467.md) — `feature/inplace-orders` at `4fc48751`.** Seven boots as declared.
+
 **[466 · A program in Windows, watched from another machine's end of the line](trials/466.md) — `feature/inplace-orders` at `3ed6f2f7`. Not as declared.** Found, breakpoint set, records read, in both boots. In one the second session never began.
 
 **[465 · Orders to the hypervisor over a serial line](trials/465.md) — `feature/inplace-orders` at `3ed6f2f7`.** Seven boots as declared.
