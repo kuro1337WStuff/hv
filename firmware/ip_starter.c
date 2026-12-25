@@ -6,10 +6,12 @@
  * The loader refuses there by itself: BOOTX64.EFI is not its own file, so something else can start a
  * system here, LINK WINDOWS ALONE (ip_shut_start.h).
  *
- * Lines: HV:IP:STARTER:LOADER once, in front of the loader's first. Then one of these stops:
- *   REFUSE RETURNED    the loader came back, with its status in HV:IP:STARTER:RETURNED=. This is the
- *                      failure that the program is for, and the declared end of refuse-returns
- *   STARTER NO LOADER  the loader could not be loaded, and nothing was tried */
+ * Lines:
+ *   HV:IP:STARTER:LOADER            once, in front of the loader's first
+ *   HV:IP:STARTER:REFUSE RETURNED=  the loader came back, with this status. That is the failure which the
+ *                                   program is for, and what refuse-returns has to show. It is no stop
+ *                                   line, because the loader's own refusal is one already
+ *   HV:IP:STARTER:STATUS=           in front of the stop STARTER NO LOADER: nothing was tried */
 #include <Uefi.h>
 #include <Protocol/DevicePath.h>
 #include <Protocol/LoadedImage.h>
@@ -17,12 +19,15 @@
 #include "ip_log.h"
 #pragma intrinsic(_disable)
 
+#define NO_LOADER "HV:IP:STARTER:STATUS="
+#define NO_LOADER_STOP "\r\nHV:STOCK:STOP:STARTER NO LOADER"
+
 static IpLog log_;
 static void out(const char *text) { ip_log_text(&log_, text); }
-__declspec(noreturn) static void stop(const char *name, EFI_STATUS status)
+/** Say what happened and stay, so that the firmware does not go on in its boot order here either. */
+__declspec(noreturn) static void stay(const char *line, EFI_STATUS status, const char *more)
 {
-    out("HV:IP:STARTER:RETURNED="); ip_log_hex(&log_, status);
-    out("\r\nHV:STOCK:STOP:"); out(name); out("\r\n");
+    out(line); ip_log_hex(&log_, status); out(more); out("\r\n");
     ip_log_drain(&log_);
     for (;;) { _disable(); __halt(); }
 }
@@ -39,13 +44,13 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     if (ip_log_open(&log_, 0x3f8, 1, IpUartPorts)) return EFI_DEVICE_ERROR;
     EFI_STATUS status = bs->HandleProtocol(image, &loaded_image, (void **)&own);
     if (status == EFI_SUCCESS) status = bs->HandleProtocol(own->DeviceHandle, &device_path, (void **)&volume);
-    if (status != EFI_SUCCESS) stop("STARTER NO LOADER", status);
+    if (status != EFI_SUCCESS) stay(NO_LOADER, status, NO_LOADER_STOP);
 
     /* The volume's path, a File Path node with the name (p. 380), and the end. */
     uint32_t used = 0, node = 0;
     for (; volume[used] != 0x7f; used += node) {
         node = volume[used + 2] | (uint32_t)volume[used + 3] << 8;
-        if (node < 4 || used + node + 4 + sizeof name + 4 > sizeof path) stop("STARTER NO LOADER", EFI_BAD_BUFFER_SIZE);
+        if (node < 4 || used + node + 4 + sizeof name + 4 > sizeof path) stay(NO_LOADER, EFI_BAD_BUFFER_SIZE, NO_LOADER_STOP);
     }
     __movsb(path, volume, used);
     path[used] = 4; path[used + 1] = 4; path[used + 2] = (uint8_t)(4 + sizeof name); /* the rest is 0 */
@@ -53,10 +58,10 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     used += 4 + (uint32_t)sizeof name;
     path[used] = 0x7f; path[used + 1] = 0xff; path[used + 2] = 4;
     status = bs->LoadImage(FALSE, image, (EFI_DEVICE_PATH_PROTOCOL *)path, 0, 0, &loader);
-    if (status != EFI_SUCCESS) stop("STARTER NO LOADER", status);
+    if (status != EFI_SUCCESS) stay(NO_LOADER, status, NO_LOADER_STOP);
     out("HV:IP:STARTER:LOADER\r\n");
     ip_log_drain(&log_);
     status = bs->StartImage(loader, 0, 0);
     ip_log_setup(log_.base, log_.divisor); /* the loader has used the port */
-    stop("REFUSE RETURNED", status);
+    stay("HV:IP:STARTER:REFUSE RETURNED=", status, "");
 }
