@@ -27,7 +27,7 @@ typedef struct {
     uint32_t range; /**< 0Ch: RngValid 7, bus 15:8, first and last device 23:16 and 31:24 (pp. 208, 209) */
     uint32_t misc;  /**< 10h: PAsize 14:8, VAsize 21:15, HtAtsResv 22 (pp. 209, 210) */
 } IpIommuBlock;
-/** @param at as for ip_link_iommu(). @param capability from there. A register that would lie behind the
+/** @param at as for ip_link_iommus(). @param capability from there. A register that would lie behind the
  *         256 bytes of the function is 0. */
 static inline IpIommuBlock ip_iommu_block(IpPciRead read, void *ctx, uint32_t at, uint32_t capability)
 {

@@ -17,38 +17,44 @@
 #include "stock_smp_madt.h" /* byte helpers, StockSmpAcpiMap */
 
 enum {
-    IpLinkCaps = 48,           /**< entries that fit behind the header: a longer list is a circle */
     IpLinkTables = 96,         /**< ACPI tables that the list holds */
     IpLinkHashMost = 0x400000  /**< bytes of an ACPI table that are hashed; a limit of ours */
 };
 
 /* ---- IOMMU ---- */
 typedef struct {
-    uint8_t capability; /**< where the block starts, 0 for none; then the rest is zero */
+    uint8_t capability; /**< where the block starts */
     uint8_t enabled;    /**< offset 04h bit 0: the registers answer at `base` (IOMMU p. 207) */
     uint64_t base;      /**< of the registers, bits 63:14 (IOMMU pp. 207, 208) */
 } IpLinkIommu;
-/** Look for an IOMMU capability block: ID 0Fh and type 011b (IOMMU p. 206). A function may hold
- * other blocks with that ID, so the whole list is walked.
- * @param at a function with the header of a device: bus << 16 | device << 11 | function << 8. */
-static inline IpLinkIommu ip_link_iommu(IpPciRead read, void *ctx, uint32_t at)
+/** The IOMMU capability blocks of a function: ID 0Fh and type 011b (IOMMU p. 206). A function may hold
+ * several, each one an IOMMU (IOMMU p. 205), and other blocks with that ID, so the whole list is walked,
+ * each place once: a list that leads back ends there.
+ * @param at a function with the header of a device: bus << 16 | device << 11 | function << 8.
+ * @param u  receives the first `room` of them.
+ * @return how many there are, also those that found no room. */
+static inline uint32_t ip_link_iommus(IpPciRead read, void *ctx, uint32_t at, IpLinkIommu *u, uint32_t room)
 {
-    IpLinkIommu u = {0, 0, 0};
-    if (!(read(ctx, at | 0x04) >> 20 & 1)) return u;
+    uint64_t seen = 0; /* a bit for each dword of the 256 bytes */
+    uint32_t count = 0;
+    if (!(read(ctx, at | 0x04) >> 20 & 1)) return 0;
     uint32_t next = read(ctx, at | 0x34) & 0xfc;
-    for (unsigned n = 0; n < IpLinkCaps && next >= 0x40; ++n) {
+    while (next >= 0x40 && !(seen >> (next / 4) & 1)) {
         const uint32_t head = read(ctx, at | next);
-        if ((head & 0xff) == 0xff) return u;
+        seen |= UINT64_C(1) << (next / 4);
+        if ((head & 0xff) == 0xff) return count;
         if ((head & 0xff) == 0x0f && (head >> 16 & 7) == 3 && next <= 0xf4) {
-            const uint32_t low = read(ctx, at | (next + 4));
-            u.capability = (uint8_t)next;
-            u.enabled = low & 1;
-            u.base = (uint64_t)read(ctx, at | (next + 8)) << 32 | (low & 0xffffc000u);
-            return u;
+            if (count < room) {
+                const uint32_t low = read(ctx, at | (next + 4));
+                u[count].capability = (uint8_t)next;
+                u[count].enabled = low & 1;
+                u[count].base = (uint64_t)read(ctx, at | (next + 8)) << 32 | (low & 0xffffc000u);
+            }
+            ++count;
         }
         next = head >> 8 & 0xfc;
     }
-    return u;
+    return count;
 }
 
 /* ---- configuration space in memory ---- */

@@ -516,10 +516,12 @@ static void see_function(void *ctx, const IpLookFunction *f)
     const uint32_t type = f->reg[3] >> 16 & 0x7f;
     ip_net_note(&functions, f);
     if (!type) {
-        const IpLinkIommu block = ip_link_iommu(ip_card_read, 0, f->at);
-        if (block.capability && units++ < LookUnits) {
-            unit[units - 1].at = f->at;
-            unit[units - 1].block = block;
+        IpLinkIommu block[LookUnits];
+        const uint32_t blocks = ip_link_iommus(ip_card_read, 0, f->at, block, LookUnits);
+        for (uint32_t i = 0; i < blocks; ++i, ++units) {
+            if (units >= LookUnits) continue; /* counted all the same */
+            unit[units].at = f->at;
+            unit[units].block = block[i];
         }
     }
     field("HV:LOOK:PCI:AT=", f->at); field(":ID=", f->reg[0]); field(":CLASS=", f->reg[2]);
