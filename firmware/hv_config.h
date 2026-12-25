@@ -792,16 +792,23 @@ enum {
     HvCfgDiskCache  = 1 << 10, /* the same */
     HvCfgTripleFaultReset = 1 << 11, /* the same */
     HvCfgNoWire     = 1 << 12, /* the same; set when HV_WIRE is 0 */
+#if HV_IP_LINK /* two more names change the order in which cl lays out the constants of other images */
     HvCfgLink       = 1 << 13, /* the same; HV_IP_LINK */
     HvCfgLinkShared = 1 << 14  /* the same; HV_IP_LINK_SHARED */
+#endif
 };
+#if HV_IP_LINK
+#define HV_CFG_LINK (HvCfgLink | HV_IP_LINK_SHARED * HvCfgLinkShared)
+#else
+#define HV_CFG_LINK 0
+#endif
 /** Components compiled into this image. */
 #define HV_CFG_MASK (HV_DBG_NPT * HvCfgNpt | HV_DBG_EVENT * HvCfgEvent | HV_DBG_CPU * HvCfgCpu | \
                      HV_DBG_FWCFG * HvCfgFwcfg | HV_DBG_DISK * HvCfgDisk | HV_DBG_BOOT * HvCfgBoot | \
                      HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile | \
                      HV_FORCED_EXIT * HvCfgForcedExit | HV_GUEST_RESET * HvCfgGuestReset | \
                      HV_DISK_CACHE * HvCfgDiskCache | HV_TRIPLE_FAULT_RESET * HvCfgTripleFaultReset | \
-                     !HV_WIRE * HvCfgNoWire | (HV_IP_LINK != 0) * HvCfgLink | HV_IP_LINK_SHARED * HvCfgLinkShared)
+                     !HV_WIRE * HvCfgNoWire | HV_CFG_LINK)
 /** What HV_BUILD_DEBUG alone selects, and the forced exit where it is on by
  * default. MASK ^ DEF includes the profile bit in bench, whether selected by
  * name or by `release +profile`. */
