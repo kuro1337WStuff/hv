@@ -28,10 +28,19 @@
  *    off at the port above. It was reported for ports of Intel's 5 Series chipset; the failures "do not occur
  *    on all PCIe switch ports".
  *    That port is not the driver's: the caller has to see to it.
- * What stays on: the PCIe completion time-out of 21 to 42 ms (GCR bit 31, p. 316). Where a completion may take
- * longer than 21 ms the chip sends its request again, and SU p. 12 asks for the time-out to be off. Whether a
- * PC is such a system has not been measured.
- * What gets in: the card's own address and broadcast (for ARP), nothing else.
+ * What stays as it was found: the PCIe completion time-out of 21 to 42 ms (GCR bit 31, p. 316), which is on
+ * unless somebody has switched it off. Where a completion may take longer than 21 ms the chip sends its request
+ * again, and SU p. 12 asks for the time-out to be off. Whether a PC is such a system has not been measured.
+ * What gets in: the card's own address and broadcast (for ARP). Entry 15 of the filter is only the
+ * manageability firmware's to write (p. 206, 345) and outlives a reset; if it holds an address, frames for that
+ * one may come too, and the caller drops them by their destination (ip_udp.h).
+ *
+ * What an earlier driver may have left, because the chip's reset does not reach it (p. 65, 66, 299):
+ *  - put right here: configuration space, the sizes of the packet buffers, and the bits of the PHY that keep
+ *    a link down or pretend one;
+ *  - left alone: the lamps, and what the PHY offers to its partner, its crossover and its energy detection
+ *    (p. 392 to 406). They can make a link slower, or impossible with a partner that does not fit.
+ *
  * The manageability firmware is not configured from here, as MANC "should not be written by the host"
  * (p. 374). A card where it receives is refused: the port would not be ours alone.
  *
@@ -109,6 +118,8 @@ enum {
     IpNetTctl = 0x0400,     /**< p. 348 */
     IpNetTipg = 0x0410,     /**< p. 349, 350 */
     IpNetExtcnf = 0x0f00,   /**< p. 312 */
+    IpNetPba = 0x1000,      /**< p. 313 */
+    IpNetPbs = 0x1008,      /**< p. 420 */
     IpNetRdbal = 0x2800, IpNetRdbah = 0x2804, IpNetRdlen = 0x2808, /**< p. 336 */
     IpNetRdh = 0x2810, IpNetRdt = 0x2818, IpNetRdtr = 0x2820,      /**< p. 337 */
     IpNetRxdctl = 0x2828,   /**< p. 338 */
@@ -208,6 +219,10 @@ static inline const char *ip_net_reset(const IpNet *n)
         if (!ip_net_wait(n, IpNetStatus, IpNetMasters, 0, IpNetMost)) why = "NET MASTER";
         (void)ip_net_command(n, 0);
     }
+    /* The packet buffers as at power-on: 20 of 40 KB to receive. The two registers outlive the reset and take
+     * effect with it, and they have to fit together (p. 313, 420). */
+    IP_NET_WRITE(n, IpNetPba, 20);
+    IP_NET_WRITE(n, IpNetPbs, 40);
     IP_NET_WRITE(n, IpNetCtrl, IP_NET_READ(n, IpNetCtrl) | IpNetReset);
     ip_net_rest(n, IpNetSettle);
     if (!ip_net_wait(n, IpNetCtrl, IpNetReset, 0, IpNetMost)) return "NET RESET";
@@ -228,13 +243,14 @@ static inline const char *ip_net_mdic(const IpNet *n, uint32_t command, uint32_t
     *value = IP_NET_READ(n, IpNetMdic);
     return *value & 1 << 30 ? "NET PHY" : 0;
 }
-/** Let the PHY negotiate, if somebody has switched it off, looped it back or fixed its speed: the reset does
- * not reach it. One that negotiates already is left alone, and keeps its link.
+/** Let the PHY negotiate, if somebody has switched it off, silenced it, looped it back, fixed its speed or told
+ * it to pretend a link: the reset does not reach it. One that negotiates already is left alone, and keeps its
+ * link.
  * @return NULL; "NET PHY OWNER": the right to use it was not granted (p. 78); "NET PHY". */
 static inline const char *ip_net_phy(const IpNet *n)
 {
     const uint64_t end = ip_clock_deadline(n->clock, IpNetMost);
-    uint32_t control = 0;
+    uint32_t value = 0;
     for (;;) {
         const int late = ip_clock_due(end);
         IP_NET_WRITE(n, IpNetExtcnf, IP_NET_READ(n, IpNetExtcnf) | IpNetPhyMine);
@@ -242,10 +258,18 @@ static inline const char *ip_net_phy(const IpNet *n)
         if (late) return "NET PHY OWNER";
         _mm_pause();
     }
-    const char *why = ip_net_mdic(n, 2u << 26, &control);
+    /* Register 22 (p. 405) chooses the page, and 16 is the one meant here on page 0 only. */
+    const char *why = ip_net_mdic(n, 2u << 26 | 22 << 16, &value);
+    if (!why && (value & 0xff)) why = ip_net_mdic(n, 1u << 26 | 22 << 16, &value);
+    /* Register 16 (p. 399, 400): bit 15 no link pulses, 10 link pretended, 3 transmitter off, 2 power down; 4 is
+     * to be written as 0. Power down has this bit and bit 11 of register 0: the PHY wakes when both are 0. */
+    if (!why) why = ip_net_mdic(n, 2u << 26 | 16 << 16, &value);
+    const uint32_t wrong = why ? 0 : value & 0x840c;
+    if (wrong) why = ip_net_mdic(n, 1u << 26 | 16 << 16 | (value & 0x7be3), &value);
     /* Register 0 (p. 389, 390): bit 14 loopback, 12 negotiation, 11 power down. */
-    if (!why && (control & 0x5800) != 0x1000)
-        why = ip_net_mdic(n, 1u << 26 | 0x1340, &control); /* negotiate, and begin now; full duplex, 1000 Mb/s */
+    if (!why) why = ip_net_mdic(n, 2u << 26, &value);
+    if (!why && (wrong || (value & 0x5800) != 0x1000))
+        why = ip_net_mdic(n, 1u << 26 | 0x1340, &value); /* negotiate, and begin now; full duplex, 1000 Mb/s */
     IP_NET_WRITE(n, IpNetExtcnf, IP_NET_READ(n, IpNetExtcnf) & ~(uint32_t)IpNetPhyMine);
     return why;
 }
