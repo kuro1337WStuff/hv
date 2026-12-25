@@ -288,8 +288,9 @@ class HvOrderTest(unittest.TestCase):
                     analyst.do('records')
             else:
                 analyst.do('unwatch')
-                analyst.do('records')
             self.assertEqual(analyst.sites, kept)
+            if not over:
+                analyst.do('records')
         # Site 0 is armed again, now without --view. So the end of the next watch does not take it along.
         board.over = False
         for command in ('arm 0x4000 0x5000', 'watch 0x5000', 'unwatch', 'records'):
