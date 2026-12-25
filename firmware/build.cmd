@@ -483,6 +483,9 @@ rem negatives are open-range, open-bridge, open-buses, open-base and open-sleep;
 rem with move-buses, move-base, sleep and power-off its guest does what is
 rem forbidden. A last word shared is for a test device that shares the bridge
 rem above it with others: the bridge stays visible (HV_IP_LINK_SHARED).
+rem off-stop in the place of link is that image, behind fixture the one of
+rem power-off, but the machine is not switched off where the guest asks for it:
+rem it stops with LINK OFF SEEN (HV_FAULT_IP=19). For the bench only.
 rem A word refuse-<what> gives a loader that gets one false answer and has to
 rem refuse before it takes the machine (HV_IP_REFUSE). It is alone on its medium,
 rem build\hv-inplace-refuse-<what>.iso: the system on the disk starts afterwards.
@@ -653,6 +656,8 @@ if /i "%HIDE_NEXT%"=="move-buses" set "IP_LINK=8"
 if /i "%HIDE_NEXT%"=="move-base" set "IP_LINK=9"
 if /i "%HIDE_NEXT%"=="sleep" set "IP_LINK=10"
 if /i "%HIDE_NEXT%"=="power-off" set "IP_LINK=11"
+if /i "%HIDE_NEXT%"=="off-stop" set "IP_LINK=1"
+if /i "%HIDE_NEXT%"=="off-stop" if /i "%~2"=="fixture" set "IP_LINK=11"
 if defined IP_LINK goto :inplace_link
 if not "%HIDE_REST%"=="" (echo Unexpected inplace firmware build argument: %HIDE_REST% & exit /b 1)
 if "%HIDE_NEXT%"=="" set "HIDE_OPEN=0"
@@ -681,12 +686,13 @@ set "IP_FAULT=0"
 set "IP_TAG=%IP_LINK%"
 if "%IP_LINK%"=="10" set "IP_TAG=A"
 if "%IP_LINK%"=="11" set "IP_TAG=B"
+if /i "%HIDE_NEXT%"=="off-stop" set "IP_FAULT=19" & set "IP_TAG=O"
 if "%LINK_SHARED%"=="0" (set "IP_TAG=L%IP_TAG%") else set "IP_TAG=M%IP_TAG%"
 set "EFI=IPLOAD%IP_TAG%"
 set "ISO=hv-inplace-hide-%HIDE_CLASS%-%HIDE_NEXT%"
 if /i "%~2"=="fixture" set "ISO=hv-inplace-fixture-hide-%HIDE_CLASS%-%HIDE_NEXT%" & set "BOOT_MANAGER=build\IPFIX%IP_TAG%.EFI"
 if "%LINK_SHARED%"=="1" set "ISO=%ISO%-shared"
-set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x%HIDE_CLASS% /DHV_IP_LINK=%IP_LINK% /DHV_IP_LINK_SHARED=%LINK_SHARED% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=%IP_FAULT% /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x%HIDE_CLASS% /DHV_IP_LINK=%IP_LINK% /DHV_IP_LINK_SHARED=%LINK_SHARED% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
 exit /b 0
 :inplace_cost
 set "IP_FAULT=0"

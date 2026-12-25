@@ -817,10 +817,17 @@ HOST_CASES = (
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0c03 /DHV_IP_LINK=1 /DEXPECT_MASK=0x3000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xa3 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=5 /DHV_IP_LINK_SHARED=1 /DEXPECT_MASK=0x7000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xa7 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0c03 /DHV_IP_LINK=11 /DEXPECT_MASK=0x3000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xad /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=1 /DHV_IP_LINK_SHARED=1 /DHV_FAULT_IP=19 /DEXPECT_MASK=0x7000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xae /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=11 /DHV_FAULT_IP=19 /DEXPECT_MASK=0x3000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xaf /DEXPECT_RESET=0'),
 )
 # Defines hv_config.h must refuse to compile, with the start of its #error text.
 INVALID_CASES = (
     ('/DHV_IP_LINK=12', 'hv_config.h: HV_IP_LINK is 0 to 11'),
+    ('/DHV_INPLACE=1 /DHV_FAULT_IP=20', 'hv_config.h: HV_FAULT_IP is 0 to 19'),
+    ('/DHV_INPLACE=1 /DHV_FAULT_IP=19', 'hv_config.h: HV_FAULT_IP = 19 is built with HV_IP_LINK = 1 or 11'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=2 /DHV_FAULT_IP=19',
+     'hv_config.h: HV_FAULT_IP = 19 is built with HV_IP_LINK = 1 or 11'),
+    ('/DHV_INPLACE=1 /DHV_IP_HIDE_CLASS=0x0403 /DHV_FAULT_IP=18', 'hv_config.h: HV_IP_HIDE_CLASS is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_LINK=1', 'hv_config.h: HV_IP_LINK is built with HV_INPLACE = 1 and HV_IP_HIDE_CLASS'),
     ('/DHV_INPLACE=1 /DHV_IP_HIDE_CLASS=0x0c03 /DHV_IP_LINK=1', 'hv_config.h: HV_IP_LINK is built with HV_WIRE = 0'),
     ('/DHV_IP_LINK_SHARED=2', 'hv_config.h: HV_IP_LINK_SHARED is 0 or 1'),
@@ -1596,7 +1603,7 @@ class Rules(unittest.TestCase):
             '(0xc7 + HV_IP_ORDERS)': upto('HV_IP_ORDERS'),
             '(0xcb + HV_IP_VIEW)': range(1, 5),       # 5 has a line of its own
             '(0xd0 + HV_FAULT_IP)': range(17),        # from 17 on the branch below it
-            '(0xea + HV_FAULT_IP)': upto('HV_FAULT_IP', 17),
+            '(0xea + HV_FAULT_IP)': range(17, 19),    # 19 has two lines of its own
             '(0xe2 + HV_FAULT_GUEST)': upto('HV_FAULT_GUEST', 0),
             '(0xe8 + HV_IP_HIDE_OPEN)': upto('HV_IP_HIDE_OPEN', 0),
             '(0xea + HV_IP_DELIVERY)': upto('HV_IP_DELIVERY'),

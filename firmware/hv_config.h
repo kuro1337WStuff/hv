@@ -463,12 +463,15 @@
  * HV:IP:FAULT). 17 so does every output behind the first fault: the one that has no name to stop
  * by, for behind HV:IP:STOP= comes no line, and the machine starts again at once. 18 the third
  * accepted receipt of the wire is a stop (WIRE STOP), to leave the machine alone behind the logon
- * of an operating system that calls the wire there: the loader alone, without the fixture. */
+ * of an operating system that calls the wire there: the loader alone, without the fixture. 19 the
+ * machine is not switched off where the guest asks for it, but stops (LINK OFF SEEN,
+ * ip_link_sleeps()): it stays on for a minute and is reset then, so that the exit shows also where
+ * the log's port is gone. With HV_IP_LINK 1 or 11 only. */
 #ifndef HV_FAULT_IP
 #define HV_FAULT_IP 0
 #endif
-#if HV_FAULT_IP < 0 || HV_FAULT_IP > 18
-#error hv_config.h: HV_FAULT_IP is 0 to 18
+#if HV_FAULT_IP < 0 || HV_FAULT_IP > 19
+#error hv_config.h: HV_FAULT_IP is 0 to 19
 #endif
 #if HV_FAULT_IP && !HV_INPLACE
 #error hv_config.h: HV_FAULT_IP is built with HV_INPLACE = 1 only
@@ -507,7 +510,7 @@
 #if HV_IP_HIDE_CLASS < 0 || HV_IP_HIDE_CLASS > 0xffff
 #error hv_config.h: HV_IP_HIDE_CLASS is 0 to FFFFh
 #endif
-#if HV_IP_HIDE_CLASS && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT)
+#if HV_IP_HIDE_CLASS && (!HV_INPLACE || (HV_FAULT_IP && HV_FAULT_IP != 19) || HV_IP_X2APIC || HV_IP_PAGE_FAULT)
 #error hv_config.h: HV_IP_HIDE_CLASS is built with HV_INPLACE = 1 and without HV_FAULT_IP, HV_IP_X2APIC or HV_IP_PAGE_FAULT
 #endif
 /** Non-zero only in a negative image of that, which has to stop by name: 1 the device's pages
@@ -715,6 +718,9 @@
 #if HV_IP_LINK && (!HV_INPLACE || !HV_IP_HIDE_CLASS || HV_IP_HIDE_OPEN || HV_IP_LOOK || HV_GUEST_ALONE)
 #error hv_config.h: HV_IP_LINK is built with HV_INPLACE = 1 and HV_IP_HIDE_CLASS and no other variant
 #endif
+#if HV_FAULT_IP == 19 && HV_IP_LINK != 1 && HV_IP_LINK != 11
+#error hv_config.h: HV_FAULT_IP = 19 is built with HV_IP_LINK = 1 or 11 only
+#endif
 #if HV_IP_LINK && HV_WIRE
 #error hv_config.h: HV_IP_LINK is built with HV_WIRE = 0, its guest sends no orders
 #endif
@@ -849,7 +855,7 @@ enum {
  * with a second nested root, CDh to CFh and C2h its negatives (HV_IP_VIEW 1 to 5);
  * A3h the in-place hypervisor that closes everything around its device, A4h the same beneath its
  * fixture, A5h to A9h the negatives and AAh to ADh the guests that do what is forbidden
- * (HV_IP_LINK 1 to 11). */
+ * (HV_IP_LINK 1 to 11); AEh and AFh A3h and ADh with HV_FAULT_IP 19. */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -899,6 +905,10 @@ enum {
 #define HV_CFG_FIXTURE (0xf8 + HV_IP_PAGE_FAULT)
 #elif HV_IP_STARVE
 #define HV_CFG_FIXTURE 0xfe
+#elif HV_FAULT_IP == 19 && HV_IP_LINK == 1
+#define HV_CFG_FIXTURE 0xae
+#elif HV_FAULT_IP == 19
+#define HV_CFG_FIXTURE 0xaf
 #elif HV_IP_LINK
 #define HV_CFG_FIXTURE (0xa2 + HV_IP_LINK)
 #elif HV_IP_HIDE_CLASS

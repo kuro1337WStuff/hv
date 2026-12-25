@@ -83,6 +83,9 @@ __declspec(noreturn) static void ip_link_sleeps(IpCpu *c)
     }
     ip_field("HV:IP:LINK:OFF:CPU=", c->index); ip_field(":PM1=", (uint64_t)s->asked[0]);
     ip_field(":PM1B=", (uint64_t)s->asked[1]); ip_out("\r\n");
+#if HV_FAULT_IP == 19
+    ip_stop("LINK OFF SEEN");
+#else
     ip_log_drain(&ip_log);
     ip_end_gates();
     end = ip_clock_deadline(&hv->clock, IP_RESET_WAIT);
@@ -92,6 +95,7 @@ __declspec(noreturn) static void ip_link_sleeps(IpCpu *c)
     while (!ip_clock_due(end)) _mm_pause();
     IP_RESET_GIF(0);
     ip_stop("LINK NOT OFF");
+#endif
 }
 
 /** An access to the upper byte of PM1 control, which ip_shut_sleep_block() has found. */
