@@ -95,7 +95,7 @@ typedef struct {
 enum {
     IpNetCtrl = 0x0000,     /**< p. 297 */
     IpNetStatus = 0x0008,   /**< p. 300 */
-    IpNetEec = 0x0010,      /**< p. 301 */
+    IpNetEec = 0x0010,      /**< p. 301, 302 */
     IpNetCtrlExt = 0x0018,  /**< p. 303 */
     IpNetMdic = 0x0020,     /**< p. 306 */
     IpNetFcal = 0x0028, IpNetFcah = 0x002c, IpNetFct = 0x0030, /**< p. 308, 309 */
@@ -103,7 +103,7 @@ enum {
     IpNetImc = 0x00d8,      /**< p. 329 */
     IpNetRctl = 0x0100,     /**< p. 331 */
     IpNetTctl = 0x0400,     /**< p. 348 */
-    IpNetTipg = 0x0410,     /**< p. 349 */
+    IpNetTipg = 0x0410,     /**< p. 349, 350 */
     IpNetExtcnf = 0x0f00,   /**< p. 312 */
     IpNetRdbal = 0x2800, IpNetRdbah = 0x2804, IpNetRdlen = 0x2808, /**< p. 336 */
     IpNetRdh = 0x2810, IpNetRdt = 0x2818, IpNetRdtr = 0x2820,      /**< p. 337 */
@@ -130,10 +130,10 @@ enum {
 enum {
     IpNetNoMaster = 1 << 2, IpNetLinkUp = 1 << 6, IpNetReset = 1 << 26,      /* CTRL */
     IpNetUp = 1 << 1, IpNetMasters = 1 << 19,                                /* STATUS */
-    IpNetNvmRead = 1 << 9,                                                   /* EEC */
+    IpNetNvmRead = 1 << 9,                                                   /* EEC: Auto_RD, also set without an NVM */
     IpNetPhyMine = 1 << 5,                                                   /* EXTCNF_CTRL */
     IpNetCauses = 0x01f782d7, /* IMS and IMC: every cause that p. 329 names */
-    IpNetManaged = 1 << 17 | 1 << 19 | 1 << 21 /* MANC: RCV_TCO_EN, RCV_ALL, EN_MNG2HOST */
+    IpNetManaged = 1 << 17 | 1 << 19 | 1 << 21 /* MANC: RCV_TCO_EN (p. 374), RCV_ALL, EN_MNG2HOST (p. 375) */
 };
 /* Times in units of 100 ns. The data sheet has a number for two of them; the others are starting values. */
 enum {
@@ -338,8 +338,9 @@ static inline const char *ip_net_start(IpNet *n, uint64_t config, uint64_t regis
         ip_net_give(n, i);
         rings->out[i].at = rings->out[i].rest = 0;
     }
-    /* Receiving (p. 83). A descriptor is written back at once: the threshold is one descriptor, and without
-     * the timers there is no other (p. 339, 145). */
+    /* Receiving (p. 83). A descriptor is to be written back at once. With RDTR 0 every frame is reported
+     * without a delay (p. 338), and used descriptors are written back before that (p. 145). The threshold of
+     * one descriptor asks for the same, but p. 339 says that it counts only with timers that are not 0. */
     const uint64_t in = (uint64_t)(uintptr_t)rings->in, out = (uint64_t)(uintptr_t)rings->out;
     IP_NET_WRITE(n, IpNetRdbal, (uint32_t)in);
     IP_NET_WRITE(n, IpNetRdbah, (uint32_t)(in >> 32));
