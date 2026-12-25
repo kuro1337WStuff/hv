@@ -43,10 +43,18 @@
  * OK or the first refusal, with the function and the value it was found at. If something shares the
  * bridge, HV:LOOK:WOULD:LINK:SHARED is the answer for a bridge that stays visible, as with the word
  * `shared`, so that the rest is asked as well. Neither changes GO, which is about a loader without
- * these words, and an OK counts only where GO is OK too. The loader does not ask yet, so neither does
- * this: LINK IOMMU, LINK NAMED, LINK TABLES, LINK GAP, LINK WINDOWS ALONE and LINK IN USE. Right below
- * the answers HV:LOOK:WOULD:LINK:NOT ASKED says so, for an OK is no more than that nothing asked today
- * stands in the way; its TABLES is both LINK NAMED and LINK TABLES. For these there are facts: the
+ * these words, and an OK counts only where GO is OK too.
+ *
+ * An OK is no more than that nothing asked here stands in the way. Right below the answers
+ * HV:LOOK:WOULD:LINK:NOT ASKED names what is not asked. Of the loader's refusals these are
+ *   WINDOWS      LINK WINDOWS ALONE;
+ *   TWO DEVICES  LINK TWO DEVICES: here each port gets its own answer, also if two have one ID;
+ *   IN USE       LINK IN USE: whether the driver goes, and whether the port's I/O ports can be switched off.
+ *                A port that has some is no refusal here;
+ *   NET          NET BRIDGE, and what only an image with the word `packets` asks: NET CARD, NET BAR, NET NOT
+ *                UNCACHED, NET L0S, LINK NO RANDOM, LINK NO ADDRESSES and LINK ADDRESSES WRONG.
+ * LINK NO HANDLES is about connecting the drivers, which this program does not do. Nobody asks yet: GAP, which
+ * is LINK GAP; TABLES, which is LINK NAMED and LINK TABLES; IOMMU, which is LINK IOMMU. There are facts: the
  * IOMMU's registers, HEST, the load options that name a file (FILES, how many of how many), who
  * has opened the port's PCI I/O protocol. Each HV:LOOK:PCI:ROM line has the expansion ROM's register
  * and the others that a later step has to change (ip_look_shut.h).
@@ -1452,7 +1460,7 @@ static void look_admit(const NetPort *p, int stand_in)
         why = ask_link(at, 1);
         link_said("HV:LOOK:WOULD:LINK:SHARED=", at, stand_in, why);
     }
-    said("HV:LOOK:WOULD:LINK:NOT ASKED=", "GAP,TABLES,WINDOWS,IN USE,IOMMU");
+    said("HV:LOOK:WOULD:LINK:NOT ASKED=", "GAP,TABLES,WINDOWS,TWO DEVICES,IN USE,NET,IOMMU");
 }
 
 /** What decides about a network port, together. */

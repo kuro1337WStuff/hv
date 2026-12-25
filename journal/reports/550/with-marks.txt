@@ -1,0 +1,8 @@
+12:45:25 first starts=0
+12:45:39 connect sata0:0 by vmcli.exe code=0 '' starts=0
+12:48:24 the Windows PE said nothing on COM1 (delete), its start script did not run starts=0
+12:48:24 pe-delete starts=0
+12:48:24 connect sata0:1 by vmcli.exe code=0 '' starts=0
+12:48:24 disconnect sata0:0 by vmcli.exe code=0 '' starts=0
+12:48:54 with starts=1
+12:54:58 last starts=1

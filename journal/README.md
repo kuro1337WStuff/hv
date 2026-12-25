@@ -8,6 +8,22 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[558 · The look program behind the network link](trials/558.md) — `feature/look-stops` joined with main, at `285445a1`.** The same image as in 557, with the right lines. As declared.
+
+**[557 · The look program behind the network link: my declaration was wrong](trials/557.md) — `feature/look-stops` joined with main, at `285445a1`.** A port with I/O ports is no refusal any more. Not as declared; the program was right.
+
+**[552 · The look program waits at its stops with the serial card too](trials/552.md) — `feature/look-stops` at `38484e77`.** The lines of trial 528 again, without and with an emulated IOMMU. As declared; this machine has no serial card.
+
+**[550 · Orders over a network port that Windows does not see](trials/550.md) — `feature/link-seam` at `e8a22e3e`.** Windows runs above the hypervisor while another PC gives orders over a card that is not in Windows' list. As declared.
+
+**[549 · The first Windows above the hypervisor, rehearsed again](trials/549.md) — `main` at `babfb7ec`.** Four sessions in the order of a real PC, with the refusal among them. As declared.
+
+**[546 · The first Windows above the hypervisor, rehearsed: the host's disk stood still](trials/546.md) — `main` at `babfb7ec`.** Windows gave up the disk of its virtual machine at the shutdown. Not as declared; the host was the reason.
+
+**[545 · Windows and the hidden network port: a program was cut off](trials/545.md) — `feature/link-seam` at `e8a22e3e`.** Not as declared: the course shut Windows down under a program that was still running.
+
+**[538 · Orders over a network port that the guest does not have](trials/538.md) — `feature/link-seam` at `e8a22e3e`.** Forged and old packets are dropped, and the guest does not reach the port. Thirteen boots as declared.
+
 **[537 · The measuring image, built from today's hypervisor](trials/537.md) — `main` at `683415e1`.** The course of trial 460 with the image of today. Four boots as declared.
 
 **[534 · A Windows that starts only from our write-protected medium](trials/534.md) — `feature/link-alone` at `218ee9e1`.** With the hypervisor beneath it, or not at all. As declared, and the way back works.

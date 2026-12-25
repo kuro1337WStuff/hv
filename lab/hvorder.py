@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""The analyst's end of the serial line: orders to the in-place hypervisor while Windows runs.
+"""The analyst's end of the line: orders to the in-place hypervisor while Windows runs.
 
 The frames and the rules of a session are in firmware/ip_order.h, what the hypervisor does with an order
-in firmware/ip_serial.h. Only for an image of `firmware\\build.cmd inplace serial`. Standard library only.
+in firmware/ip_serial.h. The line is a serial one, for an image of `firmware\\build.cmd inplace serial`, or a
+network cable, for an image that takes its orders in packets; that needs hvlink.py beside this file. Standard
+library only.
 
-    hvorder.py LINK [--log FILE] [--raw FILE] [--wait SECONDS] [COMMAND ...]
+    hvorder.py LINK [--state FOLDER] [--log FILE] [--raw FILE] [--wait SECONDS] [COMMAND ...]
     hvorder.py --replay FILE
 
-LINK is COM3 or /dev/ttyUSB0 (115200 baud, or COM3:baud), a named pipe \\\\.\\pipe\\name, or tcp:host:port.
+LINK is COM3 or /dev/ttyUSB0 (115200 baud, or COM3:baud), a named pipe \\\\.\\pipe\\name, tcp:host:port, or
+link:FILE for the network cable. FILE has the addresses of both ends: it is the text file that also stands
+on the medium of that machine as hvlink.txt (firmware/ip_link_file.h). --state FOLDER belongs to it, and
+keeps the key and the counter of the orders. That machine sends the key only once, when it starts, so this
+program has to wait for it then; later ones find it in FOLDER.
 Each COMMAND is one argument, "arm calls.exe!target" for example. Without any they are read from the
 standard input, one in a line, and the session is kept until its end.
 
@@ -46,7 +52,7 @@ standard input, one in a line, and the session is kept until its end.
                                caught-ID.txt, or to caught-ID-2.txt and so on if that one has records of
                                another start of that machine, or older ones. With FROM..TO only pages at
                                these addresses, and those whose address is not known. Takes no more
-                               copies behind SECONDS (300): one is 5.5 KB on the line. First those of pages
+                               copies behind SECONDS (300): one is 5.5 KB on a serial line. First those of pages
                                that were written and run again. Says what is missing, names the pages as
                                `tracking` does, and fails for it; again with the same FOLDER it goes on
                                where it was
@@ -59,8 +65,8 @@ standard input, one in a line, and the session is kept until its end.
                                by such a range. What one hold cannot take comes in further parts, each of a
                                moment of its own: two pages of one part were in memory together, and of two
                                parts nobody can say that. Give a range for what has to be in one part.
-                               Says before it fetches how long that takes: a page is 5.5 KB on the line,
-                               half a second at best. It can be broken off, by SECONDS too: again with the
+                               Says behind the first pages how long the others take: on a serial line half
+                               a second each at best. It can be broken off, by SECONDS too: again with the
                                same FOLDER it goes on, and takes the rest of a part from the store as long
                                as nobody has made another copy. If the session ends by itself, it says so,
                                begins another one and goes on. Part N is part-N.txt, a line for each page
@@ -112,10 +118,19 @@ heard only at an exit that comes anyway. A quiet Windows makes next to none: the
 knock until that machine starts anew.
 
 Lines of the hypervisor's log can come between any two bytes of a frame. They go to --log, or to the
-standard error. --raw keeps every byte that came, which --replay reads again without a hypervisor.
+standard error. --raw keeps every byte that came, which --replay reads again without a hypervisor. Of the
+network cable it keeps the log and the answers in the same form, and never the key.
+
+`state` counts what that machine has dropped. By the network cable: shape=, packets that are none of ours;
+forged=, those without the right HMAC; old=, those with a counter from before. Its second line counts what
+this program has dropped. Only somebody else on the cable makes forged ones, or a key of another start.
+
+By the network cable the last line of all is `log gaps=N missing=N`: how many times text of the log is missing
+that came to this program too late or not at all, and its characters. Each place is named in the log itself,
+HVLINK:LOG:MISSING=. What is missing behind the last text nobody can count. The exit code does not say it.
 
 Exit code: 0; 1 an order was refused or a command failed; 2 nobody has answered, the line is gone, nothing
-shows that `quiet` was carried out, or --log or --raw cannot be written. A line that goes away behind `quiet`
+shows that `quiet` was carried out, or --log, --raw or --state cannot be written. A line that goes away behind `quiet`
 is no failure, if the answer or the log has said that the order was carried out: then the code is that of what
 came before."""
 import argparse
@@ -163,7 +178,8 @@ PART_END = ('never', 'done', 'store full', 'list full', 'time over')            
 WHAT = ('?', 'kept', 'zero', 'absent', 'refused')                                            # IpCopyWhat
 PAGE_LINE = 'address frame entry pages size rights copy'.split()                             # page_line()
 UNKNOWN = 2**64 - 1  # `moved`, if the last copy was of something else
-COUNTS = 'session orders damaged listened looks busy gone bytes begun'.split()               # of State
+COUNTS = 'session orders damaged listened looks busy'.split()                                # of State,
+BYTES, PACKETS = 'gone bytes begun'.split(), 'shape forged old'.split()  # and behind them, by the kind of the line
 GENERAL = 'rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15'.split()
 OTHERS = 'rip rflags cr0 cr2 cr3 cr4 efer dr6 dr7'.split()
 SEGMENTS = 'es cs ss ds fs gs gdtr ldtr idtr tr'.split()
@@ -175,6 +191,7 @@ ALIVE = 5.0   # the hypervisor ends a session after 20 s without an order (IP_SE
 LAST = 1.0    # behind Bye: the log says that the session is over
 WAITING = 64  # records that can wait (IpDebugRecords)
 PAUSE = 5.0   # that machine runs at least as long as it stood still for a copy, which is less than this
+SAMPLE = 0.5  # pages that took so long together say how long the others take
 
 
 class Nobody(Exception):
@@ -361,7 +378,22 @@ class Posix:
         os.close(self.fd)
 
 
+def packets():
+    """hvlink.py. Not imported above: for a serial line this file alone is enough."""
+    if __package__:
+        from . import hvlink
+    else:
+        import hvlink
+    return hvlink
+
+
 def open_link(name):
+    if name.startswith('link:'):
+        try:
+            ends = packets().addresses(name[5:])
+        except (OSError, ValueError) as error:  # no waiting makes the file better
+            raise Refused(f'{name}: {error}') from None
+        return packets().Udp(*ends)
     if name.startswith('tcp:'):
         host, port = name[4:].rsplit(':', 1)
         return Tcp(host, int(port))
@@ -378,6 +410,7 @@ class Session:
         self.window, self.number, self.last = 1, 0, 0.0
         self.version = self.cpus = self.hz = self.tsc = self.exits = None
         self.on = self.kept = False  # kept: there are sites that wait for the next session
+        self.dropped, self.gaps = {}, None  # of hvlink.py
 
     def _hear(self, sent=0):
         data = self.link.read()
@@ -590,11 +623,6 @@ def part_line(told, hz=None):
             f'moved={moved} tsc={t["tsc"]} closing={time_text(t["closing"], hz)} hold={time_text(t["hold"], hz)}')
 
 
-def on_line(size):
-    """Bytes on the line of an answer with so many in its body."""
-    return 2 + (8 * (size + 8) + 5) // 6
-
-
 def part_path(folder, n, end='txt'):
     return os.path.join(folder, f'part-{n}.{end}')
 
@@ -666,8 +694,8 @@ def not_up(body):
     return {site: down_name(down) for site, down in enumerate(body[8:16]) if down}
 
 
-def show(kind, body, address=0, since=None, hz=None):
-    """The lines for an answer."""
+def show(kind, body, address=0, since=None, hz=None, window=1):
+    """The lines for an answer. @param window from the answer to Hello: 0 with packets, else 1 at least."""
     if kind == REFUSED:
         yield f'refused {NAMES.get(body[0], body[0]) if body else "?"}: {body[1:].decode("ascii", "replace")}'
         return
@@ -678,7 +706,7 @@ def show(kind, body, address=0, since=None, hz=None):
     elif kind in (HELLO, RESUME):
         yield f'{NAMES[kind]} version={w[0]} window={w[1]} processors={w[2]} hz={w[3]} tsc={w[4]} exits={w[5]}'
     elif kind == STATE:
-        yield 'state ' + ' '.join(f'{name}={value}' for name, value in zip(COUNTS, w))
+        yield 'state ' + ' '.join(f'{name}={value}' for name, value in zip(COUNTS + (BYTES if window else PACKETS), w))
     elif kind == PROCESSORS:
         for i in range(0, len(w), 3):
             yield f'processor {i // 3} id={w[i]} state={STATES[w[i + 1]] if w[i + 1] < len(STATES) else w[i + 1]} exits={w[i + 2]}'
@@ -848,8 +876,10 @@ class Analyst:
             self.tracked, = words(body)
         elif kind == UNTRACK:
             self.tracked = None
-        for line in show(kind, body, address, self.s.tsc, self.s.hz):
+        for line in show(kind, body, address, self.s.tsc, self.s.hz, self.s.window):
             self.out(line)
+        if kind == STATE and self.s.dropped:
+            self.out('state here ' + ' '.join(f'{name.replace(" ", "_")}={count}' for name, count in self.s.dropped.items()))
 
     def forget(self, *sites):
         for site in sites:
@@ -1261,15 +1291,7 @@ class Analyst:
             file.truncate(got * PAGE)
             if got >= told['kept'] or not self.stored(told):
                 return got
-            begin = time.monotonic()
-            some = self.of_part(told, PART_LIST, 1)  # how fast is this line?
-            if some is None:
-                return got
-            each = (time.monotonic() - begin) / on_line(len(some)) * on_line(PAGE)
-            left = told['kept'] - got
-            self.out(f'part {n}: {left} pages to fetch, about {left * each / 60:.1f} minutes' +
-                     ('' if told['end'] == PART_END.index('done') else ', and more parts behind it'))
-            said = time.monotonic()
+            begin, first, said = time.monotonic(), got, None
             while got < told['kept']:
                 if end is not None and time.monotonic() >= end:
                     raise Refused(f'copy: broken off, with {got} of {told["kept"]} pages of part {n}. The same command goes on')
@@ -1279,8 +1301,13 @@ class Analyst:
                 file.write(page)
                 file.flush()
                 got += 1
-                if time.monotonic() - said > 60:
-                    said = time.monotonic()
+                now, left = time.monotonic(), told['kept'] - got
+                if said is None and left and now - begin >= SAMPLE:
+                    said = now
+                    self.out(f'part {n}: {left} pages to fetch, about {left * (now - begin) / (got - first) / 60:.1f} minutes' +
+                             ('' if told['end'] == PART_END.index('done') else ', and more parts behind it'))
+                elif said is not None and now - said > 60:
+                    said = now
                     self.out(f'part {n}: {got} of {told["kept"]} pages')
         return got
 
@@ -1379,6 +1406,7 @@ def replay(path, out=print):
 
     ear = Ear(text)
     tsc = hz = None
+    window = 1
     with open(path, 'rb') as file:
         for line in file.read().splitlines(True):
             for kind, number, body in ear.hear(line):
@@ -1389,8 +1417,8 @@ def replay(path, out=print):
                     ear.damaged += 1
                     continue
                 if kind in (HELLO | 0x80, RESUME | 0x80):
-                    hz, tsc = words(body)[3:5]
-                for shown in show(kind, body, 0, tsc, hz):
+                    window, _, hz, tsc = words(body)[1:5]
+                for shown in show(kind, body, 0, tsc, hz, window):
                     out(f'#{number} {shown}')
     if ear.damaged:
         out(f'frames damaged={ear.damaged}')
@@ -1426,6 +1454,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('link', nargs='?')
     parser.add_argument('commands', nargs='*', metavar='COMMAND')
+    parser.add_argument('--state', metavar='FOLDER', help='folder for the key and the counter of link:FILE')
     parser.add_argument('--log', help='file for the log of the hypervisor')
     parser.add_argument('--raw', help='file for every byte that comes')
     parser.add_argument('--wait', type=float, default=300, help='seconds to knock (300)')
@@ -1435,6 +1464,8 @@ def main(argv=None):
         return replay(args.replay)
     if not args.link:
         parser.error('LINK is missing')
+    if args.link.startswith('link:') != bool(args.state):
+        parser.error('link:FILE needs --state FOLDER, and no other LINK has one')
     if 'quiet' in (command.strip() for command in args.commands[:-1]):
         parser.error('quiet ends the session: nothing can come behind it')
     link = log = raw = session = None
@@ -1449,7 +1480,10 @@ def main(argv=None):
         # Not before: whoever starts the machine may first delete the log of the last one.
         log = open(args.log, 'wb', buffering=0) if args.log else sys.stderr.buffer
         raw = open(args.raw, 'wb') if args.raw else None
-        session = Session(link, text, raw)
+        if args.state:  # behind the port, which only one program can have: two states in one folder would undo each other
+            session = packets().Session(sys.modules[__name__], link, packets().State(args.state), text, raw)
+        else:
+            session = Session(link, text, raw)
         session.begin(args.wait)
         print(f'session version={session.version} window={session.window} processors={session.cpus} hz={session.hz}', flush=True)
         analyst = Analyst(session, lambda line: print(line, flush=True))
@@ -1484,6 +1518,8 @@ def main(argv=None):
             if file:
                 with contextlib.suppress(OSError):  # each write was flushed, so this one was told above
                     file.close()
+        if session and session.gaps is not None:
+            print(f'log gaps={session.gaps} missing={session.missing}', flush=True)
     return code
 
 

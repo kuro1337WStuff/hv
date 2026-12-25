@@ -9,6 +9,9 @@
 #include "ip_copy.h"
 #include "ip_fixture_blocks.h"
 #include "ip_fixture_serial.h"
+#if HV_IP_PACKETS
+#include "ip_fixture_packets.h"
+#endif
 #include "ip_smp.h" /* IpSmpGuest */
 #include "ip_track.h"
 #include "ip_view.h" /* IpViewOver */
@@ -111,7 +114,9 @@ static void run_all(uint64_t passes)
 static SfHeard heard;
 static IpSerialAnswer frame_out; /* an order has the form of an answer */
 static uint8_t number;
+#if !HV_IP_PACKETS
 static uint32_t window = 1;      /* what the PC may do before Hello has told it more */
+#endif
 
 __declspec(noreturn) static void fail(const char *name)
 {
@@ -127,6 +132,63 @@ __declspec(noreturn) static void fail(const char *name)
 }
 static void passed(const char *part) { ip_say("IP:ORDERS:"); ip_say(part); ip_say("\r\n"); }
 
+#if HV_IP_PACKETS
+static SfpPc pc;
+static SfpSearch search;
+static uint64_t frame_in[IpNetWords];     /* the last one that came */
+static uint64_t packet[IpNetWords];       /* the last order, as a frame */
+static uint32_t packet_bytes;             /* of its text */
+
+/** @return the bytes of the next frame, which is in frame_in then; 0: none waits. */
+static uint32_t frame_take(void)
+{
+    const uint32_t bytes = (uint32_t)ip_call(IpCallFrame, IpFrameBytes, 0, 0, 0);
+    for (uint32_t i = 0; 8 * i < bytes; ++i) frame_in[i] = ip_call(IpCallFrame, IpFrameWord, i, 0, 0);
+    if (bytes) (void)ip_call(IpCallFrame, IpFrameTaken, 0, 0, 0);
+    return bytes;
+}
+void ip_fixture_key(void)
+{
+    if (!sfp_key(&pc, (uint8_t *)frame_in, frame_take()) || !sfp_search(&search, &pc)) stop("ORDERS NO KEY");
+}
+uint64_t ip_fixture_key_at(uint64_t at, uint64_t bytes) { return sfp_find(&search, at, bytes); }
+
+/** Send `packet`, and hear the answer. Nothing is sent twice by itself: on this cable nothing is lost.
+ * @param hurt a byte of the packet that gets a wrong bit, on a frame that is good; 0: none.
+ * @param units to wait.
+ * @return 0: there was none. */
+static int spoken(uint32_t hurt, uint64_t units)
+{
+    uint8_t *text = (uint8_t *)packet + IpUdpText;
+    const uint64_t begin = ask(IpAskClock);
+    __stosb((unsigned char *)&heard, 0, sizeof heard);
+    sfp_asks(&pc, (const uint8_t *)packet);
+    if (hurt) text[hurt] ^= 2;
+    const uint32_t bytes = ip_udp_send(&pc.cable, &pc.to, (uint8_t *)packet, packet_bytes);
+    for (uint32_t i = 0; 8 * i < bytes; i += 2) (void)ip_call(IpCallFrame, IpFrameWrite, i, packet[i], packet[i + 1]);
+    if (hurt) text[hurt] ^= 2;
+    if (!ip_call(IpCallFrame, IpFrameSend, bytes, 0, 0)) fail("ORDERS PACKET");
+    while (!heard.whole) {
+        const uint32_t came = frame_take();
+        if (came && sfp_take(&pc, (const uint8_t *)frame_in, came, &heard) == SfpWrong) fail("ORDERS PACKET");
+        if (ask(IpAskClock) - begin > units) return heard.whole;
+        if (!came) ticks(1);
+    }
+    return 1;
+}
+static void talk(uint32_t hurt)
+{
+    if (!spoken(hurt, ms(10000))) fail("ORDERS NO ANSWER");
+    if (sf_body(&heard) < 0) fail("ORDERS ANSWER");
+}
+/** An answer to a packet has no number: `number` stays 0. */
+static void frame_order(unsigned kind, uint64_t a, uint64_t b, uint64_t c, int words)
+{
+    const uint64_t word[4] = {a, b, c, 0};
+    frame_out.byte[0] = (uint8_t)kind; /* for fail() */
+    packet_bytes = sfp_order(&pc, (uint8_t *)packet, kind, word, (uint32_t)words);
+}
+#else
 /** Send frame_out, and hear the answer. Whatever the hypervisor cannot take yet waits for the next
  * interrupt.
  * @param hurt a byte of the line that gets a wrong bit; 0: none. */
@@ -158,6 +220,7 @@ static void frame_order(unsigned kind, uint64_t a, uint64_t b, uint64_t c, int w
     for (int i = 0; i < words; ++i) ip_answer_word(&frame_out, word[i]);
     ip_answer_close(&frame_out);
 }
+#endif
 /** An order that has to be carried out.
  * @param bytes of the answer; -1: any number. */
 static void order(IpSerialKind kind, uint64_t a, uint64_t b, uint64_t c, int bytes)
@@ -182,12 +245,71 @@ static void refused(IpSerialKind kind, uint64_t a, uint64_t b, uint64_t c, const
 static void begin_session(IpSerialKind kind)
 {
     order(kind, 0, 0, 0, 48);
+#if HV_IP_PACKETS /* a window is the serial line's */
+    if (sf_word(&heard, 0) != IpSerialVersion || sf_word(&heard, 2) != cpus) fail("ORDERS ANSWER");
+#else
     window = (uint32_t)sf_word(&heard, 1);
     if (sf_word(&heard, 0) != IpSerialVersion || window != IpSerialWindow || sf_word(&heard, 2) != cpus) fail("ORDERS ANSWER");
+#endif
 }
 static uint64_t session_on(void) { order(IpSerialState, 0, 0, 0, SfStateBytes); return sf_word(&heard, 0); }
 
 /* ---- the parts ---- */
+#if HV_IP_PACKETS
+/** State's counts of the packets that were dropped: shape, forged, old. */
+static void dropped(uint64_t count[3])
+{
+    order(IpSerialState, 0, 0, 0, SfStateBytes);
+    for (unsigned i = 0; i < 3; ++i) count[i] = sf_word(&heard, 6 + i);
+}
+static void check_frames(void)
+{
+    static uint64_t old[IpNetWords];
+    uint64_t before[3], after[3], site, id;
+    if (session_on()) fail("ORDERS SESSION");
+    refused(IpSerialProcessors, 0, 0, 0, "ORDER ALONE", "ORDERS ANSWER");
+    begin_session(IpSerialHello);
+    frame_order(99, 0, 0, 0, 0);
+    talk(0);
+    if (!sf_refused(&heard, 99, "ORDER UNKNOWN")) fail("ORDERS ANSWER");
+    frame_order(IpSerialArm, process, shared(SfProgramAt), 0, 2);
+    talk(0);
+    if (!sf_refused(&heard, IpSerialArm, "ORDER LENGTH")) fail("ORDERS ANSWER");
+    if (session_on() != 1 || sf_word(&heard, 2) != 2) fail("ORDERS ANSWER");
+    dropped(before);
+    /* Longer than any order: nobody answers. */
+    frame_order(IpSerialArm, process, shared(SfProgramAt), 0, 4);
+    if (spoken(0, ms(500))) fail("ORDERS ANSWER");
+    /* One bit of the address is wrong, and the HMAC is that of the right one. */
+    frame_order(IpSerialArm, process, shared(SfProgramAt), 0, 3);
+    if (spoken(IpLinkHead + 16, ms(500))) stop("FIXTURE LINK FORGED");
+    for (unsigned s = 0; s < IpDebugSites; ++s) {
+        order(IpSerialSite, s, 0, 0, (int)(8 * (5 + 6 * cpus)));
+        if (sf_word(&heard, 1) || sf_word(&heard, 2)) stop("FIXTURE LINK FORGED");
+    }
+    /* A good one, and again when the site is down: it is from before. */
+    order(IpSerialArm, process, shared(SfProgramAt), 0, 16);
+    site = sf_word(&heard, 0);
+    __movsq((unsigned long long *)old, (const unsigned long long *)packet, IpNetWords);
+    const uint32_t bytes = packet_bytes;
+    order(IpSerialDisarm, site, 0, 0, 16);
+    __movsq((unsigned long long *)packet, (const unsigned long long *)old, IpNetWords);
+    packet_bytes = bytes;
+    if (spoken(0, ms(500))) stop("FIXTURE LINK OLD");
+    refused(IpSerialDisarm, site, 0, 0, "SITE NOT ARMED", "FIXTURE LINK OLD");
+    dropped(after);
+    for (unsigned i = 0; i < 3; ++i) if (after[i] != before[i] + 1) fail("ORDERS ANSWER");
+    /* The answer was lost, and the PC repeats the order: the same answer, and one site, not two. */
+    order(IpSerialArm, process, shared(SfProgramAt), 0, 16);
+    site = sf_word(&heard, 0); id = sf_word(&heard, 1);
+    talk(0);
+    if (heard.byte[0] != (IpSerialArm | 0x80) || sf_word(&heard, 0) != site || sf_word(&heard, 1) != id) fail("ORDERS SITE");
+    refused(IpSerialArm, process, shared(SfProgramAt), 0, "SITE TWICE", "ORDERS SITE");
+    order(IpSerialDisarm, site, 0, 0, 16);
+    refused(IpSerialSite, IpDebugSites, 0, 0, "SITE NUMBER", "ORDERS SITE");
+    passed("PACKETS");
+}
+#else
 static void check_frames(void)
 {
     uint64_t site, id;
@@ -226,6 +348,7 @@ static void check_frames(void)
     refused(IpSerialSite, IpDebugSites, 0, 0, "SITE NUMBER", "ORDERS SITE");
     passed("FRAMES");
 }
+#endif
 
 static void check_processors(const IpFixtureSmp *with)
 {
@@ -648,9 +771,11 @@ static uint64_t check_end(void)
     order(IpSerialArm, process, shared(SfProgramAt), 0, 16);
     site = sf_word(&heard, 0); id = sf_word(&heard, 1);
     order(IpSerialBye, IpSerialKeep, 0, 0, 0);
+#if !HV_IP_PACKETS /* packets have no knock */
     (void)ip_call(IpCallPort, IpSerialBegin, 1, 0, 0);
     ticks_for(IP_SERIAL_KNOCK + ms(2000));
     (void)ip_call(IpCallPort, 0, 0, 0, 0);
+#endif
     run_all(SfPasses);
     if (session_on()) fail("ORDERS SESSION");
     begin_session(IpSerialResume);
@@ -661,9 +786,13 @@ static uint64_t check_end(void)
     /* Silence. The knock comes at an exit of the port's call, and without Hello it changes nothing. */
     order(IpSerialBye, IpSerialSilence, 0, 0, 0);
     const uint64_t silent = exits();
+#if HV_IP_PACKETS /* State without a session changes nothing either */
+    if (session_on()) fail("ORDERS SESSION");
+#else
     (void)ip_call(IpCallPort, IpSerialBegin, 1, 0, 0);
     ticks_for(IP_SERIAL_KNOCK + ms(2000));
     (void)ip_call(IpCallPort, 0, 0, 0, 0);
+#endif
     if (exits()) stop("ORDERS EXITS");
     session_over(site, id, all);
     order(IpSerialBye, 0, 0, 0, 0);
@@ -713,6 +842,10 @@ void ip_fixture_serial(const IpFixtureSmp *with, void (*send)(uint32_t id, uint3
     field(":TICKS=", SfTicks); field(":LISTENED=", listened); ip_say("\r\n");
     const char *why = sf_exits(silent, listening, in_session);
     if (why) stop(why);
+#if HV_IP_PACKETS
+    field("IP:ORDERS:LOG:BYTES=", pc.text); field(":GAPS=", pc.gaps); ip_say("\r\n");
+    if (!pc.begins) stop("ORDERS LOG");
+#endif
     apic_write(0x320, 0x10000 | DlVector);
     sg_load(gdtr, idtr, 0);
 }

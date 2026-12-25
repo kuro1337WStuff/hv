@@ -7,7 +7,7 @@ its main(). Standard library only.
 What comes from the cable is not trusted. A packet counts only with a right HMAC, and then only
   Answer   with the counter of the order that is open now;
   Log      at a position that was not seen yet. What is missing before it is named in the text:
-           HVLINK:LOG:MISSING=<characters>:AT=<position>;
+           HVLINK:LOG:MISSING=<characters>:AT=<position>, and counted in Session.gaps and Session.missing;
   Key      if it was not in use before the good one. A new one is a candidate, beside the good one, until
            an Answer under it has come: a Key proves nothing about its sender, and one that somebody else
            has sent must not cost the good one. Text of the log under a candidate waits for that Answer.
@@ -25,6 +25,7 @@ State keeps the key and the counter, so that a program can be started again whil
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import socket
@@ -49,6 +50,27 @@ EARLY = 64       # packets with text under a candidate that wait with it. Full o
 #                  ring, short ones may not: what comes behind the 64 is dropped, and is a named gap
 HELD = 50        # tries to replace the file of State while another program has it open,
 HELD_PAUSE = 0.005  # and the seconds between them
+
+
+def addresses(path):
+    """Both ends for Udp, the hypervisor's first, from the file that also stands on its medium. The loader of the
+    hypervisor judges that file line by line (firmware/ip_link_file.h); here it is only read.
+    OSError; ValueError: a name is missing, or a value is none."""
+    said = {}
+    with open(path, encoding='ascii') as file:
+        for line in file:
+            name, *value = line.split() or '#'
+            if not name.startswith('#'):
+                said[name] = ' '.join(value)
+    ends = []
+    for name, port in (('hypervisor', 'port'), ('pc', 'pc-port')):
+        for one in (name, port):
+            if one not in said:
+                raise ValueError(f'{one} is missing')
+        if not said[port].isdecimal() or not 0 < int(said[port]) < 65536:
+            raise ValueError(f'{port} {said[port]}: not a port')
+        ends.append((str(ipaddress.IPv4Address(said[name])), int(said[port])))
+    return ends
 
 
 def seal(key, kind, number, body=b''):
@@ -197,6 +219,7 @@ class Session:
         self.early = []              # packets with text under a candidate
         self.open, self.parts, self.whole = None, {}, None  # counter of the open order; its answer
         self.dropped = dict.fromkeys(('shape', 'forged', 'late', 'seen', 'old key'), 0)
+        self.gaps = self.missing = 0  # in the log, and their characters
 
     # ---- what comes ----
     def _hear(self):
@@ -268,6 +291,8 @@ class Session:
         if position < self.state.log:
             return 'seen'
         if position > self.state.log:
+            self.gaps += 1
+            self.missing += position - self.state.log
             self._text(f'\r\nHVLINK:LOG:MISSING={position - self.state.log}:AT={self.state.log}\r\n'.encode())
         self.state.log = position + len(body)  # in the file with the next order, or at the end
         self._text(body)

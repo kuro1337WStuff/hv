@@ -24,7 +24,7 @@ from unittest import mock
 
 from lab import hvlink as l
 from lab import hvorder as h
-from lab.tests.hvorder_test import BASE, PROCESS, Board, program, record
+from lab.tests.hvorder_test import BASE, PROCESS, Board, part, program, record
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 KEY, NEXT, WRONG = bytes(range(0x40, 0x60)), bytes(range(0x80, 0xA0)), bytes(32)
@@ -113,7 +113,7 @@ class Guest(Board):
     """What the orders do. `done` has each that was carried out, `given` its answer."""
 
     def __init__(self):
-        super().__init__()
+        super().__init__(window=0)
         self.given = []
 
     def order(self, kind, *words):
@@ -294,6 +294,13 @@ class Made(unittest.TestCase):
             state.take_key(key)
             state.prove(key)
         return l.Session(h, link, state, self.log.extend, raw)
+
+    def main(self, link, *words):
+        """hvorder.py as it is, with this link behind the name. Its exit code, its lines and its errors."""
+        out, told = io.StringIO(), io.StringIO()
+        with mock.patch.object(h, 'open_link', lambda name: link), contextlib.redirect_stdout(out), contextlib.redirect_stderr(told):
+            code = h.main(['link:x', '--state', self.place, *words])
+        return code, out.getvalue().splitlines(), told.getvalue()
 
 
 class LinkTest(Made):
@@ -501,23 +508,21 @@ class LinkTest(Made):
         for commands, full, rest in ((('state', 'processors'), (h.STATE,), [(h.BYE, 0)]),
                                      (('state',), (h.STATE,), [(h.BYE, 0)]),
                                      (('leave --keep 1', 'state'), (h.BYE, h.KEEP), [(h.HELLO,), (h.BYE, 0)])):
-            line, told = Machine(KEY), io.StringIO()
-            state = self.session(line).state
+            line = Machine(KEY)
+            self.session(line)
 
             def store(new, path):
                 if full in line.guest.done:
                     raise OSError(28, 'No space left on device')
                 replace(new, path)
 
-            with mock.patch.object(l.os, 'replace', store), mock.patch.object(h, 'open_link', lambda name: line), \
-                    mock.patch.object(h, 'Session', lambda link, text, raw: l.Session(h, link, state, text, raw)), \
-                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(told):
+            with mock.patch.object(l.os, 'replace', store):
                 try:
-                    code = h.main(['x', '--wait', '5', '--log', os.devnull, *commands])
+                    code, _, told = self.main(line, '--wait', '5', '--log', os.devnull, *commands)
                 except OSError as error:
                     self.fail(f'{commands}: out of main(): {error}')
             self.assertEqual((code, line.guest.on, line.guest.done), (2, False, [(h.HELLO,), full, *rest]), commands)
-            self.assertIn('could not be stored', told.getvalue())
+            self.assertIn('could not be stored', told)
             counters = [counter_of(data) for data in line.sent]
             self.assertEqual(counters, sorted(set(counters)))
             self.assertGreater(l.State(self.place).count(), counters[-1])
@@ -537,14 +542,76 @@ class LinkTest(Made):
 
         bye = (h.BYE, h.SILENCE)
         for times, want, byes in ((0, 0, 1), (1, 0, 2), (99, 2, h.TRIES)):
-            line, told = Machine(KEY), io.StringIO()
+            line = Machine(KEY)
             line.guest = Ends(times)
+            self.session(line)
+            code, _, told = self.main(line, '--wait', '5', '--log', os.devnull, 'quiet')
+            self.assertEqual((code, line.guest.done.count(bye), 'still listens' in told), (want, byes, want == 2), times)
+
+    def test_last_line_counts_the_gaps(self):
+        """Text that never came must not look like a whole log, also when the program fails."""
+        for command, want in (('state', 0), ('arm', 1)):
+            line = Machine(KEY)
             state = self.session(line).state
-            with mock.patch.object(h, 'open_link', lambda name: line), \
-                    mock.patch.object(h, 'Session', lambda link, text, raw: l.Session(h, link, state, text, raw)), \
-                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(told):
-                code = h.main(['x', '--wait', '5', '--log', os.devnull, 'quiet'])
-            self.assertEqual((code, line.guest.done.count(bye), 'still listens' in told.getvalue()), (want, byes, want == 2), times)
+            at = state.log
+            line.come = [packet(KEY, l.LOG, at, b'one\r\n'), packet(KEY, l.LOG, at + 12, b'two\r\n'), packet(KEY, l.LOG, at + 20, b'three\r\n')]
+            code, lines, _ = self.main(line, '--wait', '5', '--log', os.devnull, command)
+            self.assertEqual((code, lines[-1]), (want, 'log gaps=2 missing=10'), command)
+
+    # ---- hvorder.py ----
+    def test_name_of_the_link(self):
+        """link:FILE takes the file of the medium, and one that is wrong is told at once."""
+        self.assertEqual(l.addresses(ROOT / 'firmware' / 'ip_fixture_packets.txt'), [('192.168.77.1', 51000), ('192.168.77.2', 50000)])
+        good = 'hypervisor 127.0.0.1\r\n# a cable\r\n\r\nport 51000\r\npc 127.0.0.1\r\npc-port %d\r\npc-mac 02:00:00:00:00:02\r\n'
+        path = pathlib.Path(self.folder, 'hvlink.txt')
+        with contextlib.closing(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) as one:
+            one.bind(('127.0.0.1', 0))
+            free = one.getsockname()[1]
+        path.write_text(good % free, encoding='ascii', newline='')
+        with contextlib.closing(h.open_link(f'link:{path}')) as link:
+            self.assertEqual((link.hypervisor, link.socket.getsockname()), (('127.0.0.1', 51000), ('127.0.0.1', free)))
+            with contextlib.redirect_stderr(io.StringIO()):  # the port is another program's, and so is the folder
+                self.assertEqual(h.main([f'link:{path}', '--state', self.place, '--wait', '0', '--log', os.devnull, 'state']), 2)
+            self.assertFalse(os.path.exists(self.place))
+        for old, new, why in (('port 51000', 'port 0', 'port 0'), ('port 51000', 'port 70000', 'port 70000'), ('pc 127.0.0.1', '', 'pc is missing'),
+                              ('port 51000', '', 'port is missing'), ('hypervisor 127.0.0.1', 'hypervisor test-pc', 'test-pc'),
+                              ('port 51000', 'port', 'not a port'), ('# a cable', '# für', 'ascii')):
+            path.write_bytes((good % free).replace(old, new).encode())
+            with self.assertRaisesRegex(h.Refused, why, msg=new):
+                h.open_link(f'link:{path}')
+        before = self.clock.now
+        with contextlib.redirect_stderr(io.StringIO()) as told:
+            self.assertEqual(h.main([f'link:{path}.none', '--state', self.place, 'state']), 1)
+            for words in (['link:x', 'state'], ['COM3', '--state', self.place, 'state']):
+                with self.assertRaises(SystemExit):
+                    h.main(words)
+        self.assertLess(self.clock.now - before, 1)  # nobody waits for a file
+        self.assertIn('hvlink.txt.none', told.getvalue())
+        self.assertFalse(os.path.exists(self.place))
+
+    def test_time_of_a_copy(self):
+        """It comes from the pages, as they come in packets: the list says nothing about it, nor does a serial line."""
+        clock = self.clock
+
+        class Slow(Machine):
+            def send(self, data):
+                clock.now += {h.PART_LIST: 5, h.PART_PAGE: 0.6}.get(struct.unpack_from('<Q', data, 48)[0], 0)
+                super().send(data)
+
+        line, lines = Slow(KEY), []
+        session = self.session(line)
+        session.begin(5)
+        line.guest.parts = [part(1, 0x10000, 0xD9000)]  # 201 pages
+        folder = os.path.join(self.folder, 'copy')
+        analyst, copy = h.Analyst(session, lines.append), f'copy {PROCESS:#x} 0x10000..0xd9000 "{folder}"'
+        analyst.do(copy)
+        self.assertEqual([x for x in lines if 'to fetch' in x], ['part 1: 200 pages to fetch, about 2.0 minutes'])
+        self.assertEqual([x for x in lines if ' of 201 pages' in x], ['part 1: 101 of 201 pages', 'part 1: 201 of 201 pages'])  # one a minute
+        self.assertTrue(any('copied parts=1 pages=201' in x for x in lines))
+        os.truncate(os.path.join(folder, 'part-1.bin'), 101 * h.PAGE)  # the pages that are there took no time now
+        lines.clear()
+        analyst.do(copy)
+        self.assertEqual([x for x in lines if 'to fetch' in x], ['part 1: 99 pages to fetch, about 1.0 minutes'])
 
     # ---- answers ----
     def test_answer_in_pieces(self):
@@ -766,23 +833,20 @@ class BothEndsTest(Made):
                 self.assertGreater(gaps, 5)
 
     def test_analyst(self):
-        """hvorder.py as it is, on this session: its commands, its main(), --log, --raw and --replay."""
+        """hvorder.py as it is, on this link: its commands, its main(), --state, --log, --raw and --replay."""
         hv = self.hypervisor()
         cable = Cable(hv, self.clock)
         path, log, raw = (os.path.join(self.folder, name) for name in ('my calls.exe', 'log', 'raw'))
         pathlib.Path(path).write_bytes(program())
         hv.guest.records.append(record())
         cable.say(2)
-        out = io.StringIO()
-        state = l.State(self.place)
-        with mock.patch.object(h, 'open_link', lambda name: cable), contextlib.redirect_stdout(out), \
-                mock.patch.object(h, 'Session', lambda link, text, raw: l.Session(h, link, state, text, raw)):
-            code = h.main(['x', '--wait', '9', '--log', log, '--raw', raw, f'find "{path}" 0', 'arm "my calls.exe!target"', 'records', 'sleep 12',
-                           'leave --keep 1', 'site 0'])
-        lines = out.getvalue().splitlines()
+        code, lines, _ = self.main(cable, '--wait', '9', '--log', log, '--raw', raw, f'find "{path}" 0', 'arm "my calls.exe!target"', 'records',
+                                   'sleep 12', 'leave --keep 1', 'site 0', 'state')
         self.assertEqual(code, 0, lines)
         self.assertEqual(lines[1:3], [f'found my calls.exe process={PROCESS:#x} base={BASE:#x}', 'arm site=0 id=4'])
         self.assertTrue(any(line.startswith('record site=0') for line in lines))
+        self.assertRegex(lines[-3], '^state session=1 .* busy=11 shape=12 forged=13 old=14$')  # the last three are of packets
+        self.assertEqual(lines[-2:], ['state here shape=0 forged=0 late=0 seen=0 old_key=0', 'log gaps=0 missing=0'])
         self.assertIn((h.ARM, PROCESS, BASE + 0x1080, 3), hv.guest.done)
         self.assertEqual([order for order in hv.guest.done if order[0] in (h.HELLO, h.BYE, h.RESUME)],
                          [(h.HELLO,), (h.BYE, h.KEEP), (h.RESUME,), (h.BYE, 0)])
@@ -791,6 +855,7 @@ class BothEndsTest(Made):
         shown = []
         self.assertEqual(h.replay(raw, shown.append), 0)
         self.assertTrue(any(' hello version=' in line for line in shown) and 'HV:IP:LINE=00000002' in shown)
+        self.assertTrue(any(line.endswith(' shape=12 forged=13 old=14') for line in shown), shown)
         self.assertNotIn(KEY, pathlib.Path(raw).read_bytes())
 
 

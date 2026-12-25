@@ -197,7 +197,7 @@ static void ip_site_down(IpCpu *c, unsigned sites, IpDebugDown why)
         if (gone >> s & 1) ip_site_line(c, why == IpDebugDownRepeated ? "PAUSED" : "DOWN", s, &c->debug.site[s], ip_debug_down_name(why));
 }
 
-#if HV_IP_ORDERS
+#if HV_ORDERS
 /** The session is over: every site goes down.
  * @return 0: the processor leaves for an INIT, and nothing has changed. */
 static int ip_sites_end(IpCpu *c)

@@ -3,104 +3,11 @@
  * that the PC sends is lost, and answers and the end of a session do not wait for that pause.
  *
  * The line, the orders and the session are the real ones of ip_order.h. The port is that of the images whose guest is
- * the PC (IpCallPort), with 16 bytes each way. The clock is made here, and so is whatever closes the gate.
+ * the PC (IpCallPort), with 16 bytes each way. The rest of the machine is ip_serial_board.h.
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_serial_test.c */
-#include <intrin.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
 #define HV_NPT_HOST_TYPES 1
 #define HV_IP_ORDERS 2
-#include "../../firmware/ip_copy.h"
-#include "../../firmware/ip_debug.h"
-#include "../../firmware/ip_mov_store.h"
-#include "../../firmware/ip_order.h"
-#include "../../firmware/ip_smp.h"
-#include "../../firmware/ip_track.h"
-#include "../../firmware/ip_view.h"
-
-#define CHECK(x) do { if (!(x)) { printf("line %d: failed: %s\n", __LINE__, #x); return 1; } } while (0)
-
-/* ---- what ip_host.h and the files before ip_serial.h give it ---- */
-typedef struct {
-    uint8_t vmcb[0x1000];
-    IpBank bank;
-    uint64_t exits;
-    uint32_t used;
-    volatile uint8_t sx;
-    IpDebugCpu debug;
-    IpViewCpu view;
-} IpCpu;
-typedef struct {
-    IpSmpCpu *smp;
-    uint32_t cpus;
-    volatile long log_lock;
-    struct { uint64_t hz; } clock;
-    int way;
-    IpDebugList sites;
-    IpDebugRing hits;
-    IpView view;
-    IpTrack *track;
-    IpSerialLine line;
-    IpSerialList met;
-    uint8_t hears;
-    uint32_t window, knocks;
-    uint64_t look;
-    struct { uint64_t listened, looks, busy, gone, bytes, begun; } heard;
-    struct { uint8_t in[16], out[16]; uint32_t in_count, out_count, out_next; } port;
-} IpHv;
-static IpHv board, *ip_hv = &board;
-static IpCpu one;
-static IpSmpCpu smp[2];
-static IpCopy store;
-static IpTrack track;
-static struct { uint32_t gone; } ip_log;
-
-enum { Hz = 10000000, Step = 200 };  /* a tick is a unit of ip_clock.h; of the guest between two exits */
-static uint64_t ticks, slow, stood;  /* now; of what closes the gate; together */
-#define __rdtsc() (ticks)
-#define ip_clock_ticks(clock, units) (units)
-
-static void shut(void) { ticks += slow; stood += slow; }
-static IpCpu *ip_cpu_at(const IpHv *hv, uint32_t index) { (void)hv; (void)index; return &one; }
-static int ip_map_take(IpCpu *c, int quit) { (void)c; (void)quit; return 1; }
-static void ip_map_close(IpCpu *c) { (void)c; shut(); }
-static void ip_map_give(int changed) { (void)changed; }
-static void ip_map_done(int changed) { (void)changed; }
-static int ip_sites_end(IpCpu *c) { (void)c; shut(); return 1; }
-static const char *ip_site_change(IpCpu *c, const IpDebugSite *want, int again, uint64_t answer[2])
-{
-    (void)c; (void)want; (void)again; (void)answer;
-    shut();
-    return 0;
-}
-static const char *ip_watch(IpCpu *c, const uint64_t *top, IpViewOver over)
-{
-    (void)c; (void)over;
-    ip_hv->view.top[0] = top ? top[0] : 0;
-    shut();
-    return 0;
-}
-static const char *ip_track_order(IpCpu *c, uint64_t keep) { (void)c; (void)keep; shut(); return 0; }
-static const char *ip_copy_process(IpCpu *c, uint64_t process, uint64_t from, uint64_t to)
-{
-    (void)c; (void)process; (void)from; (void)to;
-    shut();
-    return 0;
-}
-static const char *ip_copy_frames(IpCpu *c, uint64_t at, uint64_t pages) { return ip_copy_process(c, at, pages, 0); }
-static const IpCopy *ip_copy_store(const IpHv *hv) { (void)hv; return &store; }
-static int ip_guest_word(IpCpu *c, uint64_t at, uint64_t *value) { (void)c; *value = at; return 1; }
-static void ip_guest_done(IpCpu *c) { (void)c; }
-static IpWalkStep ip_guest_walk(IpCpu *c, IpWalkStep step, IpWalk *w) { (void)c; (void)step; (void)w; return IpWalkDone; }
-static int ip_gets_line(uint32_t n) { return n <= 32; }
-static unsigned lines;
-static void ip_out(const char *text) { lines += *text == '\r'; }
-static void ip_field(const char *name, uint64_t value) { (void)name; (void)value; }
-static void ip_pci_log_way(int *way, const void *log) { (void)way; (void)log; }
-static void ip_log_give(int taken) { (void)taken; board.log_lock = 0; }
-#pragma warning(disable : 4701) /* `order` is set whenever `carry` is, which this build of the look does not see */
-#include "../../firmware/ip_serial.h"
+#include "ip_serial_board.h"
 
 /* ---- the PC ---- */
 static struct {
@@ -160,25 +67,9 @@ static int answered(void)
 }
 static void fresh(uint64_t closing)
 {
-    memset(&board, 0, sizeof board);
-    memset(&one, 0, sizeof one);
+    board_new(closing);
     memset(&pc, 0, sizeof pc);
-    board.cpus = 2;
-    board.smp = smp;
-    board.track = &track;
-    board.clock.hz = Hz;
-    smp[0].state = smp[1].state = IpSmpGuest;
-    one.vmcb[0x070] = 0x60; /* INTR */
-    slow = closing;
-    ticks = 0ull - 50000;   /* it wraps */
-    stood = lines = 0;
 }
-
-static const struct { uint8_t kind; uint64_t word[3]; } closes[] = {
-    {IpSerialRegisters, {1}}, {IpSerialProcesses, {0}}, {IpSerialArm, {0x1000, 0x2000, 3}}, {IpSerialAgain, {0}}, {IpSerialDisarm, {0}},
-    {IpSerialWatch, {0x1000, 0}}, {IpSerialTrack, {1}}, {IpSerialUntrack, {0}}, {IpSerialUnwatch, {0}}, {IpSerialPart, {0x1000, 0, 0x1000}},
-    {IpSerialFrames, {0x1000, 1}}, {IpSerialHello, {0}}};
-enum { Closes = sizeof closes / sizeof closes[0] };
 
 /** Orders without a break, each kind alone and then all in turn. */
 static int check_half(void)
