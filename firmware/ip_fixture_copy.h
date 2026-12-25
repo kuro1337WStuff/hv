@@ -7,6 +7,9 @@
  * two other addresses with 64 pages between them. In the same turn the program gives a third address another
  * frame. Whoever writes has a lock, so any number of processors can do it at the same time.
  *
+ * An open gate shows in EQUAL, in SLEEP and START if there are more than two processors, and in ENDED if there are
+ * two. The other parts, and every part on one processor, show what is copied and nothing of the hold.
+ *
  * What it cannot show: a page that a device writes. ip_copy.h says that DMA goes on.
  *
  * This header has the call and the parts without a machine: the programs, the tables, the list that has to come
@@ -29,12 +32,19 @@
  *   IP:COPY:SLEEP:...             the same while they sleep in HLT, but for one if there are three. With two
  *                                 processors nobody runs the program, and CHANGED is 1, the first copy: the part
  *                                 shows then that a sleeper is held and comes back (RAN), and nothing of the pages
- *   IP:COPY:START:COPIES=         copies while a processor is between its INIT and its first instruction
+ *   IP:COPY:START:COPIES=:CHANGED=
+ *                                 copies behind the INIT of a processor, and behind its STARTUP until it runs and
+ *                                 CoStarts at least, while another one runs the program. With two processors nobody
+ *                                 does, and CHANGED is 1 as in SLEEP
  *   IP:COPY:LIST:RECORDS=:KEPT=:ZERO=:ABSENT=:REFUSED=
  *                                 pages of every kind, compared with what the tables say
  *   IP:COPY:FRAMES:KEPT=:REFUSED= physical pages, and those of the hypervisor and the APIC
  *   IP:COPY:PARTS:PARTS=:KEPT=    a process that is larger than the store
- *   IP:COPY:ENDED:WHOLE=:NONE=    copies while another processor takes the process away and gives it back
+ *   IP:COPY:ENDED:BOTH=:FIRST=:NONE=
+ *                                 copies while another processor takes a page away, then one with a lower address,
+ *                                 and gives them back the other way round. So there is no moment at which only the
+ *                                 second one is there. How many copies had both, only the first, and none. Before
+ *                                 that: the process passes as another one if its top table leads elsewhere
  *   IP:COPY:HOLD:COPIES=:CLOSING=:WORK=:PAUSE=:SOON=
  *                                 the longest of all, in units of 100 ns: until all were out, and behind that;
  *                                 the shortest time from the end of a hold to the next one; orders that were
@@ -42,8 +52,8 @@
  *
  * A failure is a line IP:COPY:FAIL and a stop: "COPY TORN" (pages of two moments, or a page that is not that of
  * its entry); "HIDDEN PAGE COPIED"; "COPY LIST" (another record than the tables say); "COPY PAGE" (other bytes);
- * "COPY PARTS" (a page twice, or none, or no end); "COPY HALF" (some pages of a process that was there or was
- * not); "COPY MOVED" (another process passed as the same one, or the other way round); "COPY HOLD LONG";
+ * "COPY PARTS" (a page twice, or none, or no end); "COPY HALF" (pages that were there at no moment together, in
+ * ENDED); "COPY MOVED" (another process passed as the same one, or the other way round); "COPY HOLD LONG";
  * "COPY NO PAUSE" (the next hold came too early); "COPY TOO SOON" (it does not come at all);
  * "COPY EXITS" (one while nothing was asked for); "COPY IDLE" (a processor got nothing done, or the pages did
  * not change, before more than half of the copies: they would show nothing then);
@@ -55,6 +65,7 @@ void ip_fixture_copy(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_
 enum {
     CoPasses = 2000,  /**< of SILENT */
     CoCopies = 200,   /**< of EQUAL, SLEEP and ENDED */
+    CoStarts = 50,    /**< of START, behind the INIT and behind the STARTUP */
     CoTicks = 3,      /**< that each timer has to make behind the last copy */
     CoPartsMost = 200,/**< until PARTS gives up */
     CoSoonMost = 5000,/**< ms until an order has to be taken: more than a hold with the longest closing */
@@ -85,7 +96,7 @@ enum {
 /** The process, in pages from CO_AT on. */
 typedef enum {
     CoAtCode, CoAtFirst, CoAtNext, CoAtFlip, CoAtShared, CoAtLeaf, CoAtData, CoAtZeros,
-    CoAtAbsent,               /**< two with the same entry, as a page file leaves it */
+    CoAtAbsent,               /**< two that are not present, with the same entry */
     CoAtDevice = CoAtAbsent + 2, CoAtHidden,
     CoAtFarFirst = 16, CoAtBetween, CoBetween = 64, CoAtFarNext = CoAtBetween + CoBetween,
     CoAtLarge = 512,
@@ -233,6 +244,13 @@ static inline const char *co_equal(const uint32_t near[2], const uint32_t far[2]
 {
     return near[0] == near[1] && far[0] == far[1] && near[0] == far[0] && count - near[0] <= 1 ? 0 : "COPY TORN";
 }
+/** One copy of ENDED: from CoAtFarFirst to CoAtFarNext, whose entries the other processor takes away.
+ * @param first,last the pages of the first and the last record, from CO_AT on. */
+static inline const char *co_half(uint64_t kept, uint64_t first, uint64_t last)
+{
+    const int has_first = first == CoAtFarFirst, has_last = last == CoAtFarNext;
+    return kept == (uint64_t)CoBetween + has_first + has_last && kept == last - first + 1 && has_first >= has_last ? 0 : "COPY HALF";
+}
 /** The frame of a record, and the first word of its page, which is its own address. */
 static inline const char *co_own(uint64_t frame, uint64_t word) { return frame == word ? 0 : "COPY TORN"; }
 /** @param work units of 100 ns behind the time until all were out. */
@@ -244,7 +262,7 @@ static inline const char *co_pause(uint64_t pause, uint64_t hold)
 {
     return pause >= hold && pause >= IP_COPY_PAUSE - IP_COPY_PAUSE / 10 ? 0 : "COPY NO PAUSE";
 }
-/** @param times before how many of the CoCopies something has happened. A processor beneath another hypervisor
+/** @param times before how many of the copies something has happened. A processor beneath another hypervisor
  *              can stand still for longer than a pause, so not before all of them. */
-static inline const char *co_busy(uint64_t times) { return 2 * times >= CoCopies ? 0 : "COPY IDLE"; }
+static inline const char *co_busy(uint64_t times, uint64_t of) { return 2 * times >= of ? 0 : "COPY IDLE"; }
 #endif

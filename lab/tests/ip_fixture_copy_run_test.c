@@ -1,6 +1,5 @@
 /* Host test of firmware/ip_fixture_copy.c as it is, with the rules of its header: all parts in their order, on one,
- * two, four and eight processors, and at the end once more with a gate that does not close, which has to end in
- * COPY TORN.
+ * two, four and eight processors, and then with a gate that does not close in one part, which has to end there.
  *
  * The programs run in a small interpreter over the page tables that the fixture has made. Beneath them are the real
  * ip_copy.h and ip_copying.h; the lock, the gate and the guest's memory are made here (their own test is
@@ -8,6 +7,7 @@
  * not while the gate is closed. The time is made here and says nothing about a machine.
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_fixture_copy_run_test.c */
 #include <intrin.h>
+#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +26,9 @@ __declspec(dllimport) void __stdcall SwitchToFiber(void *fiber);
 static uint64_t cr3_read(void), tsc_now(void), msr_read(uint32_t msr);
 static void cr3_write(uint64_t value), others(void), msr_write(uint32_t msr, uint64_t value);
 static void id_read(int r[4]) { r[0] = r[1] = r[2] = r[3] = 0; } /* APIC ID 0 */
+static volatile long *failed_at; /* the first processor to fail notes it there, and for good */
+static long exchange(volatile long *at, long value) { const long was = *at; *at = value; failed_at = at; return was; }
+#define _InterlockedExchange(at, value) exchange(at, value)
 #define __readcr3() cr3_read()
 #define __writecr3(value) cr3_write(value)
 #define __readcr4() UINT64_C(0)
@@ -60,8 +63,9 @@ typedef struct { uint32_t cpus; struct { uint64_t hz; } clock; struct { uint64_t
 static struct {
     Cpu cpu[Most];
     uint64_t tsc;
-    uint32_t cpus, now;
-    int held, closed, open; /* open: the gate does not close */
+    uint32_t cpus, now, words; /* words: that the copies have read */
+    int held, closed;
+    const char *open, *stop; /* the part in which the gate does not close, and how that has to end; NULL: none */
     size_t used;
     char log[0x1000];
 } mc;
@@ -70,14 +74,14 @@ static IpHv board, *ip_hv = &board;
 static __declspec(align(4096)) uint8_t store[IP_TRACK_OWN + sizeof(IpCopy)];
 static __declspec(align(4096)) uint64_t flat[512], below_root[512]; /* one to one, in pages of 1 GiB */
 static __declspec(align(4096)) uint8_t memory[24 << 20], hidden[3][4096];
+static jmp_buf ended;
 
+/** Does the gate stay open now? */
+static int is_open(void) { return mc.open && !strcmp(part, mc.open); }
 __declspec(noreturn) static void lost(const char *why)
 {
-    if (mc.open && !strcmp(why, "COPY TORN")) {
-        puts("ip_fixture_copy_run: each part passes on 1, 2, 4 and 8 processors, and an open gate is COPY TORN");
-        exit(0);
-    }
-    printf("%.*sfailed: on %u processors: %s\n", (int)mc.used, mc.log, mc.cpus, why);
+    if (is_open() && !mc.now && !strcmp(why, mc.stop)) longjmp(ended, 1); /* processor 0 has the stack of main() */
+    printf("%.*sfailed: on %u processors, open in %s: %s\n", (int)mc.used, mc.log, mc.cpus, mc.open ? mc.open : "no part", why);
     exit(1);
 }
 static uint64_t cr3_read(void) { return mc.cpu[mc.now].cr3; }
@@ -113,7 +117,7 @@ static void others(void)
 
 /* ---- the copy ---- */
 static int ip_map_take(IpCpu *c, int quit) { (void)c; if (mc.held || !quit) lost("the lock"); return mc.held = 1; }
-static void ip_map_close(IpCpu *c) { (void)c; mc.closed = !mc.open; mc.tsc += 50; }
+static void ip_map_close(IpCpu *c) { (void)c; mc.closed = !is_open(); mc.tsc += 50; }
 static void ip_map_done(int changed) { if (!mc.held || changed) lost("the lock"); mc.held = mc.closed = 0; }
 static uint64_t copy_ticks(const void *clock, uint64_t units) { (void)clock; return units; }
 static uint64_t copy_deadline(const void *clock, uint64_t units) { (void)clock; return mc.tsc + units; }
@@ -121,9 +125,10 @@ static int copy_due(uint64_t end) { return mc.tsc >= end; }
 static int ip_guest_word(IpCpu *c, uint64_t at, uint64_t *value)
 {
     (void)c;
-    if (!mc.held || (board.cpus > 1 && !mc.closed && !mc.open)) lost("a word without a hold");
+    if (!mc.held || (board.cpus > 1 && !mc.closed && !is_open())) lost("a word without a hold");
     if (at < (uint64_t)memory || at >= (uint64_t)memory + sizeof memory) return 0;
-    if (!(++mc.tsc % 64) && mc.open) others();
+    ++mc.tsc;
+    if (!(++mc.words % 61) && is_open()) others(); /* no part of a page: else the others are at the same step for each entry */
     *value = *(const uint64_t *)at;
     return 1;
 }
@@ -278,7 +283,7 @@ uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
     return value;
 }
 
-/** Each verdict refuses what it is there for: the runs above it show good copies only, but for the open gate. */
+/** Each verdict refuses what it is there for: the runs show good copies only, but for the open gate. */
 static void verdicts(void)
 {
     static const uint32_t seven[2] = {7, 7}, eight[2] = {8, 8}, torn[2] = {7, 8};
@@ -289,7 +294,12 @@ static void verdicts(void)
     if (co_hold(IP_COPY_HOLD) || !co_hold(CoHoldTimes * IP_COPY_HOLD + 1)) lost("co_hold()");
     if (co_pause(IP_COPY_PAUSE, 5) || co_pause(3 * IP_COPY_PAUSE, 3 * IP_COPY_PAUSE)) lost("co_pause() refuses a pause");
     if (!co_pause(IP_COPY_PAUSE / 2, 5) || !co_pause(3 * IP_COPY_PAUSE, 3 * IP_COPY_PAUSE + 1)) lost("co_pause() takes none");
-    if (co_busy(CoCopies / 2) || !co_busy(CoCopies / 2 - 1)) lost("co_busy()");
+    if (co_busy(4, 8) || co_busy(5, 9) || !co_busy(3, 8) || !co_busy(4, 9)) lost("co_busy()");
+    const uint64_t first = CoAtFarFirst, last = CoAtFarNext, all = last - first + 1;
+    if (co_half(all, first, last) || co_half(all - 1, first, last - 1) || co_half(all - 2, first + 1, last - 1))
+        lost("co_half() refuses a good copy");
+    if (!co_half(all - 1, first + 1, last) || !co_half(all - 1, first, last) || !co_half(0, ~UINT64_C(0), ~UINT64_C(0)) ||
+        !co_half(all - 2, first, last - 2) || !co_half(all - 2, first + 2, last)) lost("co_half() takes half of a copy");
     const uint64_t entry = 0x5007;
     const CoWant want = {CoAtFirst, 2, IpCopyKept, 7, 12}, away = {CoAtHidden, 1, IpCopyRefused, 7, 12};
     const IpCopyRecord good = {.linear = CO_AT + 0x1000 * CoAtFirst, .frame = 0x5000, .entry = entry, .pages = 1, .copy = 1, .what = IpCopyKept, .rights = 7, .shift = 12};
@@ -312,7 +322,9 @@ static void verdicts(void)
 int main(void)
 {
     static const char *const parts[] = {"SILENT:EXITS=0000000000000000", "EQUAL:", "SLEEP:", "START:", "LIST:", "FRAMES:", "PARTS:", "ENDED:", "HOLD:"};
-    static const uint32_t machines[] = {1, 2, 4, Most, 4}; /* the last one with the open gate */
+    static const struct { uint32_t cpus; const char *open, *stop; } machines[] = {
+        {1}, {2}, {4}, {Most}, {2, "EQUAL", "COPY TORN"}, {4, "EQUAL", "COPY TORN"}, {4, "SLEEP", "COPY TORN"}, {4, "START", "COPY TORN"},
+        {2, "ENDED", "COPY HALF"}, {4, "ENDED", "COPY HALF"}};
     static const uint32_t ids[Most] = {0, 1, 2, 3, 4, 5, 6, 7};
     void *const first = ConvertThreadToFiber(0);
     verdicts();
@@ -327,14 +339,21 @@ int main(void)
     vmcb(0x668, 0x0007040600070406);
     for (unsigned n = 0; n < sizeof machines / sizeof machines[0]; ++n) {
         const IpFixtureSmp with = {.start_page = Start, .memory = (uint64_t)memory, .memory_bytes = sizeof memory,
-                                   .ids = ids, .cpus = machines[n]};
+                                   .ids = ids, .cpus = machines[n].cpus};
         memset(&mc, 0, sizeof mc);
         memset(store, 0, sizeof store);
-        mc.cpus = machines[n];
-        mc.open = n + 1 == sizeof machines / sizeof machines[0];
+        if (failed_at) *failed_at = 0;
+        copies = soon = longest_closing = longest_work = 0; /* the loader does that */
+        mc.cpus = machines[n].cpus;
+        mc.open = machines[n].open;
+        mc.stop = machines[n].stop;
         mc.cpu[0].fiber = first;
         mc.cpu[0].cr3 = (uint64_t)flat;
         board = (IpHv){.cpus = mc.cpus, .clock = {Hz}, .map = {UINT64_C(1) << 48}, .track = store};
+        if (setjmp(ended)) {
+            for (uint32_t i = 1; i < mc.cpus; ++i) if (mc.cpu[i].fiber) DeleteFiber(mc.cpu[i].fiber);
+            continue;
+        }
         ip_fixture_copy(&with, send);
         if (mc.open) lost("an open gate has passed");
         const char *line = mc.log;
@@ -346,5 +365,6 @@ int main(void)
         if (*line) lost("more lines than parts");
         for (uint32_t i = 1; i < mc.cpus; ++i) DeleteFiber(mc.cpu[i].fiber);
     }
-    return 1;
+    puts("ip_fixture_copy_run: each part passes on 1, 2, 4 and 8 processors, and an open gate ends four of them");
+    return 0;
 }

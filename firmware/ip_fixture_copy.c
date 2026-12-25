@@ -14,7 +14,7 @@ typedef enum {
     CoGoSilent = 1, /**< CoPasses turns, and count the exits */
     CoGoProgram,    /**< run the program until `leave`, with interrupts */
     CoGoSleep,      /**< sleep until then, with interrupts */
-    CoGoEnds        /**< take the process away and give it back until then */
+    CoGoEnds        /**< take two pages away and give them back until then */
 } CoGo;
 /** One processor, at the start of its block. */
 typedef struct {
@@ -105,14 +105,21 @@ static void step(CoCpu *me, CoGo what)
     }
     case CoGoProgram: run_on(me, CO_AT, DlUser); break;
     case CoGoSleep: run_on(me, CO_AT + CoSleepAt, DlKernel); break;
-    case CoGoEnds:
+    case CoGoEnds: { /* the program uses neither of them */
+        volatile uint64_t *const first = table(CoLeaf) + CoAtFarFirst, *const last = table(CoLeaf) + CoAtFarNext;
+        const uint64_t entry = *first, behind = *last;
         while (!me->leave) {
-            table(CoTopBare)[CoEntry] = 0;
+            *last = 0;
             _mm_pause();
-            table(CoTopBare)[CoEntry] = co_frame(&where, CoSecond) | 7;
+            *first = 0;
+            _mm_pause();
+            *first = entry;
+            _mm_pause();
+            *last = behind;
             _mm_pause();
         }
         break;
+    }
     }
 }
 void dl_main(DlHead *head)
@@ -199,19 +206,23 @@ static uint32_t equal(void)
     judge(co_own(frame, ask_part(IpCopyTellPage, copy_of(flip), 0)), frame, record(flip, CoEntryOf));
     return a[0];
 }
+/** Another one. @return 1: the number is not the last one. */
+static unsigned changes(uint32_t *last)
+{
+    const uint32_t was = *last;
+    return (*last = equal()) != was;
+}
 static void check_equal(const char *name, int sleep)
 {
     uint64_t ticks = 0, changed = 0, least = CoCopies;
-    uint32_t last = 0;
+    uint32_t last = ~0u;
     part = name;
     for (uint32_t i = 1; i < cpus; ++i) cpu_of(i)->ran = 0;
     /* One runs the program while the others sleep, if there is one to spare. */
     for (uint32_t i = 1; i < cpus; ++i) begin(i, sleep && (i > 1 || cpus == 2) ? CoGoSleep : CoGoProgram);
     for (unsigned n = 0; n < CoCopies; ++n) {
         if (cpus == 1) one_turn(cpu_of(0), 0);
-        const uint32_t now = equal();
-        changed += !n || now != last;
-        last = now;
+        changed += changes(&last);
         for (uint32_t i = 1; i < cpus; ++i) {
             CoCpu *c = cpu_of(i);
             const uint64_t did = c->passes + c->ticks;
@@ -226,10 +237,10 @@ static void check_equal(const char *name, int sleep)
     /* Before the verdicts: a processor that does not come back and a program that stands still look alike in CHANGED. */
     ip_say("IP:COPY:"); ip_say(name); field(":COPIES=", CoCopies); field(":CHANGED=", changed); field(":RAN=", least);
     field(":TICKS=", ticks); ip_say("\r\n");
-    if (!sleep || cpus > 2) judge(co_busy(changed), changed, last); /* else nobody runs the program */
+    if (!sleep || cpus > 2) judge(co_busy(changed, CoCopies), changed, last); /* else nobody runs the program */
     for (uint32_t i = 1; i < cpus; ++i) { /* each interrupt has asked for the next one: with one lost there is no other */
         const uint64_t was = cpu_of(i)->ticks;
-        const char *why = co_busy(cpu_of(i)->ran);
+        const char *why = co_busy(cpu_of(i)->ran, CoCopies);
         if (why) fail(i, why, cpu_of(i)->ran, was);
         for (const uint64_t start = ask(IpAskClock); cpu_of(i)->ticks - was < CoTicks; wait_us(50))
             if (ask(IpAskClock) - start > ms(1000)) fail(i, "COPY TICK LOST", was, cpu_of(i)->ticks);
@@ -237,28 +248,37 @@ static void check_equal(const char *name, int sleep)
     finish();
 }
 
-/** Start the last processor out of dl_main() once more, as dl_start() does, with a copy behind each message. */
+/** Start the last processor out of dl_main() once more, as dl_start() does, with copies behind each message. The
+ * second one runs the program meanwhile, if it is not the last. */
 static void check_start(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_t low))
 {
     int r[4];
-    uint32_t id = 0;
+    uint32_t id = 0, last = ~0u;
     DlHead *h = &cpu_of(cpus - 1)->head;
     const uint64_t before = copies;
+    uint64_t changed = 0, made;
     part = "START";
+    if (cpus > 2) begin(1, CoGoProgram);
     __cpuid(r, 1);
     for (uint32_t i = 0; i < with->cpus; ++i) if (with->ids[i] != (uint32_t)r[1] >> 24) id = with->ids[i];
     judge(ip_start_build((uint8_t *)with->start_page, with->start_page, __readcr3(), (uint64_t)dl_enter, (uint64_t)h), 0, 0);
     send(id, sg_icr(SgInit, 0, 0));
-    (void)equal();
+    for (unsigned n = 0; n < CoStarts; ++n) changed += changes(&last);
     wait_us(10000);
     dl_prepare(h, cpus - 1);
     send(id, sg_icr(SgStartup, 0, ip_start_vector(with->start_page)));
-    (void)equal();
+    changed += changes(&last);
     wait_us(200);
     send(id, sg_icr(SgStartup, 0, ip_start_vector(with->start_page)));
-    for (const uint64_t start = ask(IpAskClock); !h->here; (void)equal())
-        if (ask(IpAskClock) - start > ms(1000)) fail(cpus - 1, "COPY NOT STARTED", id, 0);
-    field("IP:COPY:START:COPIES=", copies - before); ip_say("\r\n");
+    const uint64_t start = ask(IpAskClock);
+    while (!h->here || copies - before < 2 * CoStarts) {
+        if (!h->here && ask(IpAskClock) - start > ms(1000)) fail(cpus - 1, "COPY NOT STARTED", id, 0);
+        changed += changes(&last);
+    }
+    made = copies - before;
+    field("IP:COPY:START:COPIES=", made); field(":CHANGED=", changed); ip_say("\r\n");
+    if (cpus > 2) judge(co_busy(changed, made), changed, made);
+    finish();
 }
 
 /** Are the 4 KiB of a copy those of a page that nobody changes? */
@@ -352,11 +372,11 @@ static void check_moved(uint64_t entry, uint64_t moved, uint64_t records)
     if (TOLD(moved) != moved) fail(0, "COPY MOVED", TOLD(moved), moved);
     if (TOLD(end) != IpCopyDone || TOLD(records) != records) fail(0, "COPY LIST", TOLD(records), records);
 }
-/** A process that ends between two copies, and in the middle of them. */
+/** A process that ends between two copies, and pages that go and come while they are made. */
 static void check_ended(void)
 {
     const uint64_t entry = co_frame(&where, CoSecond) | 7, all = CoBetween + 2;
-    uint64_t whole = 0, none = 0;
+    uint64_t had[3] = {0}; /* so many of the two pages */
     part = "ENDED";
     copy(CoTopRun, 0, 1);
     check_moved(entry, ~UINT64_C(0), all); /* the last copy was of another top table */
@@ -367,13 +387,12 @@ static void check_ended(void)
     if (cpus > 1) begin(1, CoGoEnds);
     for (unsigned n = 0; cpus > 1 && n < CoCopies; ++n) {
         copy(CoTopBare, CoAtFarFirst, CoAtFarNext + 1);
-        const uint64_t kept = TOLD(kept);
-        if (kept && kept != all) fail(0, "COPY HALF", kept, n);
-        if (kept) ++whole; else ++none;
+        const uint64_t kept = TOLD(kept), first = (record(1, CoLinear) - CO_AT) >> 12, last = (record(TOLD(records), CoLinear) - CO_AT) >> 12;
+        judge(co_half(kept, first, last), kept, first << 32 | last);
+        ++had[kept - CoBetween];
     }
     finish();
-    table(CoTopBare)[CoEntry] = entry;
-    field("IP:COPY:ENDED:WHOLE=", whole); field(":NONE=", none); ip_say("\r\n");
+    field("IP:COPY:ENDED:BOTH=", had[2]); field(":FIRST=", had[1]); field(":NONE=", had[0]); ip_say("\r\n");
 }
 
 void ip_fixture_copy(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_t low))
