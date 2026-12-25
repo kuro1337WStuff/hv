@@ -63,7 +63,7 @@ C_O2 = """amd_vi_dte amd_vi_enable amd_vi_ivrs amd_vi_pt com_pm1_scalar_io exit_
 ip_acpi ip_admit ip_alike ip_apic_store ip_clock ip_cost ip_cost_run ip_event ip_exit ip_fixture_delivery ip_fixture_smp ip_gate ip_image ip_log ip_log_pci ip_look ip_look_boot ip_look_link ip_look_net ip_look_page ip_look_smbios ip_mov_store ip_pci_hide ip_pci_way ip_port ip_reset ip_smp ip_start_page
 ip_debug ip_fixture_breakpoint ip_fixture_serial ip_fixture_view ip_listen ip_order ip_orders ip_state ip_tables ip_uart
 ip_view ip_volume ip_walk ip_watch
-ip_shut
+ip_shut ip_shut_moves
 linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_discovery optical_read10
 optical_select page_fixture_entry pit_channel2 pit_quick pit_shared pit_uart_pic platform_clock platform_s5 platform_s5_tx
 power_event power_request power_sci power_tables q35_rtc shared_sci_pic stock_apstart stock_board_lock stock_clock
