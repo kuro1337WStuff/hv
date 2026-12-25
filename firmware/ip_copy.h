@@ -5,7 +5,8 @@
  * until it opens. Nothing of the guest runs then, so all that one hold reads was there at the same moment:
  *
  *   it runs guest code       a kick gets it out between two instructions, or between two steps of a repeated
- *                            string instruction, which can be interrupted there (p. 713)
+ *                            string instruction. Such a one can be interrupted (p. 713); that this is between
+ *                            two steps is an inference
  *   it is in a delivery      the exit interrupts it (p. 993), and behind the hold it is made again (ip_event.h).
  *                            A part of its frame can be on the stack by then: an inference, no page says it
  *   an interrupt is pending  it stays so: an exit clears GIF (p. 991), which holds it (p. 1015). A wait sets GIF

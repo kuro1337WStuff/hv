@@ -520,8 +520,9 @@ static inline int ip_track_listens(const IpTrack *t, uint32_t cpu, int in)
  *
  * Code at CPL 0 can put the exit off, with IF = 0 (24593 Rev. 3.46, physical p. 708) or with a high CR8
  * (pp. 731, 1018). If it is such code which opens the page, all processors listen, and the closing takes the opener
- * out of the guest with an NMI, which no TPR holds back (p. 1123): open until the first interrupt of any
- * processor behind `last`. On a machine with one processor nobody can do that: open until the code lets
+ * out of the guest with an NMI: open until the first interrupt of any processor behind `last`. That no TPR
+ * holds an NMI back is an inference: it cannot be masked (p. 713), and the APIC sends it directly to the core
+ * (p. 1123). On a machine with one processor nobody can do that: open until the code lets
  * interrupts in or exits by itself. The same holds for code that opens the page at CPL 3 and goes on in a
  * kernel that keeps interrupts away, while no other processor is in W. The longest opening is counted for
  * each page, so that shows. */
