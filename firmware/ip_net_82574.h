@@ -367,7 +367,7 @@ static inline const char *ip_net_start(IpNet *n, uint64_t config, uint64_t regis
 
     /* Our addresses are in place: from here on the chip may start transfers. */
     if (!ip_net_command(n, 1)) return "NET COMMAND";
-    /* TCTL (p. 83, 348): EN, PSP, CT 15, COLD 63, RRTHRESH as after a reset, one request at a time. */
+    /* TCTL (p. 83, 348, 349): EN, PSP, CT 15, COLD 63, RRTHRESH as after a reset, one request at a time. */
     IP_NET_WRITE(n, IpNetTctl, 1 << 29 | 63 << 12 | 15 << 4 | 1 << 3 | 1 << 1);
     IP_NET_WRITE(n, IpNetRdt, IpNetPlaces - 1);
     /* RCTL (p. 331 to 333), last (p. 83): EN, broadcast, 2048 bytes, no pause frames, without the check
