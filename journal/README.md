@@ -8,6 +8,10 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[496 · Windows and the closed device, with the power-off seen](trials/496.md) — `feature/link-hide` at `40fd2b6a`.** One PCI function of 47 is missing, the closed one. A machine that Windows wants to switch off is held. As declared.
+
+**[495 · The closed device, at the commit that is merged](trials/495.md) — `feature/link-hide` at `40fd2b6a`.** Eleven boots as declared.
+
 **[491 · Windows does not find the closed device](trials/491.md) — `feature/link-hide` at `593e24c9`.** A driver of ours finds 46 of 47 PCI functions on two ways; the closed one is missing and nothing else differs. As declared.
 
 **[490 · The closed device, behind the review](trials/490.md) — `feature/link-hide` at `593e24c9`.** Eight boots as declared.
