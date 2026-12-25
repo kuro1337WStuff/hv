@@ -364,7 +364,8 @@ static const struct { const char *word, *what; int asked; } never[] = {
     {"ip_mmcfg_write", "a configuration write"}, {"IP_WAY_WRITE", "a configuration write"},
     {"ip_way_back", "configuration writes"}, {"ip_pci_log_way", "configuration writes"},
     {"IP_PCI_OUT", "a port write"}, {"ip_pci_out", "a port write"}, {"ip_pci_port(", "port writes for a guest"},
-    {"AllocatePages", "takes memory for good"}, {"ConnectController", "starts drivers"},
+    {"AllocatePages", "takes memory for good"}, {"ConnectController", "starts drivers"}, {"DisconnectController", "stops drivers"},
+    {"->OpenProtocol(", "can stop a driver"}, {"hide_build(", "closes a device"}, {"shut_build(", "closes a device"},
     {"LoadImage", "starts an image"}, {"StartImage", "starts an image"}, {"EFI_PCI_ROOT_BRIDGE", "configuration writes"},
     {"Pci.Write", "a configuration write"}, {"Io.Write", "a port write"}, {"Mem.Write", "a memory write"},
     {"SerialNumber", "serial numbers"}, {"EFI_SMBIOS", "changes the SMBIOS table"}, {"SetBarAttributes", "changes a BAR"},
@@ -507,14 +508,16 @@ static void check_never(void)
     check_source("firmware/ip_log_card.h", 0); /* shared with ip_loader.c, as the next three */
     check_source("firmware/ip_firmware.h", 0);
     check_source("firmware/ip_same.h", 0);
+    check_source("firmware/ip_shut_ask.h", 0);
     check_source("firmware/ip_ask.h", 1);
     check_ask();
     /* The headers it takes code from: inline functions there write no register either. */
     static const char *const headers[] = {
         "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_alike.h", "firmware/ip_ask.h", "firmware/ip_clock.h",
         "firmware/ip_firmware.h", "firmware/ip_log_pci.h", "firmware/ip_look_boot.h", "firmware/ip_look_link.h",
-        "firmware/ip_look_net.h", "firmware/ip_look_page.h", "firmware/ip_look_smbios.h", "firmware/ip_map.h",
-        "firmware/ip_msr.h", "firmware/ip_same.h", "firmware/ip_state.h", "firmware/ip_tables.h", "firmware/ip_volume.h", "firmware/stock_memory_type.h"};
+        "firmware/ip_look_net.h", "firmware/ip_look_page.h", "firmware/ip_look_shut.h", "firmware/ip_look_smbios.h", "firmware/ip_map.h",
+        "firmware/ip_msr.h", "firmware/ip_same.h", "firmware/ip_shut.h", "firmware/ip_shut_ask.h", "firmware/ip_shut_moves.h",
+        "firmware/ip_shut_record.h", "firmware/ip_state.h", "firmware/ip_tables.h", "firmware/ip_volume.h", "firmware/stock_memory_type.h"};
     static const char *const writes[] = {"__writemsr", "__writecr", "__wbinvd", "__invd", "__svm_", "__out"};
     for (unsigned h = 0; h < sizeof headers / sizeof headers[0]; ++h) {
         const char *text = source(headers[h], 1);
@@ -534,8 +537,8 @@ static void check_never(void)
           times(card, "Attributes(io, EfiPciIoAttributeOperationEnable, EFI_PCI_IO_ATTRIBUTE_IO, 0)") == 1 &&
           times(card, "Attributes(switched, EfiPciIoAttributeOperationDisable, EFI_PCI_IO_ATTRIBUTE_IO, 0)") == 1);
     /* The SMBIOS table goes to the walk and nowhere else, and that hands out four types
-     * (ip_look_smbios_test.c). Of a boot entry the raw bytes go to ip_boot_option() only. */
-    const char *names = strstr(c, "static void look_names(void)"), *entry = strstr(c, "static void see_boot(");
+     * (ip_look_smbios_test.c). Of a load option the raw bytes go to ip_boot_option() only. */
+    const char *names = strstr(c, "static void look_names(void)"), *entry = strstr(c, "static void see_option(");
     CHECK(names && times(c, "ip_smbios_walk(") == 1 && strstr(names, "ip_smbios_walk(table, bytes, see_named, 0, &count)"));
     CHECK(entry && times(c, "ip_boot_option(") == 1 && strstr(entry, "ip_boot_option(value, (uint32_t)size, &o)"));
     static char body[4000];
@@ -544,7 +547,7 @@ static void check_never(void)
     if (close && close - entry < (ptrdiff_t)sizeof body) {
         memcpy(body, entry, (size_t)(close - entry)); /* its size, its reading, its parsing: no fourth use */
         CHECK(times(body, "value") == 4 && strstr(body, "static uint8_t value[4096];") && strstr(body, "sizeof value;") &&
-              strstr(body, "&global_variable, 0, &size, value)"));
+              strstr(body, "GetVariable(name, guid, 0, &size, value)"));
     }
     /* Nothing comes to the screen past the count of its rows but the questions and PART. */
     CHECK(times(c, "OutputString(") == 1 && times(c, "screen(") == 6);
@@ -555,6 +558,9 @@ static void check_never(void)
     CHECK(times(c, "(const volatile uint64_t *)") == 2 && before(c, "if (!u->enabled) return", "(u->base + 0x18)") &&
           before(c, "stock_memory_pat_index(&view, u->base) < 0) return", "(u->base + 0x18)") &&
           before(c, "stock_mtrr_type(&memory.mtrr, u->base) & 7) return", "(u->base + 0x18)"));
+    /* The answer about `link` is the loader's: its rule for the place, and its two steps in its order. */
+    CHECK(strstr(c, "why = ip_shut_way(l, link_port.at, link_port.visible, s);") && times(c, "shut_choose(") == 1 &&
+          times(c, "shut_ask(") == 1 && before(c, "shut_choose(", "shut_ask(") && strstr(c, "if (!ask_have) return \"NOT ASKED\";"));
     /* MSVC's __cpuid and __readmsr read only; nothing else reaches the processor. */
     CHECK(strstr(c, "return EFI_ABORTED;") && !strstr(c, "return EFI_SUCCESS;"));
     /* The build links the access routines and nothing else. ip_pci_hide.h and ip_pci_way.h hold
@@ -606,6 +612,14 @@ static void check_object(const uint8_t *obj, size_t size)
     CHECK(imports == 4);
 }
 
+/** Are the bytes at `i` the distance of a near CALL or JMP (E8h, E9h) that ends in the same code? Such a
+ * distance can look like an instruction: E8 0F 30 00 00 calls what is 300Fh further on. */
+static int is_distance(const uint8_t *efi, uint32_t start, uint32_t length, uint32_t i)
+{
+    if (i == start || i + 4 > start + length || (efi[i - 1] != 0xe8 && efi[i - 1] != 0xe9)) return 0;
+    const int64_t target = (int64_t)i + 4 + (int32_t)le32(efi + i);
+    return target >= (int64_t)start && target < (int64_t)start + length;
+}
 /** Instructions that the image must not hold. WRMSR stands once: ip_msr_write(), which
  * is linked with ip_msr_read() and which the object above does not ask for. */
 static void check_image(const uint8_t *efi, size_t size)
@@ -623,7 +637,8 @@ static void check_image(const uint8_t *efi, size_t size)
         const uint32_t length = le32(h + 8) < le32(h + 16) ? le32(h + 8) : le32(h + 16), start = le32(h + 20);
         ++code;
         for (uint32_t i = start; i + 3 <= start + length && i + 3 <= size; ++i)
-            for (unsigned o = 0; o < sizeof op / sizeof op[0]; ++o) counted[o] += !memcmp(efi + i, op[o].byte, op[o].length);
+            for (unsigned o = 0; o < sizeof op / sizeof op[0]; ++o)
+                counted[o] += !memcmp(efi + i, op[o].byte, op[o].length) && !is_distance(efi, start, length, i);
     }
     CHECK(code);
     for (unsigned o = 0; o < sizeof op / sizeof op[0]; ++o)
