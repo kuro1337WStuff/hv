@@ -770,6 +770,7 @@ HOST_CASES = (
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0'),
     ('stock_exit_profile', '/DHV_BUILD_DEBUG=0 /DHV_WITH_EXIT_PROFILE=1'),
     ('stock_exit_profile', '/DHV_WITH_EXIT_PROFILE=0'),
+    ('ip_hmac', ''), ('ip_hmac', '/O1 /GS-'),  # as the firmware is built: what stays on the stack depends on it
     ('stock_clock_fault', ''),
     ('stock_hypercall', ''), ('stock_hypercall', '/DHV_STOCK_SMP=2'),
     ('stock_hypercall', '/DHV_STOCK_SMP=2 /DHV_DBG_BOOT=0'),
