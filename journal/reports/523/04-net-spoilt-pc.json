@@ -1,0 +1,22 @@
+{
+ "answered": 1473,
+ "missing": [],
+ "tries": {
+  "1": 1459,
+  "2": 14
+ },
+ "late": 0,
+ "wrong": 18,
+ "first wrong": [
+  "68000000aea75a928024d366bad46f91 98 bytes",
+  "cb0000003d0aa5ecdccdbdc20bc65277 197 bytes",
+  "2e0100003610f59833246958fff7d5cb 296 bytes",
+  "91010000e1299afaae72d55c4415bd67 395 bytes",
+  "f4010000518e535b44efdc5dfc3b7c94 494 bytes",
+  "570200006e8918ff494423144d56e078 593 bytes",
+  "ba02000082427069f9d152b4f2994018 692 bytes",
+  "1d03000079717f9e3bd3effbe77bd1f3 791 bytes"
+ ],
+ "burst packets": 400,
+ "burst lost": 4
+}

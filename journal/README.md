@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[523 · The hypervisor's own network port: a driver for the Intel 82574L](trials/523.md) — `feature/link-card` at `367e4de6`.** Every packet comes back, and what is spoilt on purpose is found. Four boots as declared.
+
 **[509 · A program of Windows as it was at one moment](trials/509.md) — `feature/inplace-copy` at `a61675e6`.** A whole process in one hold, and no copy torn while the program writes. Two boots as declared.
 
 **[508 · A program of Windows at one moment, and a line that was cut too soon](trials/508.md) — `feature/inplace-copy` at `50167412`.** Not as declared: the copies are right, but the course stopped the machine before the last answer had come.
