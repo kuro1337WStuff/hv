@@ -1,0 +1,445 @@
+/** @file Host test of firmware/ip_shut_start.h on a firmware made here: volumes, variables, a PCI device
+ * with a driver, a keyboard. It asks what the loader does with every answer that firmware can give, in
+ * which order it lets the device go, and that nothing but the end of the test leaves link_stays().
+ *
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
+ *    /Ibuild\tools\edk2\MdePkg\Include\X64 lab\tests\ip_shut_start_test.c
+ * Add /DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=1 /DHV_IP_LINK_START=2 for the
+ * negative that does not ask the driver to go. */
+#include <Uefi.h>
+#include <Protocol/DevicePath.h>
+#include <Protocol/LoadedImage.h>
+#include <Protocol/PciIo.h>
+#include <Protocol/SimpleFileSystem.h>
+#include <setjmp.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef HV_IP_LINK_START
+#define HV_IP_LINK_START 0
+#endif
+static unsigned touched; /* the log is a text here, and nothing may use a port or an MSR */
+static uint8_t touch(uint32_t what) { (void)what; ++touched; return 0xff; }
+#define IP_LOG_IN(port) touch(port)
+#define IP_LOG_OUT(port, value) ((void)(value), (void)touch(port))
+#define IP_MSR_READ(msr, value) ((void)(value), touch(msr) != 0)
+#define IP_MSR_WRITE(msr, value) ((void)(value), touch(msr) != 0)
+#include "../../firmware/ip_image.h"
+#include "../../firmware/ip_look.h"
+
+static int failures;
+#define CHECK(x) do { if (!(x)) { printf("FAIL: line %d: %s\n", __LINE__, #x); ++failures; } } while (0)
+
+/* ---- what ip_loader.c has in front of the header ---- */
+static EFI_BOOT_SERVICES boot_services, *bs = &boot_services;
+static IpLog ip_log; /* no ports: ip_log_drain() does nothing */
+static char said[65536], shown[8192];
+static void ip_out(const char *text) { strcat_s(said, sizeof said, text); }
+static void ip_field(const char *name, uint64_t value)
+{
+    char digits[17];
+    ip_log_digits(value, digits);
+    ip_out(name); ip_out(digits);
+}
+static void screen(const char *text) { strcat_s(shown, sizeof shown, text); }
+static int same_guid(const EFI_GUID *a, const EFI_GUID *b) { return !memcmp(a, b, sizeof *a); }
+static uint32_t ip_card_read(void *ctx, uint32_t address);
+#include "../../firmware/ip_shut_start.h"
+
+static unsigned lines(const char *text)
+{
+    unsigned n = 0;
+    for (const char *at = said; (at = strstr(at, text)) != 0; ++at) ++n;
+    return n;
+}
+
+/* ---- the firmware ---- */
+typedef struct {
+    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL fs;
+    EFI_FILE_PROTOCOL root;
+    EFI_STATUS opens, windows, standard; /* what the volume and the two files answer */
+} Volume;
+static Volume volume[3];
+static UINTN volumes;
+static int files; /* open now */
+typedef struct { CHAR16 name[24]; EFI_GUID guid; EFI_STATUS status; UINTN size; uint8_t data[512]; } Variable;
+static Variable variable[40];
+static unsigned variables, asked;
+static int endless;
+static EFI_STATUS last_name;
+typedef struct {
+    EFI_PCI_IO_PROTOCOL io;
+    UINTN segment, bus, device, function;
+    uint32_t command;
+    int drivers, stays, sticky;
+    EFI_STATUS gone, told;
+} Device;
+static Device device[2];
+static UINTN devices;
+static char events[32]; /* D driver sent away, I asked who holds it, M and N bus mastering off and on, W watchdog, R reset */
+static void event(char c) { const size_t n = strlen(events); if (n + 1 < sizeof events) events[n] = c; }
+static uint8_t own_volume[64], own_file[128];
+static EFI_GUID fs_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, pci_guid = EFI_PCI_IO_PROTOCOL_GUID;
+static EFI_GUID path_guid = EFI_DEVICE_PATH_PROTOCOL_GUID, global = EFI_GLOBAL_VARIABLE, vendor = {1, 2, 3, {4}};
+
+static EFI_STATUS EFIAPI file_close(EFI_FILE_PROTOCOL *file) { (void)file; --files; return EFI_SUCCESS; }
+static EFI_FILE_PROTOCOL some_file = {.Close = file_close};
+static EFI_STATUS EFIAPI file_open(EFI_FILE_PROTOCOL *root, EFI_FILE_PROTOCOL **file, CHAR16 *name, UINT64 mode, UINT64 attributes)
+{
+    const Volume *v = (const Volume *)((const uint8_t *)root - offsetof(Volume, root));
+    const int windows = !wcscmp(name, L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi");
+    if (!windows && wcscmp(name, L"\\EFI\\BOOT\\BOOTX64.EFI")) return EFI_NOT_FOUND;
+    if (mode != EFI_FILE_MODE_READ || attributes) { CHECK(!"opened for reading only"); return EFI_ACCESS_DENIED; }
+    const EFI_STATUS status = windows ? v->windows : v->standard;
+    if (status == EFI_SUCCESS) { *file = &some_file; ++files; }
+    return status;
+}
+static EFI_STATUS EFIAPI volume_open(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs, EFI_FILE_PROTOCOL **root)
+{
+    Volume *v = (Volume *)fs;
+    if (v->opens == EFI_SUCCESS) { *root = &v->root; ++files; }
+    return v->opens;
+}
+static EFI_STATUS EFIAPI locate(EFI_LOCATE_SEARCH_TYPE type, EFI_GUID *guid, VOID *key, UINTN *count, EFI_HANDLE **handles)
+{
+    const int fs = same_guid(guid, &fs_guid);
+    (void)key;
+    CHECK(type == ByProtocol && (fs || same_guid(guid, &pci_guid)));
+    *count = fs ? volumes : devices;
+    if (!*count) return EFI_NOT_FOUND;
+    *handles = malloc(*count * sizeof **handles);
+    for (UINTN i = 0; *handles && i < *count; ++i) (*handles)[i] = fs ? (EFI_HANDLE)&volume[i] : (EFI_HANDLE)&device[i];
+    return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI handle(EFI_HANDLE of, EFI_GUID *guid, VOID **interface)
+{
+    if (same_guid(guid, &path_guid)) { *interface = own_volume; return of == &volume[0] ? EFI_SUCCESS : EFI_UNSUPPORTED; }
+    *interface = of; /* the protocol is the first member of both */
+    return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI free_pool(VOID *at) { free(at); return EFI_SUCCESS; }
+
+static EFI_STATUS EFIAPI next_name(UINTN *size, CHAR16 *name, EFI_GUID *guid)
+{
+    unsigned i = 0;
+    ++asked;
+    if (name[0]) while (i < variables && (wcscmp(variable[i].name, name) || !same_guid(&variable[i].guid, guid))) ++i;
+    if (name[0]) ++i;
+    if (i >= variables && endless) i = 0;
+    if (i >= variables) return last_name;
+    CHECK(*size >= sizeof variable[i].name);
+    memcpy(name, variable[i].name, sizeof variable[i].name);
+    *guid = variable[i].guid;
+    return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI get_variable(CHAR16 *name, EFI_GUID *guid, UINT32 *attributes, UINTN *size, VOID *data)
+{
+    (void)attributes;
+    for (unsigned i = 0; i < variables; ++i) {
+        const Variable *v = &variable[i];
+        if (wcscmp(v->name, name) || !same_guid(&v->guid, guid)) continue;
+        if (v->status != EFI_SUCCESS) return v->status;
+        if (*size < v->size) return EFI_BUFFER_TOO_SMALL;
+        memcpy(data, v->data, v->size);
+        *size = v->size;
+        return EFI_SUCCESS;
+    }
+    return EFI_NOT_FOUND;
+}
+
+static uint32_t ip_card_read(void *ctx, uint32_t address)
+{
+    (void)ctx;
+    for (UINTN i = 0; i < devices; ++i)
+        if (address == ((uint32_t)(device[i].bus << 8 | device[i].device << 3 | device[i].function) << 8 | 4))
+            return device[i].command | 0x100000; /* the status register is above it */
+    return 0xffffffff;
+}
+static EFI_STATUS EFIAPI location(EFI_PCI_IO_PROTOCOL *io, UINTN *segment, UINTN *bus, UINTN *dev, UINTN *function)
+{
+    const Device *d = (const Device *)io;
+    *segment = d->segment; *bus = d->bus; *dev = d->device; *function = d->function;
+    return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI attributes_of(EFI_PCI_IO_PROTOCOL *io, EFI_PCI_IO_PROTOCOL_ATTRIBUTE_OPERATION operation, UINT64 bits, UINT64 *result)
+{
+    Device *d = (Device *)io;
+    (void)result;
+    CHECK(bits == EFI_PCI_IO_ATTRIBUTE_BUS_MASTER && !d->drivers);
+    event(operation == EfiPciIoAttributeOperationDisable ? 'M' : 'N');
+    if (operation == EfiPciIoAttributeOperationEnable) d->command |= 4;
+    else if (!d->sticky) d->command &= ~4u;
+    return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI disconnect(EFI_HANDLE of, EFI_HANDLE driver, EFI_HANDLE child)
+{
+    Device *d = of;
+    CHECK(!driver && !child);
+    event('D');
+    if (!d->stays) d->drivers = 0;
+    return d->gone;
+}
+static EFI_STATUS EFIAPI information(EFI_HANDLE of, EFI_GUID *guid, EFI_OPEN_PROTOCOL_INFORMATION_ENTRY **entry, UINTN *count)
+{
+    const Device *d = of;
+    event('I');
+    CHECK(same_guid(guid, &pci_guid));
+    if (d->told != EFI_SUCCESS) return d->told;
+    *count = 1 + (UINTN)d->drivers;
+    *entry = calloc(*count, sizeof **entry);
+    for (UINTN i = 0; *entry && i < *count; ++i) /* the first only looks at it, as this test does */
+        (*entry)[i].Attributes = i ? EFI_OPEN_PROTOCOL_BY_DRIVER : EFI_OPEN_PROTOCOL_GET_PROTOCOL;
+    return EFI_SUCCESS;
+}
+
+/* ---- the time behind a refusal ---- */
+static jmp_buf out_of_time;
+static unsigned stalls, limit, key_at, before, resets;
+static CHAR16 key_is;
+static UINTN watchdog_seconds;
+static UINT64 watchdog_code;
+static EFI_RESET_TYPE reset_type;
+static EFI_STATUS EFIAPI stall(UINTN microseconds)
+{
+    CHECK(microseconds == 100000);
+    if (++stalls >= limit) longjmp(out_of_time, 1);
+    return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI watchdog(UINTN seconds, UINT64 code, UINTN size, CHAR16 *data)
+{
+    CHECK(!size && !data);
+    event('W');
+    watchdog_seconds = seconds;
+    watchdog_code = code;
+    return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI read_key(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *in, EFI_INPUT_KEY *key)
+{
+    (void)in;
+    key->ScanCode = 0;
+    key->UnicodeChar = 'p';
+    if (before) { --before; return EFI_SUCCESS; }
+    if (!key_at || stalls != key_at) return EFI_NOT_READY;
+    key_at = 0;
+    key->UnicodeChar = key_is;
+    return EFI_SUCCESS;
+}
+static VOID EFIAPI reset(EFI_RESET_TYPE type, EFI_STATUS status, UINTN size, VOID *data)
+{
+    CHECK(status == EFI_SUCCESS && !size && !data);
+    event('R');
+    ++resets;
+    reset_type = type; /* and it comes back: this firmware cannot switch the machine off */
+}
+
+/* ---- the machine that passes, before each case ---- */
+static EFI_SIMPLE_TEXT_INPUT_PROTOCOL keyboard = {.ReadKeyStroke = read_key};
+static EFI_RUNTIME_SERVICES runtime = {.GetVariable = get_variable, .GetNextVariableName = next_name, .ResetSystem = reset};
+static EFI_SYSTEM_TABLE table = {.BootServices = &boot_services, .RuntimeServices = &runtime};
+static EFI_LOADED_IMAGE_PROTOCOL loaded;
+
+static uint32_t put(uint8_t *to, uint8_t type, uint8_t sub, const void *body, uint32_t bytes)
+{
+    to[0] = type; to[1] = sub; to[2] = (uint8_t)(bytes + 4); to[3] = 0;
+    if (bytes) memcpy(to + 4, body, bytes);
+    return bytes + 4;
+}
+static const uint8_t ports[2][6] = {{1}, {2}};
+/** A disk's path, then the file if there is a name, then the end. */
+static uint32_t path_to(uint8_t *to, unsigned disk, const wchar_t *file)
+{
+    uint32_t at = put(to, 3, 18, ports[disk], 6);
+    if (file) at += put(to + at, 4, 4, file, (uint32_t)(2 * wcslen(file) + 2));
+    return at + put(to + at, 0x7f, 0xff, 0, 0);
+}
+static Variable *add(const wchar_t *name, const EFI_GUID *guid, const void *data, UINTN size)
+{
+    Variable *v = &variable[variables++];
+    memset(v, 0, sizeof *v);
+    wcscpy_s((wchar_t *)v->name, sizeof v->name / 2, name);
+    v->guid = *guid;
+    v->size = size;
+    if (size) memcpy(v->data, data, size);
+    return v;
+}
+static Variable *option(const wchar_t *name, const EFI_GUID *guid, unsigned disk, const wchar_t *file)
+{
+    uint8_t v[256] = {0, 0, 0, 0, 0, 0, 'x', 0, 0, 0}; /* not active */
+    const uint32_t bytes = path_to(v + 10, disk, file);
+    v[4] = (uint8_t)bytes;
+    return add(name, guid, v, 10 + bytes);
+}
+static void own_name(const wchar_t *file)
+{
+    own_file[put(own_file, 4, 4, file, (uint32_t)(2 * wcslen(file) + 2))] = 0x7f;
+    put(own_file + 4 + 2 * wcslen(file) + 2, 0x7f, 0xff, 0, 0);
+}
+#define WINDOWS L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi"
+#define STANDARD L"\\EFI\\BOOT\\BOOTX64.EFI"
+static void start(void)
+{
+    static const uint8_t order[] = {0, 0, 1, 0};
+    memset(volume, 0, sizeof volume);
+    for (unsigned i = 0; i < 3; ++i) {
+        volume[i].fs.OpenVolume = volume_open;
+        volume[i].root.Open = file_open;
+        volume[i].root.Close = file_close;
+        volume[i].windows = volume[i].standard = EFI_NOT_FOUND;
+    }
+    volume[0].standard = EFI_SUCCESS; /* our loader */
+    volumes = 2;
+    variables = asked = 0;
+    endless = files = 0;
+    last_name = EFI_NOT_FOUND;
+    add(L"BootOrder", &global, order, sizeof order);
+    option(L"Boot0000", &global, 1, 0);
+    option(L"Boot0001", &global, 0, STANDARD);
+    path_to(own_volume, 0, 0);
+    own_name(STANDARD);
+    loaded.DeviceHandle = &volume[0];
+    loaded.FilePath = (EFI_DEVICE_PATH_PROTOCOL *)own_file;
+    alone_others = 0;
+
+    memset(device, 0, sizeof device);
+    for (unsigned i = 0; i < 2; ++i) {
+        device[i].io.GetLocation = location;
+        device[i].io.Attributes = attributes_of;
+        device[i].bus = 3 + i;
+        device[i].command = 7;
+        device[i].drivers = 1;
+    }
+    devices = 2;
+    memset(&port_was, 0, sizeof port_was);
+    memset(events, 0, sizeof events);
+    said[0] = shown[0] = 0;
+    stalls = key_at = before = resets = 0;
+    limit = 400;
+    watchdog_seconds = 99;
+    watchdog_code = 0;
+    table.ConIn = &keyboard;
+}
+/** 1: refused by its name. Every file that was opened has to be closed again. */
+static int refused(void)
+{
+    const char *why = alone_ask(&table, &loaded);
+    CHECK(!files && lines("HV:IP:ALONE:VOLUMES=") == 1);
+    CHECK(!why || !strcmp(why, "LINK WINDOWS ALONE"));
+    return why != 0;
+}
+
+static void check_volumes(void)
+{
+    start(); CHECK(!refused() && !lines("OTHER=") && lines(":OWN=0000000000000001:END=0000000000000001") == 1);
+    start(); volume[0].windows = EFI_SUCCESS; CHECK(refused() && lines("OTHER=FILE:NAME=BOOTMGFW:VOLUME=0000000000000000:") == 1);
+    start(); volume[1].windows = EFI_SUCCESS; CHECK(refused() && lines("OTHER=FILE:NAME=BOOTMGFW:VOLUME=0000000000000001:") == 1);
+    start(); volume[1].standard = EFI_SUCCESS; CHECK(refused() && lines("OTHER=FILE:NAME=BOOTX64:VOLUME=0000000000000001:") == 1);
+    /* behind a program that is the default file of our volume */
+    start(); own_name(L"\\EFI\\BOOT\\HVLOADER.EFI"); variables = 2; CHECK(refused() && lines("OTHER=") == 1);
+    /* nobody has looked */
+    start(); volume[1].windows = EFI_DEVICE_ERROR; CHECK(refused());
+    start(); volume[1].opens = EFI_VOLUME_CORRUPTED; CHECK(refused() && lines("OTHER=VOLUME:") == 1);
+    /* an empty drive */
+    start(); volume[1].opens = EFI_NO_MEDIA; CHECK(!refused());
+    start(); volume[1].windows = volume[1].standard = EFI_NO_MEDIA; CHECK(!refused());
+    start(); volumes = 0; CHECK(refused());
+}
+
+static void check_options(void)
+{
+    static const uint8_t four[] = {4, 0};
+    start(); option(L"Boot0004", &global, 1, WINDOWS); CHECK(!refused()); /* in no list */
+    start(); option(L"Boot0004", &global, 1, WINDOWS); add(L"BootNext", &global, four, 2);
+    CHECK(refused() && lines("OTHER=OPTION:KIND=Boot:N=0000000000000004:") == 1);
+    start(); variable[0].data[2] = 4; option(L"Boot0004", &global, 1, WINDOWS); CHECK(refused());
+    start(); variable[0].status = EFI_DEVICE_ERROR; option(L"Boot0004", &global, 1, WINDOWS); CHECK(refused());
+    start(); variable[2].status = EFI_DEVICE_ERROR; CHECK(refused()); /* one that is listed and cannot be read */
+    start(); option(L"Driver0000", &global, 1, WINDOWS); CHECK(refused());
+    start(); option(L"OsRecovery0000", &vendor, 1, WINDOWS); CHECK(refused());
+    start(); option(L"Driver0000", &vendor, 1, WINDOWS); CHECK(!refused()); /* a name of somebody else's */
+    start(); last_name = EFI_DEVICE_ERROR; CHECK(refused());
+    start(); endless = 1; CHECK(refused() && asked == AloneNames);
+    /* all are counted, the first ones have a line */
+    start();
+    for (wchar_t i = 0; i < 20; ++i) {
+        wchar_t name[] = L"Driver0000";
+        name[8] = (wchar_t)(L'0' + i / 10); name[9] = (wchar_t)(L'0' + i % 10);
+        option(name, &global, 1, WINDOWS);
+    }
+    CHECK(refused() && lines("OTHER=") == AloneLines && lines(":OTHERS=0000000000000014:") == 1);
+}
+
+static int in_use(uint32_t at)
+{
+    const char *why = port_release(at);
+    CHECK(!why || !strcmp(why, "LINK IN USE"));
+    return why != 0;
+}
+static void check_release(void)
+{
+#if HV_IP_LINK_START == 2
+    start(); CHECK(in_use(0x400) && !strcmp(events, "I") && device[1].drivers == 1 && device[1].command == 7 && !port_was.io);
+#else
+    start(); CHECK(!in_use(0x400) && !strcmp(events, "DIM") && device[1].command == 3 && !device[1].drivers);
+    CHECK(device[0].command == 7 && device[0].drivers == 1); /* the other one keeps its driver */
+    port_back(); CHECK(!strcmp(events, "DIMN") && device[1].command == 7);
+    /* the driver has switched it off itself, and so it stays */
+    start(); device[1].command = 3; CHECK(!in_use(0x400)); port_back(); CHECK(!strcmp(events, "DIM") && device[1].command == 3);
+    start(); device[1].stays = 1; CHECK(in_use(0x400) && !strcmp(events, "DI") && !port_was.io);
+    start(); device[1].gone = EFI_DEVICE_ERROR; CHECK(in_use(0x400) && !strcmp(events, "DI"));
+    start(); device[1].told = EFI_OUT_OF_RESOURCES; CHECK(in_use(0x400) && !strcmp(events, "DI"));
+    start(); device[1].sticky = 1; CHECK(in_use(0x400));
+    start(); device[1].segment = 1; CHECK(in_use(0x400) && !events[0]); /* the same place on another segment */
+    start(); CHECK(in_use(0x500) && !events[0]);
+    start(); devices = 0; CHECK(in_use(0x400) && !events[0]);
+    start(); port_back(); CHECK(!events[0] && !said[0]); /* nothing was released */
+#endif
+}
+
+/** Refuse and wait until the test's time is over. */
+static void stay(const char *name)
+{
+    if (!setjmp(out_of_time)) {
+#pragma warning(suppress : 4702) /* it does not come back, and that is asked here */
+        link_stays(&table, name);
+    }
+}
+static void check_stays(void)
+{
+    start(); stay("LINK WINDOWS ALONE");
+    CHECK(stalls == limit && !resets && !strcmp(events, "W") && !watchdog_seconds && watchdog_code > 0xffff);
+    CHECK(lines("HV:IP:LINK:WAITS\r\n") == 1 && lines("HV:IP:LINK:WATCHDOG=0000000000000000\r\n") == 1);
+    start(); limit = 250; stay("LINK IN USE"); CHECK(!lines("WAITS")); /* not before 25 seconds */
+    start(); table.ConIn = 0; stay("LINK IN USE"); CHECK(stalls == limit && !resets);
+    start(); before = 3; stay("LINK IN USE"); CHECK(!resets && !before); /* P, but before the text was there */
+    start(); key_at = 5; key_is = 'x'; stay("LINK IN USE"); CHECK(!resets && !key_at);
+    for (unsigned i = 0; i < 2; ++i) {
+        start(); key_at = 5; key_is = i ? 'P' : 'p'; stay("LINK IN USE");
+        CHECK(resets == 1 && reset_type == EfiResetShutdown && lines("HV:IP:LINK:OFF KEY\r\n") == 1);
+        CHECK(stalls == limit && lines("WAITS") == 1); /* the machine is still on, and still nothing starts */
+    }
+#if HV_IP_LINK_START != 2
+    start(); CHECK(!in_use(0x400)); stay("NO MEMORY BELOW 4 GIB"); /* a refusal behind the release */
+    CHECK(!strcmp(events, "DIMWN") && device[1].command == 7 && lines("HV:IP:LINK:BACK=0000000000000400:") == 1);
+#endif
+}
+
+int main(void)
+{
+    boot_services.LocateHandleBuffer = locate;
+    boot_services.HandleProtocol = handle;
+    boot_services.FreePool = free_pool;
+    boot_services.DisconnectController = disconnect;
+    boot_services.OpenProtocolInformation = information;
+    boot_services.SetWatchdogTimer = watchdog;
+    boot_services.Stall = stall;
+    check_volumes();
+    check_options();
+    check_release();
+    check_stays();
+    CHECK(!touched);
+    if (failures) return 1;
+    puts("ip_shut_start: all checks passed");
+    return 0;
+}

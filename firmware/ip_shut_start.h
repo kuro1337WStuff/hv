@@ -39,7 +39,7 @@
  *   HV:IP:LINK:WAITS     once, 25 seconds or more after a refusal: the machine still waits
  *   HV:IP:LINK:OFF KEY   P was pressed
  *
- * "p." is a physical page of UEFI 2.11. */
+ * "p." is a physical page of UEFI 2.11. Host test on a made-up firmware: lab/tests/ip_shut_start_test.c. */
 #ifndef HV_IP_SHUT_START_H
 #define HV_IP_SHUT_START_H
 #include <Guid/GlobalVariable.h>
