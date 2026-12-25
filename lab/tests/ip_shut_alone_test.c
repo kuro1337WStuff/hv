@@ -1,5 +1,6 @@
 /** @file Host test of firmware/ip_shut_alone.h: which variables count, entries that name our own loader
- * in each form that the firmware may use, and entries that name something else, are cut off or broken.
+ * in each form that the firmware may use, and entries that name something else, are cut off or broken;
+ * which disk is our medium, and what a partition table holds. Reading the tables: ip_shut_start_test.c.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_shut_alone_test.c, run without arguments. */
 #define HV_NPT_HOST_TYPES /* ip_msr.h's chain uses the firmware's integer names */
@@ -207,6 +208,73 @@ static void check_counts(void)
     CHECK(!ip_boot_name(platform, &kind) && !ip_alone_counts(kind, 0) && !ip_alone_counts(kind, 1));
 }
 
+static void check_medium(void)
+{
+    const IpAloneOwn own = ours(OWN);
+    Path p = {{0}, 0};
+    node(&p, 2, 1, root, sizeof root);
+    node(&p, 1, 1, slot, sizeof slot);
+    const uint32_t bridge = p.bytes;
+    node(&p, 3, 18, port, 6);
+    CHECK(ip_alone_medium(&own, p.at, p.bytes));
+    CHECK(!ip_alone_medium(&own, p.at, 0)); /* the disk has no path */
+    for (uint32_t i = 0; i < p.bytes; ++i) {
+        Path q = p;
+        q.at[i] ^= 1;
+        CHECK(!ip_alone_medium(&own, q.at, q.bytes));
+    }
+    p.bytes = bridge;
+    disk(&p, port, 7); /* longer than ours */
+    CHECK(!ip_alone_medium(&own, p.at, p.bytes));
+    IpAloneOwn nowhere = own;
+    nowhere.bytes = 0;
+    CHECK(!ip_alone_medium(&nowhere, own.volume, own.bytes));
+}
+
+static void wide(uint8_t *to, uint64_t value, uint32_t bytes)
+{
+    for (uint32_t i = 0; i < bytes; ++i) to[i] = (uint8_t)(value >> 8 * i);
+}
+static void check_tables(void)
+{
+    uint8_t block[512] = {0};
+    static const uint8_t type[16] = {0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b};
+    CHECK(ip_alone_system(type));
+    for (uint32_t i = 0; i < 16; ++i) {
+        memcpy(block, type, 16);
+        block[i] ^= 0x80;
+        CHECK(!ip_alone_system(block));
+    }
+    /* {number of entries, bytes of one}: what is looked through, and what is not */
+    static const struct { uint32_t entries, size; int form; } forms[] = {
+        {128, 128, 1}, {0, 128, 1}, {IpAloneEntries, 4096, 1}, {IpAloneEntries + 1, 128, -1}, {UINT32_MAX, 128, -1},
+        {128, 0, -1}, {128, 64, -1}, {128, 129, -1}, {128, 384, -1}, {128, 8192, -1}};
+    for (uint32_t i = 0; i < sizeof forms / sizeof forms[0]; ++i) {
+        IpAloneGpt g;
+        memset(block, 0, sizeof block);
+        wide(block + 72, UINT64_C(0x123456789), 8);
+        wide(block + 80, forms[i].entries, 4);
+        wide(block + 84, forms[i].size, 4);
+        CHECK(!ip_alone_gpt(block, &g));
+        memcpy(block, "EFI PART", 8);
+        CHECK(ip_alone_gpt(block, &g) == forms[i].form && g.lba == UINT64_C(0x123456789));
+        CHECK(g.entries == forms[i].entries && g.size == forms[i].size);
+    }
+    /* the first record counts that is a system partition and has blocks */
+    memset(block, 0, sizeof block);
+    block[510] = 0x55; block[511] = 0xaa;
+    CHECK(!ip_alone_mbr(block));
+    block[446 + 4] = 0xef; /* without blocks */
+    block[446 + 16 + 4] = 0x0c; wide(block + 446 + 16 + 12, 9, 4);
+    CHECK(!ip_alone_mbr(block));
+    block[446 + 48 + 4] = 0xef; wide(block + 446 + 48 + 12, UINT32_C(0x1000000), 4);
+    CHECK(ip_alone_mbr(block) == 4);
+    block[446 + 32 + 4] = 0xef; wide(block + 446 + 32 + 12, 1, 4);
+    CHECK(ip_alone_mbr(block) == 3);
+    block[511] = 0;
+    CHECK(!ip_alone_mbr(block));
+}
+
 int main(void)
 {
     check_own();
@@ -214,6 +282,8 @@ int main(void)
     check_no_file();
     check_broken();
     check_counts();
+    check_medium();
+    check_tables();
     if (failures) return 1;
     puts("ip_shut_alone: all checks passed");
     return 0;
