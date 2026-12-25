@@ -54,7 +54,7 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
-**[Trial 483 · A device that the guest neither reaches nor finds](trials/483.md).** A network port of its own will carry the hypervisor's orders. With a sound card and a USB controller as stand-ins, the guest finds nothing where the device is, and each way that is left open on purpose is found by the fixture. Windows has not run on it yet.
+**[Trial 496 · Windows and the closed device, with the power-off seen](trials/496.md).** A network port of its own will carry the hypervisor's orders. With a sound card in its place, Windows and a driver of ours find every other device as without the hypervisor, and not this one, and the hypervisor sees when Windows switches the machine off. The fixtures are [483](trials/483.md) and [495](trials/495.md). It is not ready for a real machine: the comparison with the same machine whose port is switched off is missing.
 
 **[Trial 489 · What a program unpacks in Windows, on the analyst's PC](trials/489.md).** Each page that a watched program has written is copied before it runs. In Windows both layers of a small packer arrived whole, and nothing of a second copy that was not watched. The fixture is [486](trials/486.md); its first try, [479](trials/479.md), was not as declared, by a mistake in its plan. A device that writes into a page is still not seen.
 
