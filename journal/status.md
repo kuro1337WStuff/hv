@@ -56,6 +56,8 @@
 
 **[Trial 504 · Would the loader take this machine's network port?](trials/504.md)** The program that only reads a machine now runs the loader's own check on its network port and prints the answer with the reason. [505](trials/505.md) has Windows behind it. It is what a real machine runs first.
 
+**[Trial 538 · Orders over a network port that the guest does not have](trials/538.md).** The analyst's PC gives its orders in packets with a counter and an HMAC, over a card that the guest cannot reach. On the bench only, with an emulated card.
+
 **[Trial 534 · A Windows that starts only from our write-protected medium](trials/534.md).** Its start files are on one ISO behind our loader, and the PC's disk has no system partition. It runs on when the ISO is taken out, and without the ISO nothing starts.
 
 **[Trial 528 · The look program asks about the IOMMU](trials/528.md).** The program that only reads a machine now says what the hypervisor could do with its IOMMU. [Trial 529](trials/529.md) is the rehearsal with Windows behind it.

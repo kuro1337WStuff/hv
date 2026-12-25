@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[538 · Orders over a network port that the guest does not have](trials/538.md) — `feature/link-seam` at `e8a22e3e`.** Forged and old packets are dropped, and the guest does not reach the port. Thirteen boots as declared.
+
 **[537 · The measuring image, built from today's hypervisor](trials/537.md) — `main` at `683415e1`.** The course of trial 460 with the image of today. Four boots as declared.
 
 **[534 · A Windows that starts only from our write-protected medium](trials/534.md) — `feature/link-alone` at `218ee9e1`.** With the hypervisor beneath it, or not at all. As declared, and the way back works.
