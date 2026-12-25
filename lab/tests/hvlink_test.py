@@ -288,6 +288,8 @@ class LinkTest(Made):
         self.assertEqual(again.count(), self.clock.time_ns())
 
     def test_only_this_user(self):
+        if os.name == 'nt':  # the folder of a test lets nobody in, and would hand that down: all users may read here
+            subprocess.run(['icacls', self.folder, '/grant', '*S-1-5-32-545:(OI)(CI)R'], check=True, capture_output=True)
         l.State(self.place).take_key(KEY)
         if os.name != 'nt':
             self.assertEqual(os.stat(self.place).st_mode & 0o777, 0o700)
@@ -366,7 +368,11 @@ class LinkTest(Made):
             return [pieces[2], pieces[2]] if turn == 1 else [pieces[0]] if turn == 2 else [pieces[1]]
 
         line = Paper(reply=reply)
-        self.assertEqual(self.session(line).ask(h.PHYSICAL, 0, 4096), body)
+        try:
+            got = self.session(line).ask(h.PHYSICAL, 0, 4096)
+        except h.Refused as error:
+            self.fail(f'put together wrongly: {error}')
+        self.assertEqual(got, body)
         self.assertEqual((len(line.sent), len(set(line.sent))), (3, 1))  # the same packet each time
 
     def test_answer_that_is_not_for_this_order(self):
@@ -455,6 +461,10 @@ class LinkTest(Made):
                     thief.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                     with self.assertRaises(OSError):  # the port is ours alone
                         thief.bind(here)
+                with contextlib.closing(l.Udp(hv.getsockname(), ('0.0.0.0', 0))) as every, \
+                        contextlib.closing(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) as thief:
+                    with self.assertRaises(OSError):  # else what comes to this address would go to the thief
+                        thief.bind(('127.0.0.1', every.socket.getsockname()[1]))
                 hv.close()
                 link.send(b'nobody')  # Windows tells it at the next receive
                 time.sleep(0.05)

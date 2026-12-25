@@ -13,8 +13,8 @@ Everything else is dropped and counted in Session.dropped.
 
 The key comes in the clear at each start of the hypervisor, before Windows runs there, so a program with a
 Session has to listen then. Whoever can capture the cable, or take this port first, has the key. An ordinary
-program on this PC cannot send one: Udp takes packets from the hypervisor's address only, and holds the
-port alone.
+program on this PC cannot send one, for Udp takes packets from the hypervisor's address only, and it cannot
+take the port away from a Udp that has it.
 
 State keeps the key and the counter, so that a program can be started again while the hypervisor goes on."""
 import contextlib
@@ -106,7 +106,8 @@ class Udp:
         self.hypervisor = hypervisor
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
-            if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):  # Windows: else another program could share the port
+            # Windows: else a socket at one address takes the packets away from one at all addresses (0.0.0.0)
+            if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
                 self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             self.socket.bind(here)
         except OSError:
