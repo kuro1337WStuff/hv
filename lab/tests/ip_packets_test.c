@@ -108,7 +108,8 @@ static int fresh(uint64_t closing, int hello)
     p->link.peer.port = 50000;
     p->link.piece = IpLinkPiece;
     for (unsigned i = 0; i < IpHmacKey; ++i) p->link.key[i] = (uint8_t)(0x35 + 29 * i);
-    CHECK(!ip_link_port_key(p, &board.clock) && sfp_key(&pc, (uint8_t *)frame, takes()));
+    const char *left;
+    CHECK(!ip_link_port_key(p, &board.clock, &left) && sfp_key(&pc, (uint8_t *)frame, takes()));
     if (hello) {
         send(IpSerialHello, 0, 0, 0);
         CHECK(answered() && board.line.session.on);

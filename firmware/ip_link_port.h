@@ -90,12 +90,16 @@ static inline void ip_link_port_drain(IpLinkPort *p, const char *ring, uint32_t 
 /** Give the PC the key and wait until it says that it has it. The key goes out in the clear, once for each
  * IP_LINK_KEY_EACH. One frame at most holds it, and it is wiped as soon as the chip has fetched it; until then
  * no other is made.
- * @return NULL: the PC has the key, and no frame holds it any more. Otherwise the name of the stop; the port is
- *         off then, the frame is wiped, and nothing is sent any more:
+ * @param left receives what ip_net_stop() has said, NULL if it was not called. Another name than NULL: the chip may
+ *             still read the frame, before it is wiped or behind it, and use its rings. The key is worth nothing
+ *             then, as no order counts any more, but the memory stays the chip's until the machine is reset.
+ * @return NULL: the PC has the key, and no frame holds it any more. Otherwise the name of the stop; the port was
+ *         told to stop then, the frame is wiped, and nothing is sent any more:
  *         "LINK NO PC"    no good Ready has come;
  *         "LINK KEY HELD" one has, but the chip does not say that it has fetched the frame. */
-static inline const char *ip_link_port_key(IpLinkPort *p, const IpClock *clock)
+static inline const char *ip_link_port_key(IpLinkPort *p, const IpClock *clock, const char **left)
 {
+    *left = 0;
     uint8_t *held = 0; /* the frame with the key */
     for (uint32_t i = 0; i < IpLinkKeyTries; ++i) {
         const uint64_t end = ip_clock_deadline(clock, IP_LINK_KEY_EACH);
@@ -118,7 +122,7 @@ static inline const char *ip_link_port_key(IpLinkPort *p, const IpClock *clock)
     }
     const char *name = p->link.ready ? "LINK KEY HELD" : "LINK NO PC";
     p->link.ready = 0;
-    ip_net_stop(&p->net); /* the chip is to read nothing from here on. Whether it has obeyed is not said here */
+    *left = ip_net_stop(&p->net);
     if (held) for (uint32_t k = 0; k < IpUdpFrame; ++k) ((volatile uint8_t *)held)[k] = 0;
     return name;
 }

@@ -52,7 +52,8 @@ static int check_packets(void)
     port.link.peer.port = 50000;
     port.link.piece = IpLinkPiece;
     for (unsigned i = 0; i < IpHmacKey; ++i) port.link.key[i] = (uint8_t)(0xc5 + 31 * i);
-    CHECK(!ip_link_port_key(&port, &clock));
+    const char *left;
+    CHECK(!ip_link_port_key(&port, &clock, &left));
     uint32_t bytes = takes();
     CHECK(!sfp_key(&pc, bytes_of, bytes - 1) && sfp_key(&pc, bytes_of, bytes));
     for (unsigned i = 0; i < bytes; ++i) CHECK(!bytes_of[i]);

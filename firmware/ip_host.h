@@ -713,12 +713,19 @@ static int ip_start_other(IpCpu *c)
 
 #if HV_IP_PACKETS
 /** The network port and the key, on a stack of the hypervisor's own and before the guest runs: the key is
- * made in the hidden block and leaves it only in the packet. Without a PC that has it the machine stops. */
+ * made in the hidden block and leaves it only in the packet. Without a PC that has it the machine stops.
+ *
+ * The rings are the last part of the block. The loader has judged all of it to be write-back
+ * (stock_memory_wb()), and the hypervisor's own tables map it one to one and write-back, so what the driver
+ * demands of that memory holds (ip_net_82574.h).
+ *
+ * A chip that does not say that it has stopped may still write to them. Nobody else gets that memory: the stop
+ * behind it ends in a reset of the machine. HV:IP:PACKETS:LEFT= names what the chip did not do. */
 static void ip_packets_start(void)
 {
     IpHv *hv = ip_hv;
     IpLinkPort *p = &hv->packets; /* the loader has written the addresses */
-    const char *why = 0;
+    const char *why = 0, *left = 0;
 #if HV_IP_PACKETS != 5 /* packet-key: the loader has made it, in memory that the guest reads */
     why = ip_random_fill(p->link.key, IpHmacKey / 8);
 #endif
@@ -729,13 +736,14 @@ static void ip_packets_start(void)
 #else
         why = ip_net_start(&p->net, rings);
 #endif
-        if (why) ip_net_stop(&p->net);
+        if (why) left = ip_net_stop(&p->net);
     }
     if (!why) {
         ip_udp_copy(p->cable.mac, p->net.mac, 6);
         p->link.piece = IpLinkPiece;
-        why = ip_link_port_key(p, &hv->clock); /* if it fails, the port is off */
+        why = ip_link_port_key(p, &hv->clock, &left);
     }
+    if (left) { ip_out("HV:IP:PACKETS:LEFT="); ip_out(left); ip_out("\r\n"); }
     if (why) ip_stop(why);
     ip_field("HV:IP:PACKETS:KEY:PORT=", p->cable.port); ip_field(":PEER=", p->link.peer.port); ip_out("\r\n");
 }

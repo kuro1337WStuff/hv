@@ -123,7 +123,8 @@ static inline void ip_net_send(IpNet *n, uint32_t bytes)
     place->bytes = bytes;
     ip_net_ready(n, (const uint8_t *)place->word, bytes);
 }
-static inline void ip_net_stop(IpNet *n) { n->rings = 0; }
+/** @return NULL: it cannot fail either. */
+static inline const char *ip_net_stop(IpNet *n) { n->rings = 0; return 0; }
 
 /** IpCallFrame. @param what an IpFrameCall. @return the answer; 0 for a request that does not exist. */
 static inline uint64_t ip_net_call(IpNet *n, uint64_t what, uint64_t at, uint64_t one, uint64_t two)

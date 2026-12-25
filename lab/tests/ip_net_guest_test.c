@@ -59,7 +59,8 @@ int main(void)
     port.link.peer.port = 50000;
     port.link.piece = IpLinkPiece;
     for (unsigned i = 0; i < IpHmacKey; ++i) port.link.key[i] = (uint8_t)(0x91 + 7 * i);
-    CHECK(!ip_link_port_key(&port, &clock) && port.link.ready && !port.link.forged && !port.link.shape);
+    const char *left;
+    CHECK(!ip_link_port_key(&port, &clock, &left) && port.link.ready && !port.link.forged && !port.link.shape);
 
     /* The frame with the key waits for the guest, and nothing of it stays behind. */
     CHECK(kept(port.link.key));
@@ -104,7 +105,7 @@ int main(void)
     /* What the guest may not ask for. */
     CHECK(!call(IpFrameWrite, IpNetWords - 1, 1, 1) && !call(IpFrameWrite, ~0ull, 1, 1) && !call(IpFrameWord, IpNetWords, 0, 0));
     CHECK(!call(IpFrameSend, 0, 0, 0) && !call(IpFrameSend, IpUdpFrame + 1, 0, 0) && !call(99, 0, 0, 0));
-    ip_net_stop(&port.net);
+    CHECK(!ip_net_stop(&port.net));
     CHECK(!ip_net_room(&port.net) && !ip_net_take(&port.net, &count) && !call(IpFrameBytes, 0, 0, 0));
     puts("ip_net_guest: the guest is the cable, and has the key from its frame");
     return 0;

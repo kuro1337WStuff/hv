@@ -28,6 +28,7 @@ typedef struct {
     int stopped;
 } IpNet;
 static uint64_t now, fetch_after, done_after, last_window, gap;
+static const char *goes_on; /* what a chip says that does not stop */
 static unsigned key_frames, most_keys, held_at_stop;
 static unsigned holding(void);
 
@@ -47,10 +48,11 @@ static void ip_net_send(IpNet *n, uint32_t bytes)
     n->length[n->out % Places] = bytes;
     n->given[n->out++ % Places] = now;
 }
-static void ip_net_stop(IpNet *n)
+static const char *ip_net_stop(IpNet *n)
 {
     held_at_stop = holding();
     n->stopped = 1;
+    return goes_on;
 }
 #include "../../firmware/ip_link_port.h"
 
@@ -173,11 +175,12 @@ static int is(const char *a, const char *b) { return a && !strcmp(a, b); }
 static const char *run(void)
 {
     static const IpClock clock = {.hz = IP_CLOCK_UNITS_PER_SECOND};
-    const char *why = ip_link_port_key(&port, &clock);
+    const char *left = "nobody has written it", *why = ip_link_port_key(&port, &clock, &left);
     window(); /* the time behind the last one counts too, or a wait without any would pass */
     CHECK(!holding() && most_keys <= 1 && !broken); /* whatever has happened */
     CHECK(gap <= 3 * Ms);                           /* a window in each round */
     CHECK(!why == !port.net.stopped);
+    CHECK(left == (why ? goes_on : 0)); /* the caller learns whether its memory is its own again */
     return why;
 }
 
@@ -217,6 +220,15 @@ int main(void)
     CHECK(is(run(), "LINK NO PC") && !key_frames && port.net.out == 1 && held_at_stop == 1);
     fresh(Answers, 0, Ms, NEVER);
     CHECK(is(run(), "LINK KEY HELD") && key_frames == 1 && held_at_stop == 1);
+    /* And one that goes on although it was told to stop. */
+    goes_on = "NET MASTER";
+    fresh(Silent, 0, Ms, 2 * Ms);
+    CHECK(is(run(), "LINK NO PC"));
+    fresh(Answers, 0, Ms, NEVER);
+    CHECK(is(run(), "LINK KEY HELD"));
+    fresh(Answers, 0, Ms, 2 * Ms);
+    CHECK(!run());
+    goes_on = 0;
 
     /* The PC asks for our address first. */
     static const uint8_t ask[IpUdpLeast] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 2, 0, 0, 0, 0, 2, 8, 6, 0, 1, 8, 0, 6, 4, 0, 1,
