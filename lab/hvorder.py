@@ -37,18 +37,22 @@ standard input, one in a line, and the session is kept until its end.
                                (DMA) into a page that has run is found by comparing these pages again and
                                again, and copied as `by a device`: tsc= is when it was found, and since= when
                                the page was last known as it was. It may have run in between, and what was
-                               replaced once more by then is gone. `by a device` says that no processor of that
-                               machine's system wrote it, so it can be the firmware (SMM) too. Nothing is
-                               promised for a device that writes past the caches (NoSnoop). With `frame passed
-                               on` the address leads to another frame by now, or to none that can be read: that
-                               system can have given the frame away, and the content can be of another process.
-                               With `ran at CPL 0 before` only code at CPL 0 had run there. To compare,
-                               each processor leaves the program at its interrupts while tracking is on:
-                               the program can notice that in its own timing
+                               replaced once more by then is gone. The copy is partly old if the device was
+                               still writing; when the page runs it is copied again. `by a device` says that no
+                               processor of that machine's system wrote it, so it can be the firmware (SMM)
+                               too. Nothing is promised for a device that writes past the caches (NoSnoop).
+                               With `frame passed on` the address leads to another frame by now, or to none
+                               that can be read: that system can have given the frame away, and the content can
+                               be of another process. With `ran at CPL 0 before` what the page had before was
+                               seen to run at CPL 0 only, and was not copied; the process can have run it too,
+                               unseen. To compare, each processor leaves the program at its interrupts while
+                               tracking is on: the program can notice that in its own timing
     tracking                   its state and its counts. A page that writes into itself is open for a time:
                                what it has written, run and wiped within one opening is not copied. A
-                               `may have missed` line names each such page, each with a record that the
-                               store does not have (lost=), and each that cannot be copied
+                               `may have missed` line names each such page, each that a device wrote
+                               (device=), each with a record that the store does not have or that could not be
+                               read when it was compared (lost=), each that there was no time to compare at the
+                               end, and each that cannot be copied
     caught [NUMBER]            the records from this number on
     save FOLDER [SECONDS] [FROM..TO ...]
                                writes the copies into files named by their SHA-256, and the records to
@@ -574,19 +578,20 @@ def run_line(r, since=None, hz=None):
             f'sha256={r.hash.hex()}')
 
 
-Frame = collections.namedtuple('Frame', 'frame rip linear longest opens changed lost state device')
+Frame = collections.namedtuple('Frame', 'frame rip linear longest opens changed lost state flags device')
 BLIND = 4  # IpTrackState
+LEFT = 8  # of the flags: IpTrackLeft
 
 
 def frames(body):
     """The IpTrackFrames, 104 bytes each, in an answer to OPENED."""
-    return [Frame(*struct.unpack_from('<4Q3IB55xI', body, at)) for at in range(8, len(body), 104)]
+    return [Frame(*struct.unpack_from('<4Q3IB2xB52xI', body, at)) for at in range(8, len(body), 104)]
 
 
 def frame_line(f, hz=None):
     return (f'may have missed address={f"{f.linear:#x}" if f.linear else "?"} frame={f.frame:#x} rip={f.rip:#x} opens={f.opens} '
             f'changed={f.changed} longest={time_text(f.longest, hz)} device={f.device} lost={f.lost}' +
-            (' cannot be copied' if f.state == BLIND else ''))
+            (' cannot be copied' if f.state == BLIND else '') + (' not compared at the end' if f.flags & LEFT else ''))
 
 
 def between_looks(seen, hz=None, on=False):

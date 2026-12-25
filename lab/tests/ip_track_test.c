@@ -389,9 +389,16 @@ static IpTrackFrame *ran(uint64_t frame, unsigned content, uint64_t now)
     IpTrackFrame *p = place;
     return look(frame, why, content) ? p : 0;
 }
+/** Does the PC get the name of this page? */
+static int named(const IpTrackFrame *p)
+{
+    const IpTrackFrame *q;
+    for (uint64_t at = 0; (q = ip_track_missed(&t, &at)) != 0; ++at) if (q == p) return 1;
+    return 0;
+}
 static int check_devices(void)
 {
-    static const uint8_t other[32] = {1};
+    IpTrackRecord low = {.linear = 0x5010, .hash = {1}}; /* a run at CPL 0 */
     uint64_t frames = 100, at = 0;
     start(IpTrackKeepFirst);
     CHECK(!t.seen.frames && (frames = t.seen.frames) == 0 && !ip_track_turn(&t, 0, &frames));
@@ -400,8 +407,14 @@ static int check_devices(void)
     for (unsigned i = 0; i < 3; ++i) CHECK((p[i] = ran(PAGE + 0x1000ull * i, 10 + i, 100 + i)) != 0 && p[i]->checked == 100 + i);
     const IpTrackFault f = {.frame = PAGE + 0x3000, .rip = 0x100, .kind = IpTrackFetch, .cpl = 0};
     CHECK(ip_track_fault(&t, &cpu[0], &f, 103, &p[3], &why, &over) == IpTrackRuns);
-    ip_track_below(p[3], other);
-    CHECK(ip_track_same(p[3]->hash, other) && !p[3]->copy && t.seen.records == 3);
+    ip_track_below(p[3], &low);
+    CHECK(ip_track_same(p[3]->hash, low.hash) && !p[3]->copy && t.seen.records == 3 && p[3]->linear == 0x5010);
+    /* the same content at another address, and then at one that no walk has found: the last one that is known stays */
+    low.linear = 0x6010;
+    ip_track_below(p[3], &low);
+    low.linear = 0;
+    ip_track_below(p[3], &low);
+    CHECK(p[3]->linear == 0x6010);
     for (unsigned i = 0; i < 7; ++i) {
         frames = t.seen.frames;
         CHECK(ip_track_turn(&t, 0, &frames) == p[i % 3]);
@@ -437,14 +450,14 @@ static int check_devices(void)
     CHECK(stored(PAGE, IpTrackDevice, 10) == IpTrackKnown && t.seen.device == 2 && t.seen.copies == 4);
     CHECK(p[0]->copy == 1); /* the next look compares with the copy of this content, not with the one before */
     /* What has run below CPL 3 only has no record: a closing makes one, though the content is the same. The next does not. */
-    uint8_t kernel[32];
-    hash_of(kernel, 30);
-    ip_track_below(p[3], kernel);
+    hash_of(low.hash, 30);
+    ip_track_below(p[3], &low);
     CHECK(stored(PAGE + 0x3000, IpTrackClosed, 30) == IpTrackKept && p[3]->copy == 5);
     CHECK(stored(PAGE + 0x3000, IpTrackClosed, 30) == -1 && t.seen.copies == 5);
-    /* The end had no time for a page: the time that nobody looked at it counts, and it stays as it is. */
+    /* The end had no time for a page: the time that nobody looked at it counts, it stays as it is, and it has its name. */
+    CHECK(!named(p[1]) && !named(p[2]));
     ip_track_leave(&t, p[1], 0, 1101);
-    CHECK(t.seen.left == 1 && t.seen.gap == 1000 && p[1]->state == IpTrackRun && p[1]->checked == 101);
+    CHECK(t.seen.left == 1 && t.seen.gap == 1000 && p[1]->state == IpTrackRun && p[1]->checked == 101 && named(p[1]) && !named(p[2]));
     /* One that cannot be read any more is lost, and nobody says that a device wrote it. */
     ip_track_compared(&t, p[1], 0, IpTrackGone, 1201);
     CHECK(t.seen.gone == 1 && t.seen.device == 2 && !p[1]->device && p[1]->lost == 1 && p[1]->state == IpTrackWritten && t.seen.gap == 1100);

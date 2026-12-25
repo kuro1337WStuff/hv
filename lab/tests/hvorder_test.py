@@ -338,11 +338,12 @@ class HvOrderTest(unittest.TestCase):
             self.assertEqual(len(board.done), count, wrong)
         del self.lines[:]
         board.track[2], board.track[6:] = 5, list(range(100, 128))
-        board.opened = [struct.pack('<4Q3I4BQ32xQ2I', 0x7000, 0x401234, 0x401000, 2500, 3, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0),
+        board.opened = [struct.pack('<4Q3I4BQ32xQ2I', 0x7000, 0x401234, 0x401000, 2500, 3, 1, 0, 1, 8, 8, 7, 0, 0, 0, 0),
                         struct.pack('<4Q3I4BQ32xQ2I', 0x8000, 0x402234, 0x402000, 1, 17, 0, 2, 1, 0, 0, 0, 0, 77, 88, 4),
-                        struct.pack('<4Q3I4BQ32xQ2I', 0x9000, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0)]
+                        struct.pack('<4Q3I4BQ32xQ2I', 0x9000, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0),
+                        struct.pack('<4Q3I4BQ32xQ2I', 0xA000, 0, 0x403000, 0, 0, 0, 0, 2, 0, 0, 13, 0, 0, 0, 0)]
         analyst.do('tracking')
-        self.assertEqual(board.done[-4:], [(26,), (29, 0), (29, 1), (29, 2)])
+        self.assertEqual(board.done[-5:], [(26,), (29, 0), (29, 1), (29, 2), (29, 3)])
         self.assertEqual(self.lines, [
             'tracking too much time id=1 keeps=first pages=7 open=2 records=100 copies=101 full=102 full_first=103 skipped=104 first=105 '
             'again=106 kernel=107 written=108 walked=109 outside=110 opened=111 closed=112 changed=113 same=114 longest=115.000ms stale=116 '
@@ -352,10 +353,11 @@ class HvOrderTest(unittest.TestCase):
             'replaced within that time can have run unseen',
             'may have missed address=0x401000 frame=0x7000 rip=0x401234 opens=3 changed=1 longest=2500.000ms device=0 lost=0',
             'may have missed address=0x402000 frame=0x8000 rip=0x402234 opens=17 changed=0 longest=1.000ms device=4 lost=2',
-            'may have missed address=? frame=0x9000 rip=0x0 opens=0 changed=0 longest=0.000ms device=0 lost=0 cannot be copied'])
+            'may have missed address=? frame=0x9000 rip=0x0 opens=0 changed=0 longest=0.000ms device=0 lost=0 cannot be copied',
+            'may have missed address=0x403000 frame=0xa000 rip=0x0 opens=0 changed=0 longest=0.000ms device=0 lost=0 not compared at the end'])
         board.track = [0] * 34
         analyst.do('tracking')
-        self.assertEqual(self.lines[5], 'tracking nothing so far')
+        self.assertEqual(self.lines[6], 'tracking nothing so far')
         board.track[0] = 1
         del self.lines[:]
         board.track[6] = 3

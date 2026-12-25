@@ -93,13 +93,13 @@ static void ip_track_record(IpCpu *c, IpTrackRecord *r, const IpTrackFault *f)
 }
 
 /** Look at a page that runs at CPL 3, or has run: the copy and its record. What runs below is only counted,
- * and its hash is kept while it can run, or nobody could tell what a device writes there. */
+ * and its hash and address are kept while it can run, or nobody could tell what a device writes there. */
 static void ip_track_note(IpCpu *c, IpTrackFrame *p, IpTrackRecord *r)
 {
     if (r->cpl != 3 && p->state != IpTrackRun) return;
     if (!ip_track_stage(c, r->frame, r->hash)) ++p->lost;
     else if (r->cpl == 3) (void)ip_track_keep(ip_hv->track, p, r);
-    else ip_track_below(p, r->hash);
+    else ip_track_below(p, r);
 }
 
 /** Compare a page in state Run with its copy, or by the hash if the store has none. With the lock held.
@@ -207,7 +207,7 @@ static const char *ip_track_shut(IpCpu *c, IpTrackOpening *o, BOOLEAN *flush)
 }
 /** End the tracking, with every other processor outside the guest. What came into a page that is still
  * open has no other look than this one, nor has what a device wrote since the last turn. The time for that is
- * bounded (IpTrackTicks), and pages that it does not reach are counted. */
+ * bounded (IpTrackTicks), and pages that it does not reach are counted and named: ip_track_leave(). */
 static void ip_track_stop(IpCpu *c, IpTrackOver over, BOOLEAN *flush)
 {
     IpHv *hv = ip_hv;

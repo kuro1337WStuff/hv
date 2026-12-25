@@ -73,6 +73,7 @@ static char steps[64];     /* t: lock taken, l: taken without a wait, c: gate cl
 static char told[0x8000];
 static int held, wrong, leaves; /* wrong: out of order; leaves: an INIT comes in the wait */
 static int taken;               /* another processor has the lock */
+static void (*meanwhile)(void); /* what another processor does, once, before this one gets the lock */
 static uint64_t unreadable;     /* a page that is no plain memory any more */
 
 static void step(char what)
@@ -80,9 +81,16 @@ static void step(char what)
     const size_t n = strlen(steps);
     if (n + 1 < sizeof steps && !((what == 'r' || what == 'k') && n && steps[n - 1] == what)) steps[n] = what;
 }
+static void others(void)
+{
+    void (*const now)(void) = meanwhile;
+    meanwhile = 0;
+    if (now) now();
+}
 static int ip_map_take(IpCpu *c, int quit)
 {
     if (quit && leaves) { c->sx = 1; return 0; }
+    others();
     wrong += held;
     held = 1;
     step('t');
@@ -92,6 +100,7 @@ static int ip_smp_lock(void *b, uint32_t me)
 {
     (void)b; (void)me;
     if (taken) return 0;
+    others();
     wrong += held;
     held = 1;
     step('l');
@@ -181,6 +190,7 @@ static int fresh(uint32_t cpus)
     memset(steps, 0, sizeof steps);
     told[0] = 0;
     held = wrong = leaves = taken = 0;
+    meanwhile = 0;
     clock_now = slow = each = 0;
     ip_map_cpu_init(&kinds, 0x2fd3fbff, 0x3028, 0, 0x0007040600070406ull);
     for (unsigned i = 0; (msr = ip_map_cpu_msr(&kinds, i)) != 0; ++i)
@@ -318,6 +328,11 @@ static int check_stale(void)
     CHECK(!store.seen.records && !store.seen.frames && state(frame_of(0)) == 99);
     CHECK(!ip_track_order(&one, 0) && fault(&two, frame_of(0), LINEAR, Fetch) == 1 && !strcmp(steps, "tgf"));
     CHECK(!enter(&two, 1) && !two.track.was && !fault(&two, frame_of(0), LINEAR, Fetch) && !wrong);
+    /* Another processor has given the right by then. No table changes, and this one flushes, or it faults for ever. */
+    OK(fresh(2));
+    OK(begin(IpTrackKeepFirst));
+    CHECK(fault(&one, frame_of(0), LINEAR, Fetch) == 1 && fault(&two, frame_of(0), LINEAR, Fetch) == 1);
+    CHECK(!strcmp(steps, "tgf") && store.seen.stale == 1 && store.seen.records == 1 && !wrong);
     return 0;
 }
 
@@ -471,16 +486,33 @@ static int check_devices(void)
     CHECK(!strcmp(steps, "lcGf") && state(frame_of(0)) == IpTrackWritten && store.seen.gone == 1 && !store.seen.device && !wrong);
     CHECK(store.seen.records == 1 && ip_track_find(&store, frame_of(0), 0)->lost == 1 && !ip_track_find(&store, frame_of(0), 0)->device);
 
-    /* The address leads to another frame by now, or to none: the content need not be of this process. */
-    for (unsigned gone = 0; gone < 2; ++gone) {
-        OK(has_run(3));
+    /* The address leads to another frame by now, or to none: the content need not be of this process. That is known
+     * of a page that has run at CPL 0 only as well, though that run has no record. */
+    for (unsigned how = 0; how < 4; ++how) {
+        const unsigned gone = how & 1, below = how >> 1;
+        OK(has_run(below ? 0 : 3));
         ram[3][0] = gone ? 0 : frame_of(1) | 7;
         ram[Code][3] = 5555;
         clock_now = 3000;
         ip_track_look(&one);
-        OK(by_device(2, 1000));
-        CHECK(ip_track_next(&store, 2)->marks == IpTrackPassed && state(frame_of(0)) == IpTrackWritten);
+        OK(by_device(2 - below, 1000));
+        const IpTrackRecord *r = ip_track_next(&store, 2 - below);
+        CHECK(r->marks == (below ? IpTrackPassed | IpTrackKernel : IpTrackPassed) && r->linear == LINEAR + 0x10);
+        CHECK(state(frame_of(0)) == IpTrackWritten);
     }
+    /* It ran at CPL 3, was written, and ran at CPL 0 at another address. That one counts: it still leads there. */
+    OK(has_run(3));
+    CHECK(fault(&two, frame_of(0), 0x9000, Write) == 1);
+    ram[Code][7] = 777;
+    ram[3][0] = frame_of(1) | 7;
+    ram[3][9] = frame_of(0) | 7;
+    one.vmcb[0x4cb] = 0;
+    CHECK(fault(&one, frame_of(0), LINEAR + 0x9010, Fetch) == 1 && !enter(&one, 1));
+    ram[Code][3] = 5555;
+    clock_now = 3000;
+    ip_track_look(&one);
+    OK(by_device(2, 1000));
+    CHECK(ip_track_next(&store, 2)->marks == IpTrackKernel && ip_track_next(&store, 2)->linear == LINEAR + 0x9010);
     /* It leads elsewhere by the first top table only. By the second one of the same process it is still this frame. */
     OK(has_run(3));
     ram[3][0] = frame_of(1) | 7;
@@ -517,13 +549,15 @@ static int check_devices(void)
     clock_now = 5000;
     CHECK(!ip_track_order(&one, 0) && !strcmp(steps, "tcrGf"));
     OK(by_device(2, 1000));
-    /* It ends with no time for that: the page is counted. */
+    /* It ends with no time for that: the page is counted, and has its name. */
     OK(has_run(3));
     ram[Code][3] = 5555;
     store.ticks.end = 0;
     clock_now = 5000;
     CHECK(!ip_track_order(&one, 0) && store.seen.left == 1 && !store.seen.device && !store.seen.compared && !wrong);
     CHECK(store.seen.gap == 4000 && !store.seen.gap_hashed); /* so long nobody has looked at it */
+    uint64_t at = 0;
+    CHECK(ip_track_missed(&store, &at) == ip_track_find(&store, frame_of(0), 0));
 
     /* The page has run below CPL 3 only, so the store has no copy: its hash tells. */
     OK(has_run(0));
@@ -537,6 +571,42 @@ static int check_devices(void)
     CHECK(!strcmp(steps, "lkcrGf") && state(frame_of(0)) == IpTrackWritten);
     OK(by_device(1, 2000));
     CHECK(ip_track_next(&store, 1)->marks == IpTrackKernel);
+    return 0;
+}
+/* What another processor does while this one waits for the lock. */
+static void two_ends(void)
+{
+    slow = 5 * Hz;
+    (void)fault(&two, frame_of(1), LINEAR + 0x1000, Fetch);
+    slow = 0;
+}
+static void two_looks(void) { ip_track_look(&two); }
+static int check_waits(void)
+{
+    /* It ends the tracking, as that has taken too much time. Nobody ends it once more: not the one that wants to
+     * compare, nor the one that wants to close a page. */
+    for (unsigned due = 0; due < 2; ++due) {
+        OK(has_run(3));
+        if (due) {
+            CHECK(fault(&one, frame_of(0), LINEAR + 0x10, Write) == 1 && store.opens == 1 && !enter(&one, 1));
+            two.vmcb[0x05c] = 3;
+            CHECK(!enter(&two, 1));
+            clock_now = store.opening[0].last;
+        }
+        told[0] = 0;
+        meanwhile = two_ends;
+        ip_track_look(&one);
+        const char *line = strstr(told, "HV:IP:TRACK:OFF=BUSY:");
+        CHECK(!meanwhile && !store.on && store.over == IpTrackOverBusy && line && !strstr(line + 1, "HV:IP:TRACK:OFF="));
+        CHECK(!strcmp(steps, due ? "tcrGftg" : "tcrGflg") && !held && !wrong);
+    }
+    /* It has compared the pages: they are not compared again before all have rested. */
+    OK(has_run(3));
+    clock_now = 2000;
+    each = 1;
+    meanwhile = two_looks;
+    ip_track_look(&one);
+    CHECK(!meanwhile && !strcmp(steps, "lkglg") && store.seen.compared == 1 && !held && !wrong);
     return 0;
 }
 /* How much one exit compares, and when the next one does. */
@@ -616,8 +686,8 @@ static int check_ends(void)
 
 int main(void)
 {
-    if (check_orders() || check_faults() || check_stale() || check_openings() || check_devices() || check_limits() || check_hit() ||
-        check_ends()) return 1;
+    if (check_orders() || check_faults() || check_stale() || check_openings() || check_devices() || check_waits() || check_limits() ||
+        check_hit() || check_ends()) return 1;
     puts("ip_tracking: all checks passed");
     return 0;
 }

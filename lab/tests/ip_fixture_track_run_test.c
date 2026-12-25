@@ -139,7 +139,7 @@ static void note(IpTrackFrame *p, IpTrackRecord *r)
     memcpy(mc.track.stage, (const void *)r->frame, sizeof mc.track.stage);
     hv_sha256(mc.track.stage, sizeof mc.track.stage, r->hash);
     if (r->cpl == 3) (void)ip_track_keep(&mc.track, p, r);
-    else ip_track_below(p, r->hash);
+    else ip_track_below(p, r);
 }
 /** Compare a page in state Run. @return 0: a device has written it, and it has its record. */
 static int compare(IpTrackFrame *p)
