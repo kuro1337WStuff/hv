@@ -2,6 +2,7 @@
  * FADT and the FACS say about sleep, and the list of ACPI tables, with damaged lists and tables.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_look_link_test.c, run without arguments. */
+#define HV_NPT_HOST_TYPES /* ip_msr.h's chain uses the firmware's integer names */
 #include <stdio.h>
 #include <string.h>
 #include "../../firmware/ip_look_link.h"
@@ -203,8 +204,20 @@ static void check_tables(void)
     uint8_t head[36] = {'F', 'A', 'C', 'S'};
     head[8] = 7; head[32] = 2;
     CHECK(ip_link_revision(head) == 2);
+    CHECK(ip_link_facs(head));
     head[3] = 'P';
-    CHECK(ip_link_revision(head) == 7);
+    CHECK(ip_link_revision(head) == 7 && !ip_link_facs(head));
+    /* The line for the screen: one row of the narrowest console, also in its longest form. */
+    static IpLookLine l;
+    uint8_t hash[32];
+    for (unsigned i = 0; i < 32; ++i) hash[i] = (uint8_t)(0xa0 + i);
+    memcpy(head, "FPDT\x44\x33\x22\x11", 8);
+    ip_link_hash_brief(&l, UINT64_C(0xfedcba9876543210), head, hash);
+    CHECK(l.used == 79);
+    CHECK(is(ip_look_end(&l), "HV:LOOK:ACPI:HASH:FPDT:FEDCBA9876543210:11223344:07:A0A1A2A3A4A5A6A7:EACH START\r\n"));
+    memcpy(head, "SSDT", 4);
+    ip_link_hash_brief(&l, 0x1000, head, 0);
+    CHECK(is(ip_look_end(&l), "HV:LOOK:ACPI:HASH:SSDT:0000000000001000:11223344:07:NOT READ\r\n"));
 }
 
 int main(void)

@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include "ip_acpi.h"        /* ip_acpi_find */
 #include "ip_log_pci.h"     /* IpPciRead */
+#include "ip_look.h"        /* IpLookLine */
 #include "stock_smp_madt.h" /* byte helpers, StockSmpAcpiMap */
 
 enum {
@@ -142,10 +143,26 @@ static inline const char *ip_link_written(const uint8_t *signature)
             signature[2] == (uint8_t)name[n][2] && signature[3] == (uint8_t)name[n][3]) return n ? "EACH START" : "RUN TIME";
     return "NOT SAID";
 }
-/** Revision at 8 (ACPI p. 176); the FACS has no such header, its version is at 32 (p. 199). */
-static inline uint8_t ip_link_revision(const uint8_t *header)
+/** The FACS has signature and length, but not the header of the other tables (ACPI pp. 176, 199). */
+static inline int ip_link_facs(const uint8_t *header)
 {
-    return header[header[0] == 'F' && header[1] == 'A' && header[2] == 'C' && header[3] == 'S' ? 32 : 8];
+    return header[0] == 'F' && header[1] == 'A' && header[2] == 'C' && header[3] == 'S';
+}
+/** Revision at 8 (ACPI p. 176); the version of the FACS is at 32 (p. 199). */
+static inline uint8_t ip_link_revision(const uint8_t *header) { return header[ip_link_facs(header) ? 32 : 8]; }
+/** One table in less than 80 characters, for the screen: signature, address, length, revision, the
+ * first 16 digits of the hash, and ip_link_written() where it says something.
+ * @param hash 32 bytes, NULL if the table was not read. */
+static inline void ip_link_hash_brief(IpLookLine *l, uint64_t pa, const uint8_t *header, const uint8_t *hash)
+{
+    const uint8_t length[4] = {header[7], header[6], header[5], header[4]}, revision = ip_link_revision(header);
+    const char *written = ip_link_written(header);
+    ip_look_text(l, "HV:LOOK:ACPI:HASH:"); ip_look_ascii(l, header, 4); ip_look_field(l, ":", pa);
+    ip_look_text(l, ":"); ip_look_bytes(l, length, 4); ip_look_text(l, ":"); ip_look_bytes(l, &revision, 1);
+    ip_look_text(l, ":");
+    if (hash) ip_look_bytes(l, hash, 8);
+    else ip_look_text(l, "NOT READ");
+    if (written[0] != 'N') { ip_look_text(l, ":"); ip_look_text(l, written); }
 }
 
 /* ---- sleep ---- */

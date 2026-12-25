@@ -94,6 +94,18 @@ static inline uint32_t ip_net_beside(const IpNetList *l, uint32_t bridge, uint32
     return count;
 }
 
+/** The first bridge of the way, from the nearest on, behind which there is something else.
+ * @param names, count as ip_net_beside() gives them for that bridge; `count` is 0 without one.
+ * @return its place in `way`. `bridges`: none, and the controller is alone on its whole way up. */
+static inline uint32_t ip_net_shared(const IpNetList *l, uint32_t at, const uint32_t way[IpNetWay], uint32_t bridges,
+                                     uint32_t names[IpNetNames], uint32_t *count)
+{
+    *count = 0;
+    for (uint32_t i = 0; i < bridges; ++i)
+        if ((*count = ip_net_beside(l, way[i], at, way, bridges, names)) != 0) return i;
+    return bridges;
+}
+
 /** The functions of the device at `at`, bit n for function n: a port that is function 0 of
  * several cannot be hidden by itself. */
 static inline uint32_t ip_net_siblings(const IpNetList *l, uint32_t at)

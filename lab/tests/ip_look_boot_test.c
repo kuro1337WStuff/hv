@@ -1,6 +1,7 @@
 /** @file Host test of firmware/ip_look_boot.h: Boot#### variables, whole and damaged.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_look_boot_test.c, run without arguments. */
+#define HV_NPT_HOST_TYPES /* ip_msr.h's chain uses the firmware's integer names */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,11 +72,27 @@ int main(void)
     CHECK(ip_boot_leads_to(&o, way, 2) && !ip_boot_leads_to(&o, wrong, 2) && !ip_boot_leads_to(&o, longer, 3));
     CHECK(!ip_boot_leads_to(&o, way, 0) && !ip_boot_leads_to(&o, way, IpBootSteps + 1));
 
-    CHECK(is(kind(3, 13, 60, 0), "NETWORK") && is(kind(3, 24, 4, 0), "NETWORK") && is(kind(5, 1, 9, 0x80), "NETWORK"));
+    CHECK(is(kind(3, 13, 60, 0), "NETWORK") && is(kind(3, 24, 4, 0), "NETWORK") && is(kind(5, 1, 9, 0x80), "NETWORK") &&
+          is(kind(5, 1, 9, 6), "NETWORK"));
     CHECK(is(kind(4, 1, 42, 0), "DISK") && is(kind(3, 18, 10, 0), "DISK") && is(kind(3, 23, 16, 0), "DISK") && is(kind(5, 1, 9, 2), "DISK"));
     CHECK(is(kind(4, 2, 24, 0), "CD") && is(kind(5, 1, 9, 3), "CD") && is(kind(4, 6, 20, 0), "FIRMWARE APP"));
     CHECK(is(kind(3, 5, 6, 0), "USB") && is(kind(5, 1, 9, 5), "USB") && is(kind(4, 4, 8, 'a'), "OTHER") && is(kind(5, 1, 9, 1), "OTHER"));
     CHECK(is(kind(5, 1, 4, 2), "OTHER")); /* too short to hold its device type */
+
+    /* What is printed of the nodes: of a MAC address not one byte. */
+    static IpLookLine l;
+    start(1);
+    node(2, 1, 12, 0xd0, 0x41);
+    node(3, 11, 37, 0xaa, 0xbb);
+    node(3, 12, 27, 0, 0);
+    node(0x7f, 0xff, 4, 0, 0);
+    CHECK(!option(&o));
+    ip_boot_nodes(&l, &o);
+    CHECK(is(ip_look_end(&l), "0201,MAC,030C\r\n"));
+    static const uint8_t order[] = {3, 0, 0, 1, 7};
+    CHECK(is(ip_boot_listed(order, 5, 1, 3), "1") && is(ip_boot_listed(order, 5, 1, 0x100), "1"));
+    CHECK(is(ip_boot_listed(order, 5, 1, 1), "0") && is(ip_boot_listed(order, 5, 1, 7), "0") && is(ip_boot_listed(order, 0, 1, 3), "0"));
+    CHECK(is(ip_boot_listed(order, 5, 0, 3), "?"));
 
     /* Damaged: every length of a good one, too. */
     start(1);
@@ -102,6 +119,8 @@ int main(void)
     node(3, 11, 37, 0, 0);
     node(0x7f, 0xff, 4, 0, 0);
     CHECK(!option(&o) && o.nodes == IpBootNodes + 3 && o.steps == IpBootNodes + 3 && !o.mac && is(o.kind, "OTHER"));
+    ip_boot_nodes(&l, &o);
+    CHECK(strstr(ip_look_end(&l), ",0101:CUT=0000000000000003\r\n"));
 
     if (failures) { printf("ip_look_boot_test: %d FAILED\n", failures); return 1; }
     printf("ip_look_boot_test: ok\n");

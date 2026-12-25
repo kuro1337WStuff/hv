@@ -10,6 +10,7 @@
 #ifndef HV_IP_LOOK_BOOT_H
 #define HV_IP_LOOK_BOOT_H
 #include <stdint.h>
+#include "ip_look.h"        /* IpLookLine */
 #include "stock_smp_madt.h" /* stock_smp_le32 */
 
 enum {
@@ -77,12 +78,32 @@ static inline const char *ip_boot_option(const uint8_t *v, uint32_t size, IpBoot
             disk |= device == 2;
             cd |= device == 3;
             usb |= device == 5;
-            network |= device == 0x80;
+            network |= device == 6 || device == 0x80;
         }
         at += bytes;
     }
     o->kind = network ? "NETWORK" : cd ? "CD" : firmware ? "FIRMWARE APP" : disk ? "DISK" : usb ? "USB" : "OTHER";
     return why;
+}
+
+/** Write the types of the nodes: four digits each, of a node with a MAC address only that name. */
+static inline void ip_boot_nodes(IpLookLine *l, const IpBootOption *o)
+{
+    for (uint32_t i = 0; i < o->nodes && i < IpBootNodes; ++i) {
+        if (i) ip_look_text(l, ",");
+        if (o->node[i][0] == 3 && o->node[i][1] == 11) ip_look_text(l, "MAC");
+        else ip_look_bytes(l, o->node[i], 2);
+    }
+    if (o->nodes > IpBootNodes) ip_look_field(l, ":CUT=", o->nodes - IpBootNodes);
+}
+/** Does BootOrder name this option? It holds UINT16 numbers (p. 165).
+ * @param known 0: BootOrder is there and could not be read.
+ * @return "1", "0" or, where that is not known, "?". */
+static inline const char *ip_boot_listed(const uint8_t *order, uint64_t bytes, int known, uint32_t number)
+{
+    if (!known) return "?";
+    for (uint64_t i = 0; i + 1 < bytes; i += 2) if ((order[i] | (uint32_t)order[i + 1] << 8) == number) return "1";
+    return "0";
 }
 
 /** Do the PCI nodes lead to this function? They hold device and function only (p. 346), so the

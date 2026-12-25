@@ -39,12 +39,16 @@ static void tree(void)
 
 static void check_way(void)
 {
-    uint32_t way[IpNetWay], names[IpNetNames], bridges;
+    uint32_t way[IpNetWay], names[IpNetNames], bridges, count = 9;
     const uint32_t at = place(3, 0, 0);
     tree();
     CHECK(ip_net_is(&list.f[4]) && !ip_net_is(&list.f[1]) && !ip_net_is(&list.f[5]));
     CHECK(!ip_net_way(&list, at, way, &bridges) && bridges == 3 && way[0] == 3 && way[1] == 2 && way[2] == 1);
     for (uint32_t i = 0; i < bridges; ++i) CHECK(!ip_net_beside(&list, way[i], at, way, bridges, names));
+    CHECK(ip_net_shared(&list, at, way, bridges, names, &count) == 3 && !count); /* alone up to the root bus */
+    const uint32_t higher = add(place(2, 5, 0), 0x0c033000, 0, 0); /* alone behind the nearest bridge only */
+    CHECK(ip_net_shared(&list, at, way, bridges, names, &count) == 1 && count == 1 && names[0] == higher);
+    tree();
     CHECK(!ip_net_way(&list, place(0, 5, 0), way, &bridges) && !bridges); /* on the root bus */
     CHECK(!ip_net_way(&list, place(0x40, 5, 0), way, &bridges) && !bridges); /* on another root bus */
 
@@ -53,6 +57,7 @@ static void check_way(void)
     CHECK(!ip_net_way(&list, at, way, &bridges) && bridges == 3);
     CHECK(ip_net_beside(&list, way[0], at, way, bridges, names) == 1 && names[0] == second);
     CHECK(ip_net_beside(&list, way[2], at, way, bridges, names) == 2 && names[1] == other);
+    CHECK(ip_net_shared(&list, at, way, bridges, names, &count) == 0 && count == 1 && names[0] == second);
     CHECK(ip_net_siblings(&list, at) == 3 && ip_net_siblings(&list, place(0, 2, 1)) == 2);
     for (uint32_t i = 0; i < IpNetNames; ++i) add(place(3, 1 + i, 0), 0x01000000, 0, 0);
     names[IpNetNames - 1] = 0;
