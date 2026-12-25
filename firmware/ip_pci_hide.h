@@ -26,7 +26,8 @@
  * numbers, for the list holds the numbers of the start, or if it moves the range in memory by a
  * write to C001_0058h (PPR p. 210), which is not intercepted. In images with HV_IP_LINK the ranges
  * and the bridge directly above are closed too, and both kinds of move are a stop: ip_shut.h and
- * ip_shut_moves.h, which say what stays open there.
+ * ip_shut_moves.h, which say what stays open there. The look program (HV_IP_LOOK) has the record of
+ * these, to ask whether that could be done, and closes nothing.
  *
  * "PPR p." is a physical page of 57896 Rev. 3.00, Family 1Ah Model 44h B0. "TI p." is a page of
  * the XIO2001 data sheet, SCPS212J. Other pages are of the APM volumes 1-5 PDF (24593 Rev. 3.46).
@@ -43,7 +44,7 @@
 #include "ip_msr.h"          /* IP_MSR_READ */
 #include "stock_exit_ioio.h"
 #include "stock_smp_roster.h" /* stock_smp_le32, stock_smp_le64 */
-#if HV_IP_LINK
+#if HV_IP_LINK || HV_IP_LOOK
 #include "ip_shut.h"
 #include "ip_shut_moves.h"
 #endif
@@ -77,7 +78,7 @@ typedef struct {
     uint16_t device[IpPciDevices]; /**< places with function 0; the one that was chosen first */
     uint16_t port, ports;          /**< the card's I/O ports; ports 0: none */
     uint64_t memory;               /**< address of the page of place 0; whole MiB */
-#if HV_IP_LINK
+#if HV_IP_LINK || HV_IP_LOOK
     IpShut shut;                   /**< what else is closed, and the bridges that are watched */
 #endif
 } IpPciHide;
@@ -191,7 +192,7 @@ static inline uint64_t ip_pci_page(const IpPciHide *h, uint32_t at) { return h->
 static inline int ip_pci_hidden(const IpPciHide *h, uint32_t at)
 {
     for (uint32_t i = 0; i < h->devices; ++i) if ((at & 0xfff8) == h->device[i]) return 1;
-#if HV_IP_LINK
+#if HV_IP_LINK || HV_IP_LOOK
     return ip_shut_place(&h->shut, at);
 #else
     return 0;

@@ -1,0 +1,11 @@
+09:46:36 without: start 0
+09:46:46 without: logon after 11 s
+09:47:11 without-2: start 0
+09:47:21 without-2: logon after 10 s
+09:47:47 with: start 0
+09:58:53 with: logon after 666 s
+09:59:18 settings back True
+09:59:18 bcd: text without/without-2 equal False, without/with equal False; by names True, True
+09:59:18 firmware: text without/without-2 equal False, without/with equal False; by names True, True
+09:59:18 system: text without/without-2 equal True, without/with equal True; by names True, True
+09:59:18 REHEARSAL good=True wrong=[]

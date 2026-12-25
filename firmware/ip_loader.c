@@ -56,6 +56,11 @@
 #include "ip_ask.h"
 #include "ip_same.h"
 #if HV_IP_LINK
+#define SHUT_PICK(list, shut) ip_shut_class(list, HV_IP_HIDE_CLASS, HV_IP_LINK_SHARED, shut)
+#define SHUT_FRESH(record)
+#define SHUT_AT(place)
+#define SHUT_NOTE(name, value)
+#define SHUT_NEXT(why, name, value)
 #include "ip_shut_ask.h"
 #endif
 _Static_assert(IP_HV_BYTES + 0x1000 <= IpLookShared && IP_CPU_BYTES + sizeof(IpSmpCpu) <= IpLookEach &&

@@ -1,5 +1,6 @@
 /** @file What the loader asks before it closes everything around the hypervisor's device: the rules of
- * ip_shut.h and ip_shut_moves.h, put to this machine. In images with HV_IP_LINK only.
+ * ip_shut.h and ip_shut_moves.h, put to this machine. In images with HV_IP_LINK, and in the look
+ * program (ip_look.c), which asks the same of a network port and prints the answer.
  *
  * Two steps, around ask_hide() of ip_ask.h, which finds configuration space in memory:
  * shut_choose() takes the device, the bridges and the ranges, shut_ask() the rest. Both only read,
@@ -17,7 +18,17 @@
  *
  * Lines: HV:IP:LINK and HV:IP:LINK:RANGES, once each, and HV:IP:LINK:FACS for each FACS, with the two
  * waking vectors as the firmware left them. A guest that never writes them is stopped at power-off if
- * one of them is not 0 here. */
+ * one of them is not 0 here. The look program has HV:LOOK:WOULD: in the place of HV:IP:.
+ *
+ * The includer defines, beside what ip_ask.h needs:
+ *   SHUT_PICK(list, shut)   choose the device, as ip_shut_class() or ip_shut_way() does
+ *   SHUT_FRESH(record)      empty what a call before this one has filled
+ *   SHUT_AT(place)          the function that is judged next, bus << 16 | device << 11 | function << 8
+ *   SHUT_NOTE(name, value)  what of it: a refusal behind this is about that
+ *   SHUT_NEXT(why, name, value)  the same, unless `why` holds a refusal already
+ * The last four are nothing in the loader, which asks once and whose refusal is a name only. They stand
+ * where they may expand to no text at all: `(void)0` there changes the order in which cl lays out the
+ * constants of the image. */
 #ifndef HV_IP_SHUT_ASK_H
 #define HV_IP_SHUT_ASK_H
 #include "ip_ask.h"
@@ -40,9 +51,12 @@ static const char *shut_ranges(EFI_BOOT_SERVICES *bs, EFI_PCI_IO_PROTOCOL *io, i
         uint32_t count = 0;
         const EFI_STATUS said = io->GetBarAttributes(io, bar, 0, &list);
         if (said == EFI_UNSUPPORTED) continue; /* there is no such BAR (UEFI p. 734) */
+        SHUT_NOTE("BAR", bar);
         if (said != EFI_SUCCESS || ip_net_ranges(list, range, &count)) why = "LINK RANGE";
-        for (uint32_t i = 0; i < count && !why; ++i)
+        for (uint32_t i = 0; i < count && !why; ++i) {
+            SHUT_NOTE("RANGE", range[i].base);
             why = closed ? ip_shut_range(s, &range[i], reach) : ip_shut_other(s, &range[i]);
+        }
         if (list) bs->FreePool(list);
     }
     return why;
@@ -65,31 +79,38 @@ static const char *shut_all_ranges(EFI_BOOT_SERVICES *bs, uint64_t reach, IpShut
                 io->GetLocation(io, &segment, &bus, &device, &function) != EFI_SUCCESS || segment) continue;
             if (ip_shut_place(s, (uint32_t)(bus << 8 | device << 3 | function)) != closed) continue;
             ++seen[closed];
+            SHUT_AT((uint32_t)(bus << 16 | device << 11 | function << 8));
             why = shut_ranges(bs, io, closed, reach, s);
         }
     bs->FreePool(handles);
     for (uint32_t i = 0; i < shut_list.count; ++i) ++there[ip_shut_place(s, shut_list.f[i].at >> 8)];
     shut_unknown = there[0] > seen[0] ? there[0] - seen[0] : 0;
+    SHUT_NEXT(why, "WITHOUT PCI IO", there[1] - seen[1]);
     return why ? why : seen[1] < there[1] ? "LINK RANGE" : 0;
 }
 
-/** Choose the device by its class, close it with the bridge above it, and take their ranges.
+/** Choose the device, close it with the bridge above it, and take their ranges.
  * @param hwcr  of this processor: with bit 20 a read by CF8h and CFCh would fault.
  * @param reach first physical address behind the nested map.
  * @param h     zeroed. Gets `shut`, and without a log card the device as the hidden one.
  * @param card  1: ask_hide() will put the log card there instead.
- * @return NULL; "CF8 FAULTS"; the names of ip_shut_class(), ip_shut_range(), ip_shut_rom() and
+ * @return NULL; "CF8 FAULTS"; the names of SHUT_PICK(), ip_shut_range(), ip_shut_rom() and
  *         ip_shut_bars(). */
 static const char *shut_choose(EFI_BOOT_SERVICES *bs, uint64_t hwcr, uint64_t reach, int card, IpPciHide *h)
 {
     static IpLookFunction one;
     IpShut *s = &h->shut;
     if (hwcr >> 20 & 1) return "CF8 FAULTS";
+    SHUT_FRESH(shut_list);
     (void)ip_look_pci(ip_card_read, 0, shut_see, &shut_list, &one);
-    const char *why = ip_shut_class(&shut_list, HV_IP_HIDE_CLASS, HV_IP_LINK_SHARED, s);
+    const char *why = SHUT_PICK(&shut_list, s);
     for (uint32_t i = 0; i < shut_list.count && !why; ++i) {
         const IpNetFunction *f = &shut_list.f[i];
-        if (ip_shut_place(s, f->at >> 8)) why = ip_shut_rom(ip_card_read(0, f->at | (f->header == 1 ? 0x38 : 0x30)));
+        if (!ip_shut_place(s, f->at >> 8)) continue;
+        const uint32_t rom = ip_card_read(0, f->at | (f->header == 1 ? 0x38 : 0x30));
+        SHUT_AT(f->at);
+        SHUT_NOTE("ROM", rom);
+        why = ip_shut_rom(rom);
     }
     if (!why) why = shut_all_ranges(bs, reach, s);
     for (uint32_t i = 0; i < shut_list.count && !why; ++i) {
@@ -98,6 +119,8 @@ static const char *shut_choose(EFI_BOOT_SERVICES *bs, uint64_t hwcr, uint64_t re
         uint32_t bar[6];
         if (!ip_shut_place(s, f->at >> 8)) continue;
         for (uint32_t n = 0; n < bars; ++n) bar[n] = ip_card_read(0, f->at | (0x10 + 4 * n));
+        SHUT_AT(f->at);
+        SHUT_NOTE("BARS NOT IN RANGES", s->ranges);
         why = ip_shut_bars(s, bar, bars);
     }
     if (!why && !card) h->device[h->devices++] = s->place[0].at;
@@ -148,9 +171,12 @@ static VOID EFIAPI shut_there(VOID *of)
 /** What one processor said, judged. */
 static const char *shut_judge(const ShutThere *t, uint64_t first, uint32_t buses, const IpShutSleep *sleep)
 {
+    SHUT_NOTE("C0010058", t->base);
     const char *why = ip_shut_base(!t->has, first, t->base, t->h->memory, buses);
+    SHUT_NEXT(why, "DIFFERS", t->differs);
     if (!why && t->faults) why = "CF8 FAULTS";
     if (!why && t->differs) why = "PCI MCFG DIFFERS";
+    SHUT_NEXT(why, "TRAPS", t->trap[4]);
     return why ? why : ip_shut_sleep_trapped(t->trap, sleep);
 }
 
@@ -177,16 +203,22 @@ static const char *shut_ask(EFI_BOOT_SERVICES *bs, const StockMemoryView *view, 
     if (ip_acpi_find(rsdp, acpi_at, map, "MCFG", &mcfg, &len)) return "PCI NO MCFG";
     const uint32_t buses = ip_shut_mcfg_buses(mcfg, len, h->memory);
     for (uint32_t n = 0, at; (at = shut_nth(s, n)) != ~0u; ++n) {
+        SHUT_AT(at << 8);
+        SHUT_NOTE("BUSES", buses);
         if (at >> 8 >= buses) return "PCI MCFG BUS";
         if (stock_memory_pat_index(view, ip_pci_page(h, at)) < 0) return "PCI MCFG NOT MAPPED";
     }
+    SHUT_AT((uint32_t)s->place[0].at << 8);
     const char *why = ip_shut_sleep(ip_link_sleep(fadt, length, acpi_at, map, &from), &from, sleep);
+    SHUT_NOTE("PM1", from.control[0].address);
     if (!why) { /* and so the FADT is long enough */
         const uint32_t second = stock_smp_le32(fadt + 36);
+        SHUT_NOTE("FACS", second);
         why = ip_shut_sleep_second(second, second ? acpi_at(map, second, 64) : 0, sleep);
     }
     if (why) return why;
 
+    SHUT_FRESH(first);
     first.h = h;
     why = probe_begin(&probe);
     if (why) return why;
@@ -194,19 +226,19 @@ static const char *shut_ask(EFI_BOOT_SERVICES *bs, const StockMemoryView *view, 
     probe_end(&probe);
     shut_there(&first);
     *base = first.base;
-    ip_field("HV:IP:LINK:AT=", s->place[0].at); ip_field(":ABOVE=", s->places > 1 ? s->place[1].at : 0);
-    ip_field(":FUNCTIONS=", s->places > 1 ? s->place[1].functions : 0); ip_field(":BRIDGES=", s->bridges);
-    ip_field(":C0010058=", first.base); ip_field(":READ=", (uint64_t)first.has); ip_field(":BUSES=", buses);
-    ip_field(":PM1=", sleep->port[0]); ip_field(":PM1B=", sleep->port[1]);
-    ip_field(":UNKNOWN=", shut_unknown); ip_out("\r\n");
+    ASK_FIELD(ASK_HEAD "LINK:AT=", s->place[0].at); ASK_FIELD(":ABOVE=", s->places > 1 ? s->place[1].at : 0);
+    ASK_FIELD(":FUNCTIONS=", s->places > 1 ? s->place[1].functions : 0); ASK_FIELD(":BRIDGES=", s->bridges);
+    ASK_FIELD(":C0010058=", first.base); ASK_FIELD(":READ=", (uint64_t)first.has); ASK_FIELD(":BUSES=", buses);
+    ASK_FIELD(":PM1=", sleep->port[0]); ASK_FIELD(":PM1B=", sleep->port[1]);
+    ASK_FIELD(":UNKNOWN=", shut_unknown); ASK_END();
     for (uint32_t i = 0; i < sleep->tables; ++i) {
         const uint8_t *facs = (const uint8_t *)sleep->facs[i];
-        ip_field("HV:IP:LINK:FACS=", sleep->facs[i]); ip_field(":WAKE32=", stock_smp_le32(facs + 12));
-        ip_field(":WAKE64=", stock_smp_le64(facs + 24)); ip_out("\r\n");
+        ASK_FIELD(ASK_HEAD "LINK:FACS=", sleep->facs[i]); ASK_FIELD(":WAKE32=", stock_smp_le32(facs + 12));
+        ASK_FIELD(":WAKE64=", stock_smp_le64(facs + 24)); ASK_END();
     }
-    ip_field("HV:IP:LINK:RANGES=", s->ranges);
-    for (uint32_t i = 0; i < s->ranges; ++i) { ip_field(":AT=", s->range[i].base); ip_field(":BYTES=", s->range[i].bytes); }
-    ip_out("\r\n");
+    ASK_FIELD(ASK_HEAD "LINK:RANGES=", s->ranges);
+    for (uint32_t i = 0; i < s->ranges; ++i) { ASK_FIELD(":AT=", s->range[i].base); ASK_FIELD(":BYTES=", s->range[i].bytes); }
+    ASK_END();
     why = shut_judge(&first, first.base, buses, sleep);
     if (why || cpus < 2) return why;
 
@@ -221,9 +253,10 @@ static const char *shut_ask(EFI_BOOT_SERVICES *bs, const StockMemoryView *view, 
         __stosb((unsigned char *)&other, 0, sizeof other);
         other.h = h;
         other.has = 1;
+        SHUT_NOTE("APIC", info.ProcessorId);
         if (mp->StartupThisAP(mp, shut_there, i, 0, 1000000, &other, 0) != EFI_SUCCESS) return "PROCESSOR NO ANSWER";
         why = shut_judge(&other, first.base, buses, sleep);
-        if (why) { ip_field("HV:IP:LINK:REFUSED:APIC=", info.ProcessorId); ip_field(":C0010058=", other.base); ip_out("\r\n"); }
+        if (why) { ASK_FIELD(ASK_HEAD "LINK:REFUSED:APIC=", info.ProcessorId); ASK_FIELD(":C0010058=", other.base); ASK_END(); }
     }
     return why;
 }

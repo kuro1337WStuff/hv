@@ -364,7 +364,8 @@ static const struct { const char *word, *what; int asked; } never[] = {
     {"ip_mmcfg_write", "a configuration write"}, {"IP_WAY_WRITE", "a configuration write"},
     {"ip_way_back", "configuration writes"}, {"ip_pci_log_way", "configuration writes"},
     {"IP_PCI_OUT", "a port write"}, {"ip_pci_out", "a port write"}, {"ip_pci_port(", "port writes for a guest"},
-    {"AllocatePages", "takes memory for good"}, {"ConnectController", "starts drivers"},
+    {"AllocatePages", "takes memory for good"}, {"ConnectController", "starts drivers"}, {"DisconnectController", "stops drivers"},
+    {"->OpenProtocol(", "can stop a driver"}, {"hide_build(", "closes a device"}, {"shut_build(", "closes a device"},
     {"LoadImage", "starts an image"}, {"StartImage", "starts an image"}, {"EFI_PCI_ROOT_BRIDGE", "configuration writes"},
     {"Pci.Write", "a configuration write"}, {"Io.Write", "a port write"}, {"Mem.Write", "a memory write"},
     {"SerialNumber", "serial numbers"}, {"EFI_SMBIOS", "changes the SMBIOS table"}, {"SetBarAttributes", "changes a BAR"},
@@ -431,6 +432,16 @@ static const struct { const char *code, *what; } stays[] = {
      "another processor reads no memory type register that faulted"},
     {"mp->StartupThisAP(mp, ask_record_there, i, 0, 1000000, &ask_other, 0)", "another processor gets one second"},
     {"mp->StartupThisAP(mp, ask_tsc_there, i, 0, 1000000, &there, 0)", "the same for its TSC"},
+    {"mp->StartupThisAP(mp, shut_there, i, 0, 1000000, &other, 0)", "and for what it says about configuration space"},
+    {"    why = probe_begin(&probe);\n    if (why) return why;\n    first.has = !ip_msr_read(0xc0010058u, &first.base);\n"
+     "    probe_end(&probe);\n", "a processor without C001_0058h does not fault in the loader's question about `link`"},
+    {"    if (t->has) t->base = __readmsr(0xc0010058u);\n", "nor does another one there"},
+    {"    text(head); text(why ? why : \"OK\"); field(\":PORT=\", at);\n", "OK about `link` stands only where nothing refused"},
+    {"    const char *why = ask_link(at, 0);\n    link_said(\"HV:LOOK:WOULD:LINK=\", at, stand_in, why);\n"
+     "    if (why && ip_look_same(why, \"LINK NOT ALONE\")) {\n        why = ask_link(at, 1);\n"
+     "        link_said(\"HV:LOOK:WOULD:LINK:SHARED=\", at, stand_in, why);\n    }\n"
+     "    said(\"HV:LOOK:WOULD:LINK:NOT ASKED=\", \"GAP,TABLES,WINDOWS,IN USE,IOMMU\");\n}",
+     "each answer about `link` is the one that was given, and what was not asked stands below"},
     {"    said(head, why);\n    if (!go) go = why;\n", "the first refusal is the answer, not the last"},
     {"    watchdog();\n    wait_for_key(system_table);\n", "the last wait starts the watchdog"},
     {"if (limit < 14 * 16 - 1 || limit >= sizeof probe_idt) {", "no IDT is copied that is longer than ours"},
@@ -485,7 +496,8 @@ static void check_ask(void)
 static void check_never(void)
 {
     static const char *const holds[] = {"firmware/ip_look.c", "firmware/ip_log_card.h", "firmware/ip_firmware.h", "firmware/ip_ask.h",
-                                        "firmware/ip_same.h", "firmware/ip_loader.c", "firmware/ip_host.h", "firmware/ip_processors.h"};
+                                        "firmware/ip_same.h", "firmware/ip_loader.c", "firmware/ip_host.h", "firmware/ip_processors.h",
+                                        "firmware/ip_shut_ask.h"};
     enum { Holds = sizeof holds / sizeof holds[0] };
     for (unsigned i = 0; i < sizeof stays / sizeof stays[0]; ++i) {
         unsigned h = 0;
@@ -507,14 +519,16 @@ static void check_never(void)
     check_source("firmware/ip_log_card.h", 0); /* shared with ip_loader.c, as the next three */
     check_source("firmware/ip_firmware.h", 0);
     check_source("firmware/ip_same.h", 0);
+    check_source("firmware/ip_shut_ask.h", 0);
     check_source("firmware/ip_ask.h", 1);
     check_ask();
     /* The headers it takes code from: inline functions there write no register either. */
     static const char *const headers[] = {
         "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_alike.h", "firmware/ip_ask.h", "firmware/ip_clock.h",
         "firmware/ip_firmware.h", "firmware/ip_log_pci.h", "firmware/ip_look_boot.h", "firmware/ip_look_link.h",
-        "firmware/ip_look_net.h", "firmware/ip_look_page.h", "firmware/ip_look_smbios.h", "firmware/ip_map.h",
-        "firmware/ip_msr.h", "firmware/ip_same.h", "firmware/ip_state.h", "firmware/ip_tables.h", "firmware/ip_volume.h", "firmware/stock_memory_type.h"};
+        "firmware/ip_look_net.h", "firmware/ip_look_page.h", "firmware/ip_look_shut.h", "firmware/ip_look_smbios.h", "firmware/ip_map.h",
+        "firmware/ip_msr.h", "firmware/ip_same.h", "firmware/ip_shut.h", "firmware/ip_shut_ask.h", "firmware/ip_shut_moves.h",
+        "firmware/ip_shut_record.h", "firmware/ip_state.h", "firmware/ip_tables.h", "firmware/ip_volume.h", "firmware/stock_memory_type.h"};
     static const char *const writes[] = {"__writemsr", "__writecr", "__wbinvd", "__invd", "__svm_", "__out"};
     for (unsigned h = 0; h < sizeof headers / sizeof headers[0]; ++h) {
         const char *text = source(headers[h], 1);
@@ -534,8 +548,8 @@ static void check_never(void)
           times(card, "Attributes(io, EfiPciIoAttributeOperationEnable, EFI_PCI_IO_ATTRIBUTE_IO, 0)") == 1 &&
           times(card, "Attributes(switched, EfiPciIoAttributeOperationDisable, EFI_PCI_IO_ATTRIBUTE_IO, 0)") == 1);
     /* The SMBIOS table goes to the walk and nowhere else, and that hands out four types
-     * (ip_look_smbios_test.c). Of a boot entry the raw bytes go to ip_boot_option() only. */
-    const char *names = strstr(c, "static void look_names(void)"), *entry = strstr(c, "static void see_boot(");
+     * (ip_look_smbios_test.c). Of a load option the raw bytes go to ip_boot_option() only. */
+    const char *names = strstr(c, "static void look_names(void)"), *entry = strstr(c, "static void see_option(");
     CHECK(names && times(c, "ip_smbios_walk(") == 1 && strstr(names, "ip_smbios_walk(table, bytes, see_named, 0, &count)"));
     CHECK(entry && times(c, "ip_boot_option(") == 1 && strstr(entry, "ip_boot_option(value, (uint32_t)size, &o)"));
     static char body[4000];
@@ -544,7 +558,7 @@ static void check_never(void)
     if (close && close - entry < (ptrdiff_t)sizeof body) {
         memcpy(body, entry, (size_t)(close - entry)); /* its size, its reading, its parsing: no fourth use */
         CHECK(times(body, "value") == 4 && strstr(body, "static uint8_t value[4096];") && strstr(body, "sizeof value;") &&
-              strstr(body, "&global_variable, 0, &size, value)"));
+              strstr(body, "GetVariable(name, guid, 0, &size, value)"));
     }
     /* Nothing comes to the screen past the count of its rows but the questions and PART. */
     CHECK(times(c, "OutputString(") == 1 && times(c, "screen(") == 6);
@@ -555,6 +569,9 @@ static void check_never(void)
     CHECK(times(c, "(const volatile uint64_t *)") == 2 && before(c, "if (!u->enabled) return", "(u->base + 0x18)") &&
           before(c, "stock_memory_pat_index(&view, u->base) < 0) return", "(u->base + 0x18)") &&
           before(c, "stock_mtrr_type(&memory.mtrr, u->base) & 7) return", "(u->base + 0x18)"));
+    /* The answer about `link` is the loader's: its rule for the place, and its two steps in its order. */
+    CHECK(strstr(c, "why = ip_shut_way(l, link_port.at, link_port.visible, s);") && times(c, "shut_choose(") == 1 &&
+          times(c, "shut_ask(") == 1 && before(c, "shut_choose(", "shut_ask(") && strstr(c, "if (!ask_have) return \"NOT ASKED\";"));
     /* MSVC's __cpuid and __readmsr read only; nothing else reaches the processor. */
     CHECK(strstr(c, "return EFI_ABORTED;") && !strstr(c, "return EFI_SUCCESS;"));
     /* The build links the access routines and nothing else. ip_pci_hide.h and ip_pci_way.h hold
@@ -606,6 +623,36 @@ static void check_object(const uint8_t *obj, size_t size)
     CHECK(imports == 4);
 }
 
+/** Are the bytes at `i` the distance of a near CALL or JMP (E8h, E9h) that ends in the same code? Such a
+ * distance can look like an instruction: E8 0F 30 00 00 calls what is 300Fh further on. */
+static int is_distance(const uint8_t *efi, uint32_t start, uint32_t length, uint32_t i)
+{
+    if (i == start || i + 4 > start + length || (efi[i - 1] != 0xe8 && efi[i - 1] != 0xe9)) return 0;
+    const int64_t target = (int64_t)i + 4 + (int32_t)le32(efi + i);
+    return target >= (int64_t)start && target < (int64_t)start + length;
+}
+/** The assembly that is linked in, before any distance is in it: every WRMSR of the code counts here, also
+ * one that is_distance() would take for a part of a CALL. Of C code the source is checked. */
+static void check_access(void)
+{
+    static const struct { const char *path; unsigned wrmsr; } from[] = {
+        {"build/ipk_ip_msr_access.obj", 1}, {"build/ipk_ip_selectors.obj", 0}, {"build/ipk_ip_pci_access.obj", 0}};
+    for (unsigned f = 0; f < sizeof from / sizeof from[0]; ++f) {
+        size_t size = 0;
+        const uint8_t *obj = file(from[f].path, &size);
+        unsigned code = 0, wrmsr = 0;
+        for (unsigned s = 0; obj && s < (obj[2] | (unsigned)obj[3] << 8); ++s) {
+            const uint8_t *h = obj + 20 + 40 * s; /* an object has no optional header */
+            if (!(le32(h + 36) & 0x20000000u)) continue; /* executable */
+            const uint32_t length = le32(h + 16), start = le32(h + 20);
+            code += length != 0;
+            for (uint32_t i = start; i + 2 <= start + length && i + 2 <= size; ++i) wrmsr += obj[i] == 0x0f && obj[i + 1] == 0x30;
+        }
+        if (code && wrmsr == from[f].wrmsr) continue;
+        printf("FAIL: %s has %u sections of code and %u of WRMSR, %u expected\n", from[f].path, code, wrmsr, from[f].wrmsr);
+        ++failures;
+    }
+}
 /** Instructions that the image must not hold. WRMSR stands once: ip_msr_write(), which
  * is linked with ip_msr_read() and which the object above does not ask for. */
 static void check_image(const uint8_t *efi, size_t size)
@@ -623,7 +670,8 @@ static void check_image(const uint8_t *efi, size_t size)
         const uint32_t length = le32(h + 8) < le32(h + 16) ? le32(h + 8) : le32(h + 16), start = le32(h + 20);
         ++code;
         for (uint32_t i = start; i + 3 <= start + length && i + 3 <= size; ++i)
-            for (unsigned o = 0; o < sizeof op / sizeof op[0]; ++o) counted[o] += !memcmp(efi + i, op[o].byte, op[o].length);
+            for (unsigned o = 0; o < sizeof op / sizeof op[0]; ++o)
+                counted[o] += !memcmp(efi + i, op[o].byte, op[o].length) && !is_distance(efi, start, length, i);
     }
     CHECK(code);
     for (unsigned o = 0; o < sizeof op / sizeof op[0]; ++o)
@@ -647,6 +695,7 @@ int main(void)
     if (obj && efi) {
         check_object(obj, obj_size);
         check_image(efi, efi_size);
+        check_access(); /* last: file() has room for two */
     } else printf("not run: the object and image checks (no build\\IPLOOK.obj and .EFI)\n");
     size_t loader_size = 0;
     const uint8_t *loader = file("build/IPLOAD0.EFI", &loader_size); /* SizeOfImage is what the loader copies */

@@ -1,6 +1,7 @@
-/** @file What the look program (ip_look.c) says about a Boot#### variable: whether it is active,
- * what kind of thing it starts, and the types of its device path nodes. The name of the entry,
- * MAC addresses, file names and signatures are never handed out, so they cannot be printed.
+/** @file What the look program (ip_look.c) says about a Boot#### variable, and about the others that
+ * can start a program before or after it: whether it is active, what kind of thing it starts, and the
+ * types of its device path nodes. The name of the entry, MAC addresses, file names and signatures are
+ * never handed out, so they cannot be printed.
  *
  * The variable is an EFI_LOAD_OPTION: attributes, length of the path list, a name of CHAR16 that
  * ends with a zero, the path list, data for the program (p. 155). Anybody with the right can write
@@ -84,6 +85,32 @@ static inline const char *ip_boot_option(const uint8_t *v, uint32_t size, IpBoot
     }
     o->kind = network ? "NETWORK" : cd ? "CD" : firmware ? "FIRMWARE APP" : disk ? "DISK" : usb ? "USB" : "OTHER";
     return why;
+}
+
+/** The kinds of variables that hold an EFI_LOAD_OPTION, each a name and four digits (pp. 153, 163-168). */
+enum { IpBootKinds = 5, IpBootOsRecovery = 3 /**< the one kind under any vendor's GUID (p. 167) */ };
+static const char *const ip_boot_kind[IpBootKinds] = {"Boot", "Driver", "SysPrep", "OsRecovery", "PlatformRecovery"};
+/** Is this the name of such a variable? The digits are hexadecimal, in upper case (p. 163).
+ * @param name CHAR16, with its end.
+ * @param kind receives the number in ip_boot_kind, on success only.
+ * @return the number in the name, or -1. */
+static inline int ip_boot_name(const uint16_t *name, uint32_t *kind)
+{
+    for (uint32_t k = 0; k < IpBootKinds; ++k) {
+        uint32_t at = 0, digits = 0;
+        int number = 0;
+        while (ip_boot_kind[k][at] && name[at] == (uint8_t)ip_boot_kind[k][at]) ++at;
+        if (ip_boot_kind[k][at]) continue;
+        for (; digits < 4; ++digits, ++at) {
+            if (name[at] >= '0' && name[at] <= '9') number = number << 4 | (name[at] - '0');
+            else if (name[at] >= 'A' && name[at] <= 'F') number = number << 4 | (name[at] - 'A' + 10);
+            else break;
+        }
+        if (digits < 4 || name[at]) continue;
+        *kind = k;
+        return number;
+    }
+    return -1;
 }
 
 /** Write the types of the nodes: four digits each, of a node with a MAC address only that name. */
