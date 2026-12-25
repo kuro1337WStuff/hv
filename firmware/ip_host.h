@@ -223,6 +223,11 @@ typedef struct {
     uint8_t page_shut;             /**< the guest never writes the xAPIC page itself: ip_acpi_later() */
     IpPciHide hide;                /**< PCI devices that the guest does not find */
     IpPciWay way;                  /**< to the log card, if that is one of them */
+#if HV_IP_LINK
+    IpShutSleep sleep;             /**< ip_shut_host.h */
+    uint64_t link_base;            /**< C001_0058h, the same on every processor */
+    struct { volatile long memory, port, pm1, base; } wrote; /**< HV:IP:LINK:WROTE by kind, with those without a line */
+#endif
 #if HV_SITES
     volatile long types;           /**< writes of the guest to registers that decide memory types */
     IpDebugList sites;             /**< hidden breakpoints; changed with the gate of the map closed */
@@ -748,7 +753,11 @@ static uint64_t ip_answer(const IpCpu *c, uint64_t what)
     case IpAskSs: return l->ss;
     case IpAskDs: return l->ds;
     case IpAskMapTables: return hv->map.pool.used;
+#if HV_IP_LINK
+    case IpAskHidden: return 0x10000u | hv->hide.shut.place[0].at; /* device[0] may be the log card */
+#else
     case IpAskHidden: return hv->hide.devices ? 0x10000u | hv->hide.device[0] : 0;
+#endif
 #if HV_IP_DELIVERY
     case IpAskBack + IpBackKickRerun:
     case IpAskBack + IpBackKickInject:
@@ -1048,14 +1057,25 @@ static const char *ip_exit_apic_base(IpCpu *c, uint64_t value, uint64_t next)
     return ip_done(c, next);
 }
 
+#if HV_IP_LINK
+static void ip_link_wrote(volatile long *count, const char *name, uint64_t at, uint32_t bytes, uint64_t value); /* ip_shut_host.h */
+#endif
 /** The ports of ip_pci_hide.h. */
 static const char *ip_exit_pci_port(IpCpu *c, uint64_t info1)
 {
     uint64_t rax = ip_vmcb64(c->vmcb, 0x5f8);
     int fault;
+#if HV_IP_LINK
+    uint32_t bridge;
+    const char *why = ip_pci_port(&ip_hv->hide, info1, &rax, &fault, &bridge);
+#else
     const char *why = ip_pci_port(&ip_hv->hide, info1, &rax, &fault);
+#endif
     if (why) return why;
     if (fault) return ip_exit_fault(c->vmcb, IP_EVENT_GP0);
+#if HV_IP_LINK
+    if (bridge) ip_link_wrote(&ip_hv->wrote.port, "HV:IP:LINK:WROTE=PORT:AT=", bridge, (uint32_t)(info1 >> 4) & 7, rax);
+#endif
     ip_vmcb_put64(c->vmcb, 0x5f8, rax);
     return ip_done(c, ip_vmcb64(c->vmcb, 0x080));
 }
@@ -1067,6 +1087,10 @@ static const char *ip_exit_pci_store(IpCpu *c)
     const char *why = ip_pci_store(c->vmcb, &c->bank, &next);
     return why ? why : ip_done(c, next);
 }
+
+#if HV_IP_LINK
+#include "ip_shut_host.h"
+#endif
 
 /** The cause of an exit that was for no instruction is gone, and the guest goes on where it
  * was: what becomes of an event whose delivery the exit has interrupted (ip_event.h).
@@ -1144,6 +1168,10 @@ static const char *ip_exit_store(IpCpu *c)
 #endif
     if (ip_vmcb32(c->vmcb, 0x088) >> 31) return "EXIT DURING DELIVERY";
     if (ip_pci_by_memory(&hv->hide, ip_vmcb64(c->vmcb, 0x080))) return ip_exit_pci_store(c);
+#if HV_IP_LINK
+    const char *shut;
+    if (ip_exit_shut_store(c, &shut)) return shut;
+#endif
     if (hv->cpus == 1 || (ip_vmcb64(c->vmcb, 0x080) & ~UINT64_C(0xfff)) != hv->apic) return "NESTED FAULT";
     if (c->x2) return "APIC PAGE IN X2APIC MODE";
     const char *why = ip_apic_store(c->vmcb, &c->bank, &store);
@@ -1176,6 +1204,9 @@ static const char *ip_exit_msr(IpCpu *c, uint64_t next)
 #if HV_SITES
     const char *debug;
     if (c->debug.held && ip_exit_debug_msr(c, msr, write, value, next, &debug)) return debug;
+#endif
+#if HV_IP_LINK
+    if (write && msr == 0xc0010058u) return ip_exit_link_base(c, value, next);
 #endif
     /* Before it is carried out: the machine may not come back from it. */
     if (write && !ip_msr_find(msr)) {
@@ -1277,6 +1308,10 @@ static const char *ip_exit_one(IpCpu *c, uint32_t nmis)
         return ip_done(c, next);
     case 0x7b: {
         if (ip_pci_port_mine(&hv->hide, info1)) return ip_exit_pci_port(c, info1);
+#if HV_IP_LINK
+        const uint32_t block = ip_shut_sleep_block(&hv->sleep, (uint32_t)(info1 >> 16) & 0xffff, (uint32_t)(info1 >> 4) & 7);
+        if (block < hv->sleep.blocks) return ip_exit_pm1(c, info1, block);
+#endif
         uint64_t rax = ip_vmcb64(v, 0x5f8);
         const int taken = ip_log_take_lock();
         if (!taken && ip_in_haste(c)) return 0;

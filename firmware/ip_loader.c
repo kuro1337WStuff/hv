@@ -55,6 +55,9 @@
 #define ASK_END() ip_out("\r\n")
 #include "ip_ask.h"
 #include "ip_same.h"
+#if HV_IP_LINK
+#include "ip_shut_ask.h"
+#endif
 _Static_assert(IP_HV_BYTES + 0x1000 <= IpLookShared && IP_CPU_BYTES + sizeof(IpSmpCpu) <= IpLookEach &&
                IpHostPool * 0x1000 <= IpLookTables && IP_TRACK_BYTES <= IpLookTrack &&
                IP_TRACK_TABLES * 0x1000 <= IpLookTrackTables, "the look program judges no less memory than is taken here");
@@ -182,6 +185,54 @@ static const char *hide_build(IpHv *hv)
     return 0;
 }
 
+#if HV_IP_LINK
+/** Behind hide_build(), whose page of ones is used here too: close the places and the ranges of
+ * ip_shut.h, and make the pages of the bridges that stay visible read-only.
+ * @return NULL; a name of ip_map_leaf() or ip_map_rights(). */
+static const char *shut_build(IpHv *hv)
+{
+    const IpPciHide *h = &hv->hide;
+    const IpShut *s = &h->shut;
+    const uint64_t ones = (uint64_t)hv->ones | 0x25 | STOCK_NPT_NX; /* as in hide_build() */
+    const char *why = 0;
+    BOOLEAN flush = FALSE;
+    UINT64 *slot;
+    for (uint32_t i = 0; i < 8 * s->places && !why; ++i) {
+        if (!(s->place[i >> 3].functions >> (i & 7) & 1)) continue;
+        why = ip_map_leaf(&hv->map, ip_pci_page(h, s->place[i >> 3].at | (i & 7)), &slot, &flush);
+        if (!why) *slot = ones;
+    }
+    for (uint32_t i = 0; i < s->ranges; ++i)
+        for (uint64_t at = 0; at < s->range[i].bytes && !why; at += 0x1000) {
+            why = ip_map_leaf(&hv->map, s->range[i].base + at, &slot, &flush);
+            if (!why) *slot = ones;
+        }
+    for (uint32_t i = 0; i < s->bridges && !why; ++i)
+        why = ip_map_rights(&hv->map, ip_pci_page(h, s->bridge[i]), IpMapR, &flush);
+    return why;
+}
+/** What ip_shut_host.h needs of the hypervisor's own tables: exits for C001_0058h and PM1 control, and
+ * the pages of the visible bridges and of each FACS. A bridge that is also on the way to the log card is
+ * mapped already, and two FACS may be in one page. */
+static const char *shut_host(IpHv *hv, uint64_t root)
+{
+    static const IpMsrRow base[] = {{0xc0010058u, 0xc0010058u, IpMsrW, 0}};
+    const IpShut *s = &hv->hide.shut;
+    const uint64_t *facs = hv->sleep.facs;
+    const char *why = 0;
+    for (uint32_t i = 0; i < hv->sleep.tables && !why; ++i)
+        if (!i || (facs[i] ^ facs[0]) >> 12) why = ip_host_map(&hv->pool, root, facs[i] & ~UINT64_C(0xfff), 0x1000, IpMapRead);
+    if (HV_IP_LINK != 6) ip_msrpm_add(hv->msrpm, base, 1);
+    ip_shut_sleep_iopm(hv->iopm, &hv->sleep);
+    for (uint32_t i = 0; i < s->bridges && !why; ++i) {
+        uint32_t n = 0, at;
+        while ((at = ip_way_place(&hv->way, n)) != ~0u && at != s->bridge[i]) ++n;
+        if (at == ~0u) why = ip_host_map(&hv->pool, root, ip_pci_page(&hv->hide, s->bridge[i]), 0x1000, IpMapWrite | IpMapUncached);
+    }
+    return why;
+}
+#endif
+
 /* ---- the hypervisor's memory, filled ---- */
 /** The operand of LGDT and LIDT. */
 static void table_register(uint8_t out[16], uint16_t limit, uint64_t base)
@@ -260,6 +311,9 @@ static const char *host_build(IpHv *hv, const uint8_t *image, const IpImage *im,
     for (uint32_t i = 0; i < hv->cpus && !why; ++i) why = cpu_build(hv, i, ids[i], root, delta);
     for (uint32_t i = 0, at; !why && (at = ip_way_place(&hv->way, i)) != ~0u; ++i)
         why = ip_host_map(&hv->pool, root, ip_pci_page(&hv->hide, at), 0x1000, IpMapWrite | IpMapUncached);
+#if HV_IP_LINK
+    if (!why) why = shut_host(hv, root);
+#endif
     if (why || !several) return why;
     why = ip_host_map(&hv->pool, root, hv->apic, 0x1000, IpMapWrite | IpMapUncached);
     if (!why) why = ip_host_map(&hv->pool, root, hv->low, 0x1000, IpMapExec);
@@ -377,8 +431,17 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     nested += IP_TRACK_TABLES;
     const StockMemoryView view = {table_entry, 0, &memory.mtrr, memory.pat, __readcr3(), __readcr4(),
                                   stock_smp_host_table_limit(memory.mtrr.phys_bits, UINT64_C(1) << 47)};
+#if HV_IP_LINK
+    static IpShutSleep sleep;
+    uint64_t link_base = 0;
+    if (!why) why = shut_choose(bs, guest.hwcr, UINT64_C(1) << ip_map_reach_bits(&memory), ip_log.found == IpLogCard, &hide);
+    if (!why) why = ip_map_pages(&memory, fixed + 0x1000, 2, IpMapLaterPlaces + shut_cuts(&hide.shut), &nested);
+#endif
     if (!why) why = ask_hide(ip_log.found == IpLogCard ? &card : 0, admit.svm_edx, memory.pat, guest.hwcr, &view, rsdp,
                              &memory_map, &hide, &way);
+#if HV_IP_LINK
+    if (!why) why = shut_ask(bs, &view, rsdp, &memory_map, table, len, cpus, &hide, &link_base, &sleep);
+#endif
     if (!why) why = ask_state(&live);
     if (!why) why = look_steady();
     if (why) return why;
@@ -428,6 +491,19 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     hv->admit = admit;
     hv->cpu = cpu;
     hv->clock = clock;
+#if HV_IP_LINK == 3 /* the negatives: one rule each forgets what it was told. 6 is in shut_host() */
+    hide.shut.ranges = 0;
+#elif HV_IP_LINK == 4
+    hide.shut.places = 1;
+#elif HV_IP_LINK == 5
+    hide.shut.bridges = 0;
+#elif HV_IP_LINK == 7
+    sleep.blocks = 0;
+#endif
+#if HV_IP_LINK
+    copy_bytes(&hv->sleep, &sleep, sizeof sleep);
+    hv->link_base = link_base;
+#endif
     copy_bytes(&hv->hide, &hide, sizeof hide);
     copy_bytes(&hv->way, &way, sizeof way);
     hv->reset_port = reset_port;
@@ -451,6 +527,9 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     ip_field(":4K=", seen.leaves[0]); ip_field(":2M=", seen.leaves[1]); ip_field(":1G=", seen.leaves[2]);
     ip_field(":TABLES=", seen.tables); ip_field(":ROOM=", ip_map_room(&hv->map)); ip_out("\r\n");
     why = hide_build(hv);
+#if HV_IP_LINK
+    if (!why) why = shut_build(hv);
+#endif
     if (why) return why;
 #if HV_FAULT_IP == 2
     {   /* the block's first page leads to itself again */

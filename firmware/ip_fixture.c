@@ -622,6 +622,10 @@ static void apic_send(uint32_t id, uint32_t low)
         if (ask(IpAskClock) - begin > units(1000)) stop("FIXTURE ICR");
 }
 
+#if HV_IP_LINK
+#include "ip_fixture_link.h"
+#endif
+
 /** What another processor does. The first one only waits until it is done, so the checks may
  * keep their static variables. But it sends the second STARTUP while this one runs already, by
  * apic_x2 and apic_base: apic_x2_on() must not write a mode there that it is about to leave
@@ -636,11 +640,18 @@ static void other_main(void)
 #if HV_IP_HIDE_CLASS
     check_pci();
 #endif
+#if HV_IP_LINK
+    check_link();
+#endif
     check_timer();
     check_bank();
     check_clock();
     check_state();
     other_state = OtherDone;
+#if HV_IP_LINK >= 8
+    while (link_go != me) { ++beats[me]; _mm_pause(); }
+    link_forbidden();
+#endif
     for (;;) { ++beats[me]; _mm_pause(); }
 }
 /** INIT, 10 ms, STARTUP, 200 us, STARTUP for each. One that ran before has to stand still
@@ -774,6 +785,9 @@ static void alone(void)
 #if HV_IP_HIDE_CLASS
     check_pci();
 #endif
+#if HV_IP_LINK
+    check_link();
+#endif
     check_timer();
     check_bank();
     check_clock();
@@ -785,6 +799,10 @@ static void alone(void)
     start_others(); /* each leaves and joins again: the page is closed and opened behind it */
     check_others();
     count_apic_stores();
+#if HV_IP_LINK >= 8
+    link_forbid();
+    stop(link_kept);
+#else
 #if HV_IP_DELIVERY
     if (cpus < 2) stop("DELIVERY ONE PROCESSOR");
     ip_fixture_delivery(&together, apic_send);
@@ -803,6 +821,7 @@ static void alone(void)
 #endif
     field("IP:FIXTURE:PASS:EXITS=", ask(IpAskExits)); ip_say("\r\n");
     stop("FIXTURE DONE");
+#endif
 #endif
 }
 
@@ -826,6 +845,9 @@ static void find_machine(EFI_SYSTEM_TABLE *st)
     cpus = census.count;
 #if HV_IP_HIDE_CLASS
     find_pci(rsdp, UINT64_C(1) << 32); /* map_all() maps at least 4 GiB */
+#endif
+#if HV_IP_LINK
+    find_link(rsdp, UINT64_C(1) << 32);
 #endif
 }
 
