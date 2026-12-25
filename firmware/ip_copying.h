@@ -33,7 +33,9 @@ static void ip_copy_release(IpCpu *c, IpCopy *s, uint64_t asked)
 #if HV_IP_COPY == 3 /* copy-held: the gate stays closed, and the others have to end it */
     while (ip_hv->board.closed) ip_breath(c);
 #endif
-    s->told.hold = __rdtsc() - asked;
+    const uint64_t now = __rdtsc();
+    s->told.hold = now - asked;
+    s->again = now + ip_copy_pause(s->told.hold, ip_clock_ticks(&ip_hv->clock, IP_COPY_PAUSE));
     ip_map_done(0);
 }
 /** All are out. @return the end of the time for the work. */
@@ -64,8 +66,8 @@ static IpCopyEnd ip_copy_take(IpCpu *c, IpCopy *s, IpCopyRecord *r)
 /** Copy one part of a process, as much of [from, to) as one hold takes.
  * @param process its top page table, in the paging mode that this processor is in.
  * @param to      0 with `from` 0: the end of the lower half (ip_copy_half()).
- * @return NULL, also when an INIT was taken in the wait: c->sx; or a name of ip_copy_walk(): the last copy is
- *         still there then. */
+ * @return NULL, also when an INIT was taken in the wait: c->sx; or ip_copy_soon or a name of ip_copy_walk():
+ *         nobody was held then, and the last copy is still there. */
 static const char *ip_copy_process(IpCpu *c, uint64_t process, uint64_t from, uint64_t to)
 {
     IpCopy *s = ip_copy_store(ip_hv);
@@ -75,6 +77,7 @@ static const char *ip_copy_process(IpCpu *c, uint64_t process, uint64_t from, ui
     uint64_t asked, word;
     if (!from && !to) to = ip_copy_half(c->vmcb);
     const char *why = process ? ip_copy_walk(&w, c->vmcb, process, from, to) : "COPY ROOT";
+    if (!why && !ip_clock_due(s->again)) why = ip_copy_soon;
     if (why || !ip_copy_hold(c, &asked)) return why;
     ip_copy_begin(s, c->vmcb, process, from, to);
     const uint64_t due = ip_copy_starts(c, s, asked), root = w.level[0].at.at;
@@ -99,13 +102,14 @@ static const char *ip_copy_process(IpCpu *c, uint64_t process, uint64_t from, ui
 }
 
 /** Copy frames from a physical address on, whoever they belong to: what any other carrier can be built on.
- * @return NULL, also with c->sx; "COPY RANGE": not a whole page, none, or behind the last address. */
+ * @return NULL, also with c->sx; ip_copy_soon; "COPY RANGE": not a whole page, none, or behind the last address. */
 static const char *ip_copy_frames(IpCpu *c, uint64_t at, uint64_t pages)
 {
     IpCopy *s = ip_copy_store(ip_hv);
     IpCopyEnd end = IpCopyDone;
     uint64_t asked;
     if (at & 0xfff || !pages || at >= ip_hv->map.reach || pages > (ip_hv->map.reach - at) >> 12) return "COPY RANGE";
+    if (!ip_clock_due(s->again)) return ip_copy_soon;
     if (!ip_copy_hold(c, &asked)) return 0;
     ip_copy_begin(s, c->vmcb, 0, at, at + (pages << 12));
     const uint64_t due = ip_copy_starts(c, s, asked);

@@ -25,6 +25,7 @@ typedef struct {
     volatile uint32_t leave;
     volatile uint32_t again;        /**< the timer goes on */
     volatile uint32_t go;           /**< CoGo; 0 again when it is done */
+    uint64_t seen, ran;             /**< of processor 0: passes and ticks at the last copy; copies before which they grew */
 } CoCpu;
 _Static_assert(sizeof(CoCpu) <= DlIdtAt, "the IDT has a page of its own");
 _Static_assert(offsetof(CoCpu, head) == 0, "ip_fixture_delivery.asm finds the head at the start of the block");
@@ -35,7 +36,8 @@ static CoWhere where;
 static uint64_t base, own, hz, nx; /* the blocks; the fixture's top table */
 static uint32_t cpus;
 static const char *part;
-static uint64_t copies, longest_closing, longest_work;
+static uint64_t copies, soon, longest_closing, longest_work, shortest_pause;
+static uint64_t opened, last_hold; /* the guest's TSC at the end of the last hold, and its ticks */
 
 static CoCpu *cpu_of(uint32_t index) { return (CoCpu *)dl_block(base, index + 1); }
 static volatile uint64_t *table(unsigned page) { return (volatile uint64_t *)co_frame(&where, page); }
@@ -139,21 +141,31 @@ static void finish(void)
         for (const uint64_t start = ask(IpAskClock); cpu_of(i)->go; wait_us(50))
             if (ask(IpAskClock) - start > ms(10000)) fail(i, "COPY STUCK", cpu_of(i)->go, 0);
 }
-/** Behind every order: how long was it? */
-static void held(void)
+/** Order one copy without a break until it is made, as somebody would who wants the machine to stand still. Then:
+ * how long was the hold, and how long had the machine run before it?
+ * @param process,from,to as for IpCallCopy. */
+static void order_copy(uint64_t process, uint64_t from, uint64_t to)
 {
-    const uint64_t closing = units(TOLD(closing)), work = units(TOLD(hold)) - closing;
-    ++copies;
+    for (const uint64_t start = ask(IpAskClock); !ip_call(IpCallCopy, process, from, to, 0); ++soon)
+        if (ask(IpAskClock) - start > ms(CoSoonMost)) fail(0, "COPY TOO SOON", copies, soon);
+    const uint64_t hold = TOLD(hold), closed = TOLD(closing), asked = TOLD(tsc) - closed;
+    const uint64_t closing = units(closed), work = units(hold) - closing;
     if (closing > longest_closing) longest_closing = closing;
     if (work > longest_work) longest_work = work;
     judge(co_hold(work), work, closing);
+    if (copies++) {
+        const uint64_t pause = units(asked - opened);
+        if (copies == 2 || pause < shortest_pause) shortest_pause = pause;
+        judge(co_pause(pause, units(last_hold)), pause, units(last_hold));
+    }
+    opened = asked + hold;
+    last_hold = hold;
 }
 /** Copy pages of the process.
  * @param pages from, to: CoAt. Both 0: all of it. */
 static void copy(CoPage top, unsigned from, unsigned to)
 {
-    ip_call(IpCallCopy, co_frame(&where, top), to ? CO_AT + 0x1000 * (uint64_t)from : 0, to ? CO_AT + 0x1000 * (uint64_t)to : 0, 0);
-    held();
+    order_copy(co_frame(&where, top), to ? CO_AT + 0x1000 * (uint64_t)from : 0, to ? CO_AT + 0x1000 * (uint64_t)to : 0);
 }
 static uint64_t record(uint64_t n, unsigned word) { return ask_part(IpCopyTellRecord, n, word); }
 enum { CoLinear, CoFrameOf, CoEntryOf, CoPagesOf, CoRest }; /**< the words of IpCopyRecord */
@@ -189,26 +201,37 @@ static uint32_t equal(void)
 }
 static void check_equal(const char *name, int sleep)
 {
-    uint64_t ticks = 0, changed = 0;
+    uint64_t ticks = 0, changed = 0, least = CoCopies;
     uint32_t last = 0;
     part = name;
+    for (uint32_t i = 1; i < cpus; ++i) cpu_of(i)->ran = 0;
     /* One runs the program while the others sleep, if there is one to spare. */
     for (uint32_t i = 1; i < cpus; ++i) begin(i, sleep && (i > 1 || cpus == 2) ? CoGoSleep : CoGoProgram);
     for (unsigned n = 0; n < CoCopies; ++n) {
         if (cpus == 1) one_turn(cpu_of(0), 0);
         const uint32_t now = equal();
-        changed += n && now != last;
+        changed += !n || now != last;
         last = now;
+        for (uint32_t i = 1; i < cpus; ++i) {
+            CoCpu *c = cpu_of(i);
+            const uint64_t did = c->passes + c->ticks;
+            c->ran += !n || did != c->seen;
+            c->seen = did;
+        }
     }
-    if (!changed && (!sleep || cpus > 2)) fail(0, "COPY IDLE", last, 0);
+    if (!sleep || cpus > 2) judge(co_busy(changed), changed, last); /* else nobody runs the program */
     for (uint32_t i = 1; i < cpus; ++i) { /* each interrupt has asked for the next one: with one lost there is no other */
-        const uint64_t was = cpu_of(i)->ticks;
+        const uint64_t was = cpu_of(i)->ticks, ran = cpu_of(i)->ran;
+        const char *why = co_busy(ran);
+        if (why) fail(i, why, ran, was);
+        if (ran < least) least = ran;
         for (const uint64_t start = ask(IpAskClock); cpu_of(i)->ticks - was < CoTicks; wait_us(50))
             if (ask(IpAskClock) - start > ms(1000)) fail(i, "COPY TICK LOST", was, cpu_of(i)->ticks);
         ticks += cpu_of(i)->ticks;
     }
     finish();
-    ip_say("IP:COPY:"); ip_say(name); field(":COPIES=", CoCopies); field(":CHANGED=", changed); field(":TICKS=", ticks); ip_say("\r\n");
+    ip_say("IP:COPY:"); ip_say(name); field(":COPIES=", CoCopies); field(":CHANGED=", changed); field(":RAN=", least);
+    field(":TICKS=", ticks); ip_say("\r\n");
 }
 
 /** Start the last processor out of dl_main() once more, as dl_start() does, with a copy behind each message. */
@@ -266,8 +289,7 @@ static void check_list(void)
 /** Copy frames. @return how many are in the store. */
 static uint64_t frames(uint64_t at, uint64_t pages)
 {
-    ip_call(IpCallCopy, 0, at, pages, 0);
-    held();
+    order_copy(0, at, pages);
     if (TOLD(end) != IpCopyDone || TOLD(process)) fail(0, "COPY LIST", at, pages);
     return TOLD(kept);
 }
@@ -299,8 +321,7 @@ static void check_parts(void)
     uint64_t next = 0, parts = 0, kept = 0, large = 0, behind = 0;
     part = "PARTS";
     do {
-        ip_call(IpCallCopy, co_frame(&where, CoTopBare), next, next ? UINT64_C(1) << 47 : 0, 0);
-        held();
+        order_copy(co_frame(&where, CoTopBare), next, next ? UINT64_C(1) << 47 : 0);
         const uint64_t records = TOLD(records), end = TOLD(end);
         if (parts && (TOLD(moved) || TOLD(from) != next)) fail(0, "COPY MOVED", TOLD(moved), next);
         for (uint64_t n = 1; n <= records; ++n) {
@@ -397,6 +418,7 @@ void ip_fixture_copy(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_
     check_frames();
     check_parts();
     check_ended();
-    field("IP:COPY:HOLD:COPIES=", copies); field(":CLOSING=", longest_closing); field(":WORK=", longest_work); ip_say("\r\n");
+    field("IP:COPY:HOLD:COPIES=", copies); field(":CLOSING=", longest_closing); field(":WORK=", longest_work);
+    field(":PAUSE=", shortest_pause); field(":SOON=", soon); ip_say("\r\n");
     sg_load(gdtr, idtr, 0);
 }

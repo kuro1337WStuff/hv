@@ -54,6 +54,7 @@ class Board:
         self.track = [1, 1, 0, 1, 7, 2] + [0] * 20  # the answer to Tracking
         self.runs, self.pages, self.opened = [], {}, []  # caught records; copies by their number; frames
         self.part, self.parts = ((0,) * 18, [], {}), []  # the last copy of a process, as part() makes them; those to come
+        self.soon = 0  # so many orders for a copy come before that machine has run long enough
 
     def write(self, data):
         assert len(data) <= self.room, 'more than the port can keep'
@@ -137,6 +138,9 @@ class Board:
             at = words[0]
             return struct.pack('<Q', at + 1 if at + 1 < len(self.opened) else 0) + b''.join(self.opened[at:at + 1])
         if kind in (h.PART, h.FRAMES):
+            if self.soon:
+                self.soon -= 1
+                return 'COPY TOO SOON'
             self.part = self.parts.pop(0)
         if kind in (h.PART, h.FRAMES, h.PART_NOW):
             return struct.pack('<18Q', *self.part[0])
@@ -622,6 +626,19 @@ class HvOrderTest(unittest.TestCase):
                 self.assertIn('most likely ended', self.copying(board, f'copy {PROCESS:#x} 0x10000..0x20000 "{folder}"'))
                 self.assertEqual(len(self.holds(board)), 2)
             self.assertFalse(os.path.exists(os.path.join(folder, 'part-2.bin')))
+
+    def test_copy_asks_again_while_that_machine_has_to_run(self):
+        line = f'copy {PROCESS:#x} 0x10000..0x12000 "%s"'
+        with tempfile.TemporaryDirectory() as folder:
+            board = Board()
+            board.parts, board.soon = [part(1, 0x10000, 0x12000)], 3
+            self.assertEqual('', self.copying(board, line % folder))
+            self.assertEqual(self.holds(board), [(h.PART, PROCESS, 0x10000, 0x12000)] * 4)
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(h, 'PAUSE', 0.05):
+            board = Board()
+            board.soon = 10**9
+            self.assertIn('COPY TOO SOON', self.copying(board, line % folder))
+            self.assertEqual(os.listdir(folder), [])
 
     def test_copy_with_a_list_that_ends_early(self):
         with tempfile.TemporaryDirectory() as folder:

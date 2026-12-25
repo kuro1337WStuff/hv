@@ -1,7 +1,8 @@
 /* Host test of firmware/ip_copying.h: nothing of the guest is read before every processor is out, the gate opens
- * again on every way, the time of a hold has its bound whatever is asked for, and an order that is refused or that
- * an INIT ends leaves the last copy as it was. The rules and the store are the real ones; the lock, the gate, the
- * clock and the guest's memory are made here, and note what is asked of them. VMCB offsets are written from AMD APM
+ * again on every way, the time of a hold has its bound whatever is asked for, a stream of orders leaves the machine
+ * half of its time, and an order that is refused or that an INIT ends leaves the last copy as it was. The rules and
+ * the store are the real ones; the lock, the gate, the clock and the guest's memory are made here, and note what is
+ * asked of them. VMCB offsets are written from AMD APM
  * vol. 2 (24593 Rev. 3.46), physical pp. 1244 and 1247-1250, and not taken from the headers.
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_copying_test.c */
 #include <intrin.h>
@@ -33,6 +34,7 @@ static uint64_t reads;
 
 enum { Hz = 10000000 }; /* a tick is a unit of ip_clock.h */
 #define __rdtsc() (ticks)
+static uint64_t ip_clock_ticks(const void *clock, uint64_t units) { (void)clock; return units; }
 static uint64_t ip_clock_deadline(const void *clock, uint64_t units) { (void)clock; return ticks + units; }
 static int ip_clock_due(uint64_t end) { return (int64_t)(ticks - end) >= 0; }
 static void step(char what) { const size_t n = strlen(steps); if (n + 1 < sizeof steps) steps[n] = what; }
@@ -96,6 +98,8 @@ static const IpCopyTold *fresh(uint32_t cpus)
     return &block.copy.told;
 }
 static const IpCopyRecord *record(uint64_t n) { return ip_copy_record(&block.copy, n); }
+/** The machine has run for as long as it has to before the next hold. */
+static void later(void) { if (!ip_clock_due(block.copy.again)) ticks = block.copy.again; }
 
 static int check_process(void)
 {
@@ -131,9 +135,45 @@ static int check_refused(void)
     CHECK(is(ip_copy_frames(&one, Plain + 1, 1), "COPY RANGE") && is(ip_copy_frames(&one, Plain, 0), "COPY RANGE"));
     CHECK(is(ip_copy_frames(&one, UINT64_C(1) << 32, 1), "COPY RANGE") && is(ip_copy_frames(&one, 0xfffff000, 2), "COPY RANGE"));
     CHECK(is(ip_copy_frames(&one, 0, ~UINT64_C(0)), "COPY RANGE") && is(ip_copy_frames(&one, (UINT64_C(1) << 32) + 0x1000, 1), "COPY RANGE"));
+    CHECK(is(ip_copy_process(&one, TOP, 0, 0), "COPY TOO SOON") && is(ip_copy_frames(&one, Plain, 1), "COPY TOO SOON"));
+    CHECK(!steps[0] && t->number == 1 && t->records == 1);
+    later();
     leaves = 1;
     CHECK(!ip_copy_process(&one, TOP, 0, 0) && one.sx);
     CHECK(!ip_copy_frames(&one, Plain, 1) && !steps[0] && t->number == 1 && t->records == 1 && !held && !wrong);
+    return 0;
+}
+/** Between two holds the machine runs, at least as long as it stood still and never less than IP_COPY_PAUSE. */
+static int check_pause(void)
+{
+    static const uint64_t closings[] = {0, 7 * IP_COPY_PAUSE};
+    for (unsigned n = 0; n < 2; ++n) {
+        const IpCopyTold *t = fresh(2);
+        slow = closings[n];
+        CHECK(!ip_copy_process(&one, TOP, 0, 0) && t->hold == closings[n]);
+        const uint64_t open = ticks, wait = n ? t->hold : IP_COPY_PAUSE;
+        ticks = open + wait - 1;
+        CHECK(is(ip_copy_process(&one, TOP, 0, 0), "COPY TOO SOON") && is(ip_copy_frames(&one, Plain, 1), "COPY TOO SOON"));
+        CHECK(ticks == open + wait - 1 && t->number == 1);
+        ++ticks;
+        CHECK(!ip_copy_frames(&one, Plain, 1) && t->number == 2 && !held && !wrong);
+    }
+    /* Somebody who orders again and again, the longest holds there are. */
+    (void)fresh(4);
+    const uint64_t begin = ticks;
+    uint64_t stood = 0, most = 0, made = 0;
+    each = 3;
+    slow = 2000;
+    for (unsigned n = 0; n < 200000; ++n, ticks += 100) {
+        const uint64_t before = ticks;
+        const char *why = n & 1 ? ip_copy_process(&one, TOP, UINT64_C(1) << 39, UINT64_C(1) << 47) : ip_copy_frames(&one, Plain, 0x2000);
+        CHECK(!why || (is(why, "COPY TOO SOON") && ticks == before));
+        if (why) continue;
+        ++made;
+        stood += ticks - before;
+        if (ticks - before > most) most = ticks - before;
+    }
+    CHECK(made > 10 && most > IP_COPY_HOLD && 2 * stood <= ticks - begin + most);
     return 0;
 }
 /** A machine on which each word takes long, or a process without end. */
@@ -144,6 +184,7 @@ static int check_time(void)
     each = 200;
     slow = 9 * IP_COPY_HOLD; /* the others come late: that is no time of the work */
     do {
+        later();
         const uint64_t begin = ticks;
         CHECK(!ip_copy_process(&one, TOP, from, UINT64_C(1) << 47) && !held && !wrong);
         CHECK(t->closing == slow && t->hold == ticks - begin && t->hold - t->closing < IP_COPY_HOLD + 600 * each);
@@ -159,8 +200,10 @@ static int check_time(void)
     }
     ram[0][1] = PAGE(4) | 7;
     each = slow = 1;
+    later();
     CHECK(!ip_copy_process(&one, TOP, UINT64_C(1) << 39, UINT64_C(1) << 40) && t->end == IpCopyTime && !t->records);
     CHECK(t->next > UINT64_C(1) << 39 && t->hold < IP_COPY_HOLD + 1200);
+    later();
     CHECK(!ip_copy_frames(&one, Plain, 0x2000) && t->end == IpCopyTime && t->next == Plain + (t->kept << 12) && t->hold < IP_COPY_HOLD + 1200);
     return 0;
 }
@@ -177,6 +220,7 @@ static int check_list(void)
         ram[5][16] = last[n];
         CHECK(!ip_copy_process(&one, TOP, from, to) && t->end == IpCopyListFull && t->next == full && !held && !wrong);
         CHECK(t->records == IpCopyRecords && t->absent == IpCopyRecords && !t->kept && !t->refused);
+        later();
         CHECK(!ip_copy_process(&one, TOP, full, to) && t->end == IpCopyDone && t->records);
     }
     return 0;
@@ -187,19 +231,23 @@ static int check_frames(void)
     CHECK(!ip_copy_frames(&one, PAGE(8), 2) && !strcmp(steps, "tcg") && t->end == IpCopyDone && !t->process && t->records == 2);
     CHECK(record(1)->linear == PAGE(8) && record(1)->frame == PAGE(8) && !record(1)->entry && !record(1)->rights && record(1)->shift == 12);
     CHECK(record(2)->what == IpCopyZero && !memcmp(ip_copy_page(&block.copy, 1), ram[8], 0x1000));
+    later();
     CHECK(!ip_copy_frames(&one, Device, 3) && t->records == 1 && record(1)->pages == 3 && record(1)->what == IpCopyRefused);
     CHECK(t->moved == ~UINT64_C(0)); /* frames have no top table, also behind other frames */
+    later();
     CHECK(!ip_copy_frames(&one, 0xfffff000, 1) && t->end == IpCopyDone && t->refused == 1); /* the last of all */
+    later();
     /* More than the store has room for: as many as it has, and where to go on. */
     CHECK(!ip_copy_frames(&one, Plain, IpCopyPages + 1) && t->end == IpCopyFull && t->kept == IpCopyPages && !held && !wrong);
     CHECK(t->next == Plain + 0x1000ull * IpCopyPages && *(const uint64_t *)ip_copy_page(&block.copy, IpCopyPages) == t->next - 0x1000);
+    later();
     CHECK(!ip_copy_frames(&one, t->next, 1) && t->end == IpCopyDone && t->kept == 1);
     return 0;
 }
 
 int main(void)
 {
-    if (check_process() || check_refused() || check_time() || check_list() || check_frames()) return 1;
+    if (check_process() || check_refused() || check_pause() || check_time() || check_list() || check_frames()) return 1;
     puts("ip_copying_test: ok");
     return 0;
 }

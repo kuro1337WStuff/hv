@@ -54,7 +54,8 @@ standard input, one in a line, and the session is kept until its end.
                                the memory of a process as it is at one moment. That machine stands still
                                while its hypervisor copies the pages into a store of its own, 50 ms at most
                                and the time until all processors have stopped; then they are fetched while
-                               it runs. Without FROM..TO all that a program can have; the kernel's half only
+                               it runs. Before the next hold it runs at least as long as it stood still.
+                               Without FROM..TO all that a program can have; the kernel's half only
                                by such a range. What one hold cannot take comes in further parts, each of a
                                moment of its own: two pages of one part were in memory together, and of two
                                parts nobody can say that. Give a range for what has to be in one part.
@@ -154,6 +155,7 @@ TRIES = 4
 ALIVE = 5.0   # the hypervisor ends a session after 20 s without an order (IP_SERIAL_QUIET)
 LAST = 1.0    # behind Bye: the log says that the session is over
 WAITING = 64  # records that can wait (IpDebugRecords)
+PAUSE = 5.0   # that machine runs at least as long as it stood still for a copy, which is less than this
 
 
 class Nobody(Exception):
@@ -1076,13 +1078,24 @@ class Analyst:
                 elif told['end'] == PART_END.index('done'):
                     break
             order = (process, at, to) if kind == PART else (at, (to - at) // PAGE)
-            told = words(self.s.ask(kind, *order))
+            told = self.hold(kind, *order)
             n += 1
             self.out(f'{part_line(told, self.s.hz)} file={os.path.basename(part_path(folder, n))}')
             if n > 1 and told[TOLD.index('moved')] == UNKNOWN and kind == PART:
                 self.out(f'part {n}: nobody can tell that it is still the same process, as another copy was made since part {n - 1}')
             self.list_part(folder, n, asked, told)
         self.copied(folder, n)
+
+    def hold(self, kind, *order):
+        """Order a copy, again and again while that machine has to run first."""
+        end = time.monotonic() + PAUSE
+        while True:
+            try:
+                return words(self.s.ask(kind, *order))
+            except Refused as error:
+                if 'COPY TOO SOON' not in str(error) or time.monotonic() > end:
+                    raise
+            time.sleep(0.01)
 
     def list_part(self, folder, n, asked, told):
         """Fetch the list of the last part, and write it when it is whole."""

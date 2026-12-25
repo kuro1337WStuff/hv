@@ -143,7 +143,8 @@ typedef enum {
     IpSerialPart,       /**< process, from, to: the IpCopyTold of a new copy of its memory, as it was at one
                          *   moment (ip_copy.h). `to` is behind the last byte; both 0: all that a program
                          *   can have. The machine stands still for it. One hold may not take all: the
-                         *   answer says where the next order has to go on. The copy before is gone */
+                         *   answer says where the next order has to go on. The copy before is gone. Refused
+                         *   with COPY TOO SOON while that machine has to run (IP_COPY_PAUSE): ask again */
     IpSerialFrames,     /**< address, pages: the same for physical pages, whoever they belong to */
     IpSerialPartNow,    /**< -: the IpCopyTold of the last copy. It stays also behind the end of a session */
     IpSerialPartList,   /**< number of the copy, number of a record from 1: the IpCopyRecords from this one

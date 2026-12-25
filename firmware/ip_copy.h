@@ -15,6 +15,14 @@
  * Before it comes the time until all are out, most often far less; it has the bound of every closing
  * (IP_WAIT_KICK, KICK LOST). Each copy tells both. Nothing here runs, and nothing exits, unless it is ordered.
  *
+ * How often. A bound for one hold is none for a stream of them: a processor needs time to come into the guest
+ * again, and with the next hold right behind the last one it gets nothing done (observed on VMware nested SVM
+ * with four processors). So behind a hold the gate stays open for as long as the hold was, with its closing,
+ * and for IP_COPY_PAUSE at least. An order before that is refused (ip_copy_soon) and holds nobody. However many
+ * copies are ordered, and by whatever carrier, they take at most half of the machine's time. That is a rule for
+ * copies only. Other orders close the gate as well, for registers, a site or a watch, each for a short work, and
+ * nothing but the speed of the line keeps them apart.
+ *
  * More than one hold can take. Two ways were compared:
  *
  *   parts   each hold copies what fits, and the next one goes on behind it. Each part is of one moment, and
@@ -51,6 +59,10 @@
 
 /** 50 ms, in units of ip_clock.h. A starting value, not measured. */
 #define IP_COPY_HOLD UINT64_C(500000)
+/** 10 ms, the shortest time between two holds. A starting value too. */
+#define IP_COPY_PAUSE UINT64_C(100000)
+/** Why an order is refused that comes before the pause is over. The same one is good later. */
+static const char ip_copy_soon[] = "COPY TOO SOON";
 enum {
     IpCopyPages = 4096,    /**< of 4 KiB that the store has room for */
     IpCopyRecords = 8192,
@@ -126,7 +138,12 @@ typedef struct {
     IpCopyRecord record[IpCopyRecords];
     uint64_t top[512]; /**< the top table of `told.process` */
     IpCopyTold told;
+    uint64_t again;    /**< TSC: no hold before it */
 } IpCopy;
+
+/** @param hold ticks, with the closing. @param least IP_COPY_PAUSE in ticks.
+ * @return ticks that the machine has to run behind it. */
+static inline uint64_t ip_copy_pause(uint64_t hold, uint64_t least) { return hold > least ? hold : least; }
 
 /* ---- the walk ---- */
 /** Where the lower half of the addresses ends, which is all that a program has: with four levels, with five, and

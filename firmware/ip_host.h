@@ -847,7 +847,8 @@ static int ip_exit_call(IpCpu *c)
 #if HV_IP_COPY
     case IpCallCopy: {
         const char *why = part[0] ? ip_copy_process(c, part[0], part[1], part[2]) : ip_copy_frames(c, part[1], part[2]);
-        if (why) ip_stop(why);
+        if (why && why != ip_copy_soon) ip_stop(why);
+        ip_vmcb_put64(c->vmcb, 0x5f8, !why);
         return 1;
     }
     case IpCallPart: {

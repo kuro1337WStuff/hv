@@ -115,6 +115,7 @@ static void others(void)
 static int ip_map_take(IpCpu *c, int quit) { (void)c; if (mc.held || !quit) lost("the lock"); return mc.held = 1; }
 static void ip_map_close(IpCpu *c) { (void)c; mc.closed = !mc.open; mc.tsc += 50; }
 static void ip_map_done(int changed) { if (!mc.held || changed) lost("the lock"); mc.held = mc.closed = 0; }
+static uint64_t copy_ticks(const void *clock, uint64_t units) { (void)clock; return units; }
 static uint64_t copy_deadline(const void *clock, uint64_t units) { (void)clock; return mc.tsc + units; }
 static int copy_due(uint64_t end) { return mc.tsc >= end; }
 static int ip_guest_word(IpCpu *c, uint64_t at, uint64_t *value)
@@ -127,6 +128,7 @@ static int ip_guest_word(IpCpu *c, uint64_t at, uint64_t *value)
     return 1;
 }
 static void ip_guest_done(IpCpu *c) { (void)c; }
+#define ip_clock_ticks copy_ticks
 #define ip_clock_deadline copy_deadline
 #define ip_clock_due copy_due
 #include "../../firmware/ip_copying.h"
@@ -255,7 +257,13 @@ uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
         value = a == IpAskClock ? mc.tsc : a == IpAskExits ? me->exits : a == IpAskBlock ? (uint64_t)hidden :
                 a == IpAskBlockBytes ? 0x2000 : a == IpAskLow ? (uint64_t)hidden[2] : 0; /* the clock has 10 MHz too */
         break;
-    case IpCallCopy: why = a ? ip_copy_process(&one, a, b, c) : ip_copy_frames(&one, b, c); break;
+    case IpCallCopy:
+        why = a ? ip_copy_process(&one, a, b, c) : ip_copy_frames(&one, b, c);
+        value = !why;
+        if (why != ip_copy_soon) break;
+        why = 0;
+        mc.tsc += 10 * CallTicks; /* so that a pause is not thousands of orders */
+        break;
     case IpCallPart: if (!ip_copy_word(ip_copy_store(ip_hv), (IpCopyTell)a, b, c, &value)) value = ~UINT64_C(0); break;
     default: lost("a call that nobody knows");
     }
@@ -273,6 +281,9 @@ static void verdicts(void)
         lost("co_equal() takes a torn copy");
     if (co_own(0x5000, 0x5000) || !co_own(0x5000, 0x6000)) lost("co_own()");
     if (co_hold(IP_COPY_HOLD) || !co_hold(CoHoldTimes * IP_COPY_HOLD + 1)) lost("co_hold()");
+    if (co_pause(IP_COPY_PAUSE, 5) || co_pause(3 * IP_COPY_PAUSE, 3 * IP_COPY_PAUSE)) lost("co_pause() refuses a pause");
+    if (!co_pause(IP_COPY_PAUSE / 2, 5) || !co_pause(3 * IP_COPY_PAUSE, 3 * IP_COPY_PAUSE + 1)) lost("co_pause() takes none");
+    if (co_busy(CoCopies / 2) || !co_busy(CoCopies / 2 - 1)) lost("co_busy()");
     const uint64_t entry = 0x5007;
     const CoWant want = {CoAtFirst, 2, IpCopyKept, 7, 12}, away = {CoAtHidden, 1, IpCopyRefused, 7, 12};
     const IpCopyRecord good = {.linear = CO_AT + 0x1000 * CoAtFirst, .frame = 0x5000, .entry = entry, .pages = 1, .copy = 1, .what = IpCopyKept, .rights = 7, .shift = 12};

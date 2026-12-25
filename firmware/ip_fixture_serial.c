@@ -162,8 +162,11 @@ static void frame_order(unsigned kind, uint64_t a, uint64_t b, uint64_t c, int w
  * @param bytes of the answer; -1: any number. */
 static void order(IpSerialKind kind, uint64_t a, uint64_t b, uint64_t c, int bytes)
 {
-    frame_order(kind, a, b, c, ip_serial_words(kind));
-    talk(0);
+    const uint64_t begin = ask(IpAskClock);
+    do { /* between two copies the machine has to run for a while */
+        frame_order(kind, a, b, c, ip_serial_words(kind));
+        talk(0);
+    } while (sf_refused(&heard, kind, ip_copy_soon) && ask(IpAskClock) - begin < ms(5000));
     if (heard.byte[0] == IpSerialRefused) fail("ORDERS REFUSED");
     if (heard.byte[0] != (kind | 0x80) || heard.byte[1] != number || (bytes >= 0 && sf_body(&heard) != bytes)) fail("ORDERS ANSWER");
 }

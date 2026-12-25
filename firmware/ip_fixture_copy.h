@@ -22,9 +22,10 @@
  *
  *   IP:COPY:SILENT:EXITS=         of all processors in CoPasses turns of the program each, before anybody has
  *                                 asked for a copy
- *   IP:COPY:EQUAL:COPIES=:CHANGED=:TICKS=
+ *   IP:COPY:EQUAL:COPIES=:CHANGED=:RAN=:TICKS=
  *                                 copies while all others run the program and take interrupts of their timers.
- *                                 CHANGED: how many had another number than the one before
+ *                                 CHANGED: how many had another number than the one before. RAN: before how many
+ *                                 the processor that did so least had made a turn or taken an interrupt
  *   IP:COPY:SLEEP:...             the same while they sleep in HLT, but for one if there are three
  *   IP:COPY:START:COPIES=         copies while a processor is between its INIT and its first instruction
  *   IP:COPY:LIST:RECORDS=:KEPT=:ZERO=:ABSENT=:REFUSED=
@@ -32,14 +33,18 @@
  *   IP:COPY:FRAMES:KEPT=:REFUSED= physical pages, and those of the hypervisor and the APIC
  *   IP:COPY:PARTS:PARTS=:KEPT=    a process that is larger than the store
  *   IP:COPY:ENDED:WHOLE=:NONE=    copies while another processor takes the process away and gives it back
- *   IP:COPY:HOLD:COPIES=:CLOSING=:WORK=
- *                                 the longest of all, in units of 100 ns: until all were out, and behind that
+ *   IP:COPY:HOLD:COPIES=:CLOSING=:WORK=:PAUSE=:SOON=
+ *                                 the longest of all, in units of 100 ns: until all were out, and behind that;
+ *                                 the shortest time from the end of a hold to the next one; orders that were
+ *                                 refused for it. Every copy is ordered again and again without a break
  *
  * A failure is a line IP:COPY:FAIL and a stop: "COPY TORN" (pages of two moments, or a page that is not that of
  * its entry); "HIDDEN PAGE COPIED"; "COPY LIST" (another record than the tables say); "COPY PAGE" (other bytes);
  * "COPY PARTS" (a page twice, or none, or no end); "COPY HALF" (some pages of a process that was there or was
  * not); "COPY MOVED" (another process passed as the same one, or the other way round); "COPY HOLD LONG";
- * "COPY EXITS" (one while nothing was asked for); "COPY IDLE" (the program did not run between the copies);
+ * "COPY NO PAUSE" (the next hold came too early); "COPY TOO SOON" (it does not come at all);
+ * "COPY EXITS" (one while nothing was asked for); "COPY IDLE" (a processor got nothing done, or the pages did
+ * not change, before more than half of the copies: they would show nothing then);
  * "COPY TICK LOST"; "COPY TRAP"; "COPY STUCK"; "COPY NOT STARTED"; "COPY MEMORY"; "COPY ONE PROCESSOR" (the
  * image copy-held needs two); or a name of ip_copy_process() or ip_start_build().
  * @param send one message: the APIC ID and the low half of the ICR. */
@@ -50,6 +55,7 @@ enum {
     CoCopies = 200,   /**< of EQUAL, SLEEP and ENDED */
     CoTicks = 3,      /**< that each timer has to make behind the last copy */
     CoPartsMost = 200,/**< until PARTS gives up */
+    CoSoonMost = 5000,/**< ms until an order has to be taken: more than a hold with the longest closing */
     /** The bound is 50 ms, looked at behind each page. Beneath another hypervisor a processor can stand still
      * in between, and nobody here can tell: three times as much is too long. */
     CoHoldTimes = 3
@@ -226,4 +232,14 @@ static inline const char *co_equal(const uint32_t near[2], const uint32_t far[2]
 static inline const char *co_own(uint64_t frame, uint64_t word) { return frame == word ? 0 : "COPY TORN"; }
 /** @param work units of 100 ns behind the time until all were out. */
 static inline const char *co_hold(uint64_t work) { return work <= CoHoldTimes * IP_COPY_HOLD ? 0 : "COPY HOLD LONG"; }
+/** @param pause from the end of a hold to the next one, in units of 100 ns by the fixture's own measure of the
+ *              TSC. That is a short one, and may be off by some percent. The same error is in `hold`.
+ * @param hold how long that one was, with its closing. */
+static inline const char *co_pause(uint64_t pause, uint64_t hold)
+{
+    return pause >= hold && pause >= IP_COPY_PAUSE - IP_COPY_PAUSE / 10 ? 0 : "COPY NO PAUSE";
+}
+/** @param times before how many of the CoCopies something has happened. A processor beneath another hypervisor
+ *              can stand still for longer than a pause, so not before all of them. */
+static inline const char *co_busy(uint64_t times) { return 2 * times >= CoCopies ? 0 : "COPY IDLE"; }
 #endif
