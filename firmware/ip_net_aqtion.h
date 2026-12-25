@@ -655,7 +655,7 @@ static inline void ip_net_send(IpNet *n, uint32_t bytes)
 {
     if (bytes < IpNetLeast || bytes > IpNetFrame) return;
     IpNetPlace *place = &n->rings->out[n->out];
-    uint8_t *frame = n->rings->put[n->out];
+    volatile uint8_t *frame = n->rings->put[n->out]; /* volatile: no memset call without a C runtime */
     for (; bytes < IpNetFill; ++bytes) frame[bytes] = 0;
     place->at = (uint64_t)(uintptr_t)frame;
     place->rest = (uint64_t)bytes << 46 | (uint64_t)bytes << 4 | IP_NET_SEND;
