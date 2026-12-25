@@ -38,7 +38,8 @@ static __declspec(align(4096)) IpNetRings rings;
 typedef struct { uint32_t at, value; } Write;
 static struct {
     uint32_t reg[0x6000 / 4], config[64];
-    uint32_t phy, mask;
+    uint32_t phy, phy16, page, mask; /* the PHY's registers 0, 16 on page 0, and 22 */
+    uint32_t receives, buffers;      /* PBA and PBS as the last reset found them, in KB */
     uint64_t reset_end, settled, nvm_end, phy_end, awake;
     uint32_t low, high; /* the address in the NVM, as RAL and RAH get it */
     /* what is wrong with it */
@@ -141,6 +142,8 @@ static uint32_t chip_read(uint32_t at)
 static void chip_reset(void)
 {
     ++chip.resets;
+    chip.receives = reg(IpNetPba);
+    chip.buffers = reg(IpNetPbs);
     if (!chip.mask_stuck) RULE(!(chip.mask & IpNetCauses), "interrupts off before the reset");
     if (!chip.master_stuck) RULE(!(command() & 4), "transfers ended before the reset");
     static const uint32_t cleared[] = {IpNetRctl, IpNetTctl, IpNetRdbal, IpNetRdbah, IpNetRdlen, IpNetRdh, IpNetRdt,
@@ -166,7 +169,7 @@ static void chip_write(uint32_t at, uint32_t value)
     static const uint32_t sender[] = {IpNetTdbal, IpNetTdbah, IpNetTdlen, IpNetTdh};
     static const uint32_t plain[] = {IpNetCtrlExt, IpNetFcal, IpNetFcah, IpNetFct, IpNetTipg, IpNetRdtr, IpNetRxdctl,
                                      IpNetRadv, IpNetTidv, IpNetTxdctl, IpNetTadv, IpNetTarc, IpNetWufc, IpNetGcr,
-                                     IpNetGcr2, IpNetRal};
+                                     IpNetGcr2, IpNetRal, IpNetPba, IpNetPbs};
     chip_time += Us / 10;
     if (chip.gone) return;
     note(at, value);
@@ -193,17 +196,22 @@ static void chip_write(uint32_t at, uint32_t value)
         known = 1;
         if (value & IpNetReset) { chip_reset(); return; }
         break;
-    case IpNetMdic:
+    case IpNetMdic: {
+        const uint32_t which = value >> 16 & 31;
+        uint32_t *const place = !which ? &chip.phy : which == 16 ? &chip.phy16 : &chip.page;
         known = 1;
         RULE((value >> 21 & 31) == 1, "the PHY has address 1");
         RULE(reg(IpNetExtcnf) & IpNetPhyMine, "the PHY without the right to it");
+        RULE(!which || which == 16 || which == 22, "a register of the PHY that this model does not have");
+        RULE(which != 16 || !chip.page, "register 16 of another page");
         chip.phy_end = chip_time + 64 * Us;
         if ((value >> 26 & 3) == 1) {
             ++chip.phy_writes;
-            if (!(value >> 16 & 31)) chip.phy = value & 0xffff & ~0x200u;
-        } else value = (value & 0xffff0000) | chip.phy;
+            *place = value & (which ? 0xffffu : 0xfdffu);
+        } else value = (value & 0xffff0000) | *place;
         value &= ~(1u << 28 | 1u << 30);
         break;
+    }
     case IpNetExtcnf:
         known = 1;
         if (chip.phy_held) value &= ~(uint32_t)IpNetPhyMine;
@@ -314,6 +322,7 @@ static void left_by_firmware(void)
     chip.config[0xa0 / 4] = 0x80040011;
     chip.cable = 1;
     chip.phy = 0x1140;
+    chip.phy16 = 0x3060;
     chip.mask = 0x01f782d7;
     memcpy(&chip.low, own, 4);
     chip.high = 1u << 31 | (uint32_t)own[5] << 8 | own[4];
@@ -322,6 +331,8 @@ static void left_by_firmware(void)
     chip.reg[IpNetRdbal / 4] = 0x1000;
     chip.reg[IpNetWuc / 4] = 7;
     chip.reg[IpNetWufc / 4] = 0xff;
+    chip.reg[IpNetPba / 4] = 30; /* 2 KB to send: p. 313 wants more than 4 */
+    chip.reg[IpNetPbs / 4] = 32;
     chip.reg[IpNetMrqc / 4] = 1;
     chip.reg[IpNetRfctl / 4] = 0x8000;
     for (unsigned i = 0; i < 128; ++i) chip.reg[IpNetMta / 4 + i] = ~0u;
@@ -348,6 +359,7 @@ static void test_start(void)
     IpNet n;
     good_start(&n);
     CHECK(chip.resets == 1);
+    CHECK(chip.receives == 20 && chip.buffers == 40);
     CHECK(!memcmp(n.mac, own, 6));
     /* interrupts, wake-up and power saving of the link */
     CHECK(command() == (0x406 | 0x140));
@@ -372,12 +384,19 @@ static void test_start(void)
     CHECK(!chip.phy_writes && !(reg(IpNetExtcnf) & IpNetPhyMine));
     ip_net_stop(&n);
 
-    static const uint16_t asleep[] = {0x1940, 0x5140, 0x0140};
-    for (unsigned i = 0; i < 3; ++i) {
+    /* a PHY that does not: registers 0, 16 and 22, and the writes that it takes */
+    static const uint16_t asleep[][4] = {
+        {0x1940, 0x3060, 0, 1}, {0x5140, 0x3060, 0, 1}, {0x0140, 0x3060, 0, 1}, /* off, looped back, fixed speed */
+        {0x1140, 0x3064, 0, 2}, {0x1940, 0x3064, 0, 2}, {0x1140, 0x3068, 0, 2}, /* off by 16, by both; silent */
+        {0x1140, 0xb060, 0, 2}, {0x1140, 0x3460, 0, 2},                         /* no pulses; link pretended */
+        {0x1140, 0x3060, 2, 1}, {0x1140, 0x3064, 2, 3}};                        /* another page was left chosen */
+    for (unsigned i = 0; i < sizeof asleep / sizeof *asleep; ++i) {
         left_by_firmware();
-        chip.phy = asleep[i];
+        chip.phy = asleep[i][0];
+        chip.phy16 = asleep[i][1];
+        chip.page = asleep[i][2];
         CHECK(!start(&n));
-        CHECK(chip.phy_writes == 1 && chip.phy == 0x1140);
+        CHECK(chip.phy_writes == asleep[i][3] && chip.phy == 0x1140 && chip.phy16 == 0x3060 && !chip.page);
         ip_net_stop(&n);
     }
     left_by_firmware(); /* from D3 */
