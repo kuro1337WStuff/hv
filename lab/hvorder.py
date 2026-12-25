@@ -115,7 +115,8 @@ Lines of the hypervisor's log can come between any two bytes of a frame. They go
 standard error. --raw keeps every byte that came, which --replay reads again without a hypervisor.
 
 Exit code: 0; 1 an order was refused or a command failed; 2 nobody has answered, the line is gone, or
---log or --raw cannot be written."""
+--log or --raw cannot be written. A line that goes away behind `quiet` is no failure, if the answer or the
+log has said that the order was carried out: then the code is that of what came before."""
 import argparse
 import collections
 import contextlib
@@ -123,6 +124,7 @@ import hashlib
 import itertools
 import os
 import queue
+import re
 import shlex
 import struct
 import sys
@@ -453,25 +455,42 @@ class Session:
 
     def bye(self, seconds, how=0):
         """End the session, then send nothing and read the log for so long.
-        `how`: KEEP leaves the sites armed, SILENCE ends the listening. False: nobody has answered, which
-        is what SILENCE asks for if the answer was lost."""
+        `how`: KEEP leaves the sites armed, SILENCE ends the listening. Behind SILENCE nothing is left to be
+        done, so that machine may be switched off at once, and the line goes with it.
+        @return '', or for SILENCE what is missing although the order was carried out: its answer, or the line."""
         self.kept = bool(how & KEEP)  # first: Ctrl+C can come when the order is carried out already
-        answered = True
+        log, tell, lost = bytearray(), self.ear.text, ''
+
+        def text(data):
+            log.extend(data)
+            tell(data)
+
+        self.ear.text = text
         try:
             self.ask(BYE, how)
         except Refused as error:  # the answer to the first one was lost, and the session is over
             if 'ORDER ALONE' not in str(error):
                 raise
-        except Deaf:
-            if not how & SILENCE:
+        except Nobody as error:
+            if how & SILENCE and re.search(rb'HV:IP:SESSION:OFF=BYE:[^\r\n]*:SILENT=0{15}1', log):
+                lost = f'carried out, as the log says, but the answer was lost: {error}'
+            elif how & SILENCE and isinstance(error, Deaf):  # what SILENCE asks for, if the first answer was lost
+                lost = 'the answer was lost, but the whole order was taken, and since then nobody has listened'
+            else:
                 raise
-            answered = False
+        finally:
+            self.ear.text = tell
         self.on = False
         end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            if not self._hear()[0]:
-                time.sleep(0.02)
-        return answered
+        try:
+            while time.monotonic() < end:
+                if not self._hear()[0]:
+                    time.sleep(0.02)
+        except Nobody as error:
+            if not how & SILENCE:
+                raise
+            lost = lost or f'carried out, as the answer says, and then {error}'
+        return lost
 
     def sleep(self, seconds):
         end = time.monotonic() + seconds
@@ -955,8 +974,9 @@ class Analyst:
             self.renew()
         self.out('quiet: from now on the hypervisor hears a knock only at an exit that comes anyway, and a quiet Windows makes next to '
                  'none, so to come back let this program knock until it is heard, at the latest when that machine starts anew')
-        if not self.s.bye(LAST, SILENCE):
-            self.out('quiet: the answer was lost, but the whole order was taken, and since then nobody has listened')
+        lost = self.s.bye(LAST, SILENCE)
+        if lost:
+            self.out(f'quiet: {lost}')
 
     def arm(self, *rest):
         view = rest[0] == '--view'

@@ -978,6 +978,46 @@ class HvOrderTest(unittest.TestCase):
         self.assertEqual(self.main(Silent(mute=(3,)), 'state')[0], 2)
         self.assertEqual(self.main(Board(lose=range(33, 100000)), 'quiet')[0], 2)  # in the middle of Bye
 
+    def test_line_goes_away_behind_quiet(self):
+        """Cut at each place behind Bye. It was carried out if the answer is whole, or if the log says so."""
+        class Cut(Board):
+            left = None  # bytes that still come
+
+            def __init__(self, cut, log, good=True):
+                super().__init__()
+                self.cut, self.log, self.good = cut, log, good
+
+            def _frame(self, whole):
+                before = len(self.out)
+                super()._frame(whole)
+                if whole and whole[0] == h.BYE:
+                    self.out[before + 3] ^= not self.good
+                    self.out += self.log
+                    self.left = before + self.cut
+
+            def read(self):
+                if self.left == 0:
+                    raise h.Nobody('the line is gone: cut')
+                data = super().read()[:self.left]
+                if self.left:
+                    self.left -= len(data)
+                return data
+
+        answer = len(h.frame(h.BYE | 0x80, 1))
+        log = lambda silent: b'\r\nHV:IP:SESSION:OFF=BYE:N=%016X:ORDERS=%016X:SILENT=%016X\r\n' % (1, 0x1C0, silent)
+        for silent, good in ((1, True), (1, False), (0, False)):  # 0: the session is over, and that machine listens on
+            whole = answer + len(log(silent))
+            for cut in range(whole + 1):
+                code, lines = self.main(Cut(cut, log(silent), good), 'quiet')
+                done = good and cut >= answer or silent and cut >= whole - 2
+                self.assertEqual((code, 'carried out' in lines[-1]), (0, True) if done else (2, False), (silent, good, cut))
+        # What came before decides.
+        with mock.patch.object(h, 'typed', lambda session: iter(['memory 1 2 3', 'quiet'])):
+            self.assertEqual(self.main(Cut(answer, log(1)))[0], 1)
+        # Only for `quiet`.
+        for command in ('state', 'leave 1'):
+            self.assertEqual(self.main(Cut(answer + len(log(0)), log(0)), command)[0], 2, command)
+
     def test_full_disk(self):
         """The error is told, and the session ends all the same, though the disk stays full."""
         for option in ('--log', '--raw'):

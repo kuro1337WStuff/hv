@@ -368,7 +368,7 @@ class Session:
         self._listen(seconds, True)
 
     def bye(self, seconds, how=0):
-        """End the session, then send nothing and read the log for so long. `how` as in hvorder.py. True
+        """End the session, then send nothing and read the log for so long. `how` as in hvorder.py. ''
         always: no answer is Nobody here, also to SILENCE, for nothing shows that the order has arrived.
         OSError behind the end of the session: the counter or the position of the log is not stored."""
         self.kept = bool(how & self.orders.KEEP)  # first: Ctrl+C can come when the order is carried out already
@@ -380,4 +380,4 @@ class Session:
         self.on = False
         self._listen(seconds, False)
         self.state.save()
-        return True
+        return ''
