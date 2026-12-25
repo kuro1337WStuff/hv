@@ -654,13 +654,13 @@
 #error hv_config.h: HV_IP_ORDERS is built with HV_WIRE = 0, its guest sends no orders
 #endif
 /** The in-place hypervisor that takes the same orders as packets (ip_link.h) over a network port of its own,
- * and none from its guest. 1: for the system on the disk, with the chip of HV_IP_HIDE_CLASS. 2: beneath a
- * guest that is the cable and the PC at its other end. The negatives, each with the stop that it has to
- * end in:
+ * and none from its guest. 1: over the chip of HV_IP_PORT_ID, or beneath a fixture that of HV_IP_HIDE_CLASS,
+ * which HV_IP_LINK closes to the guest. 2: beneath a guest that is the cable and the PC at its other end. The
+ * negatives, each with the stop that it has to end in:
  *   3  packet-forged  the HMAC of a packet is not compared: FIXTURE LINK FORGED
  *   4  packet-old     the counter of an order is not compared: FIXTURE LINK OLD
  *   5  packet-key     the key stays in memory that the guest gets: FIXTURE LINK KEY
- * packets-card is 1 beneath a guest that only runs while a real PC gives its orders: ip_fixture_served.h. */
+ * The guest of 1 in a fixture only runs while a real PC gives its orders: ip_fixture_served.h. */
 #ifndef HV_IP_PACKETS
 #define HV_IP_PACKETS 0
 #endif
@@ -670,9 +670,6 @@
 #if HV_IP_PACKETS && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_REFUSE || HV_IP_DELIVERY || \
                       HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || HV_IP_ORDERS)
 #error hv_config.h: HV_IP_PACKETS is built with HV_INPLACE = 1 and no other variant but the hidden device
-#endif
-#if HV_IP_PACKETS && (HV_IP_PACKETS == 1) != (HV_IP_HIDE_CLASS != 0)
-#error hv_config.h: HV_IP_PACKETS = 1 needs HV_IP_HIDE_CLASS, the class of its chip, and the others have no chip
 #endif
 #if HV_IP_PACKETS && HV_WIRE
 #error hv_config.h: HV_IP_PACKETS is built with HV_WIRE = 0, its guest sends no orders
@@ -776,7 +773,7 @@
 #endif
 #if HV_IP_NET && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                   HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
-                  HV_IP_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_COST)
+                  HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_COST)
 #error hv_config.h: HV_IP_NET is built with HV_INPLACE = 1 and no other variant
 #endif
 /** The network port of a real machine that belongs to the hypervisor (`build.cmd inplace port-<ID> link`):
@@ -841,8 +838,29 @@
 #endif
 #if HV_IP_PORT_ID && (HV_IP_LINK != 1 || HV_IP_HIDE_CLASS || HV_IP_LINK_SHARED || HV_IP_LINK_START || HV_FAULT_IP || \
                       HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_STARVE || \
-                      HV_IP_BREAKPOINT || HV_IP_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_COST)
+                      HV_IP_BREAKPOINT || HV_IP_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_COST || \
+                      HV_IP_NET)
 #error hv_config.h: HV_IP_PORT_ID is built with HV_IP_LINK = 1 and nothing that is for the bench
+#endif
+/** 1 in packets-card alone: the chip that takes the orders is hidden, but nothing closes it (HV_IP_LINK = 0), so
+ * a guest that knows where its memory ranges are can reach it. For that fixture only, whose guest does not try. */
+#ifndef HV_IP_PORT_OPEN
+#define HV_IP_PORT_OPEN 0
+#endif
+#if HV_IP_PORT_OPEN != 0 && HV_IP_PORT_OPEN != 1
+#error hv_config.h: HV_IP_PORT_OPEN is 0 or 1
+#endif
+#if HV_IP_PACKETS && (HV_IP_PACKETS == 1) != (HV_IP_HIDE_CLASS || HV_IP_PORT_ID)
+#error hv_config.h: HV_IP_PACKETS = 1 needs HV_IP_HIDE_CLASS or HV_IP_PORT_ID, its chip, and the others have no chip
+#endif
+#if HV_IP_PORT_OPEN != (HV_IP_PACKETS == 1 && !HV_IP_LINK)
+#error hv_config.h: HV_IP_PORT_OPEN = 1 is HV_IP_PACKETS = 1 without HV_IP_LINK, which closes the chip in every other image
+#endif
+#if HV_IP_PACKETS && (HV_IP_LINK > 2 || HV_IP_LINK_SHARED || HV_IP_LINK_START)
+#error hv_config.h: HV_IP_PACKETS is built with HV_IP_LINK = 1 or 2 and nothing that opens the port
+#endif
+#if HV_IP_PACKETS && HV_IP_LINK == 1 && !HV_IP_PORT_ID
+#error hv_config.h: HV_IP_PACKETS for the system on the disk needs HV_IP_PORT_ID, which names the port
 #endif
 
 /** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
@@ -977,8 +995,9 @@ enum {
  * fixture, A5h to A9h the negatives and AAh to ADh the guests that do what is forbidden
  * (HV_IP_LINK 1 to 11); AEh and AFh A3h and ADh with HV_FAULT_IP 19; BDh and BEh A3h with
  * HV_IP_LINK_START 1 and 2, 86h A4h with HV_IP_LINK_START 3;
- * 81h the in-place hypervisor that takes orders as packets, 82h the same beneath its fixture, 83h to
- * 85h the negatives (HV_IP_PACKETS 1 to 5). */
+ * 81h the in-place hypervisor that takes orders as packets over a chip that is not closed, 82h the one whose
+ * guest is the cable, 83h to 85h the negatives (HV_IP_PACKETS 1 to 5); 87h the one for real use, with its port
+ * closed, 88h the same beneath its fixture (HV_IP_PACKETS 1 with HV_IP_LINK 1 and 2). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -1028,6 +1047,8 @@ enum {
 #define HV_CFG_FIXTURE (0xf8 + HV_IP_PAGE_FAULT)
 #elif HV_IP_STARVE
 #define HV_CFG_FIXTURE 0xfe
+#elif HV_IP_PACKETS && HV_IP_LINK
+#define HV_CFG_FIXTURE (0x86 + HV_IP_LINK)
 #elif HV_IP_PACKETS
 #define HV_CFG_FIXTURE (0x80 + HV_IP_PACKETS)
 #elif HV_IP_LINK_START == 3

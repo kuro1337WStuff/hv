@@ -498,7 +498,9 @@ rem packets-card has the orders come through a network chip of class 0200, which
 rem is hidden from the guest (HV_IP_PACKETS=1). The guest only runs:
 rem ip_fixture_served.c. The PC is a real one with lab\hvorder.py, so the
 rem addresses are no part of the repository: they have to be in
-rem build\hvlink.txt, in the form of firmware\ip_link_file.h.
+rem build\hvlink.txt, in the form of firmware\ip_link_file.h. The chip is only
+rem hidden there and not closed (HV_IP_PORT_OPEN=1): a guest could reach its
+rem memory ranges, so this is a fixture and never an image for a system.
 rem view is a fixture on its own medium that has one of its two processes watched
 rem with a second nested root: ip_fixture_view.c, HV_IP_VIEW. view-open,
 rem view-no-flush, view-kept and view-old are its negatives.
@@ -532,9 +534,14 @@ rem name of each file, build\IPLOADM1-0403.EFI, and in the line HV:IP:LINK:FOR.
 rem For a real machine port-<ID> names the network port, eight hexadecimal digits:
 rem the device ID and then the vendor ID, as the look program prints them behind
 rem ID= (HV_IP_PORT_ID). inplace port-10d38086 link is build\IPLINK-10d38086.EFI
-rem and build\hv-inplace-port-10d38086-link.iso. It takes no other word, so none
-rem of the bench's, and the loader refuses if no network port has this ID or more
-rem than one.
+rem and build\hv-inplace-port-10d38086-link.iso. It takes none of the bench's
+rem words, and the loader refuses if no network port has this ID or more than one.
+rem The word packets behind that is the image for real use: the hypervisor takes
+rem its orders over this port (HV_IP_PACKETS=1), from the PC that hvlink.txt at
+rem the root of the medium names: build\IPLINKN-10d38086.EFI and
+rem build\hv-inplace-port-10d38086-link-packets.iso, with build\hvlink.txt on it.
+rem fixture hide-0200 link packets is its fixture: the guest of link and then that
+rem of packets-card, build\hv-inplace-fixture-hide-0200-link-packets.iso.
 rem An image with one of these words starts the boot manager of its own medium
 rem under the name hvbootmg.efi, refuses if anything else here can start a
 rem system, and does not return from a refusal (ip_shut_start.h). For the bench:
@@ -670,10 +677,8 @@ if /i "%~2"=="packet-key" set "PACKETS=5"
 set "PACKETS_TEXT=firmware\ip_fixture_packets.txt"
 set "PACKETS_CLASS="
 if /i "%~2"=="packets-card" (
-  if not exist build\hvlink.txt (echo packets-card needs the addresses of its cable in build\hvlink.txt & exit /b 1)
-  set "PACKETS=1"
-  set "PACKETS_TEXT=build\hvlink.txt"
-  set "PACKETS_CLASS=/DHV_IP_HIDE_CLASS=0x0200"
+  call :inplace_cable || exit /b 1
+  set "PACKETS_CLASS=/DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_PORT_OPEN=1"
   set "HIDE_OPEN=0"
 )
 if defined PACKETS (
@@ -803,8 +808,13 @@ set "LINK_LAST=%~5"
 if /i "%~2"=="fixture" set "LINK_LAST=%~6"
 if not "%LINK_LAST%"=="" (echo Unexpected inplace firmware build argument: %LINK_LAST% & exit /b 1)
 set "LINK_SHARED=0"
+set "LINK_PACKETS=0"
 if /i "%HIDE_REST%"=="shared" set "LINK_SHARED=1"
-if "%LINK_SHARED%"=="0" if not "%HIDE_REST%"=="" (echo Unexpected inplace firmware build argument: %HIDE_REST% & exit /b 1)
+if /i "%HIDE_REST%"=="packets" set "LINK_PACKETS=1"
+if "%LINK_SHARED%%LINK_PACKETS%"=="00" if not "%HIDE_REST%"=="" (echo Unexpected inplace firmware build argument: %HIDE_REST% & exit /b 1)
+if "%LINK_PACKETS%"=="1" if /i not "%HIDE_NEXT%"=="link" (echo packets belongs behind link, not behind %HIDE_NEXT% & exit /b 1)
+if "%LINK_PACKETS%"=="1" if /i not "%~2"=="fixture" (echo hide-%HIDE_CLASS% link packets belongs to the fixture: port-ID link packets names the port of a real machine & exit /b 1)
+if "%LINK_PACKETS%"=="1" if not "%HIDE_CLASS%"=="0200" (echo packets needs a network port, hide-0200 & exit /b 1)
 if not "%IP_LINK%"=="1" if /i not "%~2"=="fixture" (echo %HIDE_NEXT% belongs to the fixture & exit /b 1)
 set "HIDE_OPEN=0"
 set "IP_FAULT=0"
@@ -816,6 +826,7 @@ if /i "%HIDE_NEXT%"=="started" set "IP_TAG=S"
 if /i "%HIDE_NEXT%"=="refuse-returns" set "IP_TAG=R"
 if /i "%HIDE_NEXT%"=="driver-kept" set "IP_TAG=K"
 if /i "%HIDE_NEXT%"=="open-ports" set "IP_TAG=P" & set "LINK_START=3"
+if "%LINK_PACKETS%"=="1" set "IP_TAG=N"
 set "BOOT_NAME=hvbootmg.efi"
 if "%LINK_SHARED%"=="0" (set "IP_TAG=L%IP_TAG%") else set "IP_TAG=M%IP_TAG%"
 set "IP_TAG=%IP_TAG%-%HIDE_CLASS%"
@@ -825,13 +836,17 @@ if /i "%~2"=="fixture" set "ISO=hv-inplace-fixture-hide-%HIDE_CLASS%-%HIDE_NEXT%
 if "%LINK_SHARED%"=="1" set "ISO=%ISO%-shared"
 set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=%IP_FAULT% /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x%HIDE_CLASS% /DHV_IP_LINK=%IP_LINK% /DHV_IP_LINK_SHARED=%LINK_SHARED% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
 if defined LINK_START if not "%LINK_START%"=="0" set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_LINK_START=%LINK_START%"
-exit /b 0
+if "%LINK_PACKETS%"=="0" exit /b 0
+set "ISO=%ISO%-packets"
+set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_PACKETS=1"
+goto :inplace_cable
 :inplace_port
 set "PORT_ID=%HIDE_WORD:~6%"
 echo(%PORT_ID%|findstr /r /x "[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]" >nul || (echo Eight hexadecimal digits belong behind port-: %PORT_ID% & exit /b 1)
 if /i "%~2"=="fixture" (echo port-%PORT_ID% is for a real machine and has no fixture & exit /b 1)
 if /i not "%~3"=="link" (echo port-%PORT_ID% needs the word link behind it & exit /b 1)
-if not "%~4"=="" (echo port-%PORT_ID% link takes no other word: %4 & exit /b 1)
+if not "%~4"=="" if /i not "%~4"=="packets" (echo port-%PORT_ID% link takes no other word than packets: %4 & exit /b 1)
+if not "%~5"=="" (echo Unexpected inplace firmware build argument: %5 & exit /b 1)
 set "IP_LINK=1"
 set "HIDE_OPEN=0"
 set "IP_FAULT=0"
@@ -839,6 +854,16 @@ set "BOOT_NAME=hvbootmg.efi"
 set "EFI=IPLINK-%PORT_ID%"
 set "ISO=hv-inplace-port-%PORT_ID%-link"
 set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_PORT_ID=0x%PORT_ID% /DHV_IP_LINK=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+if "%~4"=="" exit /b 0
+set "EFI=IPLINKN-%PORT_ID%"
+set "ISO=%ISO%-packets"
+set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_PACKETS=1"
+goto :inplace_cable
+rem The addresses of the cable, which hvlink.txt on the medium names.
+:inplace_cable
+if not exist build\hvlink.txt (echo The addresses of the cable have to be in build\hvlink.txt & exit /b 1)
+set "PACKETS=1"
+set "PACKETS_TEXT=build\hvlink.txt"
 exit /b 0
 :inplace_cost
 set "IP_FAULT=0"
@@ -881,7 +906,7 @@ if defined BREAKPOINT (
 if "%PACKETS%"=="1" (
   ml64 /nologo /c /Fo"build\ipx_delivery.obj" firmware\ip_fixture_delivery.asm || exit /b 1
   cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\ipx_c_served.obj firmware\ip_fixture_served.c || exit /b 1
-  set "IPX_DELIVERY=build\ipx_c_served.obj build\ipx_delivery.obj"
+  set "IPX_DELIVERY=%IPX_DELIVERY% build\ipx_c_served.obj build\ipx_delivery.obj"
 ) else if defined PACKETS set "ORDERS=%PACKETS%"
 if defined ORDERS (
   ml64 /nologo /c /Fo"build\ipx_delivery.obj" firmware\ip_fixture_delivery.asm || exit /b 1
