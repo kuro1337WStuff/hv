@@ -235,7 +235,7 @@ static void check_walk(void)
         ivhd(0x11, 2, BASE, bad[i].entry, bad[i].bytes);
         const char *why = walk(used);
         if (is(why, bad[i].why) && seen_count == 1 && where >= 88) continue;
-        printf("FAIL: damaged entry %u: %s\n", i, why ? why : "OK");
+        printf("FAIL: damaged entry %u: %s at %u, %s expected\n", i, why ? why : "OK", where, bad[i].why);
         ++failures;
     }
 }
