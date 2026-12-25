@@ -42,7 +42,8 @@ typedef struct {
     uint32_t state[8];
     uint32_t block[16];
     uint32_t inner[8];         /**< the inner hash, until it is hashed itself */
-    uint8_t mac[IpHmacBytes];  /**< the result. It is no secret */
+    uint8_t mac[IpHmacBytes];  /**< the result. Behind a comparison that failed it is the right HMAC of a
+                                *   forged packet: it must not get into the log or into an answer */
 } IpHmacWork;
 
 static inline void ip_hmac_first(uint32_t state[8])

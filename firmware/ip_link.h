@@ -41,7 +41,9 @@
  * makes it and writes it to IpLink.key. It goes out in the clear, before the guest runs:
  *  - lost, or its Ready is: the caller sends it again after a while, a limited number of times;
  *  - twice: the PC says Ready again and resets nothing. A second Ready changes nothing here;
- *  - an old one, sent again by somebody: the PC knows the keys that it has had, and does not go back.
+ *  - an old one, sent again by somebody: the PC knows the keys that it has had, and does not go back;
+ *  - a forged one: the PC keeps the good key until an Answer under the new one has come. For that it sends
+ *    an order for State under the new one, before any Hello: State has to be answered without a session.
  * The HMAC of Key is made with the key inside it. It shows damage, not who has sent it: whoever can
  * capture the cable, or take the PC's port first, has the key.
  *
@@ -110,7 +112,9 @@ static inline uint32_t ip_link_seal(IpLink *l, uint8_t *text, IpLinkKind kind, u
     return IpLinkHead + body;
 }
 
-/** The packet with the key. The caller wipes `text` once it has gone out: the key stands in it.
+/** The packet with the key. The key stands in `text`, in the clear. The caller wipes it, and each copy that
+ * the driver has made, but only when the chip has fetched the frame: behind the call that hands it to the
+ * send ring the chip has still to read it.
  * @param text room for IpLinkHead + IpHmacKey bytes.
  * @return the bytes of the packet; 0: the PC has the key already, and nothing is written. */
 static inline uint32_t ip_link_key(IpLink *l, uint8_t *text)
@@ -184,7 +188,8 @@ static inline void ip_link_answer(IpLink *l, uint32_t bytes)
     l->bytes = bytes;
     l->next = 0;
 }
-/** The next piece of the kept answer.
+/** The next piece of the kept answer. It counts as sent from here on, so the caller looks first that the
+ * send ring has a free place. A piece that is thrown away comes only when the PC repeats the order.
  * @param answer the bytes that ip_link_answer() was told about.
  * @param text   room for IpLinkHead + l->piece bytes.
  * @return the bytes of the packet; 0: all pieces have gone out, or there is no answer. */
@@ -197,7 +202,11 @@ static inline uint32_t ip_link_piece(IpLink *l, const uint8_t *answer, uint8_t *
     return ip_link_seal(l, text, IpLinkAnswer, l->last, l->next++, pieces, body);
 }
 
-/** The next text of the log.
+/** The next text of the log. It counts as sent from here on, so the caller looks first that the send ring
+ * has a free place. Text that is thrown away never comes again and is a gap at the PC.
+ *
+ * Every processor writes into the ring of ip_log.h, so the caller holds IpHv.log_lock from before it reads
+ * `written` until the call returns, as ip_serial_port() and ip_log_give(1) do for the serial port.
  * @param ring    the last `size` characters, a power of two; character n is at n modulo `size`.
  * @param written characters ever put into it, modulo 2^32, as IpLog.written counts them. The 64 bits are
  *                made here, so it has to be called before 2^32 more have come.
