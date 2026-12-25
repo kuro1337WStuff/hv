@@ -11,6 +11,8 @@ What comes from the cable is not trusted. A packet counts only with a right HMAC
   Key      if it was not in use before the good one. A new one is a candidate, beside the good one, until
            an Answer under it has come: a Key proves nothing about its sender, and one that somebody else
            has sent must not cost the good one. Text of the log under a candidate waits for that Answer.
+           If too many come before the next order the oldest is given up, and the text says so:
+           HVLINK:KEY:PUSHED OUT. If that was the real one, that machine has to start anew.
 Everything else is dropped and counted in Session.dropped.
 
 The key comes in the clear at each start of the hypervisor, before Windows runs there, so a program with a
@@ -42,8 +44,9 @@ REPEAT = 0.25    # seconds from one try of an order to the next. A repeat is not
 PATIENCE = 20.0  # without an answer: the hypervisor ends a session after that time (IP_SERIAL_QUIET)
 PAUSE = 0.002    # when nothing has come
 AT_ONCE = 64     # packets taken before the clock is looked at: a flood must not stop it
-CANDIDATES = 8   # new keys that wait for an answer. One more pushes the oldest out
-EARLY = 64       # packets with text under a candidate that wait with it: more than the hypervisor's ring holds
+CANDIDATES = 8   # new keys that wait for an answer. One more pushes the oldest out: 8 behind the real one are enough
+EARLY = 64       # packets with text under a candidate that wait with it. Full ones hold more than the hypervisor's
+#                  ring, short ones may not: what comes behind the 64 is dropped, and is a named gap
 HELD = 50        # tries to replace the file of State while another program has it open,
 HELD_PAUSE = 0.005  # and the seconds between them
 
@@ -234,9 +237,12 @@ class Session:
         return 'shape'
 
     def _key(self, key):
+        before = self.state.new
         if not self.state.take_key(key):
             return 'old key'
         self.link.send(seal(key, READY, 0))  # behind the file: from now on that machine relies on it
+        if before and before[0] not in self.state.new:
+            self._text(b'\r\nHVLINK:KEY:PUSHED OUT\r\n')
 
     def _candidate(self, key, kind, number, data):
         """A good packet under a key that is not the good one yet."""

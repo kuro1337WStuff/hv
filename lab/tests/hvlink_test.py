@@ -432,6 +432,37 @@ class LinkTest(Made):
             session.begin(5)
             self.assertEqual((session.state.key, session.state.new, line.guest.done), (line.key, [], [(h.STATE,), (h.HELLO,)]))
 
+    def test_key_pushed_out(self):
+        """The real new key, and behind it forged ones before the next order: as many as there is room for
+        cost nothing, one more costs the real one, and the log says so."""
+        for forged, why, text in ((l.CANDIDATES - 1, 'started anew', b''), (l.CANDIDATES, 'no answer', b'\r\nHVLINK:KEY:PUSHED OUT\r\n')):
+            with self.subTest(forged=forged):
+                self.place = os.path.join(self.folder, str(forged))
+                self.log.clear()
+                line = Machine(NEXT)
+                session = self.session(line)
+                keys = [NEXT, *(bytes([i]) * 31 + b'!' for i in range(forged))]
+                line.come = [packet(key, l.KEY, 0, key) for key in keys]
+                session._hear()
+                self.assertEqual((session.state.new, bytes(self.log)), (keys[-l.CANDIDATES:], text))
+                with self.assertRaisesRegex(h.Nobody, why):
+                    session.ask(h.ARM, 1, 2, 3)
+
+    def test_early_text(self):
+        """Text under a candidate waits for the proof, so many packets of it. The next one is a named gap."""
+        line = Machine(NEXT)
+        session = self.session(line)
+        parts = [b'%02d\r\n' % i for i in range(l.EARLY + 1)]
+        line.come = [packet(NEXT, l.KEY, 0, NEXT), *(packet(NEXT, l.LOG, 4 * i, part) for i, part in enumerate(parts))]
+        while session._hear():
+            pass
+        self.assertEqual((bytes(self.log), session.dropped['late']), (b'', 1))
+        with self.assertRaisesRegex(h.Nobody, 'started anew'):
+            session.ask(h.ARM, 1, 2, 3)
+        line.come = [packet(NEXT, l.LOG, 4 * len(parts), b'more\r\n')]
+        session._hear()
+        self.assertEqual(bytes(self.log), b''.join(parts[:-1]) + b'\r\nHVLINK:LOG:MISSING=4:AT=%d\r\nmore\r\n' % (4 * l.EARLY))
+
     def test_new_key_ends_the_order(self):
         """That machine knows nothing of an order from before: it ends with the proof, and is not sent under
         the new key."""
