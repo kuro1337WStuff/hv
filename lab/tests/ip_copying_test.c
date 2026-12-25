@@ -130,7 +130,7 @@ static int check_refused(void)
     CHECK(is(ip_copy_process(&one, TOP | 0x10, 0, 0), "COPY ROOT"));
     CHECK(is(ip_copy_frames(&one, Plain + 1, 1), "COPY RANGE") && is(ip_copy_frames(&one, Plain, 0), "COPY RANGE"));
     CHECK(is(ip_copy_frames(&one, UINT64_C(1) << 32, 1), "COPY RANGE") && is(ip_copy_frames(&one, 0xfffff000, 2), "COPY RANGE"));
-    CHECK(is(ip_copy_frames(&one, 0, ~UINT64_C(0)), "COPY RANGE"));
+    CHECK(is(ip_copy_frames(&one, 0, ~UINT64_C(0)), "COPY RANGE") && is(ip_copy_frames(&one, (UINT64_C(1) << 32) + 0x1000, 1), "COPY RANGE"));
     leaves = 1;
     CHECK(!ip_copy_process(&one, TOP, 0, 0) && one.sx);
     CHECK(!ip_copy_frames(&one, Plain, 1) && !steps[0] && t->number == 1 && t->records == 1 && !held && !wrong);
@@ -151,7 +151,7 @@ static int check_time(void)
         kept += t->kept;
         from = t->next;
     } while (from && ++parts < 10000);
-    CHECK(!from && parts && kept == 2);
+    CHECK(!from && parts && parts < 5 && kept == 2); /* few: each had the whole time for its work */
     /* 2^27 empty entries by three tables */
     for (unsigned i = 0; i < 512; ++i) {
         ram[4][i] = PAGE(5) | 7;
@@ -164,6 +164,23 @@ static int check_time(void)
     CHECK(!ip_copy_frames(&one, Plain, 0x2000) && t->end == IpCopyTime && t->next == Plain + (t->kept << 12) && t->hold < IP_COPY_HOLD + 1200);
     return 0;
 }
+/** The list is full, and what comes next is a page, an entry without one, or a table that cannot be read. */
+static int check_list(void)
+{
+    static const uint64_t last[] = {PAGE(3) | 7, (Plain + 0x10000) | 7, Device | 7};
+    const uint64_t from = UINT64_C(2) << 39, full = from + (UINT64_C(16) << 21), to = full + (UINT64_C(1) << 21);
+    for (unsigned n = 0; n < 3; ++n) {
+        const IpCopyTold *t = fresh(2);
+        ram[0][2] = PAGE(4) | 7;
+        ram[4][0] = PAGE(5) | 7;
+        for (unsigned i = 0; i < 16; ++i) ram[5][i] = (Plain + 0x1000ull * i) | 7; /* each word another entry, not present */
+        ram[5][16] = last[n];
+        CHECK(!ip_copy_process(&one, TOP, from, to) && t->end == IpCopyListFull && t->next == full && !held && !wrong);
+        CHECK(t->records == IpCopyRecords && t->absent == IpCopyRecords && !t->kept && !t->refused);
+        CHECK(!ip_copy_process(&one, TOP, full, to) && t->end == IpCopyDone && t->records);
+    }
+    return 0;
+}
 static int check_frames(void)
 {
     const IpCopyTold *t = fresh(2);
@@ -171,6 +188,7 @@ static int check_frames(void)
     CHECK(record(1)->linear == PAGE(8) && record(1)->frame == PAGE(8) && !record(1)->entry && !record(1)->rights && record(1)->shift == 12);
     CHECK(record(2)->what == IpCopyZero && !memcmp(ip_copy_page(&block.copy, 1), ram[8], 0x1000));
     CHECK(!ip_copy_frames(&one, Device, 3) && t->records == 1 && record(1)->pages == 3 && record(1)->what == IpCopyRefused);
+    CHECK(t->moved == ~UINT64_C(0)); /* frames have no top table, also behind other frames */
     CHECK(!ip_copy_frames(&one, 0xfffff000, 1) && t->end == IpCopyDone && t->refused == 1); /* the last of all */
     /* More than the store has room for: as many as it has, and where to go on. */
     CHECK(!ip_copy_frames(&one, Plain, IpCopyPages + 1) && t->end == IpCopyFull && t->kept == IpCopyPages && !held && !wrong);
@@ -181,7 +199,7 @@ static int check_frames(void)
 
 int main(void)
 {
-    if (check_process() || check_refused() || check_time() || check_frames()) return 1;
+    if (check_process() || check_refused() || check_time() || check_list() || check_frames()) return 1;
     puts("ip_copying_test: ok");
     return 0;
 }

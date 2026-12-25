@@ -105,7 +105,7 @@ static int check_long(void)
     CHECK(!ip_copy_record(&store, 0) && !ip_copy_record(&store, 5) && !ip_copy_page(&store, 0) && !ip_copy_page(&store, 2));
     /* A right that any level does not give is not there. */
     memory[3][I2] = 0x4005;
-    CHECK(!copy(0x1000, LINEAR, LINEAR + 0x1000, ALL) && ip_copy_record(&store, 1)->rights == IpCopyU);
+    CHECK(!copy(0x1000, LINEAR, LINEAR + 0x1000, ALL) && ip_copy_record(&store, 1)->rights == IpCopyU && t->number == 2);
     memory[3][I2] = 0x4007;
     memory[2][I3] = 0x3003;
     CHECK(!copy(0x1000, LINEAR, LINEAR + 0x1000, ALL) && ip_copy_record(&store, 1)->rights == IpCopyW);
@@ -130,6 +130,23 @@ static int check_large(void)
     memory[3][I2 + 2] = 0x406000e7; /* from the middle of it into the next one, which is there */
     CHECK(!copy(0x1000, LARGE + 0x1fe000, LARGE + 0x201000, ALL) && store.told.records == 2);
     CHECK(same(1, LARGE + 0x1fe000, 0, 0x400000e6, 2, 0, IpCopyAbsent, 0, 21) && same(2, LARGE + 0x200000, 0x40600000, 0x406000e7, 1, 1, IpCopyKept, 7, 21));
+    return 0;
+}
+/** Two neighbours with no table in common but the first. */
+static int check_border(void)
+{
+    const uint64_t border = UINT64_C(6) << 39;
+    fresh();
+    memory[1][5] = 0x2007;
+    memory[2][511] = 0x3007;
+    memory[3][511] = 0x4007;
+    memory[4][511] = 0x8007;
+    memory[1][6] = 0x5007;
+    memory[5][0] = 0x6007;
+    memory[6][0] = 0x7007;
+    memory[7][0] = 0x9007;
+    CHECK(!copy(0x1000, border - 0x1000, border + 0x1000, ALL) && store.told.records == 2);
+    CHECK(same(1, border - 0x1000, 0x8000, 0x8007, 1, 1, IpCopyKept, 7, 12) && same(2, border, 0x9000, 0x9007, 1, 2, IpCopyKept, 7, 12));
     return 0;
 }
 /** A table that cannot be read. */
@@ -313,7 +330,7 @@ static int check_full(void)
 
 int main(void)
 {
-    if (check_long() || check_large() || check_shut() || check_range() || check_parts() || check_moved() || check_others() || check_neighbours() || check_full()) return 1;
+    if (check_long() || check_large() || check_border() || check_shut() || check_range() || check_parts() || check_moved() || check_others() || check_neighbours() || check_full()) return 1;
     puts("ip_copy_test: ok");
     return 0;
 }

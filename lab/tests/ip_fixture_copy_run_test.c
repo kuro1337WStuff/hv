@@ -264,12 +264,41 @@ uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
     return value;
 }
 
+/** Each verdict refuses what it is there for: the runs above it show good copies only, but for the open gate. */
+static void verdicts(void)
+{
+    static const uint32_t seven[2] = {7, 7}, eight[2] = {8, 8}, torn[2] = {7, 8};
+    if (co_equal(seven, seven, 7) || co_equal(seven, seven, 8)) lost("co_equal() refuses a good copy");
+    if (!co_equal(torn, seven, 8) || !co_equal(seven, torn, 8) || !co_equal(seven, eight, 8) || !co_equal(seven, seven, 9) || !co_equal(eight, eight, 7))
+        lost("co_equal() takes a torn copy");
+    if (co_own(0x5000, 0x5000) || !co_own(0x5000, 0x6000)) lost("co_own()");
+    if (co_hold(IP_COPY_HOLD) || !co_hold(CoHoldTimes * IP_COPY_HOLD + 1)) lost("co_hold()");
+    const uint64_t entry = 0x5007;
+    const CoWant want = {CoAtFirst, 2, IpCopyKept, 7, 12}, away = {CoAtHidden, 1, IpCopyRefused, 7, 12};
+    const IpCopyRecord good = {.linear = CO_AT + 0x1000 * CoAtFirst, .frame = 0x5000, .entry = entry, .pages = 1, .copy = 1, .what = IpCopyKept, .rights = 7, .shift = 12};
+    IpCopyRecord r = good;
+    if (co_record(&r, &want, 0, entry, 0)) lost("co_record() refuses a good record");
+#define WRONG(field, value) r = good; r.field = value; if (!co_record(&r, &want, 0, entry, 0)) lost("co_record() takes another " #field)
+    WRONG(linear, good.linear + 0x1000);
+    WRONG(frame, 0x6000);
+    WRONG(entry, 0x5005);
+    WRONG(pages, 2);
+    WRONG(copy, 0);
+    WRONG(what, IpCopyZero);
+    WRONG(rights, 5);
+    WRONG(shift, 21);
+    r = good;
+    const char *why = co_record(&r, &away, 0, entry, 0);
+    if (!why || strcmp(why, "HIDDEN PAGE COPIED")) lost("co_record() takes a hidden page");
+}
+
 int main(void)
 {
     static const char *const parts[] = {"SILENT:EXITS=0000000000000000", "EQUAL:", "SLEEP:", "START:", "LIST:", "FRAMES:", "PARTS:", "ENDED:", "HOLD:"};
     static const uint32_t machines[] = {1, 2, 4, Most, 4}; /* the last one with the open gate */
     static const uint32_t ids[Most] = {0, 1, 2, 3, 4, 5, 6, 7};
     void *const first = ConvertThreadToFiber(0);
+    verdicts();
     for (unsigned i = 0; i < 512; ++i) {
         flat[i] = (uint64_t)below_root | 7;
         below_root[i] = 0x87;

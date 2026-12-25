@@ -543,12 +543,13 @@ class HvOrderTest(unittest.TestCase):
         self.assertEqual(analyst.sites, {0: 4, 1: 2})
 
     def copying(self, board, line):
-        """@return why it was refused, or None."""
+        """@return why it was refused, or ''."""
         self.lines = []
         try:
             h.Analyst(self.session(board), self.lines.append).do(line)
         except h.Refused as error:
             return str(error)
+        return ''
 
     def holds(self, board):
         return [order for order in board.done if order[0] in (h.PART, h.FRAMES)]
@@ -559,7 +560,7 @@ class HvOrderTest(unittest.TestCase):
             board = Board()
             first, second = part(1, 0x10000, end, 0x13000, moved=h.UNKNOWN), part(2, 0x13000, 0x15000, absent=7)
             board.parts = [first, second]
-            self.assertIsNone(self.copying(board, f'copy {PROCESS:#x} "{folder}"'))
+            self.assertEqual('', self.copying(board, f'copy {PROCESS:#x} "{folder}"'))
             self.assertEqual(self.holds(board), [(h.PART, PROCESS, 0, 0), (h.PART, PROCESS, 0x13000, end)])
             for n, (_, rows, store) in enumerate((first, second), 1):
                 with open(os.path.join(folder, f'part-{n}.bin'), 'rb') as file:
@@ -577,7 +578,7 @@ class HvOrderTest(unittest.TestCase):
                 self.assertIn(word, shown)
             # All is there: no other hold, and nothing is fetched again.
             board.done.clear()
-            self.assertIsNone(self.copying(board, f'copy {PROCESS:#x} "{folder}"'))
+            self.assertEqual('', self.copying(board, f'copy {PROCESS:#x} "{folder}"'))
             self.assertFalse([order for order in board.done if order[0] in (h.PART, h.PART_PAGE)])
             # The folder is for this copy only.
             self.assertIn('has another copy', self.copying(board, f'copy {PROCESS:#x} 0x10000..0x12000 "{folder}"'))
@@ -599,14 +600,14 @@ class HvOrderTest(unittest.TestCase):
                 with open(os.path.join(folder, name), 'rb') as one, open(os.path.join(whole, name), 'wb') as other:
                     other.write(one.read())
             board.done.clear()
-            self.assertIsNone(self.copying(board, line % whole))
+            self.assertEqual('', self.copying(board, line % whole))
             self.assertEqual([order[2] for order in board.done if order[0] == h.PART_PAGE], [2, 3])
             self.assertFalse(self.holds(board))
             with open(os.path.join(whole, 'part-1.bin'), 'rb') as file:
                 self.assertEqual(file.read(), b''.join(board.part[2].values()))
             # The store has another copy, with the same number as that machine has started anew: another part has the rest.
             board.part = ((*board.part[0][:12], 99, *board.part[0][13:]), *board.part[1:])
-            self.assertIsNone(self.copying(board, line % folder))
+            self.assertEqual('', self.copying(board, line % folder))
             self.assertEqual(self.holds(board), [(h.PART, PROCESS, 0x11000, 0x13000)])
             shown = '\n'.join(self.lines)
             self.assertIn('part 1 has only 1 of 3 pages', shown)
@@ -622,11 +623,19 @@ class HvOrderTest(unittest.TestCase):
                 self.assertEqual(len(self.holds(board)), 2)
             self.assertFalse(os.path.exists(os.path.join(folder, 'part-2.bin')))
 
+    def test_copy_with_a_list_that_ends_early(self):
+        with tempfile.TemporaryDirectory() as folder:
+            board = Board()
+            told, rows, store = part(1, 0x10000, 0x13000)
+            board.parts = [(told, rows[:2], store)]
+            self.assertIn('ends behind 2 records', self.copying(board, f'copy {PROCESS:#x} 0x10000..0x13000 "{folder}"'))
+            self.assertEqual(os.listdir(folder), [])  # nothing there that the next one would go on with
+
     def test_copy_of_frames(self):
         with tempfile.TemporaryDirectory() as folder:
             board = Board()
             board.parts = [part(1, 0x10000, 0x14000, 0x11000, process=0), part(2, 0x11000, 0x14000, moved=h.UNKNOWN, process=0)]
-            self.assertIsNone(self.copying(board, f'frames 0x10000 4 "{folder}"'))
+            self.assertEqual('', self.copying(board, f'frames 0x10000 4 "{folder}"'))
             self.assertEqual(self.holds(board), [(h.FRAMES, 0x10000, 4), (h.FRAMES, 0x11000, 3)])
             self.assertNotIn('nobody can tell that it', '\n'.join(self.lines))
             # A folder that cannot be made is an error of this command, and the session goes on.
