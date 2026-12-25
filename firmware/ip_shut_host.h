@@ -5,8 +5,14 @@
  *   LINK BUSES MOVED  a store to the page of a visible bridge needs a mapping that the kernel has made;
  *                     CF8h and CFCh need CPL <= IOPL or the port's bit in the TSS, which are checked
  *                     before the intercept (p. 1001). So CPL 0, and CPL 3 where the kernel lets it.
- *   PCI STORE FORM    the same mapping: a store there, or to a closed range, that is no plain MOV or
- *                     crosses a doubleword of configuration space
+ *   PCI STORE FORM    the same mapping: a store there, or to a closed range, that is no plain MOV. On
+ *                     the page of a visible bridge also one that crosses a doubleword, and so every one
+ *                     of 8 bytes: ip_shut_store_fits() says why it is not carried out
+ *   PCI STORE BYTES   the same mapping: the processor gave no instruction bytes for the store
+ *   PCI FAULT KIND    the same mapping: a fetch from such a page, or page tables of the guest in it
+ *   EXIT DURING DELIVERY
+ *                     CPL 0 only: a stack or a descriptor table there, used while an exception or an
+ *                     interrupt is delivered. ip_exit_store() asks this before anything else
  *   LINK BASE MOVED   CPL 0 only, by WRMSR
  *   LINK SLEEP ASKED, LINK SLEEP WAIT, LINK NOT OFF
  *                     by a port, as CF8h
@@ -33,8 +39,9 @@ static int ip_exit_shut_store(IpCpu *c, const char **why)
         *why = ip_exit_pci_store(c);
         return 1;
     }
-    if (place >= 0x10000 || !ip_shut_bridge(&h->shut, (uint32_t)place)) return 0;
-    *why = ip_pci_bridge_store(c->vmcb, &c->bank, ip_mmcfg_read((where & ~UINT64_C(0xfff)) + IpShutBuses), &store);
+    const uint32_t *first = place < 0x10000 ? ip_shut_bridge(&h->shut, (uint32_t)place) : 0;
+    if (!first) return 0;
+    *why = ip_pci_bridge_store(c->vmcb, &c->bank, ip_mmcfg_read((where & ~UINT64_C(0xfff)) + IpShutBuses), *first, &store);
     if (*why) return 1;
     IP_WAY_WRITE(where, store.bytes, (uint32_t)store.value);
     *why = ip_done(c, store.next);
@@ -53,7 +60,7 @@ static const char *ip_exit_link_base(IpCpu *c, uint64_t value, uint64_t next)
  * Without a vector the writes are made as they were asked for, with GIF = 1: the chipset may answer
  * SLP_EN by an SMI, which would be held back otherwise (p. 1015).
  *
- * The FACS is flushed before it is read, from the caches of all processors (p. 674). The guest may have
+ * A FACS is flushed before it is read, from the caches of all processors (p. 674). The guest may have
  * written it by a mapping of another memory type than the hypervisor's. */
 __declspec(noreturn) static void ip_link_sleeps(IpCpu *c)
 {
@@ -67,11 +74,13 @@ __declspec(noreturn) static void ip_link_sleeps(IpCpu *c)
             ip_let_in(c); /* not ip_breath(): the stop that it would obey is this processor's own */
             _mm_pause();
         }
-    _mm_clflush((const void *)s->facs);
-    _mm_clflush((const void *)(s->facs + 63));
-    _mm_mfence();
-    const char *why = ip_shut_wakes((const uint8_t *)s->facs);
-    if (why) ip_stop(why);
+    for (uint32_t i = 0; i < s->tables; ++i) {
+        _mm_clflush((const void *)s->facs[i]);
+        _mm_clflush((const void *)(s->facs[i] + 63));
+        _mm_mfence();
+        const char *why = ip_shut_wakes((const uint8_t *)s->facs[i]);
+        if (why) ip_stop(why);
+    }
     ip_field("HV:IP:LINK:OFF:CPU=", c->index); ip_field(":PM1=", (uint64_t)s->asked[0]);
     ip_field(":PM1B=", (uint64_t)s->asked[1]); ip_out("\r\n");
     ip_log_drain(&ip_log);

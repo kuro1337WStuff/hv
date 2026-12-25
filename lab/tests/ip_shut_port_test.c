@@ -86,6 +86,7 @@ static void machine(void)
     h.shut.place[1].functions = 2;
     h.shut.bridges = 1;
     h.shut.bridge[0] = (uint16_t)place[Visible];
+    memcpy(&h.shut.buses[0], &space[Visible][0x18], 4);
 }
 
 /* ---- the guest ---- */
@@ -164,6 +165,29 @@ static void check_ports(void)
     CHECK(!go(0, 0xcfc, 4, &rax) && writes == 1);
 }
 
+/** The visible bridge was reset, and the guest gives it its numbers back by CFCh, in one write or byte
+ * by byte. */
+static void check_reset(void)
+{
+    for (unsigned bytes = 1; bytes <= 4; bytes *= 2) {
+        machine();
+        const uint32_t first = h.shut.buses[0];
+        memset(&space[Visible][0x18], 0, 3);
+        address = 0x80000018u | place[Visible] << 8;
+        uint64_t rax = 0;
+        CHECK(!go(1, 0xcfc, 4, &rax) && !(rax & 0xffffff)); /* the guest sees that they are gone */
+        rax = first ^ 0x0100;
+        CHECK(is(go(0, 0xcfc, 4, &rax), "LINK BUSES MOVED") && !writes);
+        for (unsigned at = 0; at < 4; at += bytes) {
+            rax = first >> 8 * at;
+            CHECK(!go(0, 0xcfc + at, bytes, &rax) && writes == 1);
+        }
+        CHECK(!memcmp(&space[Visible][0x18], &first, 4));
+        rax = 0;
+        CHECK(is(go(0, 0xcfc, 4, &rax), "LINK BUSES MOVED") && !writes); /* and not away again */
+    }
+}
+
 static __declspec(align(4096)) uint8_t vmcb[4096];
 static void put64(unsigned at, uint64_t v) { memcpy(vmcb + at, &v, 8); }
 static void check_stores(void)
@@ -191,22 +215,25 @@ static void check_stores(void)
                 const uint64_t where = BASE + ((uint64_t)place[Visible] << 12) + offset;
                 vmcb[0xd0] = 15; memcpy(vmcb + 0xd1, form[f].insn, 4);
                 put64(0x5f8, value); put64(0x080, where);
-                const char *why = ip_pci_bridge_store(vmcb, &bank, buses, &store);
+                const char *why = ip_pci_bridge_store(vmcb, &bank, buses, buses, &store);
                 const int fits = (offset & 3) + form[f].bytes <= 4;
                 if (!fits ? !is(why, "PCI STORE FORM") : moved ? !is(why, "LINK BUSES MOVED") : why != 0) CHECK(0);
                 if (!why && (store.where != where || store.bytes != form[f].bytes || store.next != 0x1000u + form[f].length ||
                              memcmp(&store.value, &value, form[f].bytes))) CHECK(0);
+                why = ip_pci_bridge_store(vmcb, &bank, 0, buses, &store); /* the same behind a reset */
+                if (!fits ? !is(why, "PCI STORE FORM") : moved ? !is(why, "LINK BUSES MOVED") : why != 0) CHECK(0);
             }
     put64(0x080, BASE + ((uint64_t)place[Visible] << 12) + 0x3c);
-    memcpy(vmcb + 0xd1, "\x09\x01\x90", 3); CHECK(is(ip_pci_bridge_store(vmcb, &bank, buses, &store), "PCI STORE FORM"));
-    vmcb[0xd0] = 0; CHECK(is(ip_pci_bridge_store(vmcb, &bank, buses, &store), "PCI STORE BYTES"));
-    put64(0x078, UINT64_C(0x100000005)); CHECK(is(ip_pci_bridge_store(vmcb, &bank, buses, &store), "PCI FAULT KIND"));
+    memcpy(vmcb + 0xd1, "\x09\x01\x90", 3); CHECK(is(ip_pci_bridge_store(vmcb, &bank, buses, buses, &store), "PCI STORE FORM"));
+    vmcb[0xd0] = 0; CHECK(is(ip_pci_bridge_store(vmcb, &bank, buses, buses, &store), "PCI STORE BYTES"));
+    put64(0x078, UINT64_C(0x100000005)); CHECK(is(ip_pci_bridge_store(vmcb, &bank, buses, buses, &store), "PCI FAULT KIND"));
 }
 
 int main(void)
 {
     check_hidden();
     check_ports();
+    check_reset();
     check_stores();
     if (failures) return 1;
     puts("ip_shut_port: PASS");

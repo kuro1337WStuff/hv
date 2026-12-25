@@ -211,13 +211,16 @@ static const char *shut_build(IpHv *hv)
     return why;
 }
 /** What ip_shut_host.h needs of the hypervisor's own tables: exits for C001_0058h and PM1 control, and
- * the pages of the visible bridges and of the FACS. A bridge that is also on the way to the log card is
- * mapped already. */
+ * the pages of the visible bridges and of each FACS. A bridge that is also on the way to the log card is
+ * mapped already, and two FACS may be in one page. */
 static const char *shut_host(IpHv *hv, uint64_t root)
 {
     static const IpMsrRow base[] = {{0xc0010058u, 0xc0010058u, IpMsrW, 0}};
     const IpShut *s = &hv->hide.shut;
-    const char *why = ip_host_map(&hv->pool, root, hv->sleep.facs & ~UINT64_C(0xfff), 0x1000, IpMapRead);
+    const uint64_t *facs = hv->sleep.facs;
+    const char *why = 0;
+    for (uint32_t i = 0; i < hv->sleep.tables && !why; ++i)
+        if (!i || (facs[i] ^ facs[0]) >> 12) why = ip_host_map(&hv->pool, root, facs[i] & ~UINT64_C(0xfff), 0x1000, IpMapRead);
     if (HV_IP_LINK != 6) ip_msrpm_add(hv->msrpm, base, 1);
     ip_shut_sleep_iopm(hv->iopm, &hv->sleep);
     for (uint32_t i = 0; i < s->bridges && !why; ++i) {

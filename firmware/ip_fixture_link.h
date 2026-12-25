@@ -11,12 +11,13 @@
  *   FIXTURE LINK BUSES   a write to a visible bridge had no exit, or a register is not what was written
  *   FIXTURE LINK BASE    a write of C001_0058h had no exit, or it faulted
  *   FIXTURE LINK SLEEP   an access to the upper byte of PM1 control had no exit, or changed something
- * All values written are the old ones, but for the interrupt line of a bridge, a register without
- * effect (XIO2001 data sheet SCPS212J, physical p. 55), which is put back.
+ * All values written are the old ones, but for the cache line size of a bridge, which is put back. It is
+ * used for a write only if it is a power of two (XIO2001 data sheet SCPS212J, physical p. 47), and what
+ * is written here for a moment is none.
  *
  * Lines, once for each processor:
  *   IP:FIXTURE:LINK:RANGES=:BRIDGES=:FUNCTIONS=:SCRATCH=:WATCHED=
- *       BRIDGES are the visible ones on the way, SCRATCH those whose interrupt line can be written,
+ *       BRIDGES are the visible ones on the way, SCRATCH those whose cache line size can be written,
  *       WATCHED the exits of the writes
  *   IP:FIXTURE:LINK:READS=:EXITS=:LOWER=
  *       what normal running costs: reads of each kind, and their exits. LOWER are those of a write to
@@ -34,7 +35,7 @@
 
 extern void fx_link_base(void), fx_link_base_move(void); /* ip_fixture_link.asm */
 
-enum { LinkFunctions = 256, LinkPages = 64, LinkReads = 1000, LinkSlpEn = 0x2000, LinkGblRls = 4 };
+enum { LinkFunctions = 256, LinkPages = 64, LinkReads = 1000, LinkSlpEn = 0x2000, LinkGblRls = 4, LinkScratch = 0x0c };
 static struct {
     uint32_t functions, ways, ranges;
     uint16_t function[LinkFunctions]; /* places */
@@ -75,8 +76,9 @@ static void link_take_ranges(EFI_PCI_IO_PROTOCOL *io, uint64_t top)
     for (UINT8 bar = 0; bar < 6; ++bar) {
         void *list = 0;
         uint32_t count = 0;
-        if (io->GetBarAttributes(io, bar, 0, &list) != EFI_SUCCESS) continue; /* there is no such BAR (UEFI p. 734) */
-        if (ip_net_ranges(list, range, &count)) stop("FIXTURE LINK BAR");
+        const EFI_STATUS said = io->GetBarAttributes(io, bar, 0, &list);
+        if (said == EFI_UNSUPPORTED) continue; /* there is no such BAR (UEFI p. 734) */
+        if (said != EFI_SUCCESS || ip_net_ranges(list, range, &count)) stop("FIXTURE LINK BAR");
         for (uint32_t i = 0; i < count; ++i) {
             if (range[i].kind || !range[i].bytes) continue;
             if (seen.ranges == IpShutRanges) stop("FIXTURE LINK BAR");
@@ -191,7 +193,7 @@ static void link_functions(void)
         if ((id == 0xffffffffu) != closed || by_port != id) pci_wrong("FIXTURE LINK BRIDGE", place, 0, id);
     }
 }
-/** @return visible bridges whose interrupt line can be written. By port first: if it does not hold
+/** @return visible bridges whose cache line size can be written. By port first: if it does not hold
  * there, this machine cannot show that a write by memory is carried out. */
 static uint32_t link_buses(void)
 {
@@ -199,7 +201,8 @@ static uint32_t link_buses(void)
     for (uint32_t i = link_first(); i < seen.ways; ++i) {
         const uint32_t place = seen.way[i];
         const uint64_t page = ip_pci_page(&pci, place);
-        const uint32_t buses = ip_mmcfg_read(page + IpShutBuses), line = ip_mmcfg_read(page + 0x3c);
+        const uint32_t buses = ip_mmcfg_read(page + IpShutBuses), line = ip_mmcfg_read(page + LinkScratch) & 0xff;
+        const uint32_t one = line ^ 0xff, two = line ^ 0x55; /* no power of two if `line` is one or 0 */
         for (uint32_t bytes = 1; bytes <= 4; bytes *= 2)
             for (uint32_t n = 0; n < 4; n += bytes) {
                 link_begin();
@@ -209,14 +212,14 @@ static uint32_t link_buses(void)
         if (pci_port(place, IpShutBuses) != buses) pci_wrong("FIXTURE LINK BUSES", place, IpShutBuses, buses);
         __outdword(IpPciData, buses);
         if (ip_mmcfg_read(page + IpShutBuses) != buses) pci_wrong("FIXTURE LINK BUSES", place, IpShutBuses, buses);
-        (void)pci_port(place, 0x3c);
-        __outbyte(IpPciData, (uint8_t)~line);
-        if ((uint8_t)__inbyte(IpPciData) == (uint8_t)~line) {
-            ip_mmcfg_write8(page + 0x3c, line ^ 0x55);
-            if ((uint8_t)ip_mmcfg_read(page + 0x3c) != (uint8_t)(line ^ 0x55)) pci_wrong("FIXTURE LINK BUSES", place, 0x3c, line);
+        (void)pci_port(place, LinkScratch);
+        __outbyte(IpPciData, (uint8_t)one);
+        if (__inbyte(IpPciData) == one) {
+            ip_mmcfg_write8(page + LinkScratch, two);
+            if ((ip_mmcfg_read(page + LinkScratch) & 0xff) != two) pci_wrong("FIXTURE LINK BUSES", place, LinkScratch, line);
             ++scratch;
         }
-        ip_mmcfg_write8(page + 0x3c, line);
+        ip_mmcfg_write8(page + LinkScratch, line);
     }
     return scratch;
 }

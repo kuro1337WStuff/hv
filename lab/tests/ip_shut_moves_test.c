@@ -24,17 +24,44 @@ static void check_buses(void)
                 uint32_t value = 0;
                 for (unsigned i = 0; i < 4; ++i) reg[0x18 + i] = (uint8_t)((uint32_t)Buses >> 8 * i);
                 for (uint32_t i = 0; i < bytes; ++i) value |= (uint32_t)reg[offset + i] << 8 * i;
-                CHECK(!ip_shut_bus_write(offset, bytes, value, Buses)); /* what it holds */
+                CHECK(!ip_shut_bus_write(offset, bytes, value, Buses, Buses)); /* what it holds */
                 const uint32_t at = offset + changed;
-                CHECK(!ip_shut_bus_write(offset, bytes, value ^ 0x80u << 8 * changed, Buses) == !(at >= 0x18 && at <= 0x1a));
+                CHECK(!ip_shut_bus_write(offset, bytes, value ^ 0x80u << 8 * changed, Buses, Buses) == !(at >= 0x18 && at <= 0x1a));
             }
-    CHECK(is(ip_shut_bus_write(0x18, 4, 0x40030300, Buses), "LINK BUSES MOVED"));
-    CHECK(!ip_shut_bus_write(0x118, 4, 0, Buses)); /* extended space, not the header */
-    CHECK(!ip_shut_bus_write(0x18, 1, 0xffffff00, Buses)); /* what is above the width is not written */
+    CHECK(is(ip_shut_bus_write(0x18, 4, 0x40030300, Buses, Buses), "LINK BUSES MOVED"));
+    CHECK(!ip_shut_bus_write(0x118, 4, 0, Buses, Buses)); /* extended space, not the header */
+    CHECK(!ip_shut_bus_write(0x18, 1, 0xffffff00, Buses, Buses)); /* what is above the width is not written */
 
     CHECK(!ip_shut_store_fits(0x18, 4) && !ip_shut_store_fits(0x1a, 2) && !ip_shut_store_fits(0x1b, 1));
     CHECK(is(ip_shut_store_fits(0x18, 8), "PCI STORE FORM") && is(ip_shut_store_fits(0x1a, 4), "PCI STORE FORM"));
     CHECK(is(ip_shut_store_fits(0x1b, 2), "PCI STORE FORM"));
+}
+
+/** A bridge that was reset, at every point of the way back: each byte that is written is the one of the
+ * start, the one that the register holds, or another. */
+static void check_bus_reset(void)
+{
+    enum { First = 0x40050201, Other = 0x91 };
+    static const uint32_t now[] = {0, 0x01, 0x0200, 0x050000, 0x050200, First};
+    for (unsigned k = 0; k < sizeof now / sizeof now[0]; ++k)
+        for (uint32_t bytes = 1; bytes <= 4; bytes *= 2)
+            for (uint32_t offset = 0x15; offset + bytes <= 0x1e; ++offset)
+                for (unsigned pick = 0; pick < 81; ++pick) {
+                    uint32_t value = 0, moved = 0;
+                    for (uint32_t i = 0, p = pick; i < bytes; ++i, p /= 3) {
+                        const uint32_t n = offset + i - 0x18, from = p % 3 ? now[k] : First;
+                        value |= (p % 3 == 2 || n > 3 ? Other : from >> 8 * n & 0xff) << 8 * i;
+                        if (p % 3 == 2 && n < 3) moved = 1;
+                    }
+                    const char *why = ip_shut_bus_write(offset, bytes, value, now[k], First);
+                    CHECK(moved ? is(why, "LINK BUSES MOVED") : !why);
+                }
+    CHECK(is(ip_shut_bus_write(0x18, 4, 0, First, First), "LINK BUSES MOVED")); /* 0 only behind a reset */
+    /* The bridge does not answer: ones are not what it holds, unless they are what it held. */
+    CHECK(!ip_shut_bus_write(0x18, 4, First, 0xffffffffu, First));
+    CHECK(is(ip_shut_bus_write(0x18, 4, 0xffffffffu, 0xffffffffu, First), "LINK BUSES MOVED"));
+    CHECK(is(ip_shut_bus_write(0x19, 1, 0xff, 0xffffffffu, First), "LINK BUSES MOVED"));
+    CHECK(!ip_shut_bus_write(0x1a, 1, 0xff, 0xffffffffu, 0x40ff0201) && !ip_shut_bus_write(0x1a, 1, 0xff, 0, 0x40ff0201));
 }
 
 /** The same by CF8h and CFCh, with every width at every port from which it reaches CFCh to CFFh. */
@@ -49,13 +76,15 @@ static void check_bus_ports(void)
                 for (uint32_t i = 0; i < bytes; ++i)
                     if (port + i - 0xcfc < 4) value |= ((uint32_t)Buses >> 8 * (port + i - 0xcfc) & 0xff) << 8 * i;
                 const uint32_t other = value ^ 0x80u << 8 * changed;
-                CHECK(!ip_shut_port_write(bridge | 0x18, port, bytes, value, Buses));
-                CHECK(!ip_shut_port_write(bridge | 0x18, port, bytes, other, Buses) == !(port + changed - 0xcfc < 3));
-                CHECK(!ip_shut_port_write(bridge | 0x1c, port, bytes, other, Buses));
+                CHECK(!ip_shut_port_write(bridge | 0x18, port, bytes, value, Buses, Buses));
+                CHECK(!ip_shut_port_write(bridge | 0x18, port, bytes, value, 0, Buses)); /* behind a reset */
+                CHECK(!ip_shut_port_write(bridge | 0x18, port, bytes, other, Buses, Buses) == !(port + changed - 0xcfc < 3));
+                CHECK(!ip_shut_port_write(bridge | 0x18, port, bytes, other, 0, Buses) == !(port + changed - 0xcfc < 3));
+                CHECK(!ip_shut_port_write(bridge | 0x1c, port, bytes, other, Buses, Buses));
             }
     /* Bits 27:24 may be ignored, and bits 1:0 are reserved (PPR p. 42). */
-    CHECK(is(ip_shut_port_write(bridge | 0x01000018, 0xcfc, 4, 0x40030300, Buses), "LINK BUSES MOVED"));
-    CHECK(is(ip_shut_port_write(bridge | 0x1b, 0xcfc, 1, 1, Buses), "LINK BUSES MOVED"));
+    CHECK(is(ip_shut_port_write(bridge | 0x01000018, 0xcfc, 4, 0x40030300, Buses, Buses), "LINK BUSES MOVED"));
+    CHECK(is(ip_shut_port_write(bridge | 0x1b, 0xcfc, 1, 1, Buses, Buses), "LINK BUSES MOVED"));
 }
 
 /* ---- C001_0058h ---- */
@@ -120,7 +149,7 @@ static void check_offer(void)
 {
     IpShutSleep s = {0};
     IpLinkSleep m = machine(0);
-    CHECK(!ip_shut_sleep(0, &m, &s) && s.blocks == 1 && s.port[0] == 0x444 && s.facs == 0xdf72000);
+    CHECK(!ip_shut_sleep(0, &m, &s) && s.blocks == 1 && s.port[0] == 0x444 && s.tables == 1 && s.facs[0] == 0xdf72000);
     memset(&s, 0, sizeof s);
     m = machine(0x844);
     CHECK(!ip_shut_sleep(0, &m, &s) && s.blocks == 2 && s.port[1] == 0x844);
@@ -137,6 +166,26 @@ static void check_offer(void)
     REFUSES(m.facs += 0xfc1);
     m = machine(0);
     CHECK(is(ip_shut_sleep("FADT TOO SHORT", &m, &s), "LINK SLEEP"));
+}
+/** The field at 36 of the FADT beside the one at 132. */
+static void check_second(void)
+{
+    uint8_t good[64] = {'F', 'A', 'C', 'S', 64};
+    IpShutSleep s = {0};
+    IpLinkSleep m = machine(0);
+    CHECK(!ip_shut_sleep(0, &m, &s));
+    CHECK(!ip_shut_sleep_second(0, 0, &s) && !ip_shut_sleep_second(0xdf72000, good, &s) && s.tables == 1);
+    CHECK(!ip_shut_sleep_second(0xdf72040, good, &s) && s.tables == 2 && s.facs[0] == 0xdf72000 && s.facs[1] == 0xdf72040);
+    for (unsigned i = 0; i < 4; ++i) {
+        static const struct { uint8_t at, value; } change[] = {{0, 'X'}, {3, 'P'}, {4, 63}, {20, 1}};
+        uint8_t bad[64];
+        memcpy(bad, good, sizeof bad);
+        bad[change[i].at] = change[i].value;
+        s.tables = 1;
+        CHECK(is(ip_shut_sleep_second(0x1000, bad, &s), "LINK SLEEP") && s.tables == 1);
+    }
+    CHECK(is(ip_shut_sleep_second(0x1000, 0, &s), "LINK SLEEP")); /* it cannot be read */
+    CHECK(is(ip_shut_sleep_second(0x1fc1, good, &s), "LINK SLEEP") && !ip_shut_sleep_second(0x1fc0, good, &s));
 }
 static void check_ports(void)
 {
@@ -239,9 +288,11 @@ static void check_vectors(void)
 int main(void)
 {
     check_buses();
+    check_bus_reset();
     check_bus_ports();
     check_base();
     check_offer();
+    check_second();
     check_ports();
     check_writes();
     check_traps();

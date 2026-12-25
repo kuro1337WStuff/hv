@@ -46,6 +46,7 @@ typedef struct {
                                                                *   chosen device first */
     uint32_t bridges;
     uint16_t bridge[IpNetWay];                                /**< visible ones on the way, nearest first */
+    uint32_t buses[IpNetWay];                                 /**< the register at 18h of each, at the start */
     uint32_t ranges;
     struct { uint64_t base, bytes; } range[IpShutRanges];     /**< whole pages, none twice */
 } IpShut;
@@ -81,7 +82,10 @@ static inline const char *ip_shut_way(const IpNetList *l, uint32_t at, int visib
         s->place[s->places].at = (uint16_t)(l->f[way[0]].at >> 8 & 0xfff8);
         s->place[s->places++].functions = (uint8_t)above;
     }
-    for (uint32_t i = above != 0; i < bridges; ++i) s->bridge[s->bridges++] = (uint16_t)(l->f[way[i]].at >> 8);
+    for (uint32_t i = above != 0; i < bridges; ++i) {
+        s->buses[s->bridges] = l->f[way[i]].buses;
+        s->bridge[s->bridges++] = (uint16_t)(l->f[way[i]].at >> 8);
+    }
     return 0;
 }
 
@@ -108,10 +112,11 @@ static inline int ip_shut_place(const IpShut *s, uint32_t at)
     return 0;
 }
 
-/** Is the function at this place a visible bridge on the way? */
-static inline int ip_shut_bridge(const IpShut *s, uint32_t at)
+/** The visible bridge on the way at this place.
+ * @return its register at 18h as it was at the start, or NULL: there is none. */
+static inline const uint32_t *ip_shut_bridge(const IpShut *s, uint32_t at)
 {
-    for (uint32_t i = 0; i < s->bridges; ++i) if (s->bridge[i] == at) return 1;
+    for (uint32_t i = 0; i < s->bridges; ++i) if (s->bridge[i] == at) return &s->buses[i];
     return 0;
 }
 
@@ -150,6 +155,29 @@ static inline const char *ip_shut_other(const IpShut *s, const IpNetRange *r)
  * is at 30h of a device and at 38h of a bridge.
  * @return NULL, or "LINK RANGE". */
 static inline const char *ip_shut_rom(uint32_t rom) { return rom != 0xffffffffu && rom & 1 ? "LINK RANGE" : 0; }
+/** Do the registers of a closed function name the closed ranges and nothing else? The ranges are the
+ * firmware's, and what it leaves out, or gives with an Address Translation Offset (UEFI 2.11 p. 734),
+ * would stay open.
+ *
+ * Bit 0 is 0 for memory, bits 2:1 are 0 for an address of 32 bits, bit 3 says prefetchable (XIO2001
+ * data sheet SCPS212J p. 49, for the one register that this bridge has). From memory of the PCI
+ * specification: 2 in bits 2:1 is an address of 64 bits, whose upper half is the next register.
+ * A register that is 0 is taken for one that the function does not have.
+ * @param bar   the registers from 10h on. @param count 6 of a device, 2 of a bridge.
+ * @return NULL, or "LINK RANGE". */
+static inline const char *ip_shut_bars(const IpShut *s, const uint32_t *bar, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t low = bar[i], wide = (low >> 1 & 3) == 2;
+        uint32_t n = 0;
+        if (!low) continue;
+        if (low & 1 || (wide && i + 1 == count)) return "LINK RANGE";
+        const uint64_t base = (low & ~15u) | (wide ? (uint64_t)bar[++i] << 32 : 0);
+        while (n < s->ranges && s->range[n].base != base) ++n;
+        if (n == s->ranges) return "LINK RANGE";
+    }
+    return 0;
+}
 
 /** Is this physical address in a closed range? */
 static inline int ip_shut_by_memory(const IpShut *s, uint64_t where) { return ip_shut_touches(s, where, 1); }

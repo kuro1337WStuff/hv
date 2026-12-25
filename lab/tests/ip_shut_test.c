@@ -100,6 +100,7 @@ static void check_way(void)
     CHECK(ip_shut_bridge(&s, PLACE(3, 0, 0)) && ip_shut_bridge(&s, PLACE(0, 2, 1)));
     CHECK(!ip_shut_bridge(&s, PLACE(0, 2, 0)) && !ip_shut_bridge(&s, PLACE(4, 5, 0)) && !ip_shut_bridge(&s, PLACE(4, 4, 0)));
     CHECK(s.bridges == 2 && s.bridge[0] == PLACE(3, 0, 0) && s.bridge[1] == PLACE(0, 2, 1));
+    CHECK(*ip_shut_bridge(&s, PLACE(3, 0, 0)) == 0x090403 && *ip_shut_bridge(&s, PLACE(0, 2, 1)) == 0x090300);
     CHECK(!ip_shut_place(&s, PLACE(3, 0, 0)) && !ip_shut_place(&s, PLACE(0, 2, 1)) && !ip_shut_place(&s, PLACE(4, 4, 0)));
     deep(); l.f[1].buses = 9u << 16 | 7 << 8 | 3; /* nobody names bus 4 */
     CHECK(is(ip_shut_class(&l, 0x0200, 0, &s), "LINK WAY"));
@@ -151,11 +152,39 @@ static void check_ranges(void)
     CHECK(is(ip_shut_rom(0xfe300001u), "LINK RANGE"));
 }
 
+/** The registers of a function whose ranges are fc010000h and, above 4 GiB, 4_fe200000h. */
+static void check_bars(void)
+{
+    const uint64_t reach = UINT64_C(1) << 40;
+    const IpNetRange low = {0xfc010000u, 0x4000, 0}, high = {UINT64_C(0x4fe200000), 0x20000, 0};
+    IpShut s;
+    bench(1, 0);
+    CHECK(!ip_shut_class(&l, 0x0c03, 0, &s) && !ip_shut_range(&s, &low, reach) && !ip_shut_range(&s, &high, reach));
+    uint32_t bar[6] = {0xfc010000u, 0xfe20000cu, 4, 0, 0, 0};
+    CHECK(!ip_shut_bars(&s, bar, 6) && !ip_shut_bars(&s, bar, 3));
+    CHECK(is(ip_shut_bars(&s, bar, 2), "LINK RANGE")); /* the upper half would be behind the last one */
+    bar[2] = 5; CHECK(is(ip_shut_bars(&s, bar, 6), "LINK RANGE")); bar[2] = 4;
+    bar[1] = 0xfe200008u; CHECK(is(ip_shut_bars(&s, bar, 6), "LINK RANGE")); bar[1] = 0xfe20000cu; /* 32 bits */
+    static const uint32_t bad[] = {0xfc020000u,             /* the firmware did not name it */
+                                   0xfc011000u,             /* inside a closed range, but not its base */
+                                   0x2001, 1, 0xffffffffu,  /* I/O ports; a function that is gone */
+                                   8, 4};                   /* a register that is there and has no address */
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; ++i)
+        for (unsigned at = 0; at < 6; ++at) {
+            uint32_t one[6] = {0};
+            one[at] = bad[i];
+            CHECK(is(ip_shut_bars(&s, one, 6), "LINK RANGE"));
+        }
+    const uint32_t none[6] = {0};
+    CHECK(!ip_shut_bars(&s, none, 6));
+}
+
 int main(void)
 {
     check_choice();
     check_way();
     check_ranges();
+    check_bars();
     if (failures) return 1;
     puts("ip_shut: all checks passed");
     return 0;

@@ -224,11 +224,12 @@ static inline const char *ip_pci_store(const uint8_t *vmcb, const IpBank *bank, 
 
 #if HV_IP_LINK
 /** The guest wrote to the page of a bridge that stays visible: may the caller make this write?
- * @param buses the bridge's register at 18h as it is now.
+ * @param buses the bridge's register at 18h as it is now. @param first the same at the start.
  * @param store what to write, and `next`.
  * @return NULL; a name of ip_pci_store(), "PCI STORE FORM" also for one that crosses a doubleword;
  *         "LINK BUSES MOVED". */
-static inline const char *ip_pci_bridge_store(const uint8_t *vmcb, const IpBank *bank, uint32_t buses, IpMovStore *store)
+static inline const char *ip_pci_bridge_store(const uint8_t *vmcb, const IpBank *bank, uint32_t buses, uint32_t first,
+                                              IpMovStore *store)
 {
     static const char *const name[] = {0, "PCI FAULT KIND", "PCI STORE BYTES", "PCI STORE FORM"};
     _Static_assert(IpMovKind == 1 && IpMovBytes == 2 && IpMovForm == 3, "the order of the names");
@@ -236,7 +237,7 @@ static inline const char *ip_pci_bridge_store(const uint8_t *vmcb, const IpBank 
     if (why) return why; /* and `store` was not written */
     const uint32_t offset = (uint32_t)store->where & 0xfff;
     why = ip_shut_store_fits(offset, store->bytes);
-    return why ? why : ip_shut_bus_write(offset, store->bytes, (uint32_t)store->value, buses);
+    return why ? why : ip_shut_bus_write(offset, store->bytes, (uint32_t)store->value, buses, first);
 }
 #endif
 
@@ -312,9 +313,10 @@ static inline const char *ip_pci_port(IpPciHide *h, uint64_t info1, uint64_t *ra
             const uint32_t address = IP_PCI_IN(IpPciAddress, 4);
             function = address >> 31 && ip_pci_hidden(h, address >> 8 & 0xffff);
 #if HV_IP_LINK /* "LINK BUSES MOVED". With the lock held, so that CF8h still says what was judged */
-            if (address >> 31 && !io.in && ip_shut_bridge(&h->shut, address >> 8 & 0xffff))
+            const uint32_t *first = address >> 31 && !io.in ? ip_shut_bridge(&h->shut, address >> 8 & 0xffff) : 0;
+            if (first)
                 stop = ip_shut_port_write(address, port, io.bytes, value,
-                                          ip_mmcfg_read(ip_pci_page(h, address >> 8 & 0xffff) + IpShutBuses));
+                                          ip_mmcfg_read(ip_pci_page(h, address >> 8 & 0xffff) + IpShutBuses), *first);
             if (stop) {
                 _InterlockedExchange(&h->lock, 0);
                 return stop;
