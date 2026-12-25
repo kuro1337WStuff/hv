@@ -7,6 +7,8 @@
  *
  * Each processor makes these checks, and each has a stop of its name:
  *   FIXTURE LINK RANGE   a range of the device or of the closed bridge does not read as ones
+ *   FIXTURE LINK PORT    an I/O port of the device does not read as ones. It is only read: one that answers is
+ *                        found without touching the chip
  *   FIXTURE LINK BRIDGE  the closed bridge answers, or a function that is not closed does not
  *   FIXTURE LINK BUSES   a write to a visible bridge had no exit, or a register is not what was written
  *   FIXTURE LINK BASE    a write of C001_0058h had no exit, or it faulted
@@ -19,6 +21,7 @@
  *   FIXTURE LINK NO SCRATCH  no visible bridge keeps a cache line size, so nothing shows that a write by
  *                            memory is carried out
  *   FIXTURE LINK PM1B        the FADT names a second PM1 control register that is no port
+ *   FIXTURE LINK NO PORTS    in the image that is about them the device has no I/O ports. PORTS=0 in the others
  * A machine without a second one is no stop, for the FADT says so with a zero in both fields (ACPI 6.6
  * pp. 185, 189): PM1B=0.
  * All values written are the old ones, but for the cache line size of a bridge, which is put back. It is
@@ -26,9 +29,9 @@
  * is written here for a moment is none.
  *
  * Lines, once for each processor:
- *   IP:FIXTURE:LINK:RANGES=:BRIDGES=:FUNCTIONS=:SCRATCH=:WATCHED=:PM1B=
+ *   IP:FIXTURE:LINK:RANGES=:BRIDGES=:FUNCTIONS=:SCRATCH=:WATCHED=:PM1B=:PORTS=
  *       BRIDGES are the visible ones on the way, SCRATCH those whose cache line size can be written,
- *       WATCHED the exits of the writes
+ *       WATCHED the exits of the writes, PORTS the device's I/O ports that were read
  *   IP:FIXTURE:LINK:READS=:EXITS=:LOWER=
  *       what normal running costs: reads of each kind, and their exits. LOWER are those of as many writes
  *       to the lower byte of PM1 control. Both are 0 unless a kick or an NMI came between
@@ -47,10 +50,11 @@ extern void fx_link_base(void), fx_link_base_move(void); /* ip_fixture_link.asm 
 
 enum { LinkFunctions = 256, LinkPages = 64, LinkReads = 1000, LinkSlpEn = 0x2000, LinkGblRls = 4, LinkScratch = 0x0c };
 static struct {
-    uint32_t functions, ways, ranges;
+    uint32_t functions, ways, ranges, ports;
     uint16_t function[LinkFunctions]; /* places */
     uint16_t way[IpNetWay];           /* the bridges above the device, the nearest first */
     IpNetRange range[IpShutRanges];
+    IpNetRange port[6];               /* the device's I/O ports, one range for each BAR at most */
     IpLinkSleep sleep;
     uint8_t type[2];                  /* SLP_TYP for S5 */
 } seen;
@@ -90,6 +94,12 @@ static void link_take_ranges(EFI_PCI_IO_PROTOCOL *io, uint64_t top)
         if (said == EFI_UNSUPPORTED) continue; /* there is no such BAR (UEFI p. 734) */
         if (said != EFI_SUCCESS || ip_net_ranges(list, range, &count)) stop("FIXTURE LINK BAR");
         for (uint32_t i = 0; i < count; ++i) {
+            if (range[i].kind == 1 && range[i].bytes) {
+                if (seen.ports == 6 || range[i].base > 0xffff || range[i].bytes > 0x10000 - range[i].base ||
+                    (range[i].base | range[i].bytes) & 3) stop("FIXTURE LINK BAR");
+                seen.port[seen.ports++] = range[i];
+                continue;
+            }
             if (range[i].kind || !range[i].bytes) continue;
             if (seen.ranges == IpShutRanges) stop("FIXTURE LINK BAR");
             if (range[i].base >= top || range[i].bytes > top - range[i].base) stop("FIXTURE PCI MEMORY TOP");
@@ -195,6 +205,20 @@ static void link_ranges(void)
             }
         }
 }
+/** @return how many were read. */
+static uint32_t link_ports(void)
+{
+    uint32_t ports = 0;
+    for (uint32_t i = 0; i < seen.ports; ++i)
+        for (uint32_t n = 0; n < seen.port[i].bytes; n += 4, ports += 4) {
+            const uint16_t at = (uint16_t)(seen.port[i].base + n);
+            const uint32_t got = __indword(at);
+            if (got == 0xffffffffu) continue;
+            field("IP:FIXTURE:LINK:AT=", at); field(":GOT=", got); ip_say("\r\n");
+            stop("FIXTURE LINK PORT");
+        }
+    return ports;
+}
 static void link_functions(void)
 {
     for (uint32_t i = 0; i < seen.functions; ++i) {
@@ -281,15 +305,18 @@ static void check_link(void)
     const uint32_t visible = link_visible();
     if ((HV_IP_LINK == 5 || HV_IP_LINK == 8) && !visible) stop("FIXTURE LINK NO BRIDGE"); /* nothing to show it with */
     if (seen.sleep.control[1].address && seen.sleep.control[1].space != 1) stop("FIXTURE LINK PM1B");
+    if (HV_IP_LINK_START == 3 && !seen.ports) stop("FIXTURE LINK NO PORTS");
     link_watched = 0;
     link_ranges();
+    const uint32_t ports = link_ports();
     link_functions();
     const uint32_t scratch = link_buses();
     if (visible && !scratch) stop("FIXTURE LINK NO SCRATCH");
     link_base();
     link_sleep();
     field("IP:FIXTURE:LINK:RANGES=", seen.ranges); field(":BRIDGES=", visible); field(":FUNCTIONS=", seen.functions);
-    field(":SCRATCH=", scratch); field(":WATCHED=", link_watched); field(":PM1B=", link_control(1)); ip_say("\r\n");
+    field(":SCRATCH=", scratch); field(":WATCHED=", link_watched); field(":PM1B=", link_control(1)); field(":PORTS=", ports);
+    ip_say("\r\n");
     link_count();
 }
 

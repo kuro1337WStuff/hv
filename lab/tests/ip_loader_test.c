@@ -1,14 +1,17 @@
 /** @file Host test of the order in firmware/ip_loader.c with HV_IP_LINK: take_over() and connect_before() run
  * here as they are, up to the first allocation, which fails. The headers that ask the machine are replaced by
  * steps that know what has to be true when they are called:
- *   the drivers are connected once, in front of every question, and never behind the release, which would give
- *   the device back to its driver;
- *   the release is the first change, behind every question that can refuse;
- *   behind the drivers the log port is ours again, and the guest finds what they have left there.
+ *   the drivers are connected once, in front of every question, and never behind the take of the device, which
+ *   would give it back to its driver;
+ *   the take is the first change, behind every question about the device;
+ *   behind the drivers the log port is ours again, and the guest finds what they have left there;
+ *   boot() asks once more who holds the device, before it looks for the boot manager.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403
  *    /DHV_IP_LINK=1 /DHV_IP_LINK_SHARED=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1 /Ibuild\tools\edk2\MdePkg\Include
- *    /Ibuild\tools\edk2\MdePkg\Include\X64 lab\tests\ip_loader_test.c */
+ *    /Ibuild\tools\edk2\MdePkg\Include\X64 lab\tests\ip_loader_test.c
+ * With /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_PACKETS=1 in the place of the class and of SHARED it is the image that takes
+ * orders as packets: two questions more, and a machine without a serial port is good enough. */
 #include <Uefi.h>
 #include <Guid/Acpi.h>
 #include <Pi/PiMultiPhase.h>
@@ -31,10 +34,12 @@ typedef struct { uint8_t dll, dlm, ier, fcr, lcr, mcr, scr; } Uart;
 static Uart com1;
 static unsigned busy; /* a character is still on its way: so many reads of LSR */
 static int uart_gone;
+static unsigned touched; /* accesses to any port */
 static char said[65536];
 static size_t said_bytes;
 static uint8_t port_in(uint16_t port)
 {
+    ++touched;
     if (uart_gone) return 0xff;
     switch (port - 0x3f8) {
     case 0: return com1.lcr & 0x80 ? com1.dll : 0;
@@ -49,6 +54,7 @@ static uint8_t port_in(uint16_t port)
 }
 static void port_out(uint16_t port, uint8_t value)
 {
+    ++touched;
     if (uart_gone) return;
     switch (port - 0x3f8) {
     case 0:
@@ -81,11 +87,15 @@ static void port_out(uint16_t port, uint8_t value)
 #include "../../firmware/stock_memory_type.h"
 
 /* ---- the steps ---- */
-typedef enum { Map, Processors, Volumes1, Look1, Choose, Hide, Shut, Alone, Release, State, Steady, Steps } Step;
+#if HV_IP_PACKETS
+typedef enum { Map, Processors, Volumes1, Addresses, Look1, Choose, Hide, Shut, Alone, Card, Take, State, Steady, Steps } Step;
+#else
+typedef enum { Map, Processors, Volumes1, Look1, Choose, Hide, Shut, Alone, Take, State, Steady, Steps } Step;
+#endif
 static unsigned asked[Steps], connects;
 static int refuses; /* this step, or Steps: none */
 static int driver;  /* the firmware's driver holds the device */
-static int released;
+static int away; /* it was sent away */
 static const char refusal[] = "REFUSED HERE";
 static const char *step(Step n)
 {
@@ -125,7 +135,7 @@ static const char *ask_hide(const IpLogPci *on, uint32_t svm_edx, uint64_t pat, 
     h->memory = 0xe0000000u;
     return step(Hide);
 }
-static const char *ask_state(IpLive *live) { CHECK(released); return step(State); }
+static const char *ask_state(IpLive *live) { CHECK(away); return step(State); }
 
 /* in place of ip_same.h */
 #define HV_IP_SAME_H
@@ -134,7 +144,7 @@ typedef struct { uint32_t of[LookKinds]; } Look;
 static Look look_before, look_after;
 static const char *look_at(Look *l, int before) { return step(Look1); }
 static const char *look_compare(const char *name) { return 0; }
-static const char *look_steady(void) { CHECK(released); return step(Steady); } /* what the driver did when it went is over */
+static const char *look_steady(void) { CHECK(away); return step(Steady); } /* what the driver did when it went is over */
 
 /* in place of ip_shut_ask.h */
 #define HV_IP_SHUT_ASK_H
@@ -155,15 +165,42 @@ static const char *shut_ask(EFI_BOOT_SERVICES *services, const StockMemoryView *
 /* in place of ip_shut_start.h */
 #define HV_IP_SHUT_START_H
 static const char *alone_ask(EFI_SYSTEM_TABLE *st, EFI_LOADED_IMAGE_PROTOCOL *loaded) { return step(Alone); }
-static const char *port_release(uint32_t at)
+__declspec(noreturn) static void link_stays(EFI_SYSTEM_TABLE *st, const char *name) { for (;;) {} }
+
+/* in place of ip_port_take.h */
+#define HV_IP_PORT_TAKE_H
+static const char *port_take(EFI_BOOT_SERVICES *services, uint32_t at, int l0s_off)
 {
-    CHECK(at == 0x208);
-    for (int i = 0; i < Release; ++i) CHECK(asked[i] == 1); /* the first change is behind every question */
-    const char *why = step(Release);
-    if (!why) { driver = 0; released = 1; }
+    CHECK(at == 0x208 && l0s_off == (HV_IP_PACKETS == 1));
+    for (int i = 0; i < Take; ++i) CHECK(asked[i] == 1); /* the first change is behind every question */
+    const char *why = step(Take);
+    if (!why) { driver = 0; away = 1; }
     return why;
 }
-__declspec(noreturn) static void link_stays(EFI_SYSTEM_TABLE *st, const char *name) { for (;;) {} }
+static int held_again; /* a driver has the device in front of the boot manager */
+static const char *port_still(EFI_BOOT_SERVICES *services) { return held_again ? "LINK IN USE" : 0; }
+static void port_back(EFI_BOOT_SERVICES *services) { CHECK(!"such an image does not return"); }
+
+#if HV_IP_PACKETS
+/* in place of ip_link_ask.h and ip_link_card.h */
+#define HV_IP_LINK_ASK_H
+#define HV_IP_LINK_CARD_H
+static const char link_wait_text[] = ""; /* comes behind the allocations, which fail here */
+static const char *link_addresses(EFI_BOOT_SERVICES *services, EFI_HANDLE own, IpUdpCable *cable, IpUdpPeer *peer)
+{
+    memset(cable, 0, sizeof *cable);
+    memset(peer, 0, sizeof *peer);
+    return step(Addresses);
+}
+static const char *link_card_ask(const StockMtrr *mtrr, uint64_t config, uint64_t *registers)
+{
+    CHECK(config == 0xe0000000u + (0x208u << 12)); /* of the device that was chosen */
+    *registers = 0xf0000000u;
+    return step(Card);
+}
+static int random_there = 1;
+#define ip_random_there() random_there
+#endif
 
 /* the tables and the processor of this machine, which are not asked */
 static const char *one_processor(StockSmpCensus *c) { memset(c, 0, sizeof *c); c->count = 1; return 0; }
@@ -238,6 +275,7 @@ static EFI_STATUS EFIAPI no_pages(EFI_ALLOCATE_TYPE type, EFI_MEMORY_TYPE memory
     return EFI_OUT_OF_RESOURCES;
 }
 
+static int no_port; /* log_open() has found none, and EfiMain() went on */
 static const char *run(int refuse_at)
 {
     static EFI_BOOT_SERVICES services = {.LocateHandleBuffer = locate, .ConnectController = connect, .FreePool = free_pool, .AllocatePages = no_pages};
@@ -250,13 +288,14 @@ static const char *run(int refuse_at)
     memset(asked, 0, sizeof asked);
     memset(&ip_log, 0, sizeof ip_log);
     connects = allocations = busy = 0;
-    released = uart_gone = 0;
+    away = uart_gone = 0;
     driver = 1;
     said_bytes = 0;
     memset(said, 0, sizeof said);
     refuses = refuse_at;
     com1 = left;
-    CHECK(!ip_log_open(&ip_log, 0x3f8, 1, 8));
+    if (!no_port) CHECK(!ip_log_open(&ip_log, 0x3f8, 1, 8));
+    touched = 0;
     ip_out("HV:CFG:\r\n"); /* EfiMain() has written lines by then, and the last character is still on its way */
     return take_over(&loaded);
 }
@@ -272,14 +311,25 @@ int main(void)
 {
     /* every question passes: the device is free, and stays so up to the first allocation */
     CHECK(is(run(Steps), "NO MEMORY BELOW 4 GIB") && allocations == 1);
-    CHECK(connects == 1 && released && !driver);
+    CHECK(connects == 1 && away && !driver);
     for (int i = 0; i < Steps; ++i) CHECK(asked[i] == 1);
     CHECK(ours() && guest_has(&left) && !ip_log.lost); /* no driver has touched the port */
+
+    /* in front of the boot manager: no driver is started again, and one that has the device is the end */
+    for (held_again = 1; held_again >= 0; --held_again) {
+        static EFI_LOADED_IMAGE_PROTOCOL loaded;
+        CHECK(is(run(Steps), "NO MEMORY BELOW 4 GIB"));
+        asked[Volumes1] = 0;
+        refuses = Volumes1;
+        CHECK(is(boot(0, &loaded), held_again ? "LINK IN USE" : refusal));
+        CHECK(asked[Volumes1] == (held_again ? 0u : 1u) && connects == 1);
+    }
+    held_again = 0;
 
     /* one of them refuses: nothing was changed, and nothing is asked behind it */
     for (int i = 0; i < Steps; ++i) {
         CHECK(is(run(i), refusal) && !allocations && connects == 1);
-        CHECK(i > Release ? released && !driver : !released && driver);
+        CHECK(i > Take ? away && !driver : !away && driver);
         for (int n = 0; n < Steps; ++n) CHECK(asked[n] == (n <= i ? 1u : 0u));
     }
 
@@ -289,15 +339,15 @@ int main(void)
     CHECK(strstr(said, "HV:IP:CONNECT:HANDLES=0000000000000001\r\n") && strstr(said, "HV:IP:CLOCK:HZ=") && !ip_log.lost);
     serial_driver = 0;
 
-    /* and one that takes it away: no question, no release */
+    /* and one that takes it away: no question, and the device stays where it is */
     takes_port = 1;
-    CHECK(is(run(Steps), "NO LOG PORT") && connects == 1 && !released && driver && !allocations);
+    CHECK(is(run(Steps), "NO LOG PORT") && connects == 1 && !away && driver && !allocations);
     for (int i = 0; i < Steps; ++i) CHECK(!asked[i]);
     takes_port = 0;
 
     /* the firmware does not list its handles: no disk has a driver then, and no question would find that out */
     unlisted = 1;
-    CHECK(is(run(Steps), "LINK NO HANDLES") && !connects && !released && driver && !allocations);
+    CHECK(is(run(Steps), "LINK NO HANDLES") && !connects && !away && driver && !allocations);
     for (int i = 0; i < Steps; ++i) CHECK(!asked[i]);
     unlisted = 0;
 
@@ -306,6 +356,22 @@ int main(void)
     CHECK(is(run(Steps), "NO MEMORY BELOW 4 GIB") && strstr(said, "HV:IP:CONNECT:ODD=0000000000000001:STATUS=8000000000000007\r\n"));
     connect_says = EFI_NOT_FOUND;
     CHECK(is(run(Steps), "NO MEMORY BELOW 4 GIB") && strstr(said, "HV:IP:CONNECT:ODD=0000000000000000:STATUS=0000000000000000\r\n"));
+
+#if HV_IP_PACKETS
+    /* no serial port: the same questions in the same order, and no port is touched */
+    no_port = 1;
+    CHECK(is(run(Steps), "NO MEMORY BELOW 4 GIB") && allocations == 1 && connects == 1 && away && !driver && !touched);
+    for (int i = 0; i < Steps; ++i) CHECK(asked[i] == 1);
+    for (int i = 0; i < Steps; ++i) CHECK(is(run(i), refusal) && !allocations && !touched && (i > Take) == away);
+    unlisted = 1;
+    CHECK(is(run(Steps), "LINK NO HANDLES") && !connects && !away && !touched);
+    unlisted = no_port = 0;
+
+    /* no key without random numbers: nothing has been taken by then */
+    random_there = 0;
+    CHECK(is(run(Steps), "LINK NO RANDOM") && !away && driver && !allocations && !asked[Look1]);
+    random_there = 1;
+#endif
 
     if (failures) return 1;
     puts("ip_loader: all checks passed");
