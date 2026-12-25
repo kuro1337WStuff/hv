@@ -528,6 +528,27 @@ static void check_options(void)
     CHECK(refused() && lines("OTHER=") == AloneLines && lines(":OTHERS=0000000000000014:") == 1);
 }
 
+/** A person has to find the entry in the firmware's setup: the screen has its name, the log its number only. */
+static void check_shown(void)
+{
+    static const uint8_t address[33] = {0};
+    uint8_t v[256] = {1};
+    memcpy(v + 6, L"EFI N\x00e9t", 16);
+    uint32_t bytes = put(v + 22, 3, 11, address, sizeof address); /* a network card */
+    bytes += put(v + 22 + bytes, 0x7f, 0xff, 0, 0);
+    v[4] = (uint8_t)bytes;
+    start(); add(L"Boot00AF", &global, v, 22 + bytes);
+    CHECK(refused() && strstr(shown, "Entry of the firmware: Boot00AF EFI N?t\r\n") && !strstr(said, "EFI N"));
+    /* a name without an end is cut off, and one that cannot be read is left out */
+    start(); memset(v + 6, 'n', sizeof v - 6);
+    for (uint32_t i = 7; i < sizeof v; i += 2) v[i] = 0;
+    add(L"Boot00AF", &global, v, sizeof v);
+    CHECK(refused() && strstr(shown, "Boot00AF nnnnnnnnnn") && strstr(shown, "nnn\r\n") && strlen(shown) < 100);
+    start(); add(L"Boot00AF", &global, v, sizeof v)->status = EFI_DEVICE_ERROR;
+    CHECK(refused() && strstr(shown, "Boot00AF \r\n"));
+    start(); CHECK(!refused() && !shown[0]);
+}
+
 static int in_use(uint32_t at)
 {
     const char *why = port_release(at);
@@ -597,6 +618,7 @@ int main(void)
     check_volumes();
     check_disks();
     check_options();
+    check_shown();
     check_release();
     check_stays();
     CHECK(!touched);

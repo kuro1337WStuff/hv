@@ -14,9 +14,12 @@
  *                   never: it is the firmware's own and holds the default file (p. 168), which is looked
  *                   at on every volume
  * Such an entry is another way if it names a file on a volume, a File Path node (4, 4; p. 380), and that
- * is not our loader. So it is if the file is gone: whether its disk is only away for this start cannot be
- * seen, and the entry can be removed. One that names a disk or a CD only is none, because the files there
- * are looked at, and one that names a program inside the firmware (4, 6; p. 381) is none either.
+ * is not our loader. One that names a disk or a CD only is none, because the files there are looked at, and
+ * one that names a program inside the firmware (4, 6; p. 381) is none either.
+ * An entry counts also if its file or its device is not there: it may be away for this start only, and the
+ * next start without our medium would find it again. The firmware may remove such an entry (p. 153), but need
+ * not: one for a network card was there at 23 starts without the card (observed on VMware nested SVM). So
+ * a person has to delete it, and the loader shows its number and name.
  * No file on a volume has to be there for these, and so they are another way by themselves:
  *   - a network node: a MAC address, IPv4, IPv6 or URI (3 and 11, 12, 13, 24; pp. 357, 358, 373). The image
  *     comes from the network (pp. 169, 170);

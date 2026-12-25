@@ -29,7 +29,7 @@
  *   HV:IP:ALONE:OTHER=   another way that was found, or something that was not seen, the first 16 of them:
  *                          FILE       with the name, the number of the volume and the firmware's answer
  *                          VOLUME     one that is not on our medium, empty or not, or that did not open
- *                          OPTION     with the kind and the number
+ *                          OPTION     with the kind and the number. The screen has its name too (alone_show())
  *                          PARTITION  with the disk and the number in its table: an EFI system partition, or a
  *                                     bootable one of an MBR. ENTRY=0: the tables were not looked through,
  *                                     STATUS says why
@@ -205,6 +205,20 @@ static uint64_t alone_read_only(EFI_HANDLE own)
     return io->Media->ReadOnly ? 1 : 0;
 }
 
+/** Show a load option on the screen, under the name that the firmware's setup has for it, so that a person
+ * finds it there. The log has the number only: a name can say whose disk it is.
+ * @param size of `v`, 0: it could not be read. */
+static void alone_show(const char *kind, uint32_t number, const uint8_t *v, uint32_t size)
+{
+    char text[64];
+    uint32_t n = 0;
+    for (uint32_t shift = 16; shift; shift -= 4) text[n++] = "0123456789ABCDEF"[number >> (shift - 4) & 15];
+    text[n++] = ' ';
+    for (uint32_t at = 6; at + 1 < size && n < sizeof text - 1 && (v[at] || v[at + 1]); at += 2) /* p. 155 */
+        text[n++] = v[at + 1] || v[at] < 0x20 || v[at] > 0x7e ? '?' : (char)v[at];
+    text[n] = 0;
+    screen("Entry of the firmware: "); screen(kind); screen(text); screen("\r\n");
+}
 /** Judge every load option by ip_shut_alone.h.
  * @param names receives how many variables there are.
  * @return 0: the list was not read to its end. */
@@ -229,6 +243,7 @@ static int alone_options(EFI_RUNTIME_SERVICES *rs, const IpAloneOwn *own, uint32
         if (read == EFI_SUCCESS && !ip_alone_other(value, (uint32_t)size, own)) continue;
         if (!alone_line("OPTION:KIND=")) continue;
         ip_out(ip_boot_kind[kind]); ip_field(":N=", (uint64_t)number); ip_field(":STATUS=", read); ip_out("\r\n");
+        alone_show(ip_boot_kind[kind], (uint32_t)number, value, read == EFI_SUCCESS ? (uint32_t)size : 0);
     }
     if (status == EFI_NOT_FOUND) return 1; /* there is no next one (p. 301) */
     if (alone_line("OPTIONS:AFTER=")) { ip_field("", *names); ip_field(":STATUS=", status); ip_out("\r\n"); }
@@ -326,11 +341,14 @@ static const char *port_release(uint32_t at)
 static const char *link_advice(const char *name)
 {
     if (ip_look_same(name, "LINK WINDOWS ALONE"))
-        return "Something else on this PC could start Windows without the hypervisor: an entry in the\r\n"
-               "firmware's boot list, also one for the network, or a partition that the firmware can\r\n"
-               "read or start, even an empty one. A USB drive that is still connected counts as well.\r\n"
-               "Or the firmware did not show the PC's disk. The log names it.\r\n"
-               "What to do: remove it, or restore it to a normal PC, as the guide describes.\r\n";
+        return "Something else on this PC could start Windows without the hypervisor: an entry of the\r\n"
+               "firmware, also one for the network or for a device that is not there now, or a partition\r\n"
+               "that the firmware can read or start, even an empty one. A USB drive that is still\r\n"
+               "connected counts as well. Or the firmware did not show the PC's disk. The log names it.\r\n"
+               "What to do with an entry shown above: delete it in the firmware's setup, where the boot\r\n"
+               "options are. To switch it off there is not enough. With one for the network, switch\r\n"
+               "network boot off first, or the firmware may write it again.\r\n"
+               "Everything else: remove it, or restore it to a normal PC, as the guide describes.\r\n";
     if (ip_look_same(name, "LINK IN USE"))
         return "The PC's firmware still uses the network port that belongs to the hypervisor.\r\n"
                "What to do: switch the firmware's network support off in its setup.\r\n";
