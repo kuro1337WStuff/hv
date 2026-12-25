@@ -529,18 +529,6 @@ class HvOrderTest(unittest.TestCase):
         self.assertEqual(fails(board, '1 records with another content than its hash'), [])
         board.pages = {1: a}
         self.assertEqual(fails(board, '1 records not taken in time', '-1'), [])
-        # Only a part of the addresses.
-        board = Board()
-        board.runs, board.pages = [run(1, a, 1, linear=0x400FFF), run(2, b, 2, linear=0x401000), run(3, c, 3, linear=0x402000)], {2: b}
-        with tempfile.TemporaryDirectory() as folder:
-            save(board, folder, '0x401000..0x402000')
-            self.assertEqual(sorted(os.listdir(folder)), sorted([name[b], 'caught-1.txt']))
-        # One without an address can be one of them.
-        board = Board()
-        board.runs, board.pages = [run(1, a, 1, linear=0), run(2, b, 2, linear=0x500000)], {1: a}
-        with tempfile.TemporaryDirectory() as folder:
-            save(board, folder, '0x401000..0x402000')
-            self.assertEqual(sorted(os.listdir(folder)), sorted([name[a], 'caught-1.txt']))
         # What a device wrote has the address of the page's last run, here 0x409010. It is taken if the frame had a run at the
         # addresses asked for (2), or if only CPL 0 was seen to run there (3). Not one of another page (4), nor a run elsewhere (5).
         board = Board()
@@ -555,6 +543,18 @@ class HvOrderTest(unittest.TestCase):
             self.assertEqual(sorted(os.listdir(folder)), sorted([name[a], name[b], name[c], 'caught-1.txt']))
         self.assertTrue(self.lines[0].startswith('saved records=3 of=5 files=3 '), self.lines)
         self.assertEqual([line.split()[4] for line in self.lines if line.startswith('may have missed ')], ['frame=0x7000', 'frame=0xc000'])
+        # Only a part of the addresses.
+        board = Board()
+        board.runs, board.pages = [run(1, a, 1, linear=0x400FFF), run(2, b, 2, linear=0x401000), run(3, c, 3, linear=0x402000)], {2: b}
+        with tempfile.TemporaryDirectory() as folder:
+            save(board, folder, '0x401000..0x402000')
+            self.assertEqual(sorted(os.listdir(folder)), sorted([name[b], 'caught-1.txt']))
+        # One without an address can be one of them.
+        board = Board()
+        board.runs, board.pages = [run(1, a, 1, linear=0), run(2, b, 2, linear=0x500000)], {1: a}
+        with tempfile.TemporaryDirectory() as folder:
+            save(board, folder, '0x401000..0x402000')
+            self.assertEqual(sorted(os.listdir(folder)), sorted([name[a], 'caught-1.txt']))
         board = Board()
         board.track, board.runs = [0] * 34, [run(1, a, 1)]
         with self.assertRaisesRegex(h.Refused, 'nothing was tracked so far'):
