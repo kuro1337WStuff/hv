@@ -160,6 +160,11 @@ static int page(void)
     CHECK(!strncmp(row_of(d, 1), "BAD END:", 8));
     ip_screen_page(&s, ring, Ring, 0, "HOST FAULT", "FIXTURE DONE");
     CHECK(!strcmp(row_of(d, 1), "BAD END:  HOST FAULT") && !strcmp(row_of(d, 3), ""));
+    /* Only lines that are left out: the rest of the one that the ring has cut is no line either. */
+    for (unsigned i = 0; i < 1000; ++i) put("IP:DELIVERY:STEP=0000000000000001\r\n");
+    put("HV:IP:STOP=FIXTURE DONE\r\n");
+    ip_screen_page(&s, ring, Ring, written, "FIXTURE DONE", "FIXTURE DONE");
+    CHECK(!strcmp(row_of(d, 3), ""));
     CHECK(outside_untouched(d));
     return 0;
 }
