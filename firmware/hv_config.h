@@ -866,6 +866,24 @@
 #if HV_IP_PACKETS && HV_IP_PORT_ID && HV_IP_PORT_ID != 0x10d38086
 #error hv_config.h: HV_IP_PACKETS has a driver for HV_IP_PORT_ID = 0x10d38086 only, the Intel 82574L
 #endif
+/** The in-place hypervisor that takes the machine's IOMMU for itself, so that no device reaches its memory
+ * (ip_iommu_start.h), beneath a fixture that has a disk controller try it (ip_fixture_iommu.h). For the bench: the
+ * unit's registers are closed to the guest, but its function and the table IVRS are still there to be found, so this
+ * is no image for a system. 1: as it is. The negatives, both of which have to end in FIXTURE IOMMU MARK:
+ *   2  unit-off   the unit is not switched on
+ *   3  hole-open  behind the check of the tables one page of the hypervisor leads to itself */
+#ifndef HV_IP_IOMMU
+#define HV_IP_IOMMU 0
+#endif
+#if HV_IP_IOMMU < 0 || HV_IP_IOMMU > 3
+#error hv_config.h: HV_IP_IOMMU is 0 to 3
+#endif
+#if HV_IP_IOMMU && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
+                    HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
+                    HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_COST || HV_IP_NET || HV_IP_PACKETS || \
+                    HV_IP_LINK || HV_IP_PORT_ID)
+#error hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1 and no other variant
+#endif
 
 /** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
  * board that starts at the reset vector, 0 with a guest of our own, a probe or
@@ -1001,7 +1019,8 @@ enum {
  * HV_IP_LINK_START 1 and 2, 86h A4h with HV_IP_LINK_START 3;
  * 81h the in-place hypervisor that takes orders as packets over a chip that is not closed, 82h the one whose
  * guest is the cable, 83h to 85h the negatives (HV_IP_PACKETS 1 to 5); 87h the one for real use, with its port
- * closed, 88h the same beneath its fixture (HV_IP_PACKETS 1 with HV_IP_LINK 1 and 2). */
+ * closed, 88h the same beneath its fixture (HV_IP_PACKETS 1 with HV_IP_LINK 1 and 2);
+ * 89h the one with an IOMMU of its own, 8Ah and 8Bh its negatives (HV_IP_IOMMU 1 to 3). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -1087,6 +1106,8 @@ enum {
 #define HV_CFG_FIXTURE 0xbf
 #elif HV_IP_NET
 #define HV_CFG_FIXTURE (0xbf + HV_IP_NET)
+#elif HV_IP_IOMMU
+#define HV_CFG_FIXTURE (0x88 + HV_IP_IOMMU)
 #elif HV_IP_COST
 #define HV_CFG_FIXTURE 0xef
 #elif HV_INPLACE
