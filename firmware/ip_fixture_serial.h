@@ -30,6 +30,7 @@
  * "ORDERS NOT LISTENED" (none where there have to be some), "ORDERS NO ANSWER", "ORDERS ANSWER"
  * (another one than there should be), "ORDERS REFUSED", "ORDERS MEMORY" (other bytes, or a page table
  * was written), "ORDERS REGISTERS", "ORDERS PROCESSES", "ORDERS SITE", "ORDERS RECORD", "ORDERS PAUSE",
+ * "ORDERS WATCH" (its state, its sites or its end are not what ip_order.h says),
  * "ORDERS SESSION" (it did not end, or a site was left, or not kept), "ORDERS TRAP", "ORDERS STUCK",
  * "ORDERS NOT STARTED", "ORDERS ROOM", or a name of ip_start_build().
  * @param send one message: the APIC ID and the low half of the ICR. */

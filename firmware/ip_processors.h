@@ -257,6 +257,9 @@ static void ip_map_close(IpCpu *c)
 static void ip_map_give(int changed)
 {
     IpSmpBoard *b = &ip_hv->board;
+#if HV_VIEWS && HV_IP_VIEW != 5 /* view-old: ip_watch() does it, and nobody else */
+    ip_view_sync(&ip_hv->map, &ip_hv->view);
+#endif
     if (b->closed || changed) ip_smp_open(b, changed);
     ip_smp_unlock(b);
 }
@@ -529,6 +532,10 @@ static int ip_enter(IpCpu *c)
         ip_smp_nmi_entry(s, c->vmcb);
         break;
     }
+#if HV_VIEWS
+    /* `inside` is set: whoever changes the watch waits for this processor from here on. */
+    if (ip_view_enter(c->vmcb, &hv->map, &hv->view, &c->view)) ip_flush(c);
+#endif
 #if HV_SITES
     IpListen listens = IpListenNo;
     why = ip_breakpoint_enter(c);
@@ -543,6 +550,9 @@ static int ip_enter(IpCpu *c)
     why = ip_entry_gate(c->vmcb, c->start.efer, several, 0, IpListenNo);
 #endif
     if (!why && several) why = ip_smp_entry_gate(s, c->vmcb, epoch);
+#if HV_VIEWS
+    if (!why) why = ip_view_gate(c->vmcb, &c->view);
+#endif
     if (why) ip_stop(why);
     if (several) ip_dark_end(c);
     return 0;

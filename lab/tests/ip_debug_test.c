@@ -57,7 +57,7 @@ static int check_list(void)
     CHECK(list.site[1].down == IpDebugUp && list.site[0].down == IpDebugUp);
     CHECK(is(ip_debug_down_name(IpDebugUp), "UP") && is(ip_debug_down_name(IpDebugDownOrder), "ORDER"));
     CHECK(is(ip_debug_down_name(IpDebugDownRepeated), "BREAKPOINT REPEATED") && is(ip_debug_down_name(IpDebugDownForeign), "FOREIGN HITS"));
-    CHECK(is(ip_debug_down_name(IpDebugDownSession), "SESSION"));
+    CHECK(is(ip_debug_down_name(IpDebugDownSession), "SESSION") && is(ip_debug_down_name(IpDebugDownView), "WATCH ENDED"));
     /* Only a paused site can be set again, and not where another one stands by now. */
     CHECK(is(ip_debug_rearm(&list, 0), "SITE NOT PAUSED") && is(ip_debug_rearm(&list, 4), "SITE NOT PAUSED") && list.number == 6);
     CHECK(ip_debug_disarm(&list, 2, IpDebugDownForeign) && is(ip_debug_rearm(&list, 2), "SITE NOT PAUSED"));
@@ -138,6 +138,43 @@ static int check_waits(void)
     CHECK(ip_debug_load(&d, &list, All, &real) == 3 && d.counts[0].waits == 1);
     CHECK(ip_debug_disarm(&list, 0, IpDebugDownOrder) && !ip_debug_arm(&list, Process, 3, Site, &at) && at == 0);
     CHECK(ip_debug_load(&d, &list, All, &real) == 3 && d.counts[0].waits == 1 && d.counts[1].waits == 3);
+    return 0;
+}
+
+/** A site for the root of a watched process only (ip_view.h). Outside of it the site has no register,
+ * waits for none, and keeps its counts. A site beside it does not notice the change. */
+static int check_view(void)
+{
+    enum { All = 0x455, None = 0x400 }; /* L0-L3; nothing */
+    IpDebugList list = {0};
+    IpDebugCpu d = {0};
+    IpDebugReal real = {{11, 12, 13, 14}, {21, 22, 23, 24}};
+    unsigned at;
+    CHECK(!ip_debug_arm(&list, Process, 3, Site, &at) && at == 0);
+    list.site[0].view = 1;
+    CHECK(ip_debug_stale(&d, list.number, None));
+    CHECK(!ip_debug_load(&d, &list, None, &real) && !d.held && !d.watch && !d.slot[0] && real.dr[3] == 14);
+    CHECK(!ip_debug_load(&d, &list, All, &real) && !d.waiting && !d.counts[0].waits);
+    CHECK(!ip_debug_stale(&d, list.number, None));
+    d.in = 1;
+    CHECK(ip_debug_stale(&d, list.number, None) && !ip_debug_load(&d, &list, None, &real));
+    CHECK(d.held == 8 && d.slot[0] == 4 && d.watch && real.dr[3] == Site && !real.mask[3]);
+    CHECK(!ip_debug_stale(&d, list.number, None));
+    d.counts[0].hits = 5;
+    d.in = 0;
+    CHECK(ip_debug_stale(&d, list.number, None) && !ip_debug_load(&d, &list, None, &real));
+    CHECK(!d.held && !d.watch && real.dr[3] == 14 && real.mask[3] == 24);
+    CHECK(d.counts[0].id == list.site[0].id && d.counts[0].hits == 5);
+    CHECK(!ip_debug_arm(&list, Process, 3, Site + 1, &at) && at == 1);
+    CHECK(!ip_debug_load(&d, &list, None, &real) && d.held == 8 && !d.slot[0] && d.slot[1] == 4 && real.dr[3] == Site + 1);
+    d.in = 1;
+    CHECK(ip_debug_stale(&d, list.number, None) && !ip_debug_load(&d, &list, None, &real));
+    CHECK(d.held == 0xc && d.slot[0] == 3 && d.slot[1] == 4 && real.dr[2] == Site && real.dr[3] == Site + 1);
+    /* Without such a site a change of the root is none of this file's affairs. */
+    CHECK(ip_debug_disarm(&list, 0, IpDebugDownView) && !ip_debug_load(&d, &list, None, &real) && real.dr[2] == 13);
+    d.in = 0;
+    CHECK(!ip_debug_stale(&d, list.number, None));
+    CHECK(!ip_debug_arm(&list, Process, 3, Site, &at) && at == 0 && !list.site[0].view);
     return 0;
 }
 
@@ -733,7 +770,7 @@ static int check_row(void)
 
 int main(void)
 {
-    if (check_list() || check_counts() || check_waits() || check_shared() || check_ring() || check_registers() ||
+    if (check_list() || check_counts() || check_waits() || check_view() || check_shared() || check_ring() || check_registers() ||
         check_nothing_armed() || check_gate() ||
         check_init() || check_judge() ||
         check_moves() || check_hits() || check_between() || check_entry() || check_kicked() || check_same() || check_row()) return 1;
