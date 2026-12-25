@@ -24,6 +24,21 @@ standard input, one in a line, and the session is kept until its end.
                                running unwatched, which a page that is global in two processes can cause.
                                early= counts hits of a site without --view that show nothing: they may have
                                come before the first instruction
+    track [--last] | untrack   while the process is watched: copies each page that runs for the first time, and
+                               each that was written and runs again, before its first instruction. The store
+                               has 512 pages of 4 KiB and 1024 records. When it is full the first ones stay,
+                               with --last the last ones. Pages of libraries that run for the first time
+                               take room as well. It ends with the watch, or by itself: `tracking` says why
+    tracking                   its state and its counts. A page that writes into itself is open for a time:
+                               what it has written, run and wiped within one opening is not copied. A
+                               `may have missed` line for each such page says where to look
+    caught [NUMBER]            the records from this number on
+    save FOLDER [SECONDS] [FROM..TO ...]
+                               writes the copies into files named by their SHA-256, and the records to
+                               caught-ID.txt. With FROM..TO only pages at these addresses. Takes no more
+                               copies behind SECONDS (300): one is 5.5 KB on the line. First those of pages
+                               that were written and run again. Says what is missing, and fails for it; again
+                               with the same FOLDER it goes on where it was
     arm [--view] ADDRESS [PROCESS [CPL]] | disarm SITE | again SITE | site SITE
                                with --view it hits only in the process that is watched, and the same
                                address costs nothing in any other. It goes down with the watch
@@ -58,6 +73,7 @@ Exit code: 0; 1 an order was refused or a command failed; 2 nobody has answered,
 import argparse
 import collections
 import contextlib
+import hashlib
 import os
 import queue
 import shlex
@@ -69,18 +85,26 @@ import zlib
 
 BEGIN, END, TAKEN = 0xC0, 0xC1, 0xE0
 HELLO, BYE, STATE, PROCESSORS, REGISTERS, PHYSICAL, MEMORY, PROCESSES, RESUME = range(1, 10)
-ARM, DISARM, AGAIN, SITE, RECORD, WATCH, UNWATCH, WATCHING = range(16, 24)
+ARM, DISARM, AGAIN, SITE, RECORD, WATCH, UNWATCH, WATCHING, TRACK, UNTRACK, TRACKING, CAUGHT, COPY, OPENED = range(16, 30)
 REFUSED = 0xFF
 KEEP, SILENCE = 1, 2  # of Bye
 VIEW = 0x100  # beside the privilege level of a site
-VERSION, PAGE = 3, 0x1000
+KEEP_FIRST, KEEP_LAST = 1, 2  # of Track
+VERSION, PAGE = 4, 0x1000
 LONGEST = 8 * (PAGE + 8) // 6  # six-bit values of the longest answer: a page of memory
 NAMES = {HELLO: 'hello', BYE: 'bye', STATE: 'state', PROCESSORS: 'processors', REGISTERS: 'registers', PHYSICAL: 'physical',
          MEMORY: 'memory', PROCESSES: 'processes', RESUME: 'resume', ARM: 'arm', DISARM: 'disarm', AGAIN: 'again', SITE: 'site', RECORD: 'record',
-         WATCH: 'watch', UNWATCH: 'unwatch', WATCHING: 'watching'}
+         WATCH: 'watch', UNWATCH: 'unwatch', WATCHING: 'watching', TRACK: 'track', UNTRACK: 'untrack', TRACKING: 'tracking',
+         CAUGHT: 'caught', COPY: 'copy', OPENED: 'opened'}
 STATES = ('foreign', 'inited', 'starting', 'guest', 'leaving', 'ready', 'reset', 'stopped')  # IpSmpState
 DOWN = ('up', 'order', 'paused: breakpoint repeated', 'foreign hits', 'session', 'watch ended')  # IpDebugDown
 OVER = ('on', 'order', 'too many writes from outside', 'session')                            # IpViewOver
+ENDED = ('on', 'order', 'watch ended', 'no more tables', 'too many frames', 'too much time',  # IpTrackOver
+         'an instruction got nowhere')
+WHY = ('?', 'first', 'again', 'opened', 'closed')                                            # IpTrackWhy
+STORED = ('?', 'new', 'known', 'no room')                                                    # IpTrackStored
+SEEN = ('records copies full full_first skipped first again kernel written walked outside opened closed changed same '
+        'longest stale blind frames spent').split()                                          # IpTrackSeen
 COUNTS = 'session orders damaged listened looks busy gone bytes begun'.split()               # of State
 GENERAL = 'rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15'.split()
 OTHERS = 'rip rflags cr0 cr2 cr3 cr4 efer dr6 dr7'.split()
@@ -405,7 +429,8 @@ class Session:
 # Bytes of a body: so many, and then any number of pieces of the second size.
 FORMS = {HELLO: (48, 0), RESUME: (48, 0), BYE: (0, 0), STATE: (72, 0), PROCESSORS: (0, 24), PROCESSES: (8, 32),
          REGISTERS: (392, 0), ARM: (16, 0), DISARM: (16, 0), AGAIN: (16, 0), SITE: (40, 48), RECORD: (16, 208),
-         WATCH: (8, 0), UNWATCH: (8, 0), WATCHING: (40, 72)}
+         WATCH: (8, 0), UNWATCH: (8, 0), WATCHING: (40, 72), TRACK: (8, 0), UNTRACK: (8, 0), TRACKING: (48 + 8 * len(SEEN), 0),
+         CAUGHT: (8, 128), COPY: (PAGE, 0), OPENED: (8, 88)}
 
 
 def checked(kind, body):
@@ -438,6 +463,26 @@ def hit(body):
     return Hit(*head[:4], head[4:20], head[20:20 + count], cpu, state, site, cpl, ident)
 
 
+Run = collections.namedtuple('Run', 'number tsc process linear frame rip cs_base cr0 efer cs copy cpu why stored cpl hash opens')
+
+
+def runs(body):
+    """The IpTrackRecords, 128 bytes each, in an answer to CAUGHT."""
+    return [Run(*struct.unpack_from('<9Q3I3Bx32sQ', body, at)) for at in range(8, len(body), 128)]
+
+
+def run_line(r, since=None, hz=None):
+    bits = 64 if r.efer >> 10 & 1 and r.cs >> 9 & 1 else 32 if r.cs >> 10 & 1 else 16
+    return (f'run {r.number} {down_name(r.why, WHY)} address={f"{r.linear:#x}" if r.linear else "?"} frame={r.frame:#x} rip={r.rip:#x} '
+            f'process={r.process:#x} bits={bits} cpu={r.cpu} tsc={r.tsc}' + (f' at={(r.tsc - since) / hz:.6f}' if hz else '') +
+            (f' cs={r.cs_base:#x}' if r.cs_base else '') + f' opens={r.opens} copy={r.copy} {down_name(r.stored, STORED)} '
+            f'sha256={r.hash.hex()}')
+
+
+def time_text(ticks, hz):
+    return f'{ticks / hz * 1000:.3f}ms' if hz else f'{ticks} ticks'
+
+
 def down_name(down, names=DOWN):
     return names[down] if down < len(names) else str(down)
 
@@ -454,7 +499,7 @@ def show(kind, body, address=0, since=None, hz=None):
         return
     kind &= 0x7F
     w = words(body)
-    if kind in (PHYSICAL, MEMORY):
+    if kind in (PHYSICAL, MEMORY, COPY):
         yield from dump(address, body)
     elif kind in (HELLO, RESUME):
         yield f'{NAMES[kind]} version={w[0]} window={w[1]} processors={w[2]} hz={w[3]} tsc={w[4]} exits={w[5]}'
@@ -495,8 +540,21 @@ def show(kind, body, address=0, since=None, hz=None):
         yield '  stack ' + ' '.join(f'{value:x}' for value in r.stack)
     elif kind == RECORD:
         yield f'record none lost={w[0]}' + ''.join(f', site {site} is not up: {why}' for site, why in not_up(body).items())
-    elif kind in (WATCH, UNWATCH):
+    elif kind in (WATCH, UNWATCH, TRACK, UNTRACK):
         yield f'{NAMES[kind]} id={w[0]}'
+    elif kind == TRACKING and not w[0]:
+        yield 'tracking nothing so far'
+    elif kind == TRACKING:
+        yield (f'tracking {down_name(w[2], ENDED)} id={w[0]} keeps={"last" if w[3] == KEEP_LAST else "first"} pages={w[4]} open={w[5]} ' +
+               ' '.join(f'{name}={time_text(value, hz) if name in ("longest", "spent") else value}' for name, value in zip(SEEN, w[6:])))
+    elif kind == CAUGHT:
+        for r in runs(body):
+            yield run_line(r, since, hz)
+    elif kind == OPENED:
+        for at in range(8, len(body), 88):
+            frame_, rip, linear, longest, opens, changed, skipped = struct.unpack_from('<4Q3I', body, at)
+            yield (f'may have missed address={linear:#x} frame={frame_:#x} rip={rip:#x} opens={opens} changed={changed} '
+                   f'longest={time_text(longest, hz)} skipped={skipped}')
     elif kind == WATCHING and not w[0]:
         yield 'watching nothing so far'
     elif kind == WATCHING:
@@ -571,6 +629,7 @@ class Analyst:
         self.sites = {}  # armed in this session, with their IDs
         self.viewed = set()  # those of them that are for the watched process only
         self.watched = None  # the ID of the watch that this session has begun
+        self.tracked = None  # and of the tracking
 
     def show(self, kind, *order, address=0):
         if kind == DISARM:  # also a paused one, for which the hypervisor refuses it
@@ -584,8 +643,12 @@ class Analyst:
         elif kind == WATCH:
             self.watched, = words(body)
         elif kind == UNWATCH:  # its sites went down with it, as ordered. Refused: somebody else has ended it, and
-            self.watched = None  # `records` tells what became of them
+            self.watched = self.tracked = None  # `records` tells what became of them
             self.forget(*self.viewed)
+        elif kind == TRACK:
+            self.tracked, = words(body)
+        elif kind == UNTRACK:
+            self.tracked = None
         for line in show(kind, body, address, self.s.tsc, self.s.hz):
             self.out(line)
 
@@ -682,7 +745,7 @@ class Analyst:
         if not keep:
             self.sites.clear()
             self.viewed.clear()
-            self.watched = None
+            self.watched = self.tracked = None
         self.s.begin(self.s.wait, RESUME if keep else HELLO)
         self.out(f'session again exits={self.s.exits}')
         gone = []
@@ -697,8 +760,15 @@ class Analyst:
             if now != self.watched or over:
                 lost.append(f'the watch, {down_name(over, OVER)}' if now == self.watched else 'the watch')
                 self.watched = None
+        by_itself = lost in ([], [f'the watch, {OVER[2]}'])
+        if self.tracked:
+            now, on, over = words(self.s.ask(TRACKING))[:3]
+            if now != self.tracked or not on:
+                lost.append(f'the tracking, {down_name(over, ENDED)}' if now == self.tracked else 'the tracking')
+                by_itself = by_itself and not gone and now == self.tracked
+                self.tracked = None
         if lost:
-            why = '' if lost == [f'the watch, {OVER[2]}'] else '. That machine has started anew, or somebody else had a session'
+            why = '' if by_itself else '. That machine has started anew, or somebody else had a session'
             raise Refused(f'leave: gone: {" and ".join(lost)}{why}')
 
     def quiet(self):
@@ -722,6 +792,100 @@ class Analyst:
     def watch(self, process, second='0'):
         self.show(WATCH, self.process(process), self.number(second))
 
+    def track(self, last=None):
+        if last not in (None, '--last'):
+            raise Refused('track: [--last]')
+        self.show(TRACK, KEEP_LAST if last else KEEP_FIRST)
+
+    def tracking(self):
+        self.show(TRACKING)
+        at = 0
+        while True:
+            body = self.s.ask(OPENED, at)
+            for line in show(OPENED, body, 0, self.s.tsc, self.s.hz):
+                self.out(line)
+            at, = words(body[:8])
+            if not at:
+                return
+
+    def runs(self, number=1):
+        """The records that the store has now, from this number on. It ends also if the process makes them
+        faster than the line carries them."""
+        most = words(self.s.ask(TRACKING))[6]
+        while number <= most:
+            some = runs(self.s.ask(CAUGHT, number))
+            if not some:
+                return
+            yield from some
+            number = some[-1].number + 1
+
+    def caught(self, number='1'):
+        count = 0
+        for r in self.runs(int(number, 0)):
+            self.out(run_line(r, self.s.tsc, self.s.hz))
+            count += 1
+        self.out(f'caught records={count}')
+
+    def save(self, folder, *rest):
+        seconds, *rest = rest if rest and '..' not in rest[0] else ('300', *rest)
+        ranges = [(self.number(low), self.number(high)) for low, _, high in (text.partition('..') for text in rest)]
+        end = time.monotonic() + float(seconds)
+        state = words(self.s.ask(TRACKING))
+        if not state[0]:
+            raise Refused('save: nothing was tracked so far')
+        seen = dict(zip(SEEN, state[6:]))
+        every = list(self.runs())
+        wanted = [r for r in every if not ranges or any(low <= r.linear < high for low, high in ranges)]
+        missing = collections.Counter()
+        files = {}  # by hash: the name, or why there is none
+        os.makedirs(folder, exist_ok=True)
+        for r in sorted(wanted, key=lambda r: (WHY[1] == down_name(r.why, WHY), r.number)):
+            # A content whose copy was overwritten can have a later one.
+            if not files.get(r.hash.hex(), '').endswith('.bin'):
+                files[r.hash.hex()] = self.take(r, folder, end)
+        with open(os.path.join(folder, f'caught-{state[0]}.txt'), 'w', encoding='ascii') as file:
+            for r in every:
+                name = files.get(r.hash.hex(), 'not asked for')
+                file.write(f'{run_line(r, self.s.tsc, self.s.hz)} file={name}\n')
+        for r in wanted:
+            if not files[r.hash.hex()].endswith('.bin'):
+                missing[files[r.hash.hex()]] += 1
+                self.out(f'missing {files[r.hash.hex()]}: {run_line(r, self.s.tsc, self.s.hz)}')
+        missing['no longer or never in the store'] = seen['records'] - sum(r.number <= seen['records'] for r in every)
+        missing['left out, of pages that were opened too often'] = seen['skipped']
+        self.out(f'saved records={len(wanted)} of={seen["records"]} files={sum(name.endswith(".bin") for name in files.values())} folder={folder}')
+        if seen['opened']:
+            self.out(f'saved opened={seen["opened"]} changed={seen["changed"]}: `tracking` says where a content can have been missed')
+        told = [f'{count} records {why}' for why, count in missing.items() if count]
+        if state[2] not in (0, ENDED.index('order'), ENDED.index('watch ended')):
+            told.append(f'all behind its end: {down_name(state[2], ENDED)}')
+        if told:
+            raise Refused(f'save: missing: {"; ".join(told)}')
+
+    def take(self, r, folder, end):
+        """One copy into its file. @return the name, or why there is none."""
+        name = f'{r.hash.hex()}.bin'
+        path = os.path.join(folder, name)
+        if os.path.exists(path):
+            with open(path, 'rb') as file:
+                if hashlib.sha256(file.read()).digest() == r.hash:
+                    return name
+        if not r.copy:
+            return 'without room in the store'
+        if time.monotonic() > end:
+            return 'not taken in time'
+        try:
+            page = self.s.ask(COPY, r.copy)
+        except Refused as error:
+            if 'TRACK NO COPY' not in str(error):
+                raise
+            return 'overwritten in the store'
+        if hashlib.sha256(page).digest() != r.hash:  # nothing should come to this
+            return 'with another content than its hash'
+        with open(path, 'wb') as file:
+            file.write(page)
+        return name
+
     def physical(self, address, size):
         self.show(PHYSICAL, self.number(address), int(size, 0), address=self.number(address))
 
@@ -732,9 +896,11 @@ class Analyst:
         """Carry a command out. A wrong one is Refused."""
         name, *rest = (word.strip('"') for word in shlex.split(line, posix=False))
         plain = {'state': (STATE, 0), 'processors': (PROCESSORS, 0), 'processes': (PROCESSES, 0), 'registers': (REGISTERS, 1),
-                 'disarm': (DISARM, 1), 'again': (AGAIN, 1), 'site': (SITE, 1), 'unwatch': (UNWATCH, 0), 'watching': (WATCHING, 0)}
+                 'disarm': (DISARM, 1), 'again': (AGAIN, 1), 'site': (SITE, 1), 'unwatch': (UNWATCH, 0), 'watching': (WATCHING, 0),
+                 'untrack': (UNTRACK, 0)}
         more = {'physical': (self.physical, 2, 2), 'memory': (self.memory, 3, 3), 'find': (self.find, 1, 2),
                 'arm': (self.arm, 1, 4), 'watch': (self.watch, 1, 2), 'records': (self.records, 0, 1),
+                'track': (self.track, 0, 1), 'tracking': (self.tracking, 0, 0), 'caught': (self.caught, 0, 1), 'save': (self.save, 1, 99),
                 'sleep': (lambda seconds: self.s.sleep(float(seconds)), 1, 1), 'leave': (self.leave, 1, 2), 'quiet': (self.quiet, 0, 0)}
         try:
             if name in plain and len(rest) == plain[name][1]:
@@ -745,6 +911,10 @@ class Analyst:
                 raise Refused(f'no such command: {line}')
         except (ValueError, struct.error) as error:
             raise Refused(f'{line}: {error}') from None
+        except OSError as error:
+            if name != 'save':  # else it is --log or --raw, whose error ends the session
+                raise
+            raise Refused(f'save: {error}') from None
 
 
 def typed(session):

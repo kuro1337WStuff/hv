@@ -320,6 +320,18 @@ static int check_word(void)
     CHECK(ip_track_word(&t, IpTrackTellCopy, 2, 0, &v) && v == 78 && !ip_track_word(&t, IpTrackTellCopy, 2, 512, &v));
     CHECK(ip_track_word(&t, IpTrackTellFrame, PAGE, 0, &v) && v == PAGE && !ip_track_word(&t, IpTrackTellFrame, 0x9000, 0, &v));
     CHECK(!ip_track_word(&t, IpTrackTellFrame, 0, 0, &v) && !ip_track_word(&t, (IpTrackTell)9, 0, 0, &v));
+
+    /* Frames that were open, from one place to the next: each once, and nothing behind the last place. */
+    uint64_t at = 0;
+    CHECK(!ip_track_opened(&t, &at) && at == IpTrackPlaces);
+    t.frame[IpTrackPlaces - 1].frame = 0x5000;
+    t.frame[IpTrackPlaces - 1].opens = 1;
+    ip_track_find(&t, PAGE, 0)->opens = 2;
+    unsigned found = 0;
+    for (at = 0; ip_track_opened(&t, &at); ++at) found += t.frame[at].opens;
+    CHECK(found == 3 && at == IpTrackPlaces);
+    at = ~0ull; /* the PC can send anything */
+    CHECK(!ip_track_opened(&t, &at));
     return 0;
 }
 

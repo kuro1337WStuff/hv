@@ -44,7 +44,8 @@
  * unless Bye says IpSerialKeep: then they hit while nobody is there, the ring keeps IpDebugRecords
  * records, and those behind them are counted as lost. Hello begins with nothing, also in the middle of
  * a session: sites go down, and records that nobody has taken are dropped. Resume leaves both alone.
- * A watch (ip_view.h) ends and stays as the sites do.
+ * A watch (ip_view.h) ends and stays as the sites do, and the tracking of written pages (ip_track.h) with
+ * the watch. What it has caught stays until the next tracking begins, also behind the end of a session.
  *
  * Silence. With IpSerialSilence Bye ends the listening too. Then there is no exit that the machine
  * would not make anyway, and the port is looked at only at those. They are few: a Windows with nothing
@@ -63,6 +64,7 @@
  *   answer: a record             301    26 ms     4.7 s       0.3 s        0.3 s     26 ms
  *   answer: registers            536    47 ms     8.4 s       0.5 s        0.5 s     47 ms
  *   answer: 4 KiB of memory    5,474     0.5 s   86 s         5.3 s        5.5 s     0.5 s
+ *           or of a copy
  *
  * Pure. Host test: lab/tests/ip_order_test.c. */
 #ifndef HV_IP_ORDER_H
@@ -71,7 +73,7 @@
 
 enum { IpSerialBegin = 0xc0, IpSerialEnd = 0xc1, IpSerialTaken = 0xe0 };
 enum {
-    IpSerialVersion = 3,
+    IpSerialVersion = 4,
     IpSerialWindow = 15,       /**< the 16 bytes of a FIFO, less one: 16 would look like 0 */
     IpSerialWords = 3,         /**< of an order at most */
     IpSerialFrame = 4 + 4,     /**< what a frame has beside its body */
@@ -124,10 +126,20 @@ typedef enum {
                          *   paused; then the oldest IpDebugRecord if there is one */
     IpSerialWatch,      /**< process, its second top table or 0: the ID of the watch */
     IpSerialUnwatch,    /**< -: the ID of the watch that ends. Its sites go down */
-    IpSerialWatching    /**< -: ID of the last watch, 0 for none; IpViewOver; its two top tables, 0 behind
+    IpSerialWatching,   /**< -: ID of the last watch, 0 for none; IpViewOver; its two top tables, 0 behind
                          *   its end; pages that all watches have taken; then for each processor: 1 if it
                          *   is in the root of the process now, and the first IpViewTold of IpViewSeen. Read
                          *   without the lock: while a watch begins or ends, the words can be of both */
+    IpSerialTrack,      /**< IpTrackKeep: the ID of the tracking of the watched process */
+    IpSerialUntrack,    /**< -: the ID of the tracking that ends */
+    IpSerialTracking,   /**< -: ID of the last tracking, 0 for none; 1 if it is on; IpTrackOver; IpTrackKeep;
+                         *   pages of tables that all trackings have taken; pages open now; then
+                         *   IpTrackSeen */
+    IpSerialCaught,     /**< number: the ID as before; then the IpTrackRecords from this number on that the
+                         *   store has, as many as fit. None: these were all */
+    IpSerialCopy,       /**< number of a copy, from the record: its 4 KiB */
+    IpSerialOpened      /**< where to go on, 0 at first: the same for the next order, 0 behind the last;
+                         *   then the IpTrackFrames that were open at some time, as many as fit */
 } IpSerialKind;
 
 /** @return the words of an order; -1: there is no such order. */
@@ -135,8 +147,9 @@ static inline int ip_serial_words(unsigned kind)
 {
     switch (kind) {
     case IpSerialHello: case IpSerialResume: case IpSerialState: case IpSerialProcessors: case IpSerialProcesses:
-    case IpSerialRecord: case IpSerialUnwatch: case IpSerialWatching: return 0;
-    case IpSerialBye: case IpSerialRegisters: case IpSerialDisarm: case IpSerialAgain: case IpSerialSite: return 1;
+    case IpSerialRecord: case IpSerialUnwatch: case IpSerialWatching: case IpSerialUntrack: case IpSerialTracking: return 0;
+    case IpSerialBye: case IpSerialRegisters: case IpSerialDisarm: case IpSerialAgain: case IpSerialSite:
+    case IpSerialTrack: case IpSerialCaught: case IpSerialCopy: case IpSerialOpened: return 1;
     case IpSerialPhysical: case IpSerialWatch: return 2;
     case IpSerialMemory: case IpSerialArm: return 3;
     default: return -1;

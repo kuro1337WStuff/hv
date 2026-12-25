@@ -866,6 +866,14 @@ python lab\hvorder.py COM3 --log hv.log "find hvcalls.exe" "arm hvcalls.exe!targ
 
 `watch PROCESS` gives one process nested page tables of its own. A breakpoint that is then set with `arm --view` exists in that process only: other processes that run the same code cause no exit there. `watching` says how often processors have changed to those tables and back, `unwatch` ends the watch and takes the breakpoints set with `--view` down. End it when the program has ended, because its page table can become that of another process.
 
+`track` copies each page of the watched process before its first instruction runs, and again each time the page was written and runs once more, so the layers of a packed program can be read one by one. `caught` lists what was copied, `save FOLDER` writes the copies into files and says what is missing, `untrack` ends it.
+
+```
+python lab\hvorder.py COM3 --log hv.log "find sample.exe" "watch sample.exe" track "sleep 60" tracking "save layers"
+```
+
+What it does not see: a page that a device writes (DMA); and a content that is written, run and wiped while the page is open for an instruction that writes into its own page. `tracking` names each page that was open. The store has 512 pages. When it is full the first ones stay, with `track --last` the last ones, and `save` names each one that found no room. `firmware\ip_track.h` has the rules and the bounds.
+
 The hypervisor listens from the start, so `hvorder.py` can come and go. The price is at most two exits for each interrupt of processor 0, all the time; what that costs Windows has not been measured. With the end of `hvorder.py`, or 20 s after its last order, the sites and the watch are gone; `leave --keep` leaves them for a while without a session. `quiet` ends the listening and with it these exits. After that a knock is heard only at an exit that comes anyway, and a Windows with nothing to do makes next to none: only a new start of that machine brings the listening back for certain.
 
 The port has to be one that carries bytes both ways: a serial cable, `tcp:host:port`, or the named pipe of a virtual machine. A virtual port that writes to a file only shows the log.

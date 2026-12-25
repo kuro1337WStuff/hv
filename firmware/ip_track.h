@@ -464,6 +464,13 @@ static inline const IpTrackRecord *ip_track_next(const IpTrack *t, uint64_t numb
     const IpTrackRecord *r = &t->record[(number - 1) % IpTrackRecords];
     return r->number == number ? r : 0;
 }
+/** The first frame from this place on that was open at some time. NULL: none.
+ * @param at of 0 to IpTrackPlaces - 1; it becomes the place of the frame. */
+static inline const IpTrackFrame *ip_track_opened(const IpTrack *t, uint64_t *at)
+{
+    for (; *at < IpTrackPlaces; ++*at) if (t->frame[*at].frame && t->frame[*at].opens) return &t->frame[*at];
+    return 0;
+}
 /** A page was looked at: make a record, and keep the content if it is a new one.
  * Not for a page that was opened, closed, or runs again only because it was closed, and has the content
  * of the last look: that is `same`.

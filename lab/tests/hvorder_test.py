@@ -4,6 +4,7 @@ some, log lines between the bytes of a frame, and answers that get lost.
 Run from the checkout root: python -B -m unittest lab.tests.hvorder_test
 """
 import contextlib
+import hashlib
 import io
 import os
 import struct
@@ -50,6 +51,8 @@ class Board:
         self.level = 3  # and its privilege level, as Arm takes it
         self.watch = (0,) * 23
         self.records = []
+        self.track = [1, 1, 0, 1, 7, 2] + [0] * 20  # the answer to Tracking
+        self.runs, self.pages, self.opened = [], {}, []  # caught records; copies by their number; frames
 
     def write(self, data):
         assert len(data) <= self.room, 'more than the port can keep'
@@ -98,7 +101,7 @@ class Board:
     def _answer(self, kind, words):
         if kind in (h.HELLO, h.RESUME):
             self.on, self.room = True, self.window
-            return struct.pack('<6Q', 3, self.window, 2, 1000, 5000, 77)
+            return struct.pack('<6Q', 4, self.window, 2, 1000, 5000, 77)
         if kind == h.BYE:
             self.on = False
             return b''
@@ -121,12 +124,29 @@ class Board:
             return struct.pack('<23Q', *self.watch)
         if kind == h.RECORD:
             return struct.pack('<2Q', 6, self.down) + (self.records.pop(0) if self.records else b'')
+        if kind in (h.TRACK, h.UNTRACK):
+            return struct.pack('<Q', 1)
+        if kind == h.TRACKING:
+            return struct.pack('<26Q', *self.track)
+        if kind == h.CAUGHT:  # two in one answer
+            return struct.pack('<Q', 1) + b''.join([run for run in self.runs if struct.unpack_from('<Q', run)[0] >= words[0]][:2])
+        if kind == h.COPY:
+            return self.pages.get(words[0], 'TRACK NO COPY')
+        if kind == h.OPENED:
+            at = words[0]
+            return struct.pack('<Q', at + 1 if at + 1 < len(self.opened) else 0) + b''.join(self.opened[at:at + 1])
         return 'ORDER UNKNOWN'
 
 
 def record():
     return (struct.pack('<4Q', 7000, BASE + 0x1080, 0x246, PROCESS) + struct.pack('<16Q', *range(0x100, 0x110)) +
             struct.pack('<4Q', 0xAA, 0xBB, 0xCC, 0xDD) + struct.pack('<IiBBBxi', 1, 5, 0, 3, 2, 4))
+
+
+def run(number, page, copy, why=2, stored=1, linear=0x401000, opens=0, efer=0x500, cs=0x29B):
+    """An IpTrackRecord of ip_track.h, field by field."""
+    return (struct.pack('<9Q', number, 5000 + 1000 * number, PROCESS, linear, 0x7000, linear + 0x10, 0, 0x80050033, efer) +
+            struct.pack('<3I', cs, copy, 1) + bytes([why, stored, 3, 0]) + hashlib.sha256(page).digest() + struct.pack('<Q', opens))
 
 
 class HvOrderTest(unittest.TestCase):
@@ -251,6 +271,132 @@ class HvOrderTest(unittest.TestCase):
         board.level, board.down = 0x103, 5
         analyst.do('site 0')
         self.assertEqual(self.lines[-2], f'site watch ended id=4 process={PROCESS:#x} address={BASE + 0x1080:#x} cpl=3 hits=70000 view')
+
+    def test_track(self):
+        """The numbers of the orders are those of ip_order.h, written out."""
+        board = Board()
+        analyst = h.Analyst(self.session(board), self.lines.append)
+        for command, order in (('track', (24, 1)), ('track --last', (24, 2)), ('untrack', (25,))):
+            analyst.do(command)
+            self.assertEqual(board.done[-1], order, command)
+        self.assertEqual(self.lines, ['track id=1', 'track id=1', 'untrack id=1'])
+        for wrong in ('track first', 'track --last 1', 'untrack 1', 'tracking 1', 'caught x', 'save'):
+            count = len(board.done)
+            with self.assertRaises(h.Refused, msg=wrong):
+                analyst.do(wrong)
+            self.assertEqual(len(board.done), count, wrong)
+        del self.lines[:]
+        board.track[2], board.track[6:] = 5, list(range(100, 120))
+        board.opened = [struct.pack('<4Q3I4BQ32x', 0x7000, 0x401234, 0x401000, 2500, 3, 1, 0, 1, 0, 0, 0, 0),
+                        struct.pack('<4Q3I4BQ32x', 0x8000, 0x402234, 0x402000, 1, 17, 0, 2, 1, 0, 0, 0, 0)]
+        analyst.do('tracking')
+        self.assertEqual(board.done[-3:], [(26,), (29, 0), (29, 1)])
+        self.assertEqual(self.lines, [
+            'tracking too much time id=1 keeps=first pages=7 open=2 records=100 copies=101 full=102 full_first=103 skipped=104 first=105 '
+            'again=106 kernel=107 written=108 walked=109 outside=110 opened=111 closed=112 changed=113 same=114 longest=115.000ms stale=116 '
+            'blind=117 frames=118 spent=119.000ms',
+            'may have missed address=0x401000 frame=0x7000 rip=0x401234 opens=3 changed=1 longest=2500.000ms skipped=0',
+            'may have missed address=0x402000 frame=0x8000 rip=0x402234 opens=17 changed=0 longest=1.000ms skipped=2'])
+        board.track = [0] * 26
+        analyst.do('tracking')
+        self.assertEqual(self.lines[3], 'tracking nothing so far')
+        del self.lines[:]
+        board.track[6] = 3
+        page = bytes(range(256)) * 16
+        board.runs = [run(1, page, 1, 1), run(2, page, 1, 2, 2, 0, efer=0x500, cs=0x4FB), run(3, page, 0, 4, 3, cs=0x9B, efer=0)]
+        analyst.do('caught')
+        self.assertEqual(board.done[-3:], [(26,), (27, 1), (27, 3)])
+        self.assertEqual(self.lines[0], 'run 1 first address=0x401000 frame=0x7000 rip=0x401010 process=0x1ab000 bits=64 cpu=1 tsc=6000 '
+                                        f'at=1.000000 opens=0 copy=1 new sha256={hashlib.sha256(page).hexdigest()}')
+        self.assertIn('run 2 again address=? ', self.lines[1])
+        self.assertIn(' bits=32 ', self.lines[1])
+        self.assertIn(' bits=16 ', self.lines[2])
+        self.assertIn(' copy=0 no room ', self.lines[2])
+        self.assertEqual(self.lines[3], 'caught records=3')
+
+    def test_save(self):
+        """Each content becomes one file, whose name is its hash, and all that is missing is named."""
+        a, b, c, d = (bytes([i]) * 4096 for i in range(1, 5))
+        name = {page: f'{hashlib.sha256(page).hexdigest()}.bin' for page in (a, b, c, d)}
+
+        def save(board, folder, *rest):
+            board.track[6] = max(struct.unpack_from('<Q', one)[0] for one in board.runs)
+            analyst = h.Analyst(self.session(board), self.lines.append)
+            del self.lines[:]
+            analyst.do(' '.join(('save', f'"{folder}"', *rest)))
+
+        with tempfile.TemporaryDirectory() as folder:
+            board = Board()
+            board.runs, board.pages = [run(1, a, 1, 1), run(2, b, 2), run(3, a, 1, 2, 2)], {1: a, 2: b}
+            save(board, folder)
+            self.assertEqual([order for order in board.done if order[0] == 28], [(28, 2), (28, 1)])  # what ran again comes first
+            for page in (a, b):
+                with open(os.path.join(folder, name[page]), 'rb') as file:
+                    self.assertEqual(file.read(), page)
+            with open(os.path.join(folder, 'caught-1.txt'), encoding='ascii') as file:
+                lines = file.read().splitlines()
+            self.assertEqual([line.rpartition(' file=')[2] for line in lines], [name[a], name[b], name[a]])
+            self.assertEqual(self.lines, [f'saved records=3 of=3 files=2 folder={folder}'])
+            count = len(board.done)
+            save(board, folder)  # nothing is taken twice
+            self.assertNotIn(28, [order[0] for order in board.done[count:]])
+            with open(os.path.join(folder, name[b]), 'wb') as file:  # but for a file that was cut off
+                file.write(b[:100])
+            save(board, folder)
+            self.assertEqual([order for order in board.done[count:] if order[0] == 28], [(28, 2)])
+
+        def fails(board, why, *rest):
+            with tempfile.TemporaryDirectory() as folder:
+                with self.assertRaises(h.Refused) as caught:
+                    save(board, folder, *rest)
+                self.assertEqual(str(caught.exception), f'save: missing: {why}')
+                return sorted(file for file in os.listdir(folder) if file.endswith('.bin'))
+
+        # No room for one; one overwritten, and there again under a later number; one overwritten for good.
+        board = Board()
+        board.runs = [run(1, a, 1), run(2, b, 0, 2, 3), run(3, c, 3), run(4, a, 4)]
+        board.pages = {4: a}
+        self.assertEqual(fails(board, '1 records without room in the store; 1 records overwritten in the store'), [name[a]])
+        self.assertTrue(self.lines[0].startswith('missing without room in the store: run 2 again '), self.lines[0])
+        # Records that the store has no more, those that were left out, and the end of the tracking by itself.
+        board = Board()
+        board.runs, board.pages, board.track[2] = [run(9, a, 1)], {1: a}, 3
+        board.track[10], board.track[17], board.track[19] = 5, 2, 1
+        fails(board, '8 records no longer or never in the store; 5 records left out, of pages that were opened too often; '
+                     'all behind its end: no more tables')
+        self.assertEqual(self.lines[-1], 'saved opened=2 changed=1: `tracking` says where a content can have been missed')
+        # A copy that is not what its record says is not written.
+        board = Board()
+        board.runs, board.pages = [run(1, a, 1)], {1: d}
+        self.assertEqual(fails(board, '1 records with another content than its hash'), [])
+        board.pages = {1: a}
+        self.assertEqual(fails(board, '1 records not taken in time', '-1'), [])
+        # Only a part of the addresses.
+        board = Board()
+        board.runs, board.pages = [run(1, a, 1, linear=0x400FFF), run(2, b, 2, linear=0x401000), run(3, c, 3, linear=0x402000)], {2: b}
+        with tempfile.TemporaryDirectory() as folder:
+            save(board, folder, '0x401000..0x402000')
+            self.assertEqual(sorted(os.listdir(folder)), sorted([name[b], 'caught-1.txt']))
+        board = Board()
+        board.track, board.runs = [0] * 26, [run(1, a, 1)]
+        with self.assertRaisesRegex(h.Refused, 'nothing was tracked so far'):
+            save(board, 'nowhere')
+        self.assertFalse(os.path.exists('nowhere'))
+        # A folder that cannot be made is told, and the session goes on.
+        board = Board()
+        board.runs, board.pages = [run(1, a, 1)], {1: a}
+        with tempfile.NamedTemporaryFile() as file, self.assertRaisesRegex(h.Refused, '^save: '):
+            save(board, file.name)
+        self.assertTrue(board.on)
+
+    def test_kept_tracking_is_gone(self):
+        """It has ended by itself while nobody was there, or that machine has started anew."""
+        for state, want in (((1, 1, 0), None), ((1, 0, 5), 'refused leave: gone: the tracking, too much time'),
+                            ((0, 0, 0), 'refused leave: gone: the tracking. That machine has started anew, or somebody else had a session')):
+            board = Board()
+            board.watch, board.track[:3] = (5, 0, 0x5000) + (0,) * 20, state
+            code, lines = self.main(board, 'watch 0x5000', 'track', 'leave --keep 0')
+            self.assertEqual((code, lines[-1]), (1, want) if want else (0, 'session again exits=77'), state)
 
     def test_sites_of_a_watch(self):
         """`unwatch` takes the sites with --view down, as ordered, so `records` does not complain of them. If the
@@ -456,7 +602,7 @@ class HvOrderTest(unittest.TestCase):
     def test_replay(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, 'raw')
-            hello = h.frame(h.HELLO | 0x80, 1, struct.pack('<6Q', 3, 15, 2, 1000, 5000, 77))
+            hello = h.frame(h.HELLO | 0x80, 1, struct.pack('<6Q', 4, 15, 2, 1000, 5000, 77))
             hit = h.frame(h.RECORD | 0x80, 2, struct.pack('<2Q', 0, 0) + record())
             for damage, code in ((0, 0), (4, 1)):
                 with open(path, 'wb') as file:
@@ -582,9 +728,12 @@ class HvOrderTest(unittest.TestCase):
 
         for short, command, length in ((h.HELLO, 'state', 0), (h.STATE, 'state', 0), (h.ARM, 'arm 1 2', 0), (h.SITE, 'site 0', 0),
                                        (h.RECORD, 'records', 0), (h.WATCH, 'watch 1', 0), (h.WATCHING, 'watching', 0),
-                                       (h.WATCHING, 'watching', 48)):  # cut in the middle of a processor
+                                       (h.WATCHING, 'watching', 48),  # cut in the middle of a processor
+                                       (h.TRACK, 'track', 0), (h.TRACKING, 'tracking', 200), (h.OPENED, 'tracking', 90),
+                                       (h.CAUGHT, 'caught', 100)):
             board = Short()
             board.short, board.body = short, bytes(length)
+            board.track[6] = 1  # a record, or `caught` would not ask for it
             self.assertEqual(self.main(board, command)[0], 1, (command, length))
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, 'raw')
