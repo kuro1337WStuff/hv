@@ -32,7 +32,9 @@ static void ip_track_line(const IpCpu *c, uint32_t over, const IpTrackSeen *seen
     ip_field(":OPENED=", seen->opened); ip_field(":FRAMES=", seen->frames); ip_field(":PAGES=", pages); ip_out("\r\n");
 }
 
-/** Read a page of the guest into `stage`, with every processor outside the guest.
+/** Read a page of the guest into `stage`, with every processor outside the guest. The type that the guest's
+ * PAT gives the page hides no write from this one: memory that is WB for the host is CD or WC+ where the guest
+ * does not cache it, accesses to both snoop the caches, and #VMEXIT flushes the write combiners (p. 1040).
  * @return 0: it cannot be read (ip_guest_word()). */
 static int ip_track_stage(IpCpu *c, uint64_t frame, uint8_t hash[32])
 {
@@ -89,20 +91,35 @@ static void ip_track_note(IpCpu *c, IpTrackFrame *p, IpTrackRecord *r)
     else ++p->lost;
 }
 
-/** Close an opening: look at the page once more, and take the right to run away.
- * @return as ip_track_put(). */
-static const char *ip_track_shut(IpCpu *c, IpTrackOpening *o, BOOLEAN *flush)
+/** The end of an opening: look at the page once more. Its rights are the caller's work. */
+static void ip_track_last(IpCpu *c, IpTrackOpening *o)
 {
-    IpHv *hv = ip_hv;
-    IpTrack *t = hv->track;
-    const uint64_t frame = o->frame;
+    IpTrack *t = ip_hv->track;
     IpTrackRecord r;
     __movsb((unsigned char *)&r, (const unsigned char *)&o->from, sizeof r);
     IpTrackFrame *p = ip_track_close(t, o, __rdtsc());
     r.tsc = __rdtsc() + ip_vmcb64(c->vmcb, 0x050);
     r.why = IpTrackClosed;
     ip_track_note(c, p, &r);
-    return ip_track_put(&hv->map, &hv->view, t, frame, IpTrackWritten, flush);
+}
+/** Close an opening, and take the right to run away.
+ * @return as ip_track_put(). */
+static const char *ip_track_shut(IpCpu *c, IpTrackOpening *o, BOOLEAN *flush)
+{
+    IpHv *hv = ip_hv;
+    const uint64_t frame = o->frame;
+    ip_track_last(c, o);
+    return ip_track_put(&hv->map, &hv->view, hv->track, frame, IpTrackWritten, flush);
+}
+/** End the tracking, with every other processor outside the guest. What came into a page that is still
+ * open has no other look than this one. */
+static void ip_track_stop(IpCpu *c, IpTrackOver over, BOOLEAN *flush)
+{
+    IpHv *hv = ip_hv;
+    IpTrack *t = hv->track;
+    for (unsigned i = 0; i < IpTrackOpenings; ++i)
+        if (t->opening[i].frame) ip_track_last(c, &t->opening[i]);
+    ip_track_end(&hv->map, &hv->view, t, over, flush);
 }
 
 /** The work is done: end the tracking if it has to, and let everybody in again.
@@ -117,7 +134,7 @@ static void ip_track_give(IpCpu *c, uint64_t begin, IpTrackOver over, BOOLEAN fl
     if (ip_track_spent(t, now, now - begin) && over == IpTrackOn) over = IpTrackOverBusy;
     if (over != IpTrackOn) {
         if (hv->cpus > 1 && !hv->board.closed) ip_map_close(c);
-        ip_track_end(&hv->map, &hv->view, t, over, &flush);
+        ip_track_stop(c, over, &flush);
     }
     const uint32_t number = t->number, pages = t->pages;
     __movsb((unsigned char *)&seen, (const unsigned char *)&t->seen, sizeof seen);
@@ -239,7 +256,7 @@ static const char *ip_track_order(IpCpu *c, uint64_t keep)
         ip_view_sync(&hv->map, &hv->view);
         ip_track_begin(t, (IpTrackKeep)keep, hv->clock.hz, __rdtsc());
         ip_track_deny(&hv->map, &hv->view, t, &flush);
-    } else ip_track_end(&hv->map, &hv->view, t, IpTrackOverOrder, &flush);
+    } else ip_track_stop(c, IpTrackOverOrder, &flush);
     const uint32_t number = t->number, pages = t->pages;
     __movsb((unsigned char *)&seen, (const unsigned char *)&t->seen, sizeof seen);
     ip_map_done(flush);

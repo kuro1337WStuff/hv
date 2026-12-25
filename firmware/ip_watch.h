@@ -38,7 +38,7 @@ static const char *ip_watch(IpCpu *c, const uint64_t top[IpViewTops], IpViewOver
 #if HV_TRACKS
         /* First, while W still has the watched tables. It is on during a watch only. */
         if (hv->track->on) {
-            ip_track_end(&hv->map, &hv->view, hv->track, IpTrackOverWatch, &flush);
+            ip_track_stop(c, IpTrackOverWatch, &flush);
             __movsb((unsigned char *)&tracked, (const unsigned char *)&hv->track->seen, sizeof tracked);
             number = hv->track->number;
             tables = hv->track->pages;

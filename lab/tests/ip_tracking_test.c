@@ -338,6 +338,23 @@ static int check_openings(void)
     clock_now = store.opening[0].last;
     ip_track_look(&two);
     CHECK(!strcmp(steps, "tcGf") && !store.opens && !store.seen.records && !wrong);
+
+    /* The tracking ends while a page is open, by an order or by itself: what came into it has its record. */
+    for (unsigned busy = 0; busy < 2; ++busy) {
+        OK(fresh(2));
+        OK(begin(IpTrackKeepFirst));
+        OK(open_page(3));
+        ram[Code][1] = 77;
+        memset(steps, 0, sizeof steps);
+        if (busy) {
+            slow = 5 * Hz;
+            CHECK(fault(&two, frame_of(1), LINEAR + 0x1000, Fetch) == 1);
+        } else CHECK(!ip_track_order(&one, 0) && !strcmp(steps, "tcrGf"));
+        CHECK(!store.on && store.over == (uint32_t)(busy ? IpTrackOverBusy : IpTrackOverOrder) && !store.opens && !wrong);
+        r = ip_track_next(&store, 2 + busy);
+        CHECK(r && r->why == IpTrackClosed && r->frame == frame_of(0) && store.seen.changed == 1);
+        CHECK(((const uint64_t *)ip_track_copy(&store, r->copy))[1] == 77);
+    }
     return 0;
 }
 
