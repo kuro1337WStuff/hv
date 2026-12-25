@@ -234,6 +234,12 @@ static int check_rests(void)
     send(IpSerialHello, 0, 0, 0);
     for (unsigned n = 0; n < 200 && !board.line.session.on; ++n) { ticks += IP_SERIAL_LOOK; step(); }
     CHECK(board.line.session.on && board.knocks == 2 && !pc.lost && !board.line.session.damaged);
+    /* A session that ends by itself takes its sites down as well, in a look without any order. */
+    while (ip_serial_waits(&board.line)) step();
+    const uint64_t before = stood;
+    ticks += IP_SERIAL_QUIET;
+    step();
+    CHECK(!board.line.session.open && stood == before + slow && ip_serial_rests(&board.line, ticks));
     return 0;
 }
 

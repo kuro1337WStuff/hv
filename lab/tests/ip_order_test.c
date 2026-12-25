@@ -239,6 +239,9 @@ static int check_rest(void)
     CHECK(!ip_serial_rests(&l, start + 300) && !ip_serial_rests(&l, start + 100000));
     ip_serial_rest(&l, start + 400, start + 400);
     CHECK(!ip_serial_rests(&l, start + 400));
+    const uint64_t late = ~0ull - 200;                             /* and here in the middle of the pause */
+    ip_serial_rest(&l, late, late + 150);
+    CHECK(ip_serial_rests(&l, late + 150) && ip_serial_rests(&l, late + 299) && !ip_serial_rests(&l, late + 300));
     return 0;
 }
 

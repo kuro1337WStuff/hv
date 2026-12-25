@@ -662,6 +662,7 @@ class HvOrderTest(unittest.TestCase):
             board, new = Board(), os.path.join(folder, 'new')
             for span in ('0..0', '0x1000..0x1000', '0x1001..0x1001', '0x2000..0x1000', '0..0x10000000000000000', '5..0x10000000000000000',
                          '0x1000..0x10000000000001000', '-0x2000..0x1000'):
+                board.parts = [part(1, 0x1000, 0x2000)]  # for an order that must not come
                 self.assertIn('FROM..TO', self.copying(board, f'copy {PROCESS:#x} {span} "{new}"'), span)
             self.assertFalse(self.holds(board) or os.path.exists(new))
             board.parts = [part(1, 2**64 - 0x2000, 2**64)]
@@ -673,8 +674,8 @@ class HvOrderTest(unittest.TestCase):
         """Files that are not as they were written are named, and nobody goes on with them."""
         line = f'copy {PROCESS:#x} 0x10000..0x20000 "%s"'
         longer = lambda text: text + 'x' * 0x1000
-        damages = {'in a line': ('part-2.txt', lambda text: text[:text.rindex(' rights=')]),
-                   'without its last end': ('part-1.txt', str.rstrip),
+        damages = {'without its last end': ('part-1.txt', str.rstrip),
+                   'in a line': ('part-2.txt', lambda text: text[:text.rindex(' rights=')]),
                    'between two lines': ('part-1.txt', lambda text: text[:text.rindex('\n', 0, -1) + 1]),
                    'behind the first line': ('part-2.txt', lambda text: text[:text.index('\n') + 1]),
                    'empty': ('part-2.txt', lambda text: ''),
