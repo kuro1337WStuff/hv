@@ -162,7 +162,7 @@ static void test_damage(void)
     for (uint32_t bit = 0; bit < 8 * bytes; ++bit) {
         memcpy(bad, good, bytes);
         bad[bit / 8] ^= 1 << (bit & 7);
-        if (take_from(bad, bytes, &other) != IpLinkDrop || !unchanged()) printf("bit %u is taken\n", bit), failed = 1;
+        if (take_from(bad, bytes, &other) != IpLinkDrop || !unchanged()) printf("failed: bit %u is taken\n", bit), failed = 1;
     }
     CHECK(link_.forged + link_.shape == 8 * bytes && !link_.old);
     memcpy(bad, good, bytes);
@@ -180,7 +180,7 @@ static void test_damage(void)
         bad[wrong[i].at] = wrong[i].value;
         sign(bad, bytes);
         const uint32_t shape = link_.shape;
-        if (take_from(bad, bytes, &other) != IpLinkDrop || link_.shape != shape + 1 || !unchanged()) printf("form %u is taken\n", i), failed = 1;
+        if (take_from(bad, bytes, &other) != IpLinkDrop || link_.shape != shape + 1 || !unchanged()) printf("failed: form %u is taken\n", i), failed = 1;
     }
     for (uint32_t body = 0; body < 8 * 4; ++body) {
         if (body && !(body & 7)) continue;
@@ -233,7 +233,7 @@ static void test_pieces(void)
                 got += n - IpLinkHead;
             }
             if (count != pieces || got != bytes || memcmp(whole, answer, bytes)) {
-                printf("answer of %u in pieces of %u is wrong\n", bytes, piece[p]);
+                printf("failed: answer of %u in pieces of %u\n", bytes, piece[p]);
                 failed = 1;
                 return;
             }

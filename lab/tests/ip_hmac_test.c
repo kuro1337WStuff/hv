@@ -4,6 +4,8 @@
  * From the repository root: cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_hmac_test.c && ip_hmac_test.exe */
 #include <stdio.h>
 #include <string.h>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #include <intrin.h>
 #include "../../firmware/ip_hmac.h"
 
@@ -96,6 +98,35 @@ static void test_same(void)
     }
 }
 
+/** @return 1: the comparison came to its end; 0: it read where nobody may. */
+static __declspec(noinline) int ends(const uint8_t *a, const uint8_t *b)
+{
+    __try {
+        (void)ip_hmac_same(a, b);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+/** It does not stop at a difference: all bytes differ, only the first `n` can be read, and it reads on. */
+static void test_same_reads_all(void)
+{
+    uint8_t *page = VirtualAlloc(0, 8192, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE), full[IpHmacBytes];
+    DWORD old;
+    if (!page || !VirtualProtect(page + 4096, 4096, PAGE_NOACCESS, &old)) {
+        puts("failed: no memory for the test");
+        failed = 1;
+        return;
+    }
+    memset(page, 0x55, 4096);
+    memset(full, 0xaa, sizeof full);
+    for (unsigned n = 1; n < IpHmacBytes; ++n) {
+        CHECK(!ends(page + 4096 - n, full) && "the first is read to its end");
+        CHECK(!ends(full, page + 4096 - n) && "the second is read to its end");
+    }
+    CHECK(ends(page + 4096 - IpHmacBytes, full) && ends(full, page + 4096 - IpHmacBytes));
+}
+
 /* What is left of the key. The same computation runs with two keys, on a stack that was painted alike.
  * A byte that differs behind it depends on the key, in whatever form. Nothing else may differ between the
  * two runs, or a register that is saved on the stack would show it: so both copy to the same place, and
@@ -143,6 +174,7 @@ int main(void)
     test_vectors();
     test_lengths();
     test_same();
+    test_same_reads_all();
     test_nothing_left();
     if (!failed) puts("ip_hmac_test: ok");
     return failed;
