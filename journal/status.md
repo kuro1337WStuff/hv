@@ -64,7 +64,7 @@
 
 **[Trial 534 · A Windows that starts only from our write-protected medium](trials/534.md).** Its start files are on one ISO behind our loader, and the PC's disk has no system partition. It runs on when the ISO is taken out, and without the ISO nothing starts.
 
-**[Trial 528 · The look program asks about the IOMMU](trials/528.md).** The program that only reads a machine now says what the hypervisor could do with its IOMMU. [Trial 529](trials/529.md) is the rehearsal with Windows behind it. Since [552](trials/552.md) it waits at its stops with the serial card too.
+**[Trial 528 · The look program asks about the IOMMU](trials/528.md).** The program that only reads a machine now says what the hypervisor could do with its IOMMU. [Trial 529](trials/529.md) is the rehearsal with Windows behind it. Since [552](trials/552.md) it waits at its stops with the serial card too. Joined with the network link it is trial [558](trials/558.md).
 
 **[Trial 527 · A refusal that never starts Windows](trials/527.md).** With a port that is the hypervisor's alone, the loader looks for everything that could start another system. If it finds something it refuses, says why and stays, for ten minutes in one of the boots.
 
