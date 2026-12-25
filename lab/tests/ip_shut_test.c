@@ -97,6 +97,8 @@ static void check_way(void)
     IpShut s;
     deep();
     CHECK(!ip_shut_class(&l, 0x0200, 0, &s) && s.places == 2 && s.place[1].at == PLACE(4, 5, 0));
+    CHECK(ip_shut_bridge(&s, PLACE(3, 0, 0)) && ip_shut_bridge(&s, PLACE(0, 2, 1)));
+    CHECK(!ip_shut_bridge(&s, PLACE(0, 2, 0)) && !ip_shut_bridge(&s, PLACE(4, 5, 0)) && !ip_shut_bridge(&s, PLACE(4, 4, 0)));
     CHECK(s.bridges == 2 && s.bridge[0] == PLACE(3, 0, 0) && s.bridge[1] == PLACE(0, 2, 1));
     CHECK(!ip_shut_place(&s, PLACE(3, 0, 0)) && !ip_shut_place(&s, PLACE(0, 2, 1)) && !ip_shut_place(&s, PLACE(4, 4, 0)));
     deep(); l.f[1].buses = 9u << 16 | 7 << 8 | 3; /* nobody names bus 4 */

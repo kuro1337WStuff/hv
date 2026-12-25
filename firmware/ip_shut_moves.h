@@ -28,6 +28,7 @@
 #define HV_IP_SHUT_MOVES_H
 #include <intrin.h>
 #include "ip_look_link.h"    /* ip_link_base(), IpLinkSleep */
+#include "ip_smp.h"          /* IpSmpCpu */
 #include "stock_exit_ioio.h" /* StockIoio */
 
 /* ---- bus numbers ---- */
@@ -44,6 +45,22 @@ static inline const char *ip_shut_bus_write(uint32_t offset, uint32_t bytes, uin
         if (n < 3 && ((value >> 8 * i ^ buses >> 8 * n) & 0xff)) return "LINK BUSES MOVED";
     }
     return 0;
+}
+/** The same for a write that touches CFCh to CFFh. It may begin below them.
+ *
+ * Bits 27:24 of CF8h are more of the register number (PPR p. 42), and a machine that does not know
+ * them writes the register without them. So they are left out here: a write that would change a bus
+ * number on either machine is judged as one.
+ * @param address what CF8h holds, with bit 31 set and the place of a visible bridge.
+ * @return NULL, or "LINK BUSES MOVED". */
+static inline const char *ip_shut_port_write(uint32_t address, uint32_t port, uint32_t bytes, uint32_t value, uint32_t buses)
+{
+    const char *why = 0;
+    for (uint32_t i = 0; i < bytes && !why; ++i) {
+        const uint32_t n = port + i - 0xcfc;
+        if (n < 4) why = ip_shut_bus_write((address & 0xfc) + n, 1, value >> 8 * i & 0xff, buses);
+    }
+    return why;
 }
 /** Can this store be carried out in configuration space? Not one that crosses a doubleword, whose
  * result is undefined (PPR p. 41).
@@ -115,6 +132,24 @@ static inline const char *ip_shut_sleep(const char *why, const IpLinkSleep *from
     return 0;
 }
 
+/** Do the I/O traps of one processor raise an SMI for an access that exits here? The hypervisor makes
+ * that access with GIF = 0, and such an SMI would be lost (APM p. 1023). The registers are described
+ * at ip_pci_trapped() (PPR p. 208).
+ * @param trap C001_0050h to 54h; 0 for one that it does not have.
+ * @return NULL, or "LINK SLEEP". */
+static inline const char *ip_shut_sleep_trapped(const uint64_t trap[5], const IpShutSleep *s)
+{
+    if (!(trap[4] >> 15 & 1)) return 0;
+    for (unsigned n = 0; n < 4; ++n) {
+        if (!(trap[4] >> (2 * n + 1) & 1) || !(trap[n] >> 62) || (trap[n] >> 61 & 1)) continue;
+        const uint32_t compared = 0xff000000u | (uint32_t)(trap[n] >> 32 & 0xffffff);
+        for (uint32_t i = 0; i < s->blocks; ++i)
+            for (uint32_t k = 0; k < 4; ++k) /* four bytes at port - 2 reach port + 1 */
+                if (!(((s->port[i] + 1u - k) ^ (uint32_t)trap[n]) & compared)) return "LINK SLEEP";
+    }
+    return 0;
+}
+
 /** Let the upper byte of PM1 control exit. An access exits if any of its ports is set (APM p. 1001),
  * so a word does; a write of the lower byte alone, which cannot ask for sleep, passes.
  * @param map as ip_iopm_build() left it. */
@@ -150,6 +185,19 @@ static inline IpShutPm1 ip_shut_pm1(IpShutSleep *s, uint32_t block, const StockI
     (void)_InterlockedExchange64(&s->asked[block], IP_SHUT_ASKED | (int64_t)io->bytes << 48 | (int64_t)io->port << 32 | value);
     for (uint32_t i = 0; i < s->blocks; ++i) if (!s->asked[i]) return IpShutKept;
     return IpShutSleeps;
+}
+
+/** Behind ip_others_stop(): a processor that may still run the guest, or carry something out for it.
+ * One that the guest never started, or that waits for its real INIT, does neither, and never says
+ * that it has stopped.
+ * @param me the caller.
+ * @return its number, or `count`. */
+static inline uint32_t ip_shut_running(const IpSmpCpu *cpu, uint32_t count, uint32_t me)
+{
+    uint32_t i = 0;
+    for (; i < count; ++i)
+        if (i != me && (cpu[i].inside || cpu[i].state == IpSmpGuest || cpu[i].state == IpSmpLeaving)) break;
+    return i;
 }
 
 /** With every other processor out of the guest: does it want to come back? Before S1 to S4 it sets a

@@ -37,6 +37,27 @@ static void check_buses(void)
     CHECK(is(ip_shut_store_fits(0x1b, 2), "PCI STORE FORM"));
 }
 
+/** The same by CF8h and CFCh, with every width at every port from which it reaches CFCh to CFFh. */
+static void check_bus_ports(void)
+{
+    enum { Buses = 0x40020200 };
+    const uint32_t bridge = 0x80008800u;
+    for (uint32_t bytes = 1; bytes <= 4; bytes *= 2)
+        for (uint32_t port = 0xcfd - bytes; port < 0xd00; ++port)
+            for (uint32_t changed = 0; changed < bytes; ++changed) {
+                uint32_t value = 0;
+                for (uint32_t i = 0; i < bytes; ++i)
+                    if (port + i - 0xcfc < 4) value |= ((uint32_t)Buses >> 8 * (port + i - 0xcfc) & 0xff) << 8 * i;
+                const uint32_t other = value ^ 0x80u << 8 * changed;
+                CHECK(!ip_shut_port_write(bridge | 0x18, port, bytes, value, Buses));
+                CHECK(!ip_shut_port_write(bridge | 0x18, port, bytes, other, Buses) == !(port + changed - 0xcfc < 3));
+                CHECK(!ip_shut_port_write(bridge | 0x1c, port, bytes, other, Buses));
+            }
+    /* Bits 27:24 may be ignored, and bits 1:0 are reserved (PPR p. 42). */
+    CHECK(is(ip_shut_port_write(bridge | 0x01000018, 0xcfc, 4, 0x40030300, Buses), "LINK BUSES MOVED"));
+    CHECK(is(ip_shut_port_write(bridge | 0x1b, 0xcfc, 1, 1, Buses), "LINK BUSES MOVED"));
+}
+
 /* ---- C001_0058h ---- */
 static void entry(uint8_t *at, uint64_t base, unsigned segment, unsigned first, unsigned last)
 {
@@ -161,6 +182,47 @@ static void check_writes(void)
     s.asked[0] = s.asked[1] = 0; /* in the other order */
     CHECK(ip_shut_pm1(&s, 1, &b, 0x3001) == IpShutKept && ip_shut_pm1(&s, 0, &a, 0x3801) == IpShutSleeps);
 }
+/** C001_0050h to 54h (PPR p. 208): address in 31:0, mask in 55:32, configuration 61, write 62. */
+static void check_traps(void)
+{
+    const uint64_t whole = UINT64_C(0xffffff) << 32, write = UINT64_C(1) << 62;
+    const IpShutSleep one = {1, {0x444}}, two = {2, {0x444, 0x544}};
+    uint64_t trap[5] = {0, 0, write | whole | 0x445, 0, 1 << 15 | 1 << 5};
+    for (uint32_t port = 0x440; port < 0x44a; ++port) { /* four bytes from 442h on reach 445h */
+        trap[2] = write | whole | port;
+        CHECK(!ip_shut_sleep_trapped(trap, &one) == !(port >= 0x442 && port <= 0x445));
+    }
+    trap[2] = write | whole | 0x545;
+    CHECK(!ip_shut_sleep_trapped(trap, &one) && is(ip_shut_sleep_trapped(trap, &two), "LINK SLEEP"));
+    trap[2] = write | (whole & ~(UINT64_C(0xff) << 32)) | 0x400; /* the low byte is masked */
+    CHECK(is(ip_shut_sleep_trapped(trap, &one), "LINK SLEEP"));
+    trap[2] = UINT64_C(1) << 63 | whole | 0x445;                 /* a trap for reads: they exit too */
+    CHECK(is(ip_shut_sleep_trapped(trap, &one), "LINK SLEEP"));
+    trap[2] = whole | 0x445;
+    CHECK(!ip_shut_sleep_trapped(trap, &one));                   /* neither reads nor writes */
+    trap[2] = write | UINT64_C(1) << 61 | whole | 0x445;
+    CHECK(!ip_shut_sleep_trapped(trap, &one));                   /* a configuration access */
+    trap[2] = write | whole | 0x445;
+    trap[4] = 1 << 15 | 1 << 3;
+    CHECK(!ip_shut_sleep_trapped(trap, &one));                   /* another one is on */
+    trap[4] = 1 << 5;
+    CHECK(!ip_shut_sleep_trapped(trap, &one));                   /* all are off */
+}
+static void check_running(void)
+{
+    static const struct { IpSmpState state; int runs; } row[] = {
+        {IpSmpForeign, 0}, {IpSmpInited, 0}, {IpSmpStarting, 0}, {IpSmpGuest, 1}, {IpSmpLeaving, 1},
+        {IpSmpReady, 0}, {IpSmpReset, 0}, {IpSmpStopped, 0}};
+    static IpSmpCpu cpu[4];
+    for (unsigned i = 0; i < sizeof row / sizeof row[0]; ++i)
+        for (uint32_t n = 0; n < 4; ++n) {
+            memset(cpu, 0, sizeof cpu);
+            cpu[n].state = row[i].state;
+            CHECK(ip_shut_running(cpu, 4, 1) == (row[i].runs && n != 1 ? n : 4));
+            cpu[n].inside = 1; /* in whatever state */
+            CHECK(ip_shut_running(cpu, 4, 1) == (n != 1 ? n : 4));
+        }
+}
 static void check_vectors(void)
 {
     uint8_t facs[64] = {'F', 'A', 'C', 'S', 64};
@@ -177,10 +239,13 @@ static void check_vectors(void)
 int main(void)
 {
     check_buses();
+    check_bus_ports();
     check_base();
     check_offer();
     check_ports();
     check_writes();
+    check_traps();
+    check_running();
     check_vectors();
     if (failures) return 1;
     puts("ip_shut_moves: all checks passed");

@@ -108,6 +108,13 @@ static inline int ip_shut_place(const IpShut *s, uint32_t at)
     return 0;
 }
 
+/** Is the function at this place a visible bridge on the way? */
+static inline int ip_shut_bridge(const IpShut *s, uint32_t at)
+{
+    for (uint32_t i = 0; i < s->bridges; ++i) if (s->bridge[i] == at) return 1;
+    return 0;
+}
+
 /* ---- the memory ranges ---- */
 /** Does [base, base + bytes) touch a closed range? */
 static inline int ip_shut_touches(const IpShut *s, uint64_t base, uint64_t bytes)
