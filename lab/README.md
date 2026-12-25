@@ -888,7 +888,7 @@ The hypervisor listens from the start, so `hvorder.py` can come and go. The pric
 
 The port has to be one that carries bytes both ways: a serial cable, `tcp:host:port`, or the named pipe of a virtual machine. A virtual port that writes to a file only shows the log.
 
-`link:FILE --state FOLDER` in the place of the port takes a network cable between the two machines, for an image that takes its orders in packets. FILE is the text file with the addresses that also stands on the medium of that machine as `hvlink.txt` (`firmware\ip_link_file.h`). That machine sends its key once, at its start and before Windows runs, so `hvorder.py` has to wait for it then; FOLDER keeps the key for the next time. Its last line, `log gaps=N missing=N`, says how often text of the log is missing. So far only images for tests without an operating system take packets.
+`link:FILE --state FOLDER` in the place of the port takes a network cable between the two machines, for an image that takes its orders in packets. FILE is the text file with the addresses that also stands on the medium of that machine as `hvlink.txt` (`firmware\ip_link_file.h`). That machine sends its key once, at its start and before Windows runs, so `hvorder.py` has to wait for it then; FOLDER keeps the key for the next time. Its last line, `log gaps=N missing=N`, says how often text of the log is missing. The image of `inplace port-<ID> link packets` takes its orders this way while Windows runs. If nobody answers for a minute at its start, it starts nothing, and that machine resets itself and tries again.
 
 `lab\guest\build_hvcalls.cmd` builds `build\hvcalls.exe` for a test in Windows. It gives no order and knows of no hypervisor: it calls one exported function with consecutive numbers and prints how many calls it has made. The hits of a site at `target`, less the interrupted ones, have to be the calls since it was armed, and RCX in the records has to count up.
 
@@ -903,6 +903,8 @@ The port has to be one that carries bytes both ways: a serial cable, `tcp:host:p
 ```
 build\tools\packenv\Scripts\python.exe -B lab\make_cd.py hvmedium build\IPLINK-10d38086.EFI hv-medium.iso
 ```
+
+With the word `packets` behind `link` the loader is `build\IPLINKN-<ID>.EFI`, and the hypervisor takes its orders over that port. Then `hvlink.txt` with the addresses of both ends has to be in the root of the folder (`hvmedium\hvlink.txt`) before the medium is made: it is copied with the other files, and without it the loader refuses with `LINK NO ADDRESSES`.
 
 It prints the SHA-256 of the ISO and never writes over one that is there. What is on the CD, and why the loader is in one of its file systems only, is at the top of `make_cd.py`.
 

@@ -16,7 +16,8 @@ from lab import make_cd
 
 LOADER, WINDOWS = b'our loader', b'the boot manager of Windows'
 KEPT = {'/efi/microsoft/boot/hvbootmg.efi': WINDOWS, '/efi/microsoft/boot/bcd': bytes(range(256)) * 97,
-        '/efi/microsoft/boot/de-de/bootmgr.efi.mui': b'text', '/efi/microsoft/recovery/bcd': b'another BCD'}
+        '/efi/microsoft/boot/de-de/bootmgr.efi.mui': b'text', '/efi/microsoft/recovery/bcd': b'another BCD',
+        '/hvlink.txt': b'the addresses that the loader reads in the root of its volume'}
 OF_WINDOWS = {'/system volume information/wpsettings.dat': b'1', '/$recycle.bin/desktop.ini': b'2'}
 SECTOR = 2048
 

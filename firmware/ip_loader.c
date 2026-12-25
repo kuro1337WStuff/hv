@@ -650,6 +650,14 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     if (why) return why;
 #endif
     screen("HV:IP: taking over the machine\r\n");
+#if HV_IP_PACKETS == 1
+    /* Behind the entry nothing reaches the screen, so what to do about LINK NO PC stands here before it can happen:
+     * ip_link_port_key() waits for a minute, and the stop behind it resets the machine after another one. */
+    screen("Waiting up to a minute for the second PC, which gets its key over the network cable now.\r\n"
+           "If nothing goes on here, the second PC has not answered, and nothing is started. What to do:\r\n"
+           "start hvorder.py on the second PC, and look at the cable and at the addresses in hvlink.txt.\r\n"
+           "This PC resets itself about two minutes from now and then tries again.\r\n");
+#endif
     ip_field("HV:IP:ENTER:RIP=", (uint64_t)IpTakeOver); ip_field(":ARRIVE=", c->start.arrive); ip_out("\r\n");
     ip_hv = hv;
     why = ip_image_copy((uint8_t *)block, image, &im, (uint64_t)image, block);

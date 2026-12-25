@@ -286,6 +286,15 @@ static const char *link_advice(const char *name)
     if (ip_look_same(name, "LINK NO DEVICE"))
         return "The hypervisor's network port was not found.\r\n"
                "What to do: look whether it is switched off in the firmware's setup.\r\n";
+#if HV_IP_PACKETS
+    if (ip_look_same(name, "LINK NO ADDRESSES") || ip_look_same(name, "LINK ADDRESSES WRONG"))
+        return "The file hvlink.txt with the addresses of the network cable is missing on the start medium,\r\n"
+               "or a line of it is wrong. The log has the number of that line.\r\n"
+               "What to do: correct the file on the second PC, and make the medium again.\r\n";
+    if (ip_look_same(name, "NET CARD") || ip_look_same(name, "NET BAR"))
+        return "The hypervisor has no driver for this network port, or the firmware gave it no addresses.\r\n"
+               "What to do: use the network card that this medium was made for.\r\n";
+#endif
     return "What to do: write down the name above, and look it up on the second PC.\r\n";
 }
 /** Stay. A return is an Exit() with our status (p. 286), and no status keeps the firmware from going on: it
