@@ -738,6 +738,21 @@
 #error hv_config.h: HV_IP_COST is built with HV_INPLACE = 1 and no other variant
 #endif
 
+/** The program for the network port alone (`build.cmd inplace net`, ip_net_echo.c): no hypervisor. It takes
+ * the port from the firmware, answers ARP and UDP for a time and gives it back. 1: as it is. 2: the
+ * negative `net-in-use`: nobody asks the firmware's driver to go, and it has to stop with LINK IN USE. */
+#ifndef HV_IP_NET
+#define HV_IP_NET 0
+#endif
+#if HV_IP_NET < 0 || HV_IP_NET > 2
+#error hv_config.h: HV_IP_NET is 0 to 2
+#endif
+#if HV_IP_NET && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
+                  HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
+                  HV_IP_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_COST)
+#error hv_config.h: HV_IP_NET is built with HV_INPLACE = 1 and no other variant
+#endif
+
 /** The in-place hypervisor that closes everything around a PCI device of its own, not only its pages
  * of configuration space: ip_shut.h and ip_shut_moves.h, which also say what stays open. The device
  * is the one of HV_IP_HIDE_CLASS. 1: for the system on the disk. 2: beneath the fixture, which tries
@@ -899,6 +914,7 @@ enum {
  * with a second nested root, CDh to CFh and C2h its negatives (HV_IP_VIEW 1 to 5); B9h the one that
  * copies written pages, BAh to BCh its negatives (HV_IP_TRACK 1 to 4); B6h the one that copies a
  * process, B7h and B8h its negatives (HV_IP_COPY 1 to 3);
+ * C0h the program for the network port alone, C1h its negative (HV_IP_NET 1 and 2);
  * A3h the in-place hypervisor that closes everything around its device, A4h the same beneath its
  * fixture, A5h to A9h the negatives and AAh to ADh the guests that do what is forbidden
  * (HV_IP_LINK 1 to 11); AEh and AFh A3h and ADh with HV_FAULT_IP 19. */
@@ -975,6 +991,8 @@ enum {
 #define HV_CFG_FIXTURE (0xb8 + HV_IP_TRACK)
 #elif HV_IP_COPY
 #define HV_CFG_FIXTURE (0xb5 + HV_IP_COPY)
+#elif HV_IP_NET
+#define HV_CFG_FIXTURE (0xbf + HV_IP_NET)
 #elif HV_IP_COST
 #define HV_CFG_FIXTURE 0xef
 #elif HV_INPLACE
