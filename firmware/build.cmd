@@ -37,6 +37,10 @@ set "VIEW="
 set "TRACK="
 set "IP_COST="
 set "BOOT_MANAGER="
+set "BOOT_NAME=bootmgfw.efi"
+set "LINK_START="
+set "STARTER="
+set "TWO_NAMES="
 rem inplace: the in-place hypervisor and its fixture (:inplace_config below).
 if /i "%~1"=="inplace" (call :inplace_config %* || exit /b 1)
 rem l1-stock-uefi: preset, fixture and component switches (:stock_config below).
@@ -402,6 +406,11 @@ for %%s in (%EXTRA_C%) do call :extra_c %%s || exit /b 1
 cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\%EFI%.obj firmware\%SRC%.c || exit /b 1
 link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\%EFI%.map /out:build\%EFI%.EFI build\%EFI%.obj %ASM_OBJ% %CPUID_OBJ% %EXTRA_OBJS% || exit /b 1
 if defined BOOT_MANAGER (call :inplace_fixture || exit /b 1)
+set "MEDIUM_FIRST=build\%EFI%.EFI"
+set "MEDIUM_MORE="
+if defined BOOT_MANAGER set "MEDIUM_MORE=EFI/Microsoft/Boot/%BOOT_NAME%=%BOOT_MANAGER%"
+if defined TWO_NAMES set "MEDIUM_MORE=%MEDIUM_MORE% EFI/Microsoft/Boot/bootmgfw.efi=%BOOT_MANAGER%"
+if defined STARTER (call :inplace_starter || exit /b 1)
 if defined STOCK_MODE (
   "%PACK%" firmware\w01_media.py pack build\%EFI%.EFI build\%ISO%.iso --inputs build\w01 --require-stock-pair || exit /b 1
 ) else if defined W01_MEDIA (
@@ -409,10 +418,11 @@ if defined STOCK_MODE (
 ) else if defined LINUX_MEDIA (
   "%PACK%" firmware\linux_media.py build\%EFI%.EFI build\%ISO%.iso || exit /b 1
 ) else (
-  "%PACK%" firmware\pack_iso.py build\%EFI%.EFI build\%ISO%.iso %BOOT_MANAGER% || exit /b 1
+  "%PACK%" firmware\pack_iso.py %MEDIUM_FIRST% build\%ISO%.iso %MEDIUM_MORE% || exit /b 1
 )
 set "RECORD_INPUTS="
 if defined BOOT_MANAGER set "RECORD_INPUTS=--image %BOOT_MANAGER%"
+if defined STARTER set "RECORD_INPUTS=--image %MEDIUM_FIRST%"
 if defined W01_MEDIA set "RECORD_INPUTS=--input build\w01\W01CODE.FD --input build\w01\W01VARS.FD --input build\w01_pin.h"
 if defined STOCK_MODE set "RECORD_INPUTS=--input build\w01\W01CODE.FD --input build\w01\W01VARS.FD --input build\w01_pin.h"
 if defined LINUX_MEDIA set "RECORD_INPUTS=--input build\linux-inputs\vmlinuz-virt --input build\linux-inputs\initramfs.cpio --input build\linux-inputs\cmdline.bin"
@@ -491,6 +501,16 @@ rem above it with others: the bridge stays visible (HV_IP_LINK_SHARED).
 rem off-stop in the place of link is that image, behind fixture the one of
 rem power-off, but the machine is not switched off where the guest asks for it:
 rem it stops with LINK OFF SEEN (HV_FAULT_IP=19). For the bench only.
+rem An image with one of these words starts the boot manager of its own medium
+rem under the name hvbootmg.efi, refuses if anything else here can start a
+rem system, and does not return from a refusal (ip_shut_start.h). For the bench:
+rem started is the loader of link behind a program of ours, ip_starter.c, which
+rem is BOOTX64.EFI in its place and must not get control back. refuse-returns is
+rem its negative, a loader that does return (HV_IP_LINK_START=1). driver-kept is
+rem alone on its medium and does not ask the firmware's driver to leave the
+rem device (HV_IP_LINK_START=2). two-names belongs to the fixture: the files of
+rem link, and the boot manager a second time under its old name bootmgfw.efi, as
+rem an update of the system leaves it. The loader has to refuse.
 rem A word refuse-<what> gives a loader that gets one false answer and has to
 rem refuse before it takes the machine (HV_IP_REFUSE). It is alone on its medium,
 rem build\hv-inplace-refuse-<what>.iso: the system on the disk starts afterwards.
@@ -676,6 +696,13 @@ if /i "%HIDE_NEXT%"=="sleep" set "IP_LINK=10"
 if /i "%HIDE_NEXT%"=="power-off" set "IP_LINK=11"
 if /i "%HIDE_NEXT%"=="off-stop" set "IP_LINK=1"
 if /i "%HIDE_NEXT%"=="off-stop" if /i "%~2"=="fixture" set "IP_LINK=11"
+if /i "%HIDE_NEXT%"=="started" set "LINK_START=0" & set "STARTER=1"
+if /i "%HIDE_NEXT%"=="refuse-returns" set "LINK_START=1" & set "STARTER=1"
+if /i "%HIDE_NEXT%"=="driver-kept" set "LINK_START=2"
+if /i "%HIDE_NEXT%"=="two-names" set "IP_LINK=2" & set "TWO_NAMES=1"
+if /i "%HIDE_NEXT%"=="two-names" if /i not "%~2"=="fixture" (echo two-names belongs to the fixture & exit /b 1)
+if defined LINK_START set "IP_LINK=1"
+if defined LINK_START if /i "%~2"=="fixture" (echo %HIDE_NEXT% has no fixture & exit /b 1)
 if defined IP_LINK goto :inplace_link
 if not "%HIDE_REST%"=="" (echo Unexpected inplace firmware build argument: %HIDE_REST% & exit /b 1)
 if "%HIDE_NEXT%"=="" set "HIDE_OPEN=0"
@@ -705,12 +732,17 @@ set "IP_TAG=%IP_LINK%"
 if "%IP_LINK%"=="10" set "IP_TAG=A"
 if "%IP_LINK%"=="11" set "IP_TAG=B"
 if /i "%HIDE_NEXT%"=="off-stop" set "IP_FAULT=19" & set "IP_TAG=O"
+if /i "%HIDE_NEXT%"=="started" set "IP_TAG=S"
+if /i "%HIDE_NEXT%"=="refuse-returns" set "IP_TAG=R"
+if /i "%HIDE_NEXT%"=="driver-kept" set "IP_TAG=K"
+set "BOOT_NAME=hvbootmg.efi"
 if "%LINK_SHARED%"=="0" (set "IP_TAG=L%IP_TAG%") else set "IP_TAG=M%IP_TAG%"
 set "EFI=IPLOAD%IP_TAG%"
 set "ISO=hv-inplace-hide-%HIDE_CLASS%-%HIDE_NEXT%"
 if /i "%~2"=="fixture" set "ISO=hv-inplace-fixture-hide-%HIDE_CLASS%-%HIDE_NEXT%" & set "BOOT_MANAGER=build\IPFIX%IP_TAG%.EFI"
 if "%LINK_SHARED%"=="1" set "ISO=%ISO%-shared"
 set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=%IP_FAULT% /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x%HIDE_CLASS% /DHV_IP_LINK=%IP_LINK% /DHV_IP_LINK_SHARED=%LINK_SHARED% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+if defined LINK_START if not "%LINK_START%"=="0" set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_LINK_START=%LINK_START%"
 exit /b 0
 :inplace_cost
 set "IP_FAULT=0"
@@ -718,6 +750,14 @@ set "IP_COST=1"
 set "EFI=IPCOST"
 set "ISO=hv-inplace-cost"
 set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_COST=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+exit /b 0
+rem The program in front of the loader. It is BOOTX64.EFI of the medium, and the
+rem loader is beside it under the name that ip_starter.c starts.
+:inplace_starter
+cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\IPSTART.obj firmware\ip_starter.c || exit /b 1
+link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\IPSTART.map /out:build\IPSTART.EFI build\IPSTART.obj || exit /b 1
+set "MEDIUM_FIRST=build\IPSTART.EFI"
+set "MEDIUM_MORE=EFI/BOOT/HVLOADER.EFI=build\%EFI%.EFI"
 exit /b 0
 :inplace_fixture
 ml64 /nologo /c /Fo"build\ipx_gates.obj" firmware\ip_fixture_gates.asm || exit /b 1

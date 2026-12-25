@@ -4,7 +4,8 @@
  *
  * Until IpTakeOver() every refusal leaves the machine as it was: the name on the screen and in
  * the log, the memory back, and the program returns, so that the firmware starts the operating
- * system without a hypervisor (refuse()).
+ * system without a hypervisor (refuse()). With HV_IP_LINK it does not return: an operating system
+ * without the hypervisor would find the device that belongs to it (ip_shut_start.h).
  *
  * One thing the firmware may keep: EDK II remembers the most runtime memory that was ever in use,
  * which giving it back does not lower, and can write that to a variable and reset once more before
@@ -26,7 +27,8 @@
  * behind CPU come two lines HV:IP:CPUS, what the other processors answered (ip_ask.h); behind
  * NPT comes HV:IP:HIDE if a device is hidden, and before it HV:IP:TRAPS if the firmware has I/O
  * accesses raise an SMI. A refusal can have a line of its own before its name: HV:IP:CPUS:REFUSED,
- * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:VOLUME, HV:IP:DIFFERS.
+ * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:VOLUME, HV:IP:DIFFERS. With HV_IP_LINK HV:IP:CONNECT
+ * comes behind START, and in front of MEM the lines of ip_shut_ask.h and ip_shut_start.h.
  *
  * With HV_IP_COST nothing is started: behind HV:IP:SAME come the lines of ip_cost_run.h
  * and the stop COST DONE, with the answer on the screen as well. So it also runs without a port
@@ -91,6 +93,10 @@ static void screen(const char *text)
         system_table->ConOut->OutputString(system_table->ConOut, one);
     }
 }
+
+#if HV_IP_LINK
+#include "ip_shut_start.h"
+#endif
 
 static FirmwareMap memory_map;
 /* What refuse() gives back; 0 pages: not allocated. */
@@ -348,6 +354,31 @@ static uint32_t processors_present(void)
 static void cost_turn(void) { (void)bs->SetWatchdogTimer(300, 0x10000, 0, 0); }
 #endif
 
+#if HV_IP_LINK
+static void connect_all(void);
+/** connect_all() in front of every question, for LINK WINDOWS ALONE has to see all disks, and behind
+ * port_release() a second one would give the device back to its driver through the bus above it (UEFI
+ * p. 268). A driver for serial ports meets the real log port here. What it leaves there is what the
+ * guest finds, if it is not our own setting, and the port is set up again.
+ * @return NULL, or "NO LOG PORT": behind the drivers no UART answers there any more. */
+static const char *connect_before(void)
+{
+    static IpUart ours, now;
+    ip_log_drain(&ip_log);
+    ip_log_take(&ours, ip_log.base);
+    connect_all();
+    ip_log_drain(&ip_log);
+    if (!ip_log_uart(ip_log.base)) return "NO LOG PORT";
+    ip_log_take(&now, ip_log.base);
+    const uint8_t *a = (const uint8_t *)&ours, *b = (const uint8_t *)&now;
+    unsigned same = 0;
+    while (same < sizeof now && a[same] == b[same]) ++same;
+    if (same < sizeof now) copy_bytes(&ip_log.guest, &now, sizeof now);
+    ip_log_setup(ip_log.base, ip_log.divisor);
+    return 0;
+}
+#endif
+
 /** From the first look at the machine to the first instruction as a guest. */
 static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 {
@@ -379,6 +410,10 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     for (UINTN i = 0; i < system_table->NumberOfTableEntries; ++i)
         if (same_guid(&system_table->ConfigurationTable[i].VendorGuid, &acpi20))
             rsdp = (uint64_t)system_table->ConfigurationTable[i].VendorTable;
+#if HV_IP_LINK
+    why = connect_before();
+    if (why) return why;
+#endif
     why = map_read(bs, &memory_map);
     if (!why) why = ip_acpi_find(rsdp, acpi_at, &memory_map, "APIC", &table, &len);
     if (why) return why;
@@ -446,6 +481,9 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
                              &memory_map, &hide, &way);
 #if HV_IP_LINK
     if (!why) why = shut_ask(bs, &view, rsdp, &memory_map, table, len, cpus, &hide, &link_base, &sleep);
+    /* LINK GAP and LINK TABLES belong here: ip_shut_start.h says from what file. */
+    if (!why) why = alone_ask(system_table, loaded);
+    if (!why) why = port_release(hide.shut.place[0].at); /* the first change, behind every question about it */
 #endif
     if (!why) why = ask_state(&live);
     if (!why) why = look_steady();
@@ -605,7 +643,8 @@ static VOID EFIAPI boot_services_end(EFI_EVENT event, VOID *context)
  * has no volume yet, while the rule of ip_volume.h has to see all of them. A handle that is
  * no controller is refused by the firmware, which does no harm. Called behind the entry, so
  * that a driver for serial ports meets the model of ip_uart.h and does not set up the real
- * log port anew. The line comes first: a driver that hangs is then seen as such. */
+ * log port anew; with HV_IP_LINK in front of it (connect_before()). The line comes first: a driver that
+ * hangs is then seen as such. */
 static void connect_all(void)
 {
     EFI_HANDLE *handles = 0;
@@ -622,7 +661,9 @@ static const char *boot(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL *loaded)
     static Volumes volumes;
     EFI_HANDLE child = 0;
     EFI_EVENT event = 0;
+#if !HV_IP_LINK
     connect_all();
+#endif
     const char *why = volumes_ask(bs, loaded->DeviceHandle, 0, 0, &volumes);
     ip_field("HV:IP:BOOTMGR:VOLUMES=", volumes.count); ip_field(":WITH=", volumes.with);
     if (!why) { ip_field(":PICK=", volumes.index); ip_field(":OWN=", volumes.own); }
@@ -662,6 +703,8 @@ static void screen_stop(const char *name) { screen("\r\nHV:IP:STOP="); screen(na
 
 /** A stop before the entry: the hypervisor does not start, and the machine goes on without it.
  * The card's I/O decode goes off again if it was off, behind the last text for the log.
+ * With HV_IP_LINK it stays here, with the card on for the log (link_stays()); only the negative
+ * refuse-returns goes back, HV_IP_LINK_START 1.
  * @return for EfiMain(). Not EFI_SUCCESS: after another status the boot manager goes on in
  *         BootOrder, and with EFI_SUCCESS it may stop at its menu (UEFI p. 153). */
 static EFI_STATUS refuse(const char *name)
@@ -671,12 +714,19 @@ static EFI_STATUS refuse(const char *name)
     ip_log_drain(&ip_log);
     if (own_low.pages) bs->FreePages(own_low.at, own_low.pages);
     if (own_block.pages) bs->FreePages(own_block.at, own_block.pages);
+#if HV_IP_LINK && HV_IP_LINK_START != 1
+    map_drop(bs, &memory_map);
+    (void)wait_for_key; (void)ip_card_back; /* for a loader that returns */
+    link_stays(system_table, name);
+}
+#else
     map_drop(bs, &memory_map);
     ip_card_back(card_switched);
     screen("The hypervisor did not start. Windows starts next: a key, or 20 seconds.\r\n");
     wait_for_key(system_table);
     return EFI_ABORTED;
 }
+#endif
 
 EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {

@@ -86,6 +86,6 @@ def pack(binary: Path, output: Path, root_files=(), *, esp_files=()) -> None:
 
 
 if __name__ == '__main__':
-    # A third argument is a program for the place of the disk's boot manager.
-    pack(Path(sys.argv[1]), Path(sys.argv[2]),
-         esp_files=[('EFI/Microsoft/Boot/bootmgfw.efi', Path(name).read_bytes()) for name in sys.argv[3:4]])
+    # Each further argument is <name on the medium>=<file>.
+    more = [argument.partition('=') for argument in sys.argv[3:]]
+    pack(Path(sys.argv[1]), Path(sys.argv[2]), esp_files=[(name, Path(file).read_bytes()) for name, _, file in more])

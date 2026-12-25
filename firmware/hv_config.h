@@ -758,6 +758,18 @@
 #if HV_IP_LINK_SHARED && (!HV_IP_LINK || HV_IP_LINK == 4)
 #error hv_config.h: HV_IP_LINK_SHARED is built with HV_IP_LINK, but not with the negative of the bridge
 #endif
+/** Non-zero in the negatives of what the loader does before the entry (ip_shut_start.h):
+ *   1  refuse-returns  a refusal goes back to its caller: REFUSE RETURNED, by the program that started it
+ *   2  driver-kept     the firmware's driver is not asked to leave the device: LINK IN USE */
+#ifndef HV_IP_LINK_START
+#define HV_IP_LINK_START 0
+#endif
+#if HV_IP_LINK_START < 0 || HV_IP_LINK_START > 2
+#error hv_config.h: HV_IP_LINK_START is 0 to 2
+#endif
+#if HV_IP_LINK_START && (HV_IP_LINK != 1 || HV_FAULT_IP)
+#error hv_config.h: HV_IP_LINK_START is built with HV_IP_LINK = 1 and no fault
+#endif
 
 /** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
  * board that starts at the reset vector, 0 with a guest of our own, a probe or
@@ -879,7 +891,8 @@ enum {
  * copies written pages, BAh to BCh its negatives (HV_IP_TRACK 1 to 4);
  * A3h the in-place hypervisor that closes everything around its device, A4h the same beneath its
  * fixture, A5h to A9h the negatives and AAh to ADh the guests that do what is forbidden
- * (HV_IP_LINK 1 to 11); AEh and AFh A3h and ADh with HV_FAULT_IP 19. */
+ * (HV_IP_LINK 1 to 11); AEh and AFh A3h and ADh with HV_FAULT_IP 19; BDh and BEh A3h with
+ * HV_IP_LINK_START 1 and 2. */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -929,6 +942,8 @@ enum {
 #define HV_CFG_FIXTURE (0xf8 + HV_IP_PAGE_FAULT)
 #elif HV_IP_STARVE
 #define HV_CFG_FIXTURE 0xfe
+#elif HV_IP_LINK_START
+#define HV_CFG_FIXTURE (0xbc + HV_IP_LINK_START)
 #elif HV_FAULT_IP == 19 && HV_IP_LINK == 1
 #define HV_CFG_FIXTURE 0xae
 #elif HV_FAULT_IP == 19
