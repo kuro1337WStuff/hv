@@ -26,7 +26,7 @@
  * behind CPU come two lines HV:IP:CPUS, what the other processors answered (ip_ask.h); behind
  * NPT comes HV:IP:HIDE if a device is hidden, and before it HV:IP:TRAPS if the firmware has I/O
  * accesses raise an SMI. A refusal can have a line of its own before its name: HV:IP:CPUS:REFUSED,
- * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:VOLUME, HV:IP:DIFFERS.
+ * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:VOLUME, HV:IP:DIFFERS, HV:IP:PACKETS:ADDRESSES (ip_link_ask.h).
  *
  * With HV_IP_COST nothing is started: behind HV:IP:SAME come the lines of ip_cost_run.h
  * and the stop COST DONE, with the answer on the screen as well. So it also runs without a port
@@ -55,6 +55,9 @@
 #define ASK_END() ip_out("\r\n")
 #include "ip_ask.h"
 #include "ip_same.h"
+#if HV_IP_PACKETS
+#include "ip_link_ask.h"
+#endif
 #if HV_IP_LINK
 #define SHUT_PICK(list, shut) ip_shut_class(list, HV_IP_HIDE_CLASS, HV_IP_LINK_SHARED, shut)
 #define SHUT_FRESH(record)
@@ -411,6 +414,12 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #else
     if (!why) why = volumes_ask(bs, loaded->DeviceHandle, 1, 0, &volumes);
 #endif
+#if HV_IP_PACKETS
+    IpUdpCable cable;
+    IpUdpPeer peer;
+    if (!why) why = link_addresses(bs, loaded->DeviceHandle, &cable, &peer);
+    if (!why && !ip_random_there()) why = "LINK NO RANDOM"; /* asked here as well: nothing has been taken yet */
+#endif
     if (!why) why = look_at(&look_before, 1); /* look_steady() is behind the clock, 1/4 s later or more */
     if (why) return why;
 
@@ -508,6 +517,16 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #if HV_IP_LINK
     copy_bytes(&hv->sleep, &sleep, sizeof sleep);
     hv->link_base = link_base;
+#endif
+#if HV_IP_PACKETS
+    copy_bytes(&hv->packets.cable, &cable, sizeof cable);
+    copy_bytes(&hv->packets.link.peer, &peer, sizeof peer);
+#if HV_IP_PACKETS == 5
+    static uint8_t key[IpHmacKey];
+    why = ip_random_fill(key, IpHmacKey / 8);
+    if (why) return why;
+    copy_bytes(hv->packets.link.key, key, sizeof key);
+#endif
 #endif
     copy_bytes(&hv->hide, &hide, sizeof hide);
     copy_bytes(&hv->way, &way, sizeof way);
@@ -686,8 +705,9 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     bs = st->BootServices;
     const char *found = 0;
     const char *why = log_open(&found);
-#if HV_IP_COST
-    /* The text goes to the ring only (ip_log.h), no port is hidden, and the screen has the answer. */
+#if HV_IP_COST || HV_IP_PACKETS
+    /* The text goes to the ring only (ip_log.h), no port is hidden, and the screen has the answer; with
+     * HV_IP_PACKETS the PC gets it from the ring. */
     if (why && ip_look_same(why, "NO LOG PORT")) why = 0;
 #endif
     ip_field("HV:CFG:V=", HV_CFG_LINE_VERSION); ip_field(":DEBUG=", HV_BUILD_DEBUG); ip_field(":MASK=", HV_CFG_MASK);

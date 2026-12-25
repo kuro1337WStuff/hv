@@ -763,6 +763,36 @@ static int read_map(UINTN *key)
     return bs->GetMemoryMap(&map_bytes, (EFI_MEMORY_DESCRIPTOR *)map, key, &map_stride, &version) == EFI_SUCCESS && map_stride;
 }
 
+#if HV_IP_PACKETS
+static uint64_t mapped; /* by map_all(), from 0 */
+/** Is the key of the packets in memory that the guest can read? Every page that the last memory map calls memory
+ * (UEFI p. 237), also what an operating system has to preserve: the hidden block is among it, and the guest reads
+ * there what is shown for it. No page is left out for its attributes: they say what a region supports, not how it is
+ * set (UEFI p. 242). LEFT counts pages of memory that are not mapped here. Types that are no memory, or do not say
+ * so, are not looked at. */
+static void find_key(const char *when)
+{
+    uint64_t pages = 0, left = 0;
+    for (UINTN i = 0; i + map_stride <= map_bytes; i += map_stride) {
+        const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(map + i);
+        const uint64_t bytes = d->NumberOfPages << 12;
+        if ((d->Type < EfiLoaderCode || d->Type > EfiConventionalMemory) && d->Type != EfiACPIReclaimMemory &&
+            d->Type != EfiACPIMemoryNVS) continue;
+        if (d->PhysicalStart >= mapped || bytes > mapped - d->PhysicalStart) {
+            left += d->NumberOfPages;
+            continue;
+        }
+        const uint64_t at = ip_fixture_key_at(d->PhysicalStart, bytes);
+        if (at != ~UINT64_C(0)) {
+            field("IP:FIXTURE:KEY:AT=", at); field(":TYPE=", d->Type); ip_say(when); ip_say("\r\n");
+            stop("FIXTURE LINK KEY");
+        }
+        pages += d->NumberOfPages;
+    }
+    field("IP:FIXTURE:KEY:PAGES=", pages); field(":LEFT=", left); ip_say(when); ip_say("\r\n");
+}
+#endif
+
 /** On the fixture's own stack and tables, without a firmware. */
 static void alone(void)
 {
@@ -777,6 +807,10 @@ static void alone(void)
     /* A global translation of the firmware may be read-only: MOV CR3 has kept it. */
     const uint64_t cr4 = __readcr4();
     if (cr4 & 0x80) { __writecr4(cr4 & ~UINT64_C(0x80)); __writecr4(cr4); }
+#if HV_IP_PACKETS
+    ip_fixture_key();
+    find_key(":START"); /* the memory of the loader and of the firmware is still as they have left it */
+#endif
     overwrite();
     apic_x2_on();
     check_registers("ALONE", 1);
@@ -810,6 +844,9 @@ static void alone(void)
     ip_fixture_breakpoint(&together, apic_send);
 #elif HV_ORDERS
     ip_fixture_serial(&together, apic_send);
+#if HV_IP_PACKETS
+    find_key(":END");
+#endif
 #elif HV_IP_VIEW
     ip_fixture_view(&together, apic_send);
 #elif HV_IP_TRACK
@@ -902,6 +939,9 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE handle, EFI_SYSTEM_TABLE *st)
     area = (pool + (own << 12) + 0x1fffff) & ~UINT64_C(0x1fffff);
     __stosq((unsigned long long *)pool, 0, pages * 512);
     map_all((uint64_t *)pool, top);
+#if HV_IP_PACKETS
+    mapped = top;
+#endif
     ip_gdt_build(gdt, 0);
     for (unsigned v = 0; v < 256; ++v) ip_idt_gate(idt, v, (uint64_t)fx_gates + 16 * v, IpSelCode, 0);
     gdtr[0] = sizeof gdt - 1; gdtr[1] = 0; ip_put64(gdtr + 2, (uint64_t)gdt);

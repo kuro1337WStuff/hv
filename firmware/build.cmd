@@ -33,6 +33,7 @@ set "IP_REFUSE="
 set "DELIVERY="
 set "BREAKPOINT="
 set "ORDERS="
+set "PACKETS="
 set "VIEW="
 set "TRACK="
 set "COPY="
@@ -403,6 +404,9 @@ for %%s in (%EXTRA_C%) do call :extra_c %%s || exit /b 1
 cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\%EFI%.obj firmware\%SRC%.c || exit /b 1
 link /nologo /nodefaultlib /incremental:no /machine:x64 /subsystem:efi_application /entry:EfiMain /Brepro /map:build\%EFI%.map /out:build\%EFI%.EFI build\%EFI%.obj %ASM_OBJ% %CPUID_OBJ% %EXTRA_OBJS% || exit /b 1
 if defined BOOT_MANAGER (call :inplace_fixture || exit /b 1)
+set "MEDIUM_MORE="
+if defined BOOT_MANAGER set "MEDIUM_MORE=EFI/Microsoft/Boot/bootmgfw.efi=%BOOT_MANAGER%"
+if defined PACKETS set "MEDIUM_MORE=%MEDIUM_MORE% hvlink.txt=firmware\ip_fixture_packets.txt"
 if defined STOCK_MODE (
   "%PACK%" firmware\w01_media.py pack build\%EFI%.EFI build\%ISO%.iso --inputs build\w01 --require-stock-pair || exit /b 1
 ) else if defined W01_MEDIA (
@@ -410,10 +414,11 @@ if defined STOCK_MODE (
 ) else if defined LINUX_MEDIA (
   "%PACK%" firmware\linux_media.py build\%EFI%.EFI build\%ISO%.iso || exit /b 1
 ) else (
-  "%PACK%" firmware\pack_iso.py build\%EFI%.EFI build\%ISO%.iso %BOOT_MANAGER% || exit /b 1
+  "%PACK%" firmware\pack_iso.py build\%EFI%.EFI build\%ISO%.iso %MEDIUM_MORE% || exit /b 1
 )
 set "RECORD_INPUTS="
 if defined BOOT_MANAGER set "RECORD_INPUTS=--image %BOOT_MANAGER%"
+if defined PACKETS set "RECORD_INPUTS=%RECORD_INPUTS% --input firmware\ip_fixture_packets.txt"
 if defined W01_MEDIA set "RECORD_INPUTS=--input build\w01\W01CODE.FD --input build\w01\W01VARS.FD --input build\w01_pin.h"
 if defined STOCK_MODE set "RECORD_INPUTS=--input build\w01\W01CODE.FD --input build\w01\W01VARS.FD --input build\w01_pin.h"
 if defined LINUX_MEDIA set "RECORD_INPUTS=--input build\linux-inputs\vmlinuz-virt --input build\linux-inputs\initramfs.cpio --input build\linux-inputs\cmdline.bin"
@@ -469,6 +474,9 @@ rem build\hv-inplace-serial.iso, and starts the system on the disk. It listens f
 rem the start: at most two exits for each interrupt of processor 0 (ip_order.h).
 rem orders is its fixture on a medium of its own, which is the PC at the other end
 rem too: ip_fixture_serial.c. order-hidden and order-sum are its negatives.
+rem packets is the same guest on a medium of its own, but the orders come as
+rem packets, and it is the cable as well (HV_IP_PACKETS=2). packet-forged,
+rem packet-old and packet-key are its negatives.
 rem view is a fixture on its own medium that has one of its two processes watched
 rem with a second nested root: ip_fixture_view.c, HV_IP_VIEW. view-open,
 rem view-no-flush, view-kept and view-old are its negatives.
@@ -600,6 +608,19 @@ if defined BREAKPOINT (
   set "ISO=hv-inplace-fixture-%~2"
   set "BOOT_MANAGER=build\IPFIXB%BREAKPOINT%.EFI"
   set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_BREAKPOINT=%BREAKPOINT% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+  exit /b 0
+)
+if /i "%~2"=="packets" set "PACKETS=2"
+if /i "%~2"=="packet-forged" set "PACKETS=3"
+if /i "%~2"=="packet-old" set "PACKETS=4"
+if /i "%~2"=="packet-key" set "PACKETS=5"
+if defined PACKETS (
+  set "IP_FAULT=0"
+  set "IP_TAG=N%PACKETS%"
+  set "EFI=IPLOADN%PACKETS%"
+  set "ISO=hv-inplace-fixture-%~2"
+  set "BOOT_MANAGER=build\IPFIXN%PACKETS%.EFI"
+  set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_PACKETS=%PACKETS% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
   exit /b 0
 )
 if /i "%~2"=="serial" set "ORDERS=1"
@@ -758,6 +779,7 @@ if defined BREAKPOINT (
   cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\ipx_c_breakpoint.obj firmware\ip_fixture_breakpoint.c || exit /b 1
   set "IPX_DELIVERY=build\ipx_c_breakpoint.obj build\ipx_delivery.obj build\ipx_order_call.obj"
 )
+if defined PACKETS set "ORDERS=%PACKETS%"
 if defined ORDERS (
   ml64 /nologo /c /Fo"build\ipx_delivery.obj" firmware\ip_fixture_delivery.asm || exit /b 1
   cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\ipx_c_serial.obj firmware\ip_fixture_serial.c || exit /b 1
