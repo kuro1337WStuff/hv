@@ -35,7 +35,8 @@
  *                        READONLY of our own volume: 1 the firmware calls it so, 0 not, 2 it does not say.
  *                        Nothing is refused for it, because the field is only sure behind a write (p. 591)
  *   HV:IP:LINK:RELEASED= once: the device, the answers to the disconnection and to the question who still
- *                        holds it, how many drivers do, and its command register before and behind it
+ *                        holds it, how many drivers do, and its command register before and behind it.
+ *                        Behind it bit 1 is on and bit 2 off: it answers, and starts no transfer
  *   HV:IP:LINK:BACK=     behind the stop's name, if the device had been released: its command register
  *   HV:IP:LINK:WATCHDOG= once behind a refusal: what the firmware answered when its watchdog was switched
  *                        off. 0, or EFI_UNSUPPORTED: there is none. After another answer (p. 290) the
@@ -248,7 +249,10 @@ static const char *alone_ask(EFI_SYSTEM_TABLE *st, EFI_LOADED_IMAGE_PROTOCOL *lo
 }
 
 /* ---- the firmware's driver ---- */
-enum { PortMaster = 4 /**< bit 2 of the command register: the function may start transfers */ };
+enum { /* the command register */
+    PortMemory = 2, /**< bit 1: the function answers in its memory ranges */
+    PortMaster = 4  /**< bit 2: it may start transfers */
+};
 /** The device behind port_release(), for port_back(). `io` NULL: nothing was changed. */
 static struct { EFI_PCI_IO_PROTOCOL *io; uint32_t at, command; } port_was;
 static uint32_t port_command(uint32_t at) { return ip_card_read(0, at << 8 | 4) & 0xffff; }
@@ -256,6 +260,9 @@ static uint32_t port_command(uint32_t at) { return ip_card_read(0, at << 8 | 4) 
 /** Take the device away from the firmware's driver, and let it start no transfer any more. Whatever that
  * driver gave the device to write to is free memory behind the disconnection, and soon the guest's.
  * The driver's children, such as a network interface, go first (p. 272).
+ * It answers in its memory ranges afterwards, also if the driver has switched that off (observed on VMware
+ * nested SVM: the register was 0). The hypervisor's own driver needs its registers. And only a device that
+ * answers shows whether its ranges are closed: another one reads as ones for everybody.
  * @param at bus << 8 | device << 3 | function.
  * @return NULL, or "LINK IN USE": a driver still holds it (BY_DRIVER, p. 261), the firmware does not say so
  *         or has no interface for it, or the command register keeps bit 2. */
@@ -294,6 +301,7 @@ static const char *port_release(uint32_t at)
         port_was.command = port_command(at); /* as the driver has left it: its transfers are over */
         port_was.io = io;
         (void)io->Attributes(io, EfiPciIoAttributeOperationDisable, EFI_PCI_IO_ATTRIBUTE_BUS_MASTER, 0); /* p. 732 */
+        (void)io->Attributes(io, EfiPciIoAttributeOperationEnable, EFI_PCI_IO_ATTRIBUTE_MEMORY, 0); /* p. 714 */
     }
     const uint32_t now = port_command(at);
     ip_field("HV:IP:LINK:RELEASED=", at); ip_field(":GONE=", gone); ip_field(":TOLD=", told); ip_field(":DRIVERS=", drivers);
@@ -305,6 +313,8 @@ static const char *port_release(uint32_t at)
 static void port_back(void)
 {
     if (!port_was.io) return;
+    if (!(port_was.command & PortMemory))
+        (void)port_was.io->Attributes(port_was.io, EfiPciIoAttributeOperationDisable, EFI_PCI_IO_ATTRIBUTE_MEMORY, 0);
     if (port_was.command & PortMaster)
         (void)port_was.io->Attributes(port_was.io, EfiPciIoAttributeOperationEnable, EFI_PCI_IO_ATTRIBUTE_BUS_MASTER, 0);
     ip_field("HV:IP:LINK:BACK=", port_was.at); ip_field(":COMMAND=", port_command(port_was.at));

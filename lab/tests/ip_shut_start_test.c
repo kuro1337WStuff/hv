@@ -89,7 +89,7 @@ typedef struct {
 } Device;
 static Device device[2];
 static UINTN devices;
-static char events[32]; /* D driver sent away, I asked who holds it, M and N bus mastering off and on, W watchdog, R reset */
+static char events[32]; /* D driver sent away, I asked who holds it, M and N bus mastering off and on, E and F memory on and off, W watchdog, R reset */
 static void event(char c) { const size_t n = strlen(events); if (n + 1 < sizeof events) events[n] = c; }
 static uint8_t own_volume[64], own_file[128];
 static EFI_GUID fs_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, pci_guid = EFI_PCI_IO_PROTOCOL_GUID;
@@ -194,9 +194,11 @@ static EFI_STATUS EFIAPI attributes_of(EFI_PCI_IO_PROTOCOL *io, EFI_PCI_IO_PROTO
 {
     Device *d = (Device *)io;
     (void)result;
-    CHECK(bits == EFI_PCI_IO_ATTRIBUTE_BUS_MASTER && !d->drivers);
-    event(operation == EfiPciIoAttributeOperationDisable ? 'M' : 'N');
-    if (operation == EfiPciIoAttributeOperationEnable) d->command |= 4;
+    const int on = operation == EfiPciIoAttributeOperationEnable, memory = bits == EFI_PCI_IO_ATTRIBUTE_MEMORY;
+    CHECK((memory || bits == EFI_PCI_IO_ATTRIBUTE_BUS_MASTER) && (on || operation == EfiPciIoAttributeOperationDisable) && !d->drivers);
+    event(memory ? on ? 'E' : 'F' : on ? 'N' : 'M');
+    if (on) d->command |= memory ? 2 : 4;
+    else if (memory) d->command &= ~2u;
     else if (!d->sticky) d->command &= ~4u;
     return EFI_SUCCESS;
 }
@@ -492,11 +494,14 @@ static void check_release(void)
 #if HV_IP_LINK_START == 2
     start(); CHECK(in_use(0x400) && !strcmp(events, "I") && device[1].drivers == 1 && device[1].command == 7 && !port_was.io);
 #else
-    start(); CHECK(!in_use(0x400) && !strcmp(events, "DIM") && device[1].command == 3 && !device[1].drivers);
+    start(); CHECK(!in_use(0x400) && !strcmp(events, "DIME") && device[1].command == 3 && !device[1].drivers);
     CHECK(device[0].command == 7 && device[0].drivers == 1); /* the other one keeps its driver */
-    port_back(); CHECK(!strcmp(events, "DIMN") && device[1].command == 7);
+    port_back(); CHECK(!strcmp(events, "DIMEN") && device[1].command == 7);
     /* the driver has switched it off itself, and so it stays */
-    start(); device[1].command = 3; CHECK(!in_use(0x400)); port_back(); CHECK(!strcmp(events, "DIM") && device[1].command == 3);
+    start(); device[1].command = 3; CHECK(!in_use(0x400)); port_back(); CHECK(!strcmp(events, "DIME") && device[1].command == 3);
+    /* the driver has switched everything off: the device answers behind the release, and not behind a refusal */
+    start(); device[1].command = 0; CHECK(!in_use(0x400) && device[1].command == 2);
+    port_back(); CHECK(!strcmp(events, "DIMEF") && !device[1].command);
     start(); device[1].stays = 1; CHECK(in_use(0x400) && !strcmp(events, "DI") && !port_was.io);
     start(); device[1].gone = EFI_DEVICE_ERROR; CHECK(in_use(0x400) && !strcmp(events, "DI"));
     start(); device[1].told = EFI_OUT_OF_RESOURCES; CHECK(in_use(0x400) && !strcmp(events, "DI"));
@@ -532,7 +537,7 @@ static void check_stays(void)
     }
 #if HV_IP_LINK_START != 2
     start(); CHECK(!in_use(0x400)); stay("NO MEMORY BELOW 4 GIB"); /* a refusal behind the release */
-    CHECK(!strcmp(events, "DIMWN") && device[1].command == 7 && lines("HV:IP:LINK:BACK=0000000000000400:") == 1);
+    CHECK(!strcmp(events, "DIMEWN") && device[1].command == 7 && lines("HV:IP:LINK:BACK=0000000000000400:") == 1);
 #endif
 }
 
