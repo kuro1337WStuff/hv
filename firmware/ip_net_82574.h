@@ -25,8 +25,12 @@
  *  - offloads, VLAN stripping, flow control, frames above 1522 bytes, more than one queue;
  *  - Wake on LAN (p. 270, 371, 372). A reset loads WUC.APME from the NVM again, so ip_net_stop() does it too;
  *  - ASPM at the chip's end of the link: SU p. 22, errata 24 and 25. Erratum 20 (SU p. 20) asks for L0s
- *    off at the port above. It was reported for ports of Intel's 5 Series chipset and "not on all" others.
+ *    off at the port above. It was reported for ports of Intel's 5 Series chipset; the failures "do not occur
+ *    on all PCIe switch ports".
  *    That port is not the driver's: the caller has to see to it.
+ * What stays on: the PCIe completion time-out of 21 to 42 ms (GCR bit 31, p. 316). Where a completion may take
+ * longer than 21 ms the chip sends its request again, and SU p. 12 asks for the time-out to be off. Whether a
+ * PC is such a system has not been measured.
  * What gets in: the card's own address and broadcast (for ARP), nothing else.
  * The manageability firmware is not configured from here, as MANC "should not be written by the host"
  * (p. 374). A card where it receives is refused: the port would not be ours alone.
