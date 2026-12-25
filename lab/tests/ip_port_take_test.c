@@ -5,7 +5,8 @@
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include /Ibuild\tools\edk2\MdePkg\Include\X64
  *    lab\tests\ip_port_take_test.c
  * Add /DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=1 /DHV_IP_LINK_START=2 for the
- * negative that does not ask the driver to go. */
+ * negative that does not ask the driver to go, and with /DHV_IP_LINK=2 /DHV_IP_LINK_START=3 in the place of the
+ * last two for the one that leaves the I/O ports on. */
 #include <Uefi.h>
 #include <Protocol/PciIo.h>
 #include <stdint.h>
@@ -128,6 +129,12 @@ static EFI_STATUS EFIAPI attributes(EFI_PCI_IO_PROTOCOL *io, EFI_PCI_IO_PROTOCOL
         return firmware.enable;
     }
     MUST(!firmware.drivers); /* the rest is only for a card that nobody uses */
+#if HV_IP_LINK_START == 3
+    if (what == EfiPciIoAttributeOperationEnable && bits == EFI_PCI_IO_ATTRIBUTE_IO) {
+        *command |= 1;
+        return EFI_SUCCESS;
+    }
+#endif
     if (what == EfiPciIoAttributeOperationEnable) {
         MUST(bits == EFI_PCI_IO_ATTRIBUTE_MEMORY);
         event('A');
@@ -180,6 +187,15 @@ static int check_kept(void)
     CHECK(is(port_take(&services, CardPlace, 1), "LINK IN USE") && !strcmp(events, "E") && firmware.drivers == 1 && !pool);
     port_back(&services);
     CHECK(!strcmp(events, "E")); /* it was never told to go */
+    return 0;
+}
+#elif HV_IP_LINK_START == 3
+static int check_kept(void)
+{
+    anew(); firmware.cleans = 1; /* the ports are on also where the driver had them off */
+    CHECK(!port_take(&services, CardPlace, 0) && !strcmp(events, "EDMA") && command() == 3 && strstr(said, ":COMMAND=3\r\n"));
+    anew(); firmware.sticky = 4; /* the other rules stay */
+    CHECK(is(port_take(&services, CardPlace, 0), "LINK IN USE"));
     return 0;
 }
 #else
@@ -298,7 +314,7 @@ static int check_still(void)
 
 int main(void)
 {
-#if HV_IP_LINK_START == 2
+#if HV_IP_LINK_START
     if (check_kept()) return 1;
 #else
     if (check_taken() || check_alone() || check_refused() || check_still()) return 1;

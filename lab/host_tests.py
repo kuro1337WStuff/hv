@@ -131,7 +131,8 @@ STAGED = {
                                        # A board without the diagnostic wire, as a product image is.
                                        '/DHV_WIRE=0 /DHV_FORCED_EXIT=1', f'/DHV_WIRE=0 {RELEASE}')),
     'stock_smp_join_test.c': ((EDK2,), ('', '/DHV_STOCK_SMP=1')),
-    'ip_port_take_test.c': ((EDK2,), ('', '/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=1 /DHV_IP_LINK_START=2')),
+    'ip_port_take_test.c': ((EDK2,), ('', '/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=1 /DHV_IP_LINK_START=2',
+                                      '/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=2 /DHV_IP_LINK_START=3')),
     'ip_net_echo_test.c': ((EDK2,), ('/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1 /DHV_IP_NET=1',
                                      '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1 /DHV_IP_NET=2')),
     'ip_shut_start_test.c': ((EDK2,), ('',)),

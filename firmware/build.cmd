@@ -518,7 +518,8 @@ rem Behind hide-<class> the word link closes everything around that device, its
 rem memory ranges and the bridge above it too, and watches what could bring it
 rem back (HV_IP_LINK, HV_WIRE=0): build\hv-inplace-hide-<class>-link.iso, and
 rem behind fixture build\hv-inplace-fixture-hide-<class>-link.iso. The fixture's
-rem negatives are open-range, open-bridge, open-buses, open-base and open-sleep;
+rem negatives are open-range, open-bridge, open-buses, open-base and open-sleep,
+rem and open-ports for a device with I/O ports (HV_IP_LINK_START=3);
 rem with move-buses, move-base, sleep and power-off its guest does what is
 rem forbidden. A last word shared is for a test device that shares the bridge
 rem above it with others: the bridge stays visible (HV_IP_LINK_SHARED).
@@ -768,6 +769,7 @@ if /i "%HIDE_NEXT%"=="open-bridge" set "IP_LINK=4"
 if /i "%HIDE_NEXT%"=="open-buses" set "IP_LINK=5"
 if /i "%HIDE_NEXT%"=="open-base" set "IP_LINK=6"
 if /i "%HIDE_NEXT%"=="open-sleep" set "IP_LINK=7"
+if /i "%HIDE_NEXT%"=="open-ports" set "IP_LINK=2"
 if /i "%HIDE_NEXT%"=="move-buses" set "IP_LINK=8"
 if /i "%HIDE_NEXT%"=="move-base" set "IP_LINK=9"
 if /i "%HIDE_NEXT%"=="sleep" set "IP_LINK=10"
@@ -813,6 +815,7 @@ if /i "%HIDE_NEXT%"=="off-stop" set "IP_FAULT=19" & set "IP_TAG=O"
 if /i "%HIDE_NEXT%"=="started" set "IP_TAG=S"
 if /i "%HIDE_NEXT%"=="refuse-returns" set "IP_TAG=R"
 if /i "%HIDE_NEXT%"=="driver-kept" set "IP_TAG=K"
+if /i "%HIDE_NEXT%"=="open-ports" set "IP_TAG=P" & set "LINK_START=3"
 set "BOOT_NAME=hvbootmg.efi"
 if "%LINK_SHARED%"=="0" (set "IP_TAG=L%IP_TAG%") else set "IP_TAG=M%IP_TAG%"
 set "IP_TAG=%IP_TAG%-%HIDE_CLASS%"

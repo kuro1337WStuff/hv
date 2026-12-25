@@ -5,6 +5,10 @@
  * The device is one function, alone in its device. Closed are
  *  - its pages of configuration space, all eight functions, for some devices answer at each of them;
  *  - its memory ranges. A guest's read finds ones and has no exit, a write is lost;
+ *  - its I/O ports, by its own command register: port_take() (ip_port_take.h) refuses unless bit 0 is off
+ *    there, I/O Access Enable (82574 data sheet 317694 Rev. 3.4, physical p. 264). The guest does not reach
+ *    that register, so no access to a port needs an exit. That chip has 32 ports, and all of its registers
+ *    can be reached by them (p. 266, 267);
  *  - the bridge directly above, if nothing else is behind it: its registers show a link that is up.
  *    As one function of several it goes alone, and never as function 0, without which the others
  *    would not be found (ip_pci_functions()).
@@ -148,11 +152,12 @@ static inline int ip_shut_touches(const IpShut *s, uint64_t base, uint64_t bytes
 }
 /** Close one range of a closed function, as ip_net_ranges() gives it.
  * @param reach first physical address behind the nested map.
- * @return NULL; "LINK RANGE": I/O ports, for which the guest would need an exit at each access; not
- *         whole pages, so that a neighbour could share one; no address; not inside the map; twice;
- *         or more than the record holds. `s` is unchanged then. */
+ * @return NULL, for I/O ports with `s` unchanged: they are closed by the command register; "LINK RANGE":
+ *         buses; not whole pages, so that a neighbour could share one; no address; not inside the map;
+ *         twice; or more than the record holds. `s` is unchanged then. */
 static inline const char *ip_shut_range(IpShut *s, const IpNetRange *r, uint64_t reach)
 {
+    if (r->kind == 1) return 0;
     if (r->kind || !r->base || !r->bytes || ((r->base | r->bytes) & 0xfff)) return "LINK RANGE";
     if (r->base >= reach || r->bytes > reach - r->base) return "LINK RANGE";
     if (s->ranges == IpShutRanges || ip_shut_touches(s, r->base, r->bytes)) return "LINK RANGE";
@@ -181,6 +186,9 @@ static inline const char *ip_shut_rom(uint32_t rom) { return rom != 0xffffffffu 
  * data sheet SCPS212J p. 49, for the one register that this bridge has). From memory of the PCI
  * specification: 2 in bits 2:1 is an address of 64 bits, whose upper half is the next register.
  * A register that is 0 is taken for one that the function does not have.
+ *
+ * Bit 0 is 1 for I/O ports (82574 data sheet, physical p. 266). Those of the device are closed by its command
+ * register. Nobody asks the bridge's, so ports of its own refuse.
  * @param bar   the registers from 10h on. @param count 6 of a device, 2 of a bridge.
  * @return NULL, or "LINK RANGE". */
 static inline const char *ip_shut_bars(const IpShut *s, const uint32_t *bar, uint32_t count)
@@ -189,6 +197,7 @@ static inline const char *ip_shut_bars(const IpShut *s, const uint32_t *bar, uin
         const uint32_t low = bar[i], wide = (low >> 1 & 3) == 2;
         uint32_t n = 0;
         if (!low) continue;
+        if ((low & 3) == 1 && count == 6) continue;
         if (low & 1 || (wide && i + 1 == count)) return "LINK RANGE";
         const uint64_t base = (low & ~15u) | (wide ? (uint64_t)bar[++i] << 32 : 0);
         while (n < s->ranges && s->range[n].base != base) ++n;

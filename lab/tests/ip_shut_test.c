@@ -151,7 +151,6 @@ static void check_ranges(void)
     CHECK(is(ip_shut_range(&s, &r, reach), "LINK RANGE") && s.ranges == 1); /* twice */
 
     static const IpNetRange bad[] = {
-        {0x4000, 0x1000, 1},                       /* I/O ports */
         {0x400000, 0x1000, 2},                     /* buses */
         {0x400000, 0x800, 0}, {0x400800, 0x1000, 0}, /* a part of a page */
         {0, 0x1000, 0}, {0x400000, 0, 0},          /* no address, no size */
@@ -160,6 +159,8 @@ static void check_ranges(void)
         {UINT64_C(0xfffffffffffff000), 0x2000, 0}, /* over the end of all addresses */
         {0xfe21f000u, 0x1000, 0}, {0xfe1ff000u, 0x2000, 0}};
     for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; ++i) CHECK(is(ip_shut_range(&s, &bad[i], reach), "LINK RANGE") && s.ranges == 1);
+    const IpNetRange ports = {0x4000, 0x20, 1};    /* closed by the command register: nothing to record */
+    CHECK(!ip_shut_range(&s, &ports, reach) && s.ranges == 1 && !ip_shut_by_memory(&s, 0x4000));
     r.base = reach - 0x1000; r.bytes = 0x1000;     /* the last page of the map */
     CHECK(!ip_shut_range(&s, &r, reach) && s.ranges == 2);
 
@@ -193,7 +194,7 @@ static void check_bars(void)
     bar[1] = 0xfe200008u; CHECK(is(ip_shut_bars(&s, bar, 6), "LINK RANGE")); bar[1] = 0xfe20000cu; /* 32 bits */
     static const uint32_t bad[] = {0xfc020000u,             /* the firmware did not name it */
                                    0xfc011000u,             /* inside a closed range, but not its base */
-                                   0x2001, 1, 0xffffffffu,  /* I/O ports; a function that is gone */
+                                   0x2003, 0xffffffffu,     /* neither kind; a function that is gone */
                                    8, 4};                   /* a register that is there and has no address */
     for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; ++i)
         for (unsigned at = 0; at < 6; ++at) {
@@ -201,6 +202,13 @@ static void check_bars(void)
             one[at] = bad[i];
             CHECK(is(ip_shut_bars(&s, one, 6), "LINK RANGE"));
         }
+    for (unsigned at = 0; at < 6; ++at) { /* I/O ports, with an address and without: of the device only */
+        uint32_t one[6] = {0};
+        one[at] = 0x4001; CHECK(!ip_shut_bars(&s, one, 6));
+        one[at] = 1; CHECK(!ip_shut_bars(&s, one, 6));
+        if (at < 2) CHECK(is(ip_shut_bars(&s, one, 2), "LINK RANGE"));
+    }
+    bar[3] = 0x4001; CHECK(!ip_shut_bars(&s, bar, 6)); /* beside its memory ranges */
     const uint32_t none[6] = {0};
     CHECK(!ip_shut_bars(&s, none, 6));
 }

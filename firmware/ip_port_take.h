@@ -135,13 +135,17 @@ static const char *port_take(EFI_BOOT_SERVICES *services, uint32_t at, int l0s_o
     if (gone == EFI_SUCCESS && !held) {
         /* One request for each: a device without I/O ports may refuse the second, and has to carry out the first. */
         (void)io->Attributes(io, EfiPciIoAttributeOperationDisable, EFI_PCI_IO_ATTRIBUTE_BUS_MASTER, 0);
+#if HV_IP_LINK_START == 3 /* the negative: its I/O ports answer, and nobody says so */
+        (void)io->Attributes(io, EfiPciIoAttributeOperationEnable, EFI_PCI_IO_ATTRIBUTE_IO, 0);
+#else
         (void)io->Attributes(io, EfiPciIoAttributeOperationDisable, EFI_PCI_IO_ATTRIBUTE_IO, 0);
+#endif
         (void)io->Attributes(io, EfiPciIoAttributeOperationEnable, EFI_PCI_IO_ATTRIBUTE_MEMORY, 0); /* p. 714 */
     }
-    const uint32_t now = port_command(at);
+    const uint32_t now = port_command(at), judged = (HV_IP_LINK_START == 3 ? 0 : PortIo) | PortMemory | PortMaster;
     ip_field("HV:IP:PORT:TAKEN=", at); ip_field(":ENABLED=", on); ip_field(":GONE=", gone); ip_field(":TOLD=", told);
     ip_field(":BEFORE=", before); ip_field(":HELD=", held); ip_field(":WAS=", was); ip_field(":COMMAND=", now); ip_out("\r\n");
-    if (gone != EFI_SUCCESS || held || (now & (PortIo | PortMemory | PortMaster)) != PortMemory) return "LINK IN USE";
+    if (gone != EFI_SUCCESS || held || (now & judged) != PortMemory) return "LINK IN USE";
     return port_way(at, l0s_off);
 }
 
