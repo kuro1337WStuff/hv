@@ -1,0 +1,29 @@
+Memory dump of Windows, 2026-12-25T20:37:49Z, bug check 124h, WHEA_UNCORRECTABLE_ERROR
+Arg1: 0000000000000010, Device Driver Error
+
+Stack, innermost first:
+  nt!KeBugCheckEx
+  nt!WheaReportHwError+0x3ec
+  nt!WheaHwErrorReportSubmitDeviceDriver+0xe9
+  nt!WheaReportFatalHwErrorDeviceDriverEx+0xf5
+  storport!StorpWheaReportError+0x9d
+  storport!StorpMarkDeviceFailed+0x358
+  storport!StorPortNotification+0x91c
+  stornvme!NVMeControllerInitPart2+0x226
+  stornvme!NVMeControllerReset+0x124
+  stornvme!NVMeControllerAsyncResetWorker+0x3f
+  storport!StorPortWorkItemRoutine+0x45
+  nt!IopProcessWorkItem+0x135
+  nt!ExpWorkerThread+0x105
+  nt!PspSystemThreadStartup+0x55
+  nt!KiStartSystemThread+0x28
+
+VMware's own log of the virtual machine, on the host:
+2026-12-25T20:35:57.148Z NVME-VMM: Controller level reset via CC.EN bit transition on nvme0
+2026-12-25T20:36:45.553Z nvme0:0: Command WRITE(10) took 57.001 seconds (ok)
+2026-12-25T20:36:45.553Z UNUSUAL: Successful write to 'vmware.log' took 48.405263 seconds.
+2026-12-25T20:36:45.553Z nvme0:0: Command WRITE(10) took 55.994 seconds (ok)
+2026-12-25T20:36:45.553Z nvme0:0: Command WRITE(10) took 55.994 seconds (ok)
+2026-12-25T20:36:45.553Z nvme0:0: Command WRITE(10) took 52.401 seconds (ok)
+2026-12-25T20:37:50.995Z NVME-VMM: Controller level reset via CC.EN bit transition on nvme0
+2026-12-25T20:38:07.282Z NVME-VMM: Controller level reset via CC.EN bit transition on nvme0

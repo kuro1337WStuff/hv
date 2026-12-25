@@ -1,0 +1,587 @@
+{
+ "without": {
+  "undone": null,
+  "gaps": [],
+  "back": true,
+  "codes": {
+   "pci-without": 0,
+   "shutdown": 0
+  },
+  "marks": [],
+  "medium": {
+   "same bytes as before": true,
+   "after": "72e824dfa8d8804df5fdfdd7edf4578e98d826dc8598058901898a023fd09cd5"
+  }
+ },
+ "with": {
+  "undone": null,
+  "gaps": [],
+  "back": true,
+  "codes": {
+   "disks-first": 0,
+   "parts-first": 0,
+   "system-first": 0,
+   "entries-first": 0,
+   "runtime-first": 0,
+   "variables-first": 0,
+   "hibernation": 0,
+   "entries-before": 0,
+   "pci-first": 0,
+   "com1": 0,
+   "entry-first-0": 0,
+   "entry-first-1": 0,
+   "entry-out-0": 0,
+   "entry-out-1": 0,
+   "entry-out-2": 0,
+   "entry-out-3": 0,
+   "entries-deleted": 0,
+   "own-files": 0,
+   "task-delete": 0,
+   "pe-in-delete-0": 1,
+   "restart-delete": 0,
+   "pe-delete": 0,
+   "disks-with": 0,
+   "parts-with": 0,
+   "system-with": 1,
+   "entries-with": 1,
+   "runtime-with": 0,
+   "variables-with": 0,
+   "pci-with": 0,
+   "disks-last": 0,
+   "parts-last": 0,
+   "system-last": 1,
+   "entries-last": 1,
+   "runtime-last": 0,
+   "variables-last": 0,
+   "pci-last": 0,
+   "sleep": 0,
+   "events": 0,
+   "whea": 0,
+   "dumps": 0,
+   "booted": 0,
+   "shutdown": 0
+  },
+  "marks": [
+   "12:18:46 first starts=0",
+   "12:19:12 connect sata0:0 by vmcli.exe code=0 '' starts=0",
+   "12:21:56 the Windows PE said nothing on COM1 (delete), its start script did not run starts=0",
+   "12:21:56 pe-delete starts=0",
+   "12:21:57 connect sata0:1 by vmcli.exe code=0 '' starts=0",
+   "12:21:57 disconnect sata0:0 by vmcli.exe code=0 '' starts=0",
+   "12:22:26 with starts=1",
+   "12:27:07 last starts=1"
+  ],
+  "medium": {
+   "same bytes as before": true,
+   "after": "72e824dfa8d8804df5fdfdd7edf4578e98d826dc8598058901898a023fd09cd5"
+  }
+ },
+ "devices": {
+  "without": 46,
+  "first": {
+   "count": 47,
+   "gone": [],
+   "new": [
+    "PCI\\VEN_8086&DEV_10D3&SUBSYS_07D015AD&REV_00\\000C29FFFFBCDD1000 Net OK"
+   ]
+  },
+  "last": {
+   "count": 45,
+   "gone": [
+    "PCI\\VEN_15AD&DEV_07A0&SUBSYS_07A015AD&REV_01\\3&61AAA01&0&A9 System OK"
+   ],
+   "new": []
+  },
+  "with": {
+   "count": 45,
+   "gone": [
+    "PCI\\VEN_15AD&DEV_07A0&SUBSYS_07A015AD&REV_01\\3&61AAA01&0&A9 System OK"
+   ],
+   "new": []
+  }
+ },
+ "steps": [
+  {
+   "step": "first",
+   "exit": 0,
+   "seconds": 219.1
+  },
+  {
+   "step": "look",
+   "exit": 0,
+   "seconds": 1.2
+  },
+  {
+   "step": "find-1",
+   "exit": 0,
+   "seconds": 3
+  },
+  {
+   "step": "copies",
+   "exit": 0,
+   "seconds": 2.8
+  },
+  {
+   "step": "whole",
+   "exit": 0,
+   "seconds": 11.4
+  },
+  {
+   "step": "other",
+   "exit": 0,
+   "seconds": 1.7
+  },
+  {
+   "step": "site",
+   "exit": 0,
+   "seconds": 24
+  },
+  {
+   "step": "watch",
+   "exit": 0,
+   "seconds": 23.1
+  },
+  {
+   "step": "leave",
+   "exit": 0,
+   "seconds": 31.2
+  },
+  {
+   "step": "quiet",
+   "exit": 0,
+   "seconds": 1.2
+  },
+  {
+   "step": "alone",
+   "exit": 2,
+   "seconds": 60.1
+  },
+  {
+   "step": "back",
+   "exit": 0,
+   "seconds": 18.2
+  }
+ ],
+ "programs": {
+  "00-first": [
+   "session version=5 window=0 processors=4 hz=4300060123",
+   "state session=1 orders=2 damaged=0 listened=93 looks=5 busy=0 shape=0 forged=0 old=0",
+   "state here shape=0 forged=0 late=0 seen=0 old_key=0",
+   "processor 0 id=0 state=guest exits=586",
+   "processor 1 id=1 state=foreign exits=0",
+   "processor 2 id=2 state=foreign exits=0",
+   "processor 3 id=3 state=foreign exits=0",
+   "log gaps=0 missing=0"
+  ],
+  "01-look": [
+   "session version=5 window=0 processors=4 hz=4300060123",
+   "state session=1 orders=2 damaged=0 listened=188211 looks=104 busy=28 shape=0 forged=0 old=0",
+   "state here shape=0 forged=0 late=0 seen=0 old_key=0",
+   "processor 0 id=0 state=guest exits=228789",
+   "processor 1 id=1 state=guest exits=1105",
+   "processor 2 id=2 state=guest exits=1132",
+   "processor 3 id=3 state=guest exits=1130",
+   "process 0x21f158000 first=0x7ffddd6826c6 last=0x7ffdc384b55c times=1252",
+   "process 0x1e76c7000 first=0x7ffddd6826c6 last=0x7ffddd6dc782 times=8",
+   "process 0x2356ab000 first=0x7ffddd6826c6 last=0x7ffdba9eb614 times=801",
+   "process 0x20bd9a000 first=0x7ffddae18db4 last=0x7ffddae18db4 times=1",
+   "process 0x1f5773000 first=0x7ffddd6826cf last=0x7ffddd6826cf times=1",
+   "process 0x219014000 first=0x7ffdce0b474d last=0x7ffddd67299f times=49",
+   "process 0x1cf5fa000 first=0x7ffddd6826c6 last=0x7ffddd6826cf times=7",
+   "process 0x212cd1000 first=0x7ffddd498a57 last=0x7ffdc7300274 times=534",
+   "process 0x1ee510000 first=0x7ffddd6826cf last=0x7ffdbc24093e times=630",
+   "process 0x1e1fd8000 first=0x7ffddd68268f last=0x7ffddd6826c6 times=2",
+   "process 0x1f1b8f000 first=0x7ffddd6826c6 last=0x7ffddd6826c6 times=1",
+   "process 0x1f8984000 first=0x7ffddd682736 last=0x7ffddd6826c6 times=6",
+   "process 0x1e9f9f000 first=0x7ffddd6826f3 last=0x7ffddd6826c6 times=5",
+   "process 0x1f9d58000 first=0x7ffddd6826b7 last=0x7ffddd68279b times=2",
+   "process 0x1f62af000 first=0x7ffddd6822f6 last=0x7ffdba9c5b55 times=686",
+   "process 0x1f0da4000 first=0x7ffddd6826b7 last=0x7ffddd683579 times=3",
+   "process 0x1eaee0000 first=0x7ffddd6826f3 last=0x7ffddd6826c6 times=4",
+   "process 0x1d354d000 first=0x7ffddd6826cf last=0x7ffddd6826b7 times=4",
+   "process 0x1fb886000 first=0x7ffddd6822ea last=0x7ffddd6e1497 times=5",
+   "process 0x1e4a8b000 first=0x7ffddd6826c6 last=0x7ffddd498092 times=17",
+   "process 0x1f79be000 first=0x7ffddd6826f3 last=0x7ffddd6826f3 times=2",
+   "process 0x1e727d000 first=0x7ffddd6ed474 last=0x7ffddd6826c6 times=6",
+   "process 0x1ef208000 first=0x7ffddd6826b7 last=0x7ffddd682696 times=2",
+   "process 0x207e0e000 first=0x7ff7f283c0ab last=0x7ffddd6791bf times=4",
+   "process 0x1e7aeb000 first=0x7ffddd668b80 last=0x7ffddd66d73c times=2",
+   "process 0x1eaa9e000 first=0x7ffddd682714 last=0x7ffddd682714 times=1",
+   "process 0x1eaf09000 first=0x7ffddd6826c6 last=0x7ffddd6826c6 times=2",
+   "process 0x1edcae000 first=0x7ffddd6826c3 last=0x7ffddd6826c6 times=9",
+   "process 0x1f0f7b000 first=0x7ffddada3a69 last=0x7ffddd670a62 times=1138",
+   "process 0x20efe4000 first=0x7ffddd4ab899 last=0x7ffddd6a89d6 times=39",
+   "process 0x1ee70d000 first=0x7ffddd6826c6 last=0x7ffddd6826d7 times=4",
+   "process 0x1f9729000 first=0x7ffddd6826f3 last=0x7ffddd6826c6 times=4",
+   "process 0x1ed3dd000 first=0x7ffddd67fbd2 last=0x7ffddd68270f times=5",
+   "process 0x1ec7bb000 first=0x7ffddd682736 last=0x7ffdbb018feb times=964",
+   "process 0x1eae1a000 first=0x7ffddd6826b7 last=0x7ffdb753e428 times=249",
+   "process 0x20b1d0000 first=0x7ffddd6826f3 last=0x7ffdd42b4b9b times=129",
+   "process 0x1fa104000 first=0x7ffddd6826cf last=0x7ffddd68231c times=11",
+   "process 0x224f63000 first=0x7ffddd6bdbe9 last=0x7ffdd5960b54 times=112",
+   "process 0x1fa141000 first=0x7ffddd6826cf last=0x7ffddd6826cf times=3",
+   "process 0x20910d000 first=0x7ffddd6826e8 last=0x7ffdd8cb57a2 times=102",
+   "process 0x207919000 first=0x7ffddd6826ec last=0x7ffddd6b29f4 times=73",
+   "process 0x1f426d000 first=0x7ffddd66834e last=0x7ffddd6826c6 times=2",
+   "process 0x1db6c5000 first=0x7ffddd6826cf last=0x7ffdd822979a times=17",
+   "process 0x1f8fe9000 first=0x7ffddd675e89 last=0x7ffddd6826c6 times=4",
+   "process 0x220bac000 first=0x7ffddd6f685c last=0x7ffdc85aaddf times=3",
+   "process 0x21dd77000 first=0x7ffddd6826c6 last=0x7ffdccaf1d0a times=42",
+   "process 0x1fc40e000 first=0x7ffddd66a7bd last=0x7ffddd6826c3 times=4",
+   "process 0x1fcb94000 first=0x7ffddd6826c6 last=0x7ffddaed7c20 times=2",
+   "process 0x207e62000 first=0x7ffddd682736 last=0x7ffddd67c738 times=30",
+   "process 0x221508000 first=0x7ffddd6dc782 last=0x7ffddd6dc782 times=2",
+   "process 0x2139e5000 first=0x7ffddd6dc782 last=0x7ffddd6dc782 times=1",
+   "process 0x211b2e000 first=0x7ffddc078070 last=0x7ffddc116f53 times=33",
+   "process 0x1f9ba3000 first=0x7ffddd6826b7 last=0x7ffddd6826b7 times=1",
+   "process 0x1fa4ae000 first=0x7ffddd6697c8 last=0x7ffddd6f70aa times=7",
+   "process 0x1f1ff2000 first=0x7ffddd6826cf last=0x7ffddd67af69 times=2",
+   "process 0x21db95000 first=0x7ffddd67c752 last=0x7ffddd6b79e3 times=5",
+   "process 0x1f78c3000 first=0x7ffddd6826c6 last=0x7ffddd6677ec times=4",
+   "process 0x1dd783000 first=0x7ffddd44f60e last=0x7ffddd67fbd2 times=4",
+   "process 0x21d5a6000 first=0x7ffdcb7eb421 last=0x7ffddd67d8ec times=2",
+   "process 0x21ffdd000 first=0x7ffdcb7bb7ef last=0x7ffddbc6bbd6 times=3",
+   "process 0x21e294000 first=0x7ff6c787d498 last=0x7ff6c787d498 times=1",
+   "process 0x1e8a62000 first=0x7ffddd6826d7 last=0x7ffddd6822f3 times=4",
+   "process 0x1d6c7f000 first=0x7ffddd6826c6 last=0x7ffddd667519 times=256",
+   "process 0x1ef873000 first=0x7ffddd6826c6 last=0x7ffddd6826c6 times=1",
+   "processes replaced=101",
+   "log gaps=0 missing=0"
+  ],
+  "02-find-1": [
+   "session version=5 window=0 processors=4 hz=4300060123",
+   "found hvpairs.exe process=0x1f5e95000 base=0x7ff7a0790000",
+   "also hvpairs.exe process=0x1fb7a2000 base=0x7ff7a0790000",
+   "log gaps=0 missing=0"
+  ],
+  "03-copies": [
+   "session version=5 window=0 processors=4 hz=4300060123",
+   "part number=1 done process=0x1f5e95000 from=0x5000000000 to=0x5000020000 next=0x0 records=32 kept=32 zero=0 absent=0 refused=0 moved=unknown tsc=326990023085 closing=0.052ms hold=0.149ms file=part-1.txt",
+   "copied parts=1 pages=32 zero=0 folder=pairs-1",
+   "part number=2 done process=0x1f5e95000 from=0x5000000000 to=0x5000020000 next=0x0 records=32 kept=32 zero=0 absent=0 refused=0 moved=0 tsc=329341434380 closing=0.045ms hold=0.098ms file=part-1.txt",
+   "copied parts=1 pages=32 zero=0 folder=pairs-2",
+   "part number=3 done process=0x1f5e95000 from=0x5000000000 to=0x5000020000 next=0x0 records=32 kept=32 zero=0 absent=0 refused=0 moved=0 tsc=331692802644 closing=0.049ms hold=0.118ms file=part-1.txt",
+   "copied parts=1 pages=32 zero=0 folder=pairs-3",
+   "log gaps=0 missing=0"
+  ],
+  "04-whole": [
+   "session version=5 window=0 processors=4 hz=4300060123",
+   "part number=4 done process=0x1f5e95000 from=0x0 to=0x800000000000 next=0x0 records=676 kept=652 zero=6 absent=69 refused=0 moved=0 tsc=339351896038 closing=0.043ms hold=2.408ms file=part-1.txt",
+   "part 1: records= counts lines of the list, the others pages. Neighbours that are absent or refused and have the same entry share a line",
+   "part 1: 618 pages to fetch, about 0.2 minutes",
+   "copied parts=1 pages=652 zero=6 folder=whole",
+   "missing absent=69: pages that are not present in the page tables, in 18 lines of the list. They can still be in memory. If the entry of one names a frame, `frames` fetches that, at a later moment",
+   "log gaps=0 missing=0"
+  ],
+  "05-other": [
+   "session version=5 window=0 processors=4 hz=4300060123",
+   "part number=5 done process=0x1fb7a2000 from=0x5000000000 to=0x5000020000 next=0x0 records=32 kept=32 zero=0 absent=0 refused=0 moved=unknown tsc=388059363204 closing=0.056ms hold=0.312ms file=part-1.txt",
+   "copied parts=1 pages=32 zero=0 folder=other",
+   "log gaps=0 missing=0"
+  ],
+  "06-site": [
+   "session version=5 window=0 processors=4 hz=4300060123",
+   "found hvcalls.exe process=0x1ea28c000 base=0x7ff798390000",
+   "arm site=0 id=1",
+   "record site=0 id=1 cpu=2 tsc=415360367272 at=4.599829 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x246 lost=0",
+   "  rax=7ff798391000 rcx=2 rdx=1446 rbx=fa0 rsp=fda42ff888 rbp=7d0 rsi=0 rdi=2 r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 f9e 238 7d0",
+   "record site=0 id=1 cpu=0 tsc=423961166640 at=6.599987 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x246 lost=0",
+   "  rax=7ff798391000 rcx=3 rdx=1ac8 rbx=1770 rsp=fda42ff888 rbp=7d0 rsi=0 rdi=3 r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 176e 238 7d0",
+   "record site=0 id=1 cpu=2 tsc=432565382640 at=8.600940 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x202 lost=0",
+   "  rax=7ff798391000 rcx=4 rdx=18a5 rbx=1f41 rsp=fda42ff888 rbp=7d0 rsi=0 rdi=4 r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 1f3f 238 7d0",
+   "record site=0 id=1 cpu=2 tsc=441160436712 at=10.599761 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x246 lost=0",
+   "  rax=7ff798391000 rcx=5 rdx=11dd rbx=2710 rsp=fda42ff888 rbp=7d0 rsi=0 rdi=5 r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 270e 238 7d0",
+   "record site=0 id=1 cpu=1 tsc=449760614103 at=12.599775 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x246 lost=0",
+   "  rax=7ff798391000 rcx=6 rdx=1250 rbx=2ee0 rsp=fda42ff888 rbp=7d0 rsi=2710 rdi=6 r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 2ede 6 7ff7983b5f83",
+   "record site=0 id=1 cpu=2 tsc=458366082053 at=14.601018 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x202 lost=0",
+   "  rax=7ff798391000 rcx=7 rdx=1c06 rbx=36b1 rsp=fda42ff888 rbp=7d0 rsi=2710 rdi=7 r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 36af 6 7ff7983b5f83",
+   "record site=0 id=1 cpu=3 tsc=466963863794 at=16.600475 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x202 lost=0",
+   "  rax=7ff798391000 rcx=8 rdx=69b rbx=3e81 rsp=fda42ff888 rbp=7d0 rsi=2710 rdi=8 r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 3e7e 6 7ff7983b5f83",
+   "record site=0 id=1 cpu=2 tsc=475564813019 at=18.600667 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x202 lost=0",
+   "  rax=7ff798391000 rcx=9 rdx=e64 rbx=4651 rsp=fda42ff888 rbp=7d0 rsi=2710 rdi=9 r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 464f 6 7ff7983b5f83",
+   "record site=0 id=1 cpu=3 tsc=484160548318 at=20.599648 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x246 lost=0",
+   "  rax=7ff798391000 rcx=a rdx=d9c rbx=4e20 rsp=fda42ff888 rbp=7d0 rsi=2710 rdi=a r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 4e1e 6 7ff7983b5f83",
+   "record site=0 id=1 cpu=3 tsc=492768437918 at=22.601454 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x202 lost=0",
+   "  rax=7ff798391000 rcx=b rdx=628 rbx=55f2 rsp=fda42ff888 rbp=7d0 rsi=4e20 rdi=b r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 55ef b 7ff7983b5f83",
+   "records end lost=0",
+   "site up id=1 process=0x1ea28c000 address=0x7ff798391000 cpl=3 hits=10",
+   "  processor 0 held=1 hits=1 interrupted=0 foreign=0 waits=0 kicked=0",
+   "  processor 1 held=1 hits=1 interrupted=0 foreign=0 waits=0 kicked=0",
+   "  processor 2 held=1 hits=5 interrupted=0 foreign=0 waits=0 kicked=0",
+   "  processor 3 held=1 hits=3 interrupted=0 foreign=0 waits=0 kicked=0",
+   "disarm site=0 id=1",
+   "site order id=1 process=0x1ea28c000 address=0x7ff798391000 cpl=3 hits=10",
+   "  processor 0 held=0 hits=1 interrupted=0 foreign=0 waits=0 kicked=0",
+   "  processor 1 held=0 hits=1 interrupted=0 foreign=0 waits=0 kicked=0",
+   "  processor 2 held=0 hits=5 interrupted=0 foreign=0 waits=0 kicked=0",
+   "  processor 3 held=0 hits=3 interrupted=0 foreign=0 waits=0 kicked=0",
+   "log gaps=0 missing=0"
+  ],
+  "07-watch": [
+   "session version=5 window=0 processors=4 hz=4300060123",
+   "found hvcalls.exe process=0x1ea28c000 base=0x7ff798390000",
+   "watch id=1",
+   "track id=1",
+   "arm site=0 id=3",
+   "record site=0 id=3 cpu=1 tsc=509959698227 at=2.630462 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x246 lost=0",
+   "  rax=7ff798391000 rcx=d rdx=297 rbx=6590 rsp=fda42ff888 rbp=7d0 rsi=4e20 rdi=d r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 658d b 7ff7983b5f83",
+   "record site=0 id=3 cpu=0 tsc=518566866170 at=4.632101 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x202 lost=0",
+   "  rax=7ff798391000 rcx=e rdx=1b88 rbx=6d61 rsp=fda42ff888 rbp=7d0 rsi=4e20 rdi=e r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 6d5f b 7ff7983b5f83",
+   "record site=0 id=3 cpu=3 tsc=527161048434 at=6.630720 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x246 lost=0",
+   "  rax=7ff798391000 rcx=f rdx=d42 rbx=7530 rsp=fda42ff888 rbp=7d0 rsi=4e20 rdi=f r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 752e b 7ff7983b5f83",
+   "record site=0 id=3 cpu=3 tsc=535766044643 at=8.631854 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x202 lost=0",
+   "  rax=7ff798391000 rcx=10 rdx=126c rbx=7d01 rsp=fda42ff888 rbp=7d0 rsi=7530 rdi=10 r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 7cff 10 7ff7983b5f83",
+   "record site=0 id=3 cpu=2 tsc=544364624788 at=10.631496 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x202 lost=0",
+   "  rax=7ff798391000 rcx=11 rdx=3bb rbx=84d1 rsp=fda42ff888 rbp=7d0 rsi=7530 rdi=11 r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 84ce 10 7ff7983b5f83",
+   "record site=0 id=3 cpu=0 tsc=552960793578 at=12.630577 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x246 lost=0",
+   "  rax=7ff798391000 rcx=12 rdx=7c0 rbx=8ca0 rsp=fda42ff888 rbp=7d0 rsi=7530 rdi=12 r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 8c9e 10 7ff7983b5f83",
+   "record site=0 id=3 cpu=2 tsc=561560597618 at=14.630503 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x246 lost=0",
+   "  rax=7ff798391000 rcx=13 rdx=4e2 rbx=9470 rsp=fda42ff888 rbp=7d0 rsi=7530 rdi=13 r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 946d 10 7ff7983b5f83",
+   "record site=0 id=3 cpu=3 tsc=570163778286 at=16.631215 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x246 lost=0",
+   "  rax=7ff798391000 rcx=14 rdx=20d4 rbx=9c40 rsp=fda42ff888 rbp=7d0 rsi=7530 rdi=14 r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 9c3e 10 7ff7983b5f83",
+   "record site=0 id=3 cpu=3 tsc=578761394688 at=18.630633 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x246 lost=0",
+   "  rax=7ff798391000 rcx=15 rdx=a24 rbx=a410 rsp=fda42ff888 rbp=7d0 rsi=9c40 rdi=15 r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 a40e 15 7ff7983b5f83",
+   "record site=0 id=3 cpu=3 tsc=587368695554 at=20.632303 rip=0x7ff798391000 cr3=0x1ea28c000 cpl=3 rflags=0x202 lost=0",
+   "  rax=7ff798391000 rcx=16 rdx=2456 rbx=abe1 rsp=fda42ff888 rbp=7d0 rsi=9c40 rdi=16 r8=7ff7983b5f83 r9=7ffed000 r10=546c6148 r11=fffffffffd6602f7 r12=158a5 r13=7d0 r14=2710 r15=493e0",
+   "  stack 7ff798391246 abdf 15 7ff7983b5f83",
+   "records end lost=0",
+   "watching on id=1 process=0x1ea28c000 second=0x0 pages=6 in=661 out=660 outside=0 stray=0 early=0",
+   "  processor 0 inside=0 in=134 user=0 delivery=0 outside=0 out=134 same=0 stray=0 early=0",
+   "  processor 1 inside=0 in=208 user=0 delivery=0 outside=0 out=208 same=0 stray=0 early=0",
+   "  processor 2 inside=1 in=189 user=1 delivery=0 outside=0 out=188 same=0 stray=0 early=0",
+   "  processor 3 inside=0 in=130 user=0 delivery=0 outside=0 out=130 same=0 stray=0 early=0",
+   "tracking on id=1 keeps=first pages=87 open=0 records=21 copies=21 full=0 full_first=0 skipped=0 first=21 again=0 kernel=337 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=358 spent=15.051ms",
+   "untrack id=1",
+   "unwatch id=1",
+   "log gaps=0 missing=0"
+  ],
+  "08-leave": [
+   "session version=5 window=0 processors=4 hz=4300060123",
+   "state session=1 orders=2 damaged=0 listened=220423 looks=2495 busy=28 shape=0 forged=0 old=0",
+   "state here shape=0 forged=0 late=0 seen=0 old_key=0",
+   "session again exits=273126",
+   "state session=1 orders=2 damaged=0 listened=231929 looks=4906 busy=28 shape=0 forged=0 old=0",
+   "state here shape=0 forged=0 late=0 seen=0 old_key=0",
+   "processor 0 id=0 state=guest exits=273132",
+   "processor 1 id=1 state=guest exits=1900",
+   "processor 2 id=2 state=guest exits=1899",
+   "processor 3 id=3 state=guest exits=1778",
+   "log gaps=0 missing=0"
+  ],
+  "09-quiet": [
+   "session version=5 window=0 processors=4 hz=4300060123",
+   "state session=1 orders=2 damaged=0 listened=232235 looks=4979 busy=28 shape=0 forged=0 old=0",
+   "state here shape=0 forged=0 late=0 seen=0 old_key=0",
+   "quiet: from now on the hypervisor hears a knock only at an exit that comes anyway, and a quiet Windows makes next to none, so to come back let this program knock until it is heard, at the latest when that machine starts anew",
+   "log gaps=0 missing=0"
+  ],
+  "10-alone": [
+   "hvorder: nobody has answered for 60 s",
+   "log gaps=0 missing=0"
+  ],
+  "11-back": [
+   "session version=5 window=0 processors=4 hz=4300060123",
+   "state session=1 orders=2 damaged=0 listened=232250 looks=4982 busy=28 shape=0 forged=0 old=0",
+   "state here shape=0 forged=0 late=0 seen=0 old_key=0",
+   "processor 0 id=0 state=guest exits=273531",
+   "processor 1 id=1 state=guest exits=1900",
+   "processor 2 id=2 state=guest exits=1899",
+   "processor 3 id=3 state=guest exits=1778",
+   "log gaps=0 missing=0"
+  ]
+ },
+ "log by the cable": {
+  "missing": 0,
+  "lines": 77
+ },
+ "exits behind quiet": [
+  69
+ ],
+ "occasion": [
+  "1 12:27:06.271 cpu=1 opened",
+  "2 12:27:09.460 cpu=1 opened",
+  "3 12:27:12.505 cpu=1 opened",
+  "4 12:27:16.051 cpu=1 opened",
+  "5 12:27:19.160 cpu=1 opened",
+  "6 12:27:22.270 cpu=1 opened",
+  "7 12:27:25.363 cpu=1 opened",
+  "8 12:27:28.521 cpu=1 opened",
+  "9 12:27:31.644 cpu=1 opened",
+  "10 12:27:34.722 cpu=1 opened",
+  "11 12:27:37.799 cpu=1 opened",
+  "12 12:27:40.893 cpu=1 opened",
+  "13 12:27:44.033 cpu=1 opened",
+  "14 12:27:47.096 cpu=1 opened",
+  "15 12:27:50.111 cpu=1 opened",
+  "client_loop: send disconnect: Connection reset"
+ ],
+ "in windows": {
+  "hvpairs-1": [
+   "hvpairs rounds=196173863",
+   "client_loop: send disconnect: Connection reset"
+  ],
+  "hvpairs-2": [
+   "hvpairs rounds=196299948",
+   "client_loop: send disconnect: Connection reset"
+  ],
+  "hvcalls": [
+   "hvcalls calls=126",
+   "hvcalls calls=131"
+  ],
+  "load": [
+   "files=557 all=58C6AA8CD41D2F39270B7343C663557C6D75B9D60D02BB98C514EAC74D663F4C kernel=3A7BBE1C5FE0CD115EDE21A01341F9E2BE30B4BDF81FEB89E982DE5630CE883F"
+  ],
+  "pe-delete": [
+   "  Partition 3    Primary             59 GB   117 MB",
+   "  Partition 4    Recovery           508 MB    59 GB"
+  ]
+ },
+ "loader": [
+  "HV:CFG:V=0000000000000001:DEBUG=0000000000000000:MASK=000000000000B000:DEF=0000000000000000:OPT=0000000000000001:FIX=0000000000000087:SMP=0000000000000000",
+  "HV:IP:LINK:FOR:ID=0000000010D38086",
+  "HV:IP:LINK:AT=0000000000000400:ABOVE=00000000000000A8:FUNCTIONS=0000000000000002:BRIDGES=0000000000000000:C0010058=0000000000000000:READ=0000000000000001:BUSES=0000000000000080:PM1=0000000000000444:PM1B=0000000000000000:UNKNOWN=0000000000000000",
+  "HV:IP:LINK:FACS=000000000DF72000:WAKE32=0000000000000000:WAKE64=0000000000000000",
+  "HV:IP:LINK:RANGES=0000000000000003:AT=00000000FE920000:BYTES=0000000000020000:AT=00000000FE900000:BYTES=0000000000020000:AT=00000000FE950000:BYTES=0000000000004000",
+  "HV:IP:ALONE:NODISK:AT=0000000000000039:CLASS=000000000001018A",
+  "HV:IP:ALONE:VOLUMES=0000000000000001:VARIABLES=0000000000000038:OTHERS=0000000000000000:OWN=0000000000000001:END=0000000000000001:DISKS=0000000000000002:READONLY=0000000000000001",
+  "HV:IP:PACKETS:CARD=0000000010D38086:REGISTERS=00000000FE920000",
+  "HV:IP:PORT:TAKEN=0000000000000400:ENABLED=0000000000000000:GONE=0000000000000000:TOLD=0000000000000000:BEFORE=0000000000000001:HELD=0000000000000000:WAS=0000000000000007:COMMAND=0000000000000002",
+  "HV:IP:PORT:BRIDGE=00000000000000A9:COMMAND=0000000000000007",
+  "HV:IP:PORT:WAY=OK:LINK=000000000000A960:L0S=0000000000000001",
+  "HV:IP:PACKETS:KEY:PORT=000000000000C738:PEER=000000000000C739",
+  "HV:IP:PORT:STILL=0000000000000000",
+  "HV:IP:SESSION:ON=0000000000000001:WINDOW=0000000000000000:EXITS=000000000000006E",
+  "HV:IP:LINK:WROTE=PM1:AT=0000000000000444:BYTES=0000000000000002:VALUE=0000000000000001:N=0000000000000001",
+  "HV:IP:SESSION:OFF=BYE:N=0000000000000001:ORDERS=000000000000000D:DAMAGED=0000000000000000:LISTENED=000000000002DDC9:EXITS=0000000000037C49:SILENT=0000000000000000",
+  "HV:IP:SESSION:ON=0000000000000002:WINDOW=0000000000000000:EXITS=0000000000037DB1",
+  "HV:IP:SESSION:OFF=BYE:N=0000000000000002:ORDERS=0000000000000005:DAMAGED=0000000000000000:LISTENED=000000000002DF39:EXITS=0000000000037DB9:SILENT=0000000000000000",
+  "HV:IP:SESSION:ON=0000000000000003:WINDOW=0000000000000000:EXITS=0000000000039DDD",
+  "HV:IP:SESSION:OFF=BYE:N=0000000000000003:ORDERS=0000000000000076:DAMAGED=0000000000000000:LISTENED=0000000000030181:EXITS=000000000003A001:SILENT=0000000000000000",
+  "HV:IP:SESSION:ON=0000000000000004:WINDOW=0000000000000000:EXITS=000000000003A2B3",
+  "HV:IP:SESSION:OFF=BYE:N=0000000000000004:ORDERS=000000000000006B:DAMAGED=0000000000000000:LISTENED=0000000000030725:EXITS=000000000003A5A5:SILENT=0000000000000000",
+  "HV:IP:SESSION:ON=0000000000000005:WINDOW=0000000000000000:EXITS=000000000003A79B",
+  "HV:IP:SESSION:OFF=BYE:N=0000000000000005:ORDERS=0000000000000297:DAMAGED=0000000000000000:LISTENED=00000000000317B7:EXITS=000000000003B637:SILENT=0000000000000000",
+  "HV:IP:SESSION:ON=0000000000000006:WINDOW=0000000000000000:EXITS=000000000003B769",
+  "HV:IP:SESSION:OFF=BYE:N=0000000000000006:ORDERS=0000000000000025:DAMAGED=0000000000000000:LISTENED=000000000003197B:EXITS=000000000003B7FB:SILENT=0000000000000000",
+  "HV:IP:SESSION:ON=0000000000000007:WINDOW=0000000000000000:EXITS=000000000003BA0D",
+  "HV:IP:SESSION:OFF=BYE:N=0000000000000007:ORDERS=000000000000011F:DAMAGED=0000000000000000:LISTENED=0000000000033BFF:EXITS=000000000003DA80:SILENT=0000000000000000",
+  "HV:IP:SESSION:ON=0000000000000008:WINDOW=0000000000000000:EXITS=000000000003DBC0",
+  "HV:IP:SESSION:OFF=BYE:N=0000000000000008:ORDERS=00000000000000E1:DAMAGED=0000000000000000:LISTENED=0000000000035A91:EXITS=000000000003FB80:SILENT=0000000000000000",
+  "HV:IP:SESSION:ON=0000000000000009:WINDOW=0000000000000000:EXITS=000000000003FDF0",
+  "HV:IP:SESSION:OFF=BYE:N=0000000000000009:ORDERS=0000000000000003:DAMAGED=0000000000000000:LISTENED=0000000000035D0B:EXITS=000000000003FDFA:SILENT=0000000000000000",
+  "HV:IP:SESSION:ON=000000000000000A:WINDOW=0000000000000000:EXITS=0000000000042AE6",
+  "HV:IP:SESSION:OFF=BYE:N=000000000000000A:ORDERS=0000000000000004:DAMAGED=0000000000000000:LISTENED=0000000000038A01:EXITS=0000000000042AF0:SILENT=0000000000000000",
+  "HV:IP:SESSION:ON=000000000000000B:WINDOW=0000000000000000:EXITS=0000000000042C14",
+  "HV:IP:SESSION:OFF=BYE:N=000000000000000B:ORDERS=0000000000000004:DAMAGED=0000000000000000:LISTENED=0000000000038B33:EXITS=0000000000042C22:SILENT=0000000000000001",
+  "HV:IP:SESSION:ON=000000000000000C:WINDOW=0000000000000000:EXITS=0000000000042C67",
+  "HV:IP:SESSION:OFF=BYE:N=000000000000000C:ORDERS=0000000000000004:DAMAGED=0000000000000000:LISTENED=0000000000038B42:EXITS=0000000000042C7F:SILENT=0000000000000000"
+ ],
+ "starts": [
+  {
+   "stops": [],
+   "joined": 3,
+   "kernel": 1,
+   "resets": [],
+   "exits": 32768
+  }
+ ],
+ "copies": {
+  "pairs-1": [
+   {
+    "end": "done",
+    "kept": 32,
+    "fetched": 32,
+    "closing": 223385,
+    "hold": 641904,
+    "of the program": 32,
+    "copy": 2,
+    "check": {
+     "1": "hvpairs-check result=WRONG page=0 why=bytes",
+     "2": "hvpairs-check result=ONE-MOMENT pages=32 first=18810888 last=18810888"
+    }
+   }
+  ],
+  "pairs-2": [
+   {
+    "end": "done",
+    "kept": 32,
+    "fetched": 32,
+    "closing": 194231,
+    "hold": 422733,
+    "of the program": 32,
+    "copy": 2,
+    "check": {
+     "1": "hvpairs-check result=WRONG page=0 why=bytes",
+     "2": "hvpairs-check result=ONE-MOMENT pages=32 first=19166828 last=19166827"
+    }
+   }
+  ],
+  "pairs-3": [
+   {
+    "end": "done",
+    "kept": 32,
+    "fetched": 32,
+    "closing": 209668,
+    "hold": 506110,
+    "of the program": 32,
+    "copy": 2,
+    "check": {
+     "1": "hvpairs-check result=WRONG page=0 why=bytes",
+     "2": "hvpairs-check result=ONE-MOMENT pages=32 first=19519465 last=19519465"
+    }
+   }
+  ],
+  "other": [
+   {
+    "end": "done",
+    "kept": 32,
+    "fetched": 32,
+    "closing": 240327,
+    "hold": 1342288,
+    "of the program": 32,
+    "copy": 1,
+    "check": {
+     "1": "hvpairs-check result=ONE-MOMENT pages=32 first=27799624 last=27799624",
+     "2": "hvpairs-check result=WRONG page=0 why=bytes"
+    }
+   }
+  ],
+  "whole": [
+   {
+    "end": "done",
+    "kept": 652,
+    "fetched": 652,
+    "closing": 184083,
+    "hold": 10352723,
+    "of the program": 32,
+    "copy": 2,
+    "check": {
+     "1": "hvpairs-check result=WRONG page=0 why=bytes",
+     "2": "hvpairs-check result=ONE-MOMENT pages=32 first=20697040 last=20697040"
+    }
+   }
+  ]
+ },
+ "wrong": [
+  "occasion: ['1 12:27:06.271 cpu=1 opened', '2 12:27:09.460 cpu=1 opened', '3 12:27:12.505 cpu=1 opened']"
+ ]
+}

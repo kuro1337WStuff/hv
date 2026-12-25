@@ -1,0 +1,74 @@
+{
+ "served": true,
+ "dropped": [
+  1,
+  1,
+  1
+ ],
+ "stop": "FIXTURE LINK NO BRIDGE",
+ "gaps": 0,
+ "exits": [
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  2
+ ],
+ "steps": [
+  {
+   "step": "first",
+   "exit": 0,
+   "seconds": 16
+  },
+  {
+   "step": "look",
+   "exit": 0,
+   "seconds": 1.2
+  },
+  {
+   "step": "copy-page",
+   "exit": 0,
+   "seconds": 1.1
+  },
+  {
+   "step": "copy-4-MB",
+   "exit": 0,
+   "seconds": 1.4
+  },
+  {
+   "step": "site",
+   "exit": 0,
+   "seconds": 3.5
+  },
+  {
+   "step": "watch",
+   "exit": 0,
+   "seconds": 3.5
+  },
+  {
+   "step": "leave",
+   "exit": 0,
+   "seconds": 3.1
+  },
+  {
+   "step": "before-strangers",
+   "exit": 0,
+   "seconds": 1.1
+  },
+  {
+   "step": "after-strangers",
+   "exit": 0,
+   "seconds": 1.1
+  },
+  {
+   "step": "until-the-end",
+   "exit": 2,
+   "seconds": 125.5
+  }
+ ]
+}
