@@ -20,12 +20,12 @@ static void put(uint32_t length, int end)
 /** Lines of these lengths in one group. Fails if the first row since a stop is gone at the next. */
 static uint32_t run(const uint32_t *length, unsigned count, uint32_t width, uint32_t height, uint32_t question)
 {
-    IpLookPage p = {0, 0, 0, 0, 0};
+    IpLookPage p = {0, 0, 0, 0, 0, 0};
     columns = width;
     rows = height;
     column = row = gone = 0;
     ip_look_page_size(&p, width, height);
-    ip_look_page_group(&p, 0);
+    ip_look_page_group(&p, 1);
     uint32_t top = 0; /* the first row since the last stop, counted from the start */
     unsigned lines = 0;
     for (unsigned i = 0; i < count; ++i) {
@@ -47,9 +47,24 @@ static uint32_t run(const uint32_t *length, unsigned count, uint32_t width, uint
     return p.stops;
 }
 
+static int shorter(const char *line, const char *want)
+{
+    char out[200];
+    memset(out, '#', sizeof out);
+    return ip_look_page_short(line, (uint32_t)strlen(line), out) == strlen(want) - 2 && !strcmp(out, want);
+}
+
 int main(void)
 {
-    IpLookPage p = {0, 0, 0, 0, 0};
+    IpLookPage p = {0, 0, 0, 0, 0, 0};
+    static const uint32_t modes[] = {2000, 0, 3100, 5120, 5120};
+    CHECK(ip_look_page_largest(modes, 5, 0) == 3 && ip_look_page_largest(modes, 5, 4) == 4 && ip_look_page_largest(modes, 3, 0) == 2);
+    CHECK(ip_look_page_largest(modes, 5, -1) == 3 && ip_look_page_largest(modes, 0, -1) == -1 && ip_look_page_largest(modes, 1, 0) == 0);
+    CHECK(ip_look_page_largest(modes, 5, 9) == 3); /* a mode behind the list has no size */
+
+    CHECK(shorter("A=0000000000030000:B=0000000000000000", "A=30000:B=0\r\n") && shorter("A=FEDCBA9876543210", "A=FEDCBA9876543210\r\n"));
+    CHECK(shorter("A=000000000003000:B=00000000000300000", "A=000000000003000:B=00000000000300000\r\n")); /* 15 and 17 digits */
+    CHECK(shorter("N=0002:0000000000000001", "N=0002:0000000000000001\r\n") && shorter("", "\r\n") && shorter("A=", "A=\r\n"));
     static uint32_t length[600];
     ip_look_page_size(&p, 128, 40);
     CHECK(p.columns == 128 && p.rows == 40);
@@ -72,10 +87,15 @@ int main(void)
     CHECK(run(length, 3, 80, 25, 40) == 2);
 
     ip_look_page_size(&p, 80, 25);
-    p.stops = 3;
-    ip_look_page_line(&p, 10);
     ip_look_page_group(&p, 1);
-    CHECK(!p.used && p.part == 1 && p.stops == 4 && !ip_look_page_full(&p, 5000));
+    CHECK(!ip_look_page_full(&p, 5000));
+    for (unsigned i = 0; i < 24; ++i) ip_look_page_line(&p, 10);
+    CHECK(ip_look_page_full(&p, 10));
+    ip_look_page_stop(&p);
+    CHECK(!p.used && p.part == 2 && p.stops == 1);
+    ip_look_page_group(&p, 0); /* a dump: however long, no stop inside */
+    for (unsigned i = 0; i < 100; ++i) ip_look_page_line(&p, 10);
+    CHECK(p.part == 1 && p.stops == 1 && !ip_look_page_full(&p, 10));
 
     if (failures) { printf("ip_look_page_test: %d FAILED\n", failures); return 1; }
     printf("ip_look_page_test: ok\n");

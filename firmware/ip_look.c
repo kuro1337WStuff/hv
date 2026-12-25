@@ -5,9 +5,10 @@
  * What it changes, all of it: the registers of the serial port it prints to; port CF8h,
  * for each configuration read; where the serial card does not answer I/O, that card's
  * I/O decode until it returns, through EFI_PCI_IO_PROTOCOL.Attributes; for the time of some
- * RDMSRs with interrupts off, IDTR; and the firmware's watchdog timer. It writes no MSR and no
- * control register, leaves boot services on, and writes no variable, disk or file. It opens the
- * boot manager's file on each volume for reading, to see whether it is there, and closes it.
+ * RDMSRs with interrupts off, IDTR; the firmware's watchdog timer; and until it returns the text
+ * mode of the console, for the largest one. It writes no MSR and no control register, leaves boot
+ * services on, and writes no variable, disk or file. It opens the boot manager's file on each
+ * volume for reading, to see whether it is there, and closes it.
  *
  * Text goes to the firmware's console, and to the serial card that ip_log_pci_find()
  * names; without a card that answers I/O to the UART at 3F8h; where no UART answers,
@@ -16,12 +17,16 @@
  * Lines: HV:CFG, then HV:LOOK:<group>: LOG, CPUID, MSR, FW, MAP, ACPI, PCI, NET, then IOMMU with
  * SLEEP and SMBIOS, BOOT, CPU, CLOCK, WOULD, LINK, LOG once more, END, and
  * HV:STOCK:STOP:LOOK DONE. Unless the card takes the log, the program waits for a key, 20 seconds
- * at most, behind each group and wherever the screen is full (ip_look_page.h). Behind a stop inside
- * a group the screen, and only it, says HV:LOOK:PART=02 and so on. STOPS of HV:LOOK:LOG:SCREEN
- * counts the stops so far; with the card, those that there would have been.
- * Numbers are 16 hexadecimal digits, small ones two. LINES of HV:LOOK:END counts the
- * lines before it, LOST the characters that did not reach the serial port or found no room in a
- * line. Of a volume with a boot manager the label, the sizes and the place are printed (ip_ask.h).
+ * at most, behind each group. HASH, NET, IOMMU, BOOT, WOULD and LINK decide something: they stop
+ * wherever the screen is full (ip_look_page.h), and behind such a stop the screen, and only it, says
+ * HV:LOOK:PART=02 and so on. Of the long dumps the screen keeps the end. HV:LOOK:LOG:SCREEN names
+ * the text mode, the one before it (WAS, FF: none) and the STOPS so far; with the card, those that
+ * there would have been.
+ *
+ * Numbers are 16 hexadecimal digits, on the screen without leading zeros; small ones two. LINES of
+ * HV:LOOK:END counts the lines before it, LOST the characters that did not reach the serial port
+ * or found no room in a line. Of a volume with a boot manager the label, the sizes and the place
+ * are printed (ip_ask.h).
  *
  * ACPI ends with a SHA-256 of every table that the XSDT or the RSDT names, of the DSDT and of the
  * FACS, so that two starts can be compared, and names those that may differ on one machine. The
@@ -106,14 +111,35 @@ static void screen(const char *text)
     wide[n] = 0;
     system_table->ConOut->OutputString(system_table->ConOut, wide);
 }
-/** The size of the screen, from the console's mode. That is -1 where the device is in none (p. 497). */
-static void page_open(void)
+enum { LookModes = 64 /**< text modes that are asked for */ };
+static INT32 mode_before = -1; /* the console's text mode at the start; -1: it was in none (p. 497) */
+/** Take the text mode with the most characters; one that cannot be set is passed over, and if none
+ * can, the present one stays. SetMode() clears the screen (p. 503). */
+static void console_open(void)
 {
+    static uint32_t size[LookModes];
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out = system_table->ConOut;
     UINTN columns = 0, rows = 0;
-    if (out && out->Mode->Mode >= 0 && out->QueryMode(out, (UINTN)out->Mode->Mode, &columns, &rows) != EFI_SUCCESS) columns = 0;
-    ip_look_page_size(&page, columns, rows);
-    ip_look_page_group(&page, 0);
+    ip_look_page_size(&page, 0, 0);
+    if (!out) return;
+    mode_before = out->Mode->Mode;
+    const INT32 count = out->Mode->MaxMode < LookModes ? out->Mode->MaxMode : LookModes;
+    for (INT32 i = 0; i < count; ++i)
+        if (out->QueryMode(out, (UINTN)i, &columns, &rows) == EFI_SUCCESS && columns <= 0xffff && rows <= 0xffff)
+            size[i] = (uint32_t)(columns * rows);
+    INT32 best;
+    while ((best = ip_look_page_largest(size, count, mode_before)) != mode_before) {
+        if (out->SetMode(out, (UINTN)best) == EFI_SUCCESS) break;
+        size[best] = 0;
+    }
+    if (out->Mode->Mode >= 0 && out->QueryMode(out, (UINTN)out->Mode->Mode, &columns, &rows) == EFI_SUCCESS)
+        ip_look_page_size(&page, columns, rows);
+}
+/** Set the old text mode again, where there was one. */
+static void console_back(void)
+{
+    EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out = system_table->ConOut;
+    if (out && mode_before >= 0 && out->Mode->Mode != mode_before) (void)out->SetMode(out, (UINTN)mode_before);
 }
 /** The watchdog that the boot manager armed for 5 minutes (UEFI 2.11 p. 289), armed
  * again from here; the codes up to FFFFh are the firmware's own. */
@@ -128,10 +154,11 @@ static void pause(const char *question)
     wait_for_key(system_table);
     screen("\r\n");
 }
-/** Every line comes to the screen through here.
- * @param t with CR and LF. @param length without them. */
+/** Every line comes to the screen through here. @param length without CR and LF. */
 static void show(const char *t, uint32_t length)
 {
+    static char shorter[IpLookLineMost + 3];
+    length = ip_look_page_short(t, length, shorter);
     if (ip_look_page_full(&page, length)) {
         static IpLookLine head;
         pause("Screen full. A key, or 20 seconds, for more of this group.");
@@ -144,7 +171,7 @@ static void show(const char *t, uint32_t length)
         if (port_stop || !choice.on_card) screen(said_part);
     }
     ip_look_page_line(&page, length);
-    screen(t);
+    screen(shorter);
 }
 static void text(const char *s) { ip_look_text(&line, s); }
 static void field(const char *name, uint64_t value) { ip_look_field(&line, name, value); }
@@ -262,7 +289,10 @@ static void look_log(void)
     for (unsigned i = 0; i < card.bridges && i < IpLogPciPath; ++i) {
         field("HV:LOOK:LOG:PATH:N=", i); field(":AT=", card.path[i]); end();
     }
-    field("HV:LOOK:LOG:SCREEN:COLUMNS=", page.columns); small(":ROWS=", page.rows); small(":STOPS=", page.stops); end();
+    const EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out = system_table->ConOut;
+    small("HV:LOOK:LOG:SCREEN:MODE=", out ? (uint32_t)out->Mode->Mode : 0xff); small(":WAS=", (uint32_t)mode_before);
+    small(":MODES=", out ? (uint32_t)out->Mode->MaxMode : 0); field(":COLUMNS=", page.columns); field(":ROWS=", page.rows);
+    small(":STOPS=", page.stops); end();
 }
 
 /* ---- CPUID and MSRs ---- */
@@ -1118,13 +1148,14 @@ static void look_link(void)
     }
 }
 
-/** One group of lines, and a stop behind it. */
-static void group(void (*look)(void))
+/** One group of lines, and a stop behind it. @param paged 1: also one wherever the screen is full. */
+static void group(void (*look)(void), uint32_t paged)
 {
+    ip_look_page_group(&page, paged);
     watchdog();
     look();
     pause("A key, or 20 seconds, for the next group.");
-    ip_look_page_group(&page, 1);
+    ip_look_page_stop(&page);
 }
 
 EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
@@ -1136,9 +1167,10 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     system_table = st;
     bs = st->BootServices;
     if (bs->HandleProtocol(image, &loaded_image, (void **)&loaded) == EFI_SUCCESS && loaded) own_volume = loaded->DeviceHandle;
-    /* On the screen only and not counted: a machine that stands in the reads below has
-     * shown that the program started. */
-    page_open();
+    /* On the screen only and not counted: a machine that stands in the calls or the reads below
+     * has shown that the program started. Again behind the new mode, which clears the screen. */
+    screen(start);
+    console_open();
     show(start, sizeof start - 3);
     watchdog();
     msr_read_all(); /* before the log: the walk over PCI asks HWCR */
@@ -1146,21 +1178,22 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     field("HV:CFG:V=", HV_CFG_LINE_VERSION); field(":DEBUG=", HV_BUILD_DEBUG); field(":MASK=", HV_CFG_MASK);
     field(":DEF=", HV_CFG_DEFAULT_MASK); field(":OPT=", HV_CFG_OPT); field(":FIX=", HV_CFG_FIXTURE);
     field(":SMP=", 0); end();
-    group(look_log);
-    group(look_cpuid);
-    group(look_msr);
-    group(look_firmware);
-    group(look_map);
-    group(look_tables);
-    group(look_hashes);
-    group(look_pci);
-    group(look_net);
-    group(look_other);
-    group(look_boots);
-    group(look_cpus);
-    group(look_clock);
-    group(look_would);
-    group(look_link);
+    group(look_log, 0);
+    group(look_cpuid, 0);
+    group(look_msr, 0);
+    group(look_firmware, 0);
+    group(look_map, 0);
+    group(look_tables, 0);
+    group(look_hashes, 1);
+    group(look_pci, 0);
+    group(look_net, 1);
+    group(look_other, 1);
+    group(look_boots, 1);
+    group(look_cpus, 0);
+    group(look_clock, 0);
+    group(look_would, 1);
+    group(look_link, 1);
+    ip_look_page_group(&page, 0);
     map_drop(bs, &memory_map);
     watchdog();
     look_log();
@@ -1173,6 +1206,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     ip_card_back(card_switched);
     watchdog();
     wait_for_key(system_table);
+    console_back(); /* clears the screen, so behind the wait */
     /* Not EFI_SUCCESS: when a Boot#### option returns that, a boot manager with a menu
      * stops at its menu; after another status it goes on in BootOrder (UEFI 2.11
      * p. 153). */

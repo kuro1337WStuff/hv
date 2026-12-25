@@ -404,19 +404,24 @@ static const struct { const char *code, *what; } stays[] = {
     {"if (ip_look_mtrr(msr_number[i]) && !msr_fault[i]) mtrr_list[mtrr_count++] = msr_number[i];",
      "another processor reads no MTRR that faulted"},
     {"bs->SetWatchdogTimer(300, 0x10000, 0, 0)", "the watchdog gets 5 minutes"},
-    {"    watchdog();\n    look();\n    pause(\"A key, or 20 seconds, for the next group.\");\n    ip_look_page_group(&page, 1);\n",
+    {"    watchdog();\n    look();\n    pause(\"A key, or 20 seconds, for the next group.\");\n    ip_look_page_stop(&page);\n",
      "each group starts the watchdog and ends with a stop"},
     {"    if (!port_stop && choice.on_card) return;\n    screen(question);\n    watchdog();\n    wait_for_key(system_table);\n",
      "a stop starts the watchdog and waits, unless the card takes the log"},
-    {"    if (ip_look_page_full(&page, length)) {\n        static IpLookLine head;\n        pause(", "a full screen stops, in every group"},
+    {"    if (ip_look_page_full(&page, length)) {\n        static IpLookLine head;\n        pause(", "a full screen stops"},
+    {"    console_open();\n    show(start, sizeof start - 3);\n    watchdog();\n    msr_read_all();", "the text mode is chosen before the first line"},
+    {"        if (out->SetMode(out, (UINTN)best) == EFI_SUCCESS) break;\n        size[best] = 0;\n",
+     "a mode that cannot be set is asked once"},
+    {"    wait_for_key(system_table);\n    console_back(); \n    \n    return EFI_ABORTED;\n}",
+     "the old text mode is set again on the way back, behind the last wait"},
     {"    const uint32_t length = line.used;\n    const char *t = ip_look_end(&line);\n    show(t, length);\n    ip_log_text(&port, t);\n",
      "each line is counted, shown, and goes whole to the serial port"},
     {"    show(ip_look_end(&brief), length);\n    ip_log_text(&port, ip_look_end(&line));\n", "the serial port gets the whole hash"},
     {"out->QueryMode(out, (UINTN)out->Mode->Mode, &columns, &rows)", "the size of the screen is that of its mode"},
-    {"    group(look_log);\n    group(look_cpuid);\n    group(look_msr);\n    group(look_firmware);\n    group(look_map);\n"
-     "    group(look_tables);\n    group(look_hashes);\n    group(look_pci);\n    group(look_net);\n    group(look_other);\n"
-     "    group(look_boots);\n    group(look_cpus);\n    group(look_clock);\n    group(look_would);\n    group(look_link);\n",
-     "no group goes without its stop"},
+    {"    group(look_log, 0);\n    group(look_cpuid, 0);\n    group(look_msr, 0);\n    group(look_firmware, 0);\n    group(look_map, 0);\n"
+     "    group(look_tables, 0);\n    group(look_hashes, 1);\n    group(look_pci, 0);\n    group(look_net, 1);\n    group(look_other, 1);\n"
+     "    group(look_boots, 1);\n    group(look_cpus, 0);\n    group(look_clock, 0);\n    group(look_would, 1);\n    group(look_link, 1);\n",
+     "no group goes without its stop, and those that decide something stop at each full screen"},
     {"text(\":LISTED=\"); text(ip_boot_listed(boot_order, boot_order_bytes, boot_order_known, number));",
      "LISTED is what BootOrder says"},
     {"    watchdog();\n    look_log();\n    said(\"HV:LOOK:WOULD:GO=\", go);\n    const uint64_t lines",
@@ -542,7 +547,10 @@ static void check_never(void)
               strstr(body, "&global_variable, 0, &size, value)"));
     }
     /* Nothing comes to the screen past the count of its rows but the questions and PART. */
-    CHECK(times(c, "OutputString(") == 1 && times(c, "screen(") == 5);
+    CHECK(times(c, "OutputString(") == 1 && times(c, "screen(") == 6);
+    /* One way back to the firmware, so the text mode is set again on each. */
+    const char *entered = strstr(c, "EFI_STATUS EFIAPI EfiMain(");
+    CHECK(entered && times(entered, "return ") == 1 && times(c, "SetMode(") == 2 && times(c, "->Exit(") == 0);
     /* One read of a device's memory, behind the three questions. */
     CHECK(times(c, "(const volatile uint64_t *)") == 2 && before(c, "if (!u->enabled) return", "(u->base + 0x18)") &&
           before(c, "stock_memory_pat_index(&view, u->base) < 0) return", "(u->base + 0x18)") &&
