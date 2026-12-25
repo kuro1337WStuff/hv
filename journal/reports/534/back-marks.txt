@@ -1,0 +1,12 @@
+09:25:55 first starts=0
+09:26:07 deleted starts=0
+09:26:16 connect sata0:0 by vmcli.exe code=0 '' starts=0
+09:31:31 pe-delete starts=0
+09:31:31 connect sata0:1 by vmcli.exe code=0 '' starts=0
+09:31:31 disconnect sata0:0 by vmcli.exe code=0 '' starts=0
+09:32:00 with starts=1
+09:32:23 disconnect sata0:1 by vmcli.exe code=0 '' starts=1
+09:32:40 connect sata0:0 by vmcli.exe code=0 '' starts=1
+09:37:55 pe-make starts=1
+09:37:56 disconnect sata0:0 by vmcli.exe code=0 '' starts=1
+09:38:14 back starts=1
