@@ -16,8 +16,9 @@
  * entry of an upper table that is in use must not change (p. 624). Whoever takes a right away has to
  * flush (p. 1014), for until then "it is unpredictable whether the old or updated entry will be used"
  * (p. 624): *flush says so. TLB_CONTROL flushes "when the VMRUN instruction is executed on that VMCB"
- * (p. 623), so each processor has to do it with its own. That none may be left out is an inference from
- * this: the manual has no sentence about several processors here.
+ * (p. 623), so each processor has to do it with its own. That none may be left out is an inference: of the
+ * explicit ways to invalidate on that page only INVLPGB is broadcast to other processors, and the rule for
+ * nested tables (p. 1014) names no processor at all.
  *
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46.
  *
@@ -45,7 +46,7 @@ static inline void ip_track_follow(const IpMap *map, const IpView *view, UINT64 
             ip_track_follow(map, view, o[i] & STOCK_NPT_FRAME, now & STOCK_NPT_FRAME, shift - 9, begin);
             continue;
         }
-        UINT64 entry = o[i] | (shift > 12 || begin ? STOCK_NPT_NX : now & STOCK_NPT_NX);
+        UINT64 entry = o[i] | (begin ? STOCK_NPT_NX : now & STOCK_NPT_NX); /* upper ones never lose it */
         if (!o[i]) entry = 0; /* above the reach */
         const UINT64 frame = entry & STOCK_NPT_FRAME;
         if (shift == 12 && frame && (frame == view->top[0] || frame == view->top[1])) entry |= 0x42; /* as ip_view_sync() */

@@ -63,6 +63,11 @@ static int check_states(void)
     CHECK(ip_track_fault(&t, &cpu[0], &f, 8, &place, &why, &over) == IpTrackMoves);
     CHECK(place->state == IpTrackBlind && t.seen.blind == 1 && t.seen.first == 1);
     CHECK(fault(0, PAGE + 0x2000, IpTrackWrite, 0x80, 9) == IpTrackStale);
+    /* also one whose memory type has changed since it ran, and with a pair of faults: it is not opened */
+    CHECK(fault(0, PAGE + 0x3000, IpTrackFetch, 0x90, 10) == IpTrackRuns);
+    CHECK(fault(0, PAGE + 0x3000, IpTrackWrite, 0xa0, 11) == IpTrackMoves);
+    f = (IpTrackFault){.frame = PAGE + 0x3000, .rip = 0xa0, .process = 0x1000, .kind = IpTrackFetch, .cpl = 3, .blind = 1};
+    CHECK(ip_track_fault(&t, &cpu[0], &f, 12, &place, &why, &over) == IpTrackMoves && place->state == IpTrackBlind);
     return 0;
 }
 
@@ -196,11 +201,12 @@ static int check_openings(void)
         /* another processor only behind the last moment */
         CHECK(!ip_track_due(o, 1, 0x200, 7, o->last - 1) && ip_track_due(o, 1, 0x100, 7, o->last));
         now = o->due + 5;
+        const uint32_t closes = t.closes;
         IpTrackFrame *p = ip_track_close(&t, o, now);
         CHECK(p->state == IpTrackWritten && (p->flags & IpTrackShut) && !o->frame && !t.opens);
         CHECK(!ip_track_due(o, 0, 0x200, 7, now + 100 * Hz) && !ip_track_listens(&t, 0));
         CHECK(p->opens == i + 1 && p->longest == length[i] + 5 && t.seen.longest == length[i] + 5);
-        CHECK(t.seen.opened == i + 1 && t.seen.closed == i + 1 && t.closes);
+        CHECK(t.seen.opened == i + 1 && t.seen.closed == i + 1 && t.closes == closes + 1);
         now += 10;
     }
     /* quiet for a second: short again */
@@ -250,6 +256,13 @@ static int has(uint64_t number, unsigned content)
 }
 static int check_store(void)
 {
+    /* two contents are the same by all bytes of the hash */
+    for (unsigned i = 0; i < 32; ++i) {
+        uint8_t one[32] = {0}, other[32] = {0};
+        CHECK(ip_track_same(one, other));
+        other[i] = 0x80;
+        CHECK(!ip_track_same(one, other));
+    }
     start(IpTrackKeepFirst);
     const IpTrackRecord *r = look(PAGE, IpTrackFirst, 11);
     CHECK(r && r->number == 1 && r->copy == 1 && r->stored == IpTrackKept && r->linear == PAGE + 0x400000);
@@ -275,6 +288,10 @@ static int check_store(void)
     p->flags |= IpTrackShut;
     CHECK(!look(PAGE, IpTrackAgain, 13) && t.seen.same == 3 && !(p->flags & IpTrackShut));
     CHECK(look(PAGE, IpTrackAgain, 13));
+    /* Behind a closing the kernel ran it, for which nobody looks at it. Then it was written: a record */
+    p->flags |= IpTrackShut;
+    p->state = IpTrackRun;
+    CHECK(fault(1, PAGE, IpTrackWrite, 0x500, 1) == IpTrackMoves && look(PAGE, IpTrackAgain, 13));
 
     /* a page that is opened for ever: records at powers of two behind the 16th */
     unsigned made = 0;
@@ -302,7 +319,8 @@ static int check_store(void)
     r = look(0x1000, IpTrackAgain, 1);
     CHECK(r->stored == IpTrackKept && r->copy == 516 && has(516, 1));
     while (t.seen.records < IpTrackRecords + 10) CHECK(look(0x1000, IpTrackAgain, 1));
-    CHECK(ip_track_next(&t, 1)->number == 11 && ip_track_next(&t, 1034) && !ip_track_next(&t, 1035));
+    r = ip_track_next(&t, 1);
+    CHECK(r && r->number == 11 && ip_track_next(&t, 1034) && !ip_track_next(&t, 1035));
     return 0;
 }
 
@@ -487,6 +505,7 @@ static int check_roots(void)
         const uint64_t more = TOP ^ 0x10000000000 >> 1 ^ 0x3000000000, kept = map.pool.used;
         const uint32_t pages = t.pages;
         map.pool.used = map.pool.pages - (page1g ? 3 : 2);
+        CHECK(!ip_track_room(&map, &view, &t, more) && ip_track_room(&map, &view, &t, at[2]));
         CHECK(is(put(more, IpTrackRun, &flush), "TRACK TABLES OUT") && !flush && t.pages == pages);
         CHECK(!put(at[2], IpTrackWritten, &flush));
         map.pool.used = (UINT32)kept;

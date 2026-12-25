@@ -132,10 +132,14 @@ static int check_packer(void)
         CHECK(region[512 * TrTables * p] == from[0] && region[512 * TrTables * p + 3] == from[3]);
         for (uint32_t i = 0; i < Cpus; ++i) {
             *word(at.passes) = *word(at.mark) = 0;
-            CHECK(run(top(p), tr_linear(i, TrStub)) && *word(at.passes) == 4 && *word(at.mark) == TrLayer3 && path(i, layers, 4));
+            CHECK(run(top(p), tr_linear(i, TrStub)) && path(i, layers, 4));
+            CHECK(*word(at.mark) == TrLayer3);
+            CHECK(*word(at.passes) == 4);
             CHECK(same(page(p, i, TrTarget), TrLayer3, i) && same(page(p, i, TrOther), TrLayer2, i));
             *word(at.passes) = 0;
-            CHECK(run(top(p), tr_linear(i, TrWriter)) && *word(at.passes) == 2 && *word(at.mark) == TrMore && path(i, writer, 2));
+            CHECK(run(top(p), tr_linear(i, TrWriter)) && path(i, writer, 2));
+            CHECK(*word(at.mark) == TrMore);
+            CHECK(*word(at.passes) == 2);
             CHECK(same(page(p, i, TrTarget), TrMore, i));
             tr_content(page(p, i, TrTarget), TrForeign, i, &at);
             CHECK(run(top(p), tr_linear(i, TrTarget)) && *word(at.mark) == TrForeign && path(i, one, 1));

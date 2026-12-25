@@ -9,6 +9,7 @@
 #include "ip_fixture_blocks.h"
 #include "ip_fixture_serial.h"
 #include "ip_smp.h" /* IpSmpGuest */
+#include "ip_track.h"
 #include "ip_view.h" /* IpViewOver */
 
 /** One processor, at the start of its block. */
@@ -25,7 +26,10 @@ _Static_assert(sizeof(SfCpu) <= DlIdtAt, "the IDT has a page of its own");
 _Static_assert(offsetof(SfCpu, head) == 0, "ip_fixture_delivery.asm finds the head at the start of the block");
 
 /** Pages of block 0. The second process has the first one's memory and one page more, at SfLinear. */
-enum { SfProgramAt = 0, SfIdleAt = 0x100, SfRootAt = 0x1000, SfTablesAt = 0x2000, SfLeafAt = 0x4000, SfDataAt = 0x5000 };
+enum {
+    SfProgramAt = 0, SfIdleAt = 0x100, SfMarkAt = 0x800, /**< in the page of the program: check_track() */
+    SfRootAt = 0x1000, SfTablesAt = 0x2000, SfLeafAt = 0x4000, SfDataAt = 0x5000
+};
 #define SF_LINEAR UINT64_C(0x00007f0000000000) /**< entry 254 of the first table, which the first process leaves empty */
 
 static const DlKind sf_flags[2] = {{.flags = 0}, {.flags = DlIf}};
@@ -481,6 +485,88 @@ static void check_watch(void)
     passed("WATCH END");
 }
 
+/** Ask for the tracking, and compare it. Pages of the fixture run in the second process as well, but at
+ * CPL 0, so they have no records.
+ * @param runs of the program that were caught. */
+static void track_state(uint64_t id, IpTrackOver over, IpTrackKeep keep, uint64_t runs)
+{
+    IpTrackSeen seen;
+    order(IpSerialTracking, 0, 0, 0, 8 * 6 + sizeof seen);
+    if (sf_word(&heard, 0) != id || sf_word(&heard, 1) != (over == IpTrackOn) || sf_word(&heard, 2) != (uint64_t)over ||
+        sf_word(&heard, 3) != (uint64_t)keep || !sf_word(&heard, 4)) fail("ORDERS TRACK");
+    __movsb((unsigned char *)&seen, heard.byte + 4 + 8 * 6, sizeof seen);
+    if (seen.records != runs || seen.copies != runs || seen.first != (runs != 0) || seen.again != (runs ? runs - 1 : 0) ||
+        (runs && seen.outside < runs - 1) || seen.full || seen.skipped) fail("ORDERS TRACK");
+}
+/** The first process writes into the page of the program, and the second one runs it at CPL 3. The orders
+ * are sent from the first one only: sf_idle() lies in the same page and runs at CPL 0. */
+static void write_and_run(uint64_t mark)
+{
+    SfCpu *me = cpu_of(0);
+    *(volatile uint64_t *)shared(SfMarkAt) = mark;
+    me->user = 1;
+    __writecr3(second);
+    run(me, 1);
+    __writecr3(process);
+    me->user = 0;
+}
+static void check_track(void)
+{
+    enum { Runs = 3 };
+    const uint64_t cr4 = __readcr4(), program = shared(SfProgramAt);
+    IpTrackRecord r;
+    __writecr4(cr4 & ~UINT64_C(0x80)); /* PGE, as in check_watch() */
+    refused(IpSerialTrack, IpTrackKeepFirst, 0, 0, "TRACK NO WATCH", "ORDERS TRACK");
+    refused(IpSerialUntrack, 0, 0, 0, "TRACK NONE", "ORDERS TRACK");
+    order(IpSerialWatch, second, 0, 0, 8);
+    refused(IpSerialTrack, 0, 0, 0, "TRACK KEEP", "ORDERS TRACK");
+    refused(IpSerialTrack, IpTrackKeepLast + 1, 0, 0, "TRACK KEEP", "ORDERS TRACK");
+    order(IpSerialTrack, IpTrackKeepFirst, 0, 0, 8);
+    const uint64_t id = sf_word(&heard, 0);
+    refused(IpSerialTrack, IpTrackKeepFirst, 0, 0, "TRACK TWICE", "ORDERS TRACK");
+    order(IpSerialCaught, 0, 0, 0, 8);
+    for (unsigned n = 1; n <= Runs; ++n) write_and_run(n);
+    track_state(id, IpTrackOn, IpTrackKeepFirst, Runs);
+
+    order(IpSerialCaught, Runs, 0, 0, 8 + sizeof r); /* the last one only */
+    order(IpSerialCaught, Runs + 1, 0, 0, 8);
+    order(IpSerialCaught, 0, 0, 0, 8 + Runs * sizeof r);
+    if (sf_word(&heard, 0) != id) fail("ORDERS TRACK");
+    for (unsigned n = 1; n <= Runs; ++n) {
+        __movsb((unsigned char *)&r, heard.byte + 4 + 8 + (n - 1) * sizeof r, sizeof r);
+        if (r.number != n || r.copy != n || r.stored != IpTrackKept || r.why != (n == 1 ? IpTrackFirst : IpTrackAgain) ||
+            r.process != second || r.linear != program || r.frame != program || r.rip != program || r.cpl != 3 || r.cpu)
+            fail("ORDERS TRACK");
+    }
+    /* The whole page, as it was at that run: the mark is the only difference to now. */
+    for (unsigned n = 1; n <= Runs; ++n) {
+        order(IpSerialCopy, n, 0, 0, IpSerialPage);
+        for (unsigned i = 0; i < IpSerialPage / 8; ++i)
+            if (sf_word(&heard, i) != (8 * i == SfMarkAt ? n : ((volatile uint64_t *)program)[i])) fail("ORDERS TRACK");
+    }
+    refused(IpSerialCopy, 0, 0, 0, "TRACK NO COPY", "ORDERS TRACK");
+    refused(IpSerialCopy, Runs + 1, 0, 0, "TRACK NO COPY", "ORDERS TRACK");
+    order(IpSerialOpened, 0, 0, 0, -1);
+    if (sf_word(&heard, 0) || (sf_body(&heard) - 8) % (int)sizeof(IpTrackFrame)) fail("ORDERS TRACK");
+
+    /* Behind the end a run leaves nothing, and what was caught is still there. */
+    order(IpSerialUntrack, 0, 0, 0, 8);
+    if (sf_word(&heard, 0) != id) fail("ORDERS TRACK");
+    write_and_run(Runs + 1);
+    track_state(id, IpTrackOverOrder, IpTrackKeepFirst, Runs);
+    order(IpSerialCaught, 0, 0, 0, 8 + Runs * sizeof r);
+
+    /* A new one begins with nothing, and ends with the watch, as the PC begins anew. */
+    order(IpSerialTrack, IpTrackKeepLast, 0, 0, 8);
+    if (sf_word(&heard, 0) != id + 1) fail("ORDERS TRACK");
+    order(IpSerialCaught, 0, 0, 0, 8);
+    write_and_run(1);
+    begin_session(IpSerialHello);
+    track_state(id + 1, IpTrackOverWatch, IpTrackKeepLast, 1);
+    __writecr4(cr4);
+    passed("TRACK");
+}
+
 /** Behind the end of a session: nobody has one, and its site is down for that reason.
  * @param hits that it had before. */
 static void session_over(uint64_t site, uint64_t id, uint64_t hits)
@@ -575,6 +661,7 @@ void ip_fixture_serial(const IpFixtureSmp *with, void (*send)(uint32_t id, uint3
     check_processes();
     check_sites();
     check_watch();
+    check_track();
     order(IpSerialState, 0, 0, 0, SfStateBytes);
     const uint64_t listened = sf_word(&heard, 3), silent = check_end();
     field("IP:ORDERS:EXITS:SILENT=", silent); field(":LISTENING=", listening); field(":SESSION=", in_session);
