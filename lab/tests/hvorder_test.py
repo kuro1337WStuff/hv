@@ -108,7 +108,7 @@ class Board:
             self.on = False
             return b''
         if kind == h.STATE:
-            return struct.pack('<9Q', 1, len(self.done), 0, 9, 10, 11, 12, 13, 14)
+            return struct.pack('<9Q', self.on, len(self.done), 0, 9, 10, 11, 12, 13, 14)
         if kind == h.PROCESSES:
             return struct.pack('<Q', 0) + struct.pack('<QQQII', 0x5000, 0x10, 0x20, 3, 1) + struct.pack('<QQQII', PROCESS, BASE + 0x1090, BASE + 0x1005, 9, 2)
         if kind == h.MEMORY:
@@ -151,6 +151,20 @@ class Board:
         if kind == h.PART_PAGE:
             return self.part[2].get(words[1], 'COPY NO PAGE')
         return 'ORDER UNKNOWN'
+
+
+class Quiet(Board):
+    """Its session ends by itself before orders of these kinds, one after the other."""
+
+    def __init__(self, *before):
+        super().__init__()
+        self.before = list(before)
+
+    def _frame(self, whole):
+        if whole and self.before[:1] == [whole[0]]:
+            self.before.pop(0)
+            self.on = False
+        super()._frame(whole)
 
 
 def record():
@@ -580,6 +594,7 @@ class HvOrderTest(unittest.TestCase):
             self.assertLess(shown.index('3 pages to fetch, about'), shown.index('part number=2'))
             for word in ('and more parts behind it', 'copied parts=2 pages=5', 'copied at 2 moments', 'missing absent=7'):
                 self.assertIn(word, shown)
+            self.assertNotIn('nobody can tell', shown)
             # All is there: no other hold, and nothing is fetched again.
             board.done.clear()
             self.assertEqual('', self.copying(board, f'copy {PROCESS:#x} "{folder}"'))
@@ -639,6 +654,61 @@ class HvOrderTest(unittest.TestCase):
             board.soon = 10**9
             self.assertIn('COPY TOO SOON', self.copying(board, line % folder))
             self.assertEqual(os.listdir(folder), [])
+
+    def test_copy_in_another_session(self):
+        """Before each of its orders the session can have ended. One hold is enough all the same."""
+        line = f'copy {PROCESS:#x} 0x10000..0x13000 "%s"'
+        for before in ((h.PART,), (h.PART_LIST,), (h.PART_NOW,), (h.PART_PAGE,), (h.PART_LIST, h.PART_NOW, h.PART_PAGE, h.PART_PAGE)):
+            with tempfile.TemporaryDirectory() as folder:
+                board = Quiet(*before)
+                board.parts = [part(1, 0x10000, 0x13000)]  # a second hold would find none
+                self.assertEqual('', self.copying(board, line % folder), before)
+                self.assertEqual((board.before, sum(x.startswith('session again') for x in self.lines)), ([], len(before)))
+                with open(os.path.join(folder, 'part-1.bin'), 'rb') as file:
+                    self.assertEqual(file.read(), b''.join(board.part[2].values()), before)
+
+    def test_copy_in_another_session_of_a_machine_that_has_started_anew(self):
+        """Its store has another copy with the same number: no page or record of that comes into the part."""
+        class Anew(Quiet):
+            def _answer(self, kind, words):
+                if kind == h.HELLO and self.done[1:]:
+                    self.part = ((*self.part[0][:12], 99, *self.part[0][13:]), self.part[1], dict.fromkeys(self.part[2], bytes(0x1000)))
+                return super()._answer(kind, words)
+
+        line = f'copy {PROCESS:#x} 0x10000..0x13000 "%s"'
+        with tempfile.TemporaryDirectory() as folder:
+            board = Anew(h.PART_PAGE)
+            first = part(1, 0x10000, 0x13000)
+            board.parts = [first, part(2, 0x10000, 0x13000, moved=h.UNKNOWN)]
+            self.assertEqual('', self.copying(board, line % folder))
+            self.assertEqual(os.path.getsize(os.path.join(folder, 'part-1.bin')), 0)
+            self.assertIn('part 1 has only 0 of 3 pages', '\n'.join(self.lines))
+        with tempfile.TemporaryDirectory() as folder:
+            board = Anew(h.PART_LIST)
+            board.parts = [first]
+            self.assertIn('the list of part 1 is not whole', self.copying(board, line % folder))
+            self.assertEqual(os.listdir(folder), [])
+
+    def test_copy_behind_the_copy_of_somebody_else(self):
+        """`moved` counts since the copy before, which has to be the part before."""
+        for number, told in ((2, False), (3, True)):
+            with tempfile.TemporaryDirectory() as folder:
+                board = Board()
+                board.parts = [part(1, 0x10000, 0x20000, 0x11000), part(number, 0x11000, 0x20000)]
+                self.assertEqual('', self.copying(board, f'copy {PROCESS:#x} 0x10000..0x20000 "{folder}"'))
+                self.assertEqual(any('nobody can tell' in x for x in self.lines), told)
+
+    def test_session_that_has_ended(self):
+        """Every other command is refused in words that say what is gone, and the next one has a session."""
+        board = Board()
+        analyst = h.Analyst(self.session(board), self.lines.append)
+        analyst.do('arm 0x1000 0x2000')
+        board.on = False
+        with self.assertRaisesRegex(h.Refused, '^records: the session had ended'):
+            analyst.do('records')
+        self.assertEqual((board.on, analyst.sites, board.done[-1]), (True, {}, (h.HELLO,)))
+        self.assertIn('Its sites and its watch are gone', self.lines[-1])
+        analyst.do('processes')
 
     def test_copy_with_a_list_that_ends_early(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -778,11 +848,14 @@ class HvOrderTest(unittest.TestCase):
         """The warning comes before the order, and nothing is sent behind it: that would be a knock."""
         board = Board()
         code, lines = self.main(board, 'state', 'quiet')
-        self.assertEqual((code, board.done), (0, [(h.HELLO,), (h.STATE,), (h.BYE, h.SILENCE)]))
+        self.assertEqual((code, board.done), (0, [(h.HELLO,), (h.STATE,), (h.STATE,), (h.BYE, h.SILENCE)]))
         self.assertTrue(lines[-1].startswith('quiet: ') and 'to come back' in lines[-1])
         board = Board()
         with mock.patch.object(h, 'typed', lambda session: iter(['quiet', 'state'])):
-            self.assertEqual((self.main(board)[0], board.done), (0, [(h.HELLO,), (h.BYE, h.SILENCE)]))
+            self.assertEqual((self.main(board)[0], board.done), (0, [(h.HELLO,), (h.STATE,), (h.BYE, h.SILENCE)]))
+        # Without a session the order would be refused, and that machine would listen on.
+        board = Quiet(h.STATE)
+        self.assertEqual((self.main(board, 'quiet')[0], board.done), (0, [(h.HELLO,), (h.STATE,), (h.HELLO,), (h.BYE, h.SILENCE)]))
         with self.assertRaises(SystemExit):
             self.main(Board(), 'quiet', 'state')
 
@@ -794,11 +867,11 @@ class HvOrderTest(unittest.TestCase):
                 if self.on or not self.done:
                     super()._take(byte)
 
-        code, lines = self.main(Silent(mute=(2,)), 'quiet')
+        code, lines = self.main(Silent(mute=(3,)), 'quiet')
         self.assertEqual(code, 0)
         self.assertIn('the answer was lost', lines[-1])
         self.assertEqual(self.main(Silent(mute=(3,)), 'state')[0], 2)
-        self.assertEqual(self.main(Board(lose=range(20, 100000)), 'quiet')[0], 2)
+        self.assertEqual(self.main(Board(lose=range(33, 100000)), 'quiet')[0], 2)  # in the middle of Bye
 
     def test_full_disk(self):
         """The error is told, and the session ends all the same, though the disk stays full."""
