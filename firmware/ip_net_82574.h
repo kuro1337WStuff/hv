@@ -36,8 +36,8 @@
  * one may come too, and the caller drops them by their destination (ip_udp.h).
  *
  * What an earlier driver may have left, because the chip's reset does not reach it (p. 65, 66, 299):
- *  - put right here: configuration space, the sizes of the packet buffers, and the bits of the PHY that keep
- *    a link down or pretend one;
+ *  - put right here: configuration space, the sizes of the packet buffers, and in the PHY its two bias
+ *    settings and the bits that keep a link down or pretend one;
  *  - left alone: the lamps, and what the PHY offers to its partner, its crossover and its energy detection
  *    (p. 392 to 406). They can make a link slower, or impossible with a partner that does not fit.
  *
@@ -244,8 +244,7 @@ static inline const char *ip_net_mdic(const IpNet *n, uint32_t command, uint32_t
     return *value & 1 << 30 ? "NET PHY" : 0;
 }
 /** Let the PHY negotiate, if somebody has switched it off, silenced it, looped it back, fixed its speed or told
- * it to pretend a link: the reset does not reach it. One that negotiates already is left alone, and keeps its
- * link.
+ * it to pretend a link: the reset does not reach it. One that negotiates already is not made to begin anew.
  * @return NULL; "NET PHY OWNER": the right to use it was not granted (p. 78); "NET PHY". */
 static inline const char *ip_net_phy(const IpNet *n)
 {
@@ -261,6 +260,9 @@ static inline const char *ip_net_phy(const IpNet *n)
     /* Register 22 (p. 405) chooses the page, and 16 is the one meant here on page 0 only. */
     const char *why = ip_net_mdic(n, 2u << 26 | 22 << 16, &value);
     if (!why && (value & 0xff)) why = ip_net_mdic(n, 1u << 26 | 22 << 16, &value);
+    /* Registers 29 and 30 (p. 407): 3 and 0 "when initializing the 82574", for fewer bit errors at 1000 Mb/s. */
+    if (!why) why = ip_net_mdic(n, 1u << 26 | 29 << 16 | 3, &value);
+    if (!why) why = ip_net_mdic(n, 1u << 26 | 30 << 16, &value);
     /* Register 16 (p. 399, 400): bit 15 no link pulses, 10 link pretended, 3 transmitter off, 2 power down; 4 is
      * to be written as 0. Power down has this bit and bit 11 of register 0: the PHY wakes when both are 0. */
     if (!why) why = ip_net_mdic(n, 2u << 26 | 16 << 16, &value);

@@ -38,8 +38,8 @@ static __declspec(align(4096)) IpNetRings rings;
 typedef struct { uint32_t at, value; } Write;
 static struct {
     uint32_t reg[0x6000 / 4], config[64];
-    uint32_t phy, phy16, page, mask; /* the PHY's registers 0, 16 on page 0, and 22 */
-    uint32_t receives, buffers;      /* PBA and PBS as the last reset found them, in KB */
+    uint32_t phy, phy16, page, bias[2], mask; /* the PHY's registers 0, 16 on page 0, 22, and 29 with 30 */
+    uint32_t receives, buffers;               /* PBA and PBS as the last reset found them, in KB */
     uint64_t reset_end, settled, nvm_end, phy_end, awake;
     uint32_t low, high; /* the address in the NVM, as RAL and RAH get it */
     /* what is wrong with it */
@@ -197,17 +197,19 @@ static void chip_write(uint32_t at, uint32_t value)
         if (value & IpNetReset) { chip_reset(); return; }
         break;
     case IpNetMdic: {
-        const uint32_t at = value >> 16 & 31;
-        uint32_t *const place = !at ? &chip.phy : at == 16 ? &chip.phy16 : &chip.page;
+        const uint32_t which = value >> 16 & 31;
+        uint32_t *const place = !which ? &chip.phy : which == 16 ? &chip.phy16 : which == 22 ? &chip.page :
+                                &chip.bias[which == 30];
         known = 1;
         RULE((value >> 21 & 31) == 1, "the PHY has address 1");
         RULE(reg(IpNetExtcnf) & IpNetPhyMine, "the PHY without the right to it");
-        RULE(!at || at == 16 || at == 22, "a register of the PHY that this model does not have");
-        RULE(at != 16 || !chip.page, "register 16 of another page");
+        RULE(!which || which == 16 || which == 22 || which == 29 || which == 30,
+             "a register of the PHY that this model does not have");
+        RULE(which != 16 || !chip.page, "register 16 of another page");
         chip.phy_end = chip_time + 64 * Us;
         if ((value >> 26 & 3) == 1) {
             ++chip.phy_writes;
-            *place = value & (at ? 0xffffu : 0xfdffu);
+            *place = value & (which ? 0xffffu : 0xfdffu);
         } else value = (value & 0xffff0000) | *place;
         value &= ~(1u << 28 | 1u << 30);
         break;
@@ -323,6 +325,7 @@ static void left_by_firmware(void)
     chip.cable = 1;
     chip.phy = 0x1140;
     chip.phy16 = 0x3060;
+    chip.bias[0] = chip.bias[1] = 0x5a;
     chip.mask = 0x01f782d7;
     memcpy(&chip.low, own, 4);
     chip.high = 1u << 31 | (uint32_t)own[5] << 8 | own[4];
@@ -380,11 +383,12 @@ static void test_start(void)
     CHECK(last(0x10004) > last(IpNetRdbah) && last(0x10004) > last(IpNetTdbah));
     CHECK(last(0x10004) < last(IpNetRdt) && last(IpNetRdt) < last(IpNetRctl) && last(IpNetTctl) > last(IpNetTdt));
     CHECK(last(IpNetRctl) == chip.count);
-    /* a PHY that negotiates keeps its link; the right to it is given back */
-    CHECK(!chip.phy_writes && !(reg(IpNetExtcnf) & IpNetPhyMine));
+    /* a PHY that negotiates gets its two settings and is not made to begin anew; the right to it is given back */
+    CHECK(chip.bias[0] == 3 && !chip.bias[1]);
+    CHECK(chip.phy_writes == 2 && !(reg(IpNetExtcnf) & IpNetPhyMine));
     ip_net_stop(&n);
 
-    /* a PHY that does not: registers 0, 16 and 22, and the writes that it takes */
+    /* a PHY that does not: registers 0, 16 and 22, and the writes that it takes besides those two */
     static const uint16_t asleep[][4] = {
         {0x1940, 0x3060, 0, 1}, {0x5140, 0x3060, 0, 1}, {0x0140, 0x3060, 0, 1}, /* off, looped back, fixed speed */
         {0x1140, 0x3064, 0, 2}, {0x1940, 0x3064, 0, 2}, {0x1140, 0x3068, 0, 2}, /* off by 16, by both; silent */
@@ -396,7 +400,7 @@ static void test_start(void)
         chip.phy16 = asleep[i][1];
         chip.page = asleep[i][2];
         CHECK(!start(&n));
-        CHECK(chip.phy_writes == asleep[i][3] && chip.phy == 0x1140 && chip.phy16 == 0x3060 && !chip.page);
+        CHECK(chip.phy_writes == asleep[i][3] + 2u && chip.phy == 0x1140 && chip.phy16 == 0x3060 && !chip.page);
         ip_net_stop(&n);
     }
     left_by_firmware(); /* from D3 */
