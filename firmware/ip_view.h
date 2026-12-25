@@ -31,6 +31,9 @@
  * - The end of the process. If its frame becomes ordinary memory, whoever writes to it is in W until
  *   its next write of CR3, and is counted; at IpViewOutsideMost the watch is lifted. If it becomes the
  *   top table of another process, that one is watched from then on: nobody here can tell the two apart.
+ * - Two processes with their top tables in one frame. In long mode the table begins at a frame (p. 604),
+ *   but in legacy PAE mode it has 32 bytes and CR3 has bits 31:5 of its address (p. 596). A process is
+ *   its frame here, so both are watched. The walk reads that table there too (p. 1041).
  *
  * Both roots have the same ASID, and that is all that tells translations of a guest apart (p. 1013).
  * The manual names no flush that comes by itself with another N_CR3: it makes the VMM "responsible for
