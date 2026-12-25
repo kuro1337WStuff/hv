@@ -4,34 +4,55 @@
  * (ip_net_82574.h), answers ARP, sends each UDP datagram back to where it came from (ip_udp.h), and gives
  * the port and the machine back after EchoTime seconds or a key. The other side is lab/net_echo.py.
  *
+ * The image `inplace aq-look` is the same for a Marvell AQtion port (ip_net_aqtion.h), in two stages. Stage A
+ * only reads what the port is, prints it and asks. Stage B is all of the above, and begins only when the letter
+ * that the screen names is pressed: another key or EchoAsk seconds end the program there. So that the screen can
+ * be read it stops wherever it is full (ip_look_screen.h), but not while the port is ours. What stage A says:
+ *   CARD       each network function, of any vendor, so that AQ NONE says something: its place, ID, subsystem,
+ *              class, revision, and its end of the PCI Express link;
+ *   RANGE      its memory ranges and their sizes, as the firmware knows them;
+ *   STATE      its command register and power state as found, and whether its registers can be read. MEMORY OFF
+ *              and ASLEEP are no refusals: to read them would take a write. Nothing below follows then;
+ *   CHIP       registers 1Ch (the chip's revision, o:2069), F4h (of its logic), 3040h (the boot of its firmware),
+ *              0F00h (bit 0: it waits for a firmware from the host);
+ *   FIRMWARE   its version, its interface, the first row of the filter table that is the host's;
+ *   PORT       the link as its firmware sees it, its speed, and the maker's half of its address.
+ * None of these registers is one that a read changes, as far as the three drivers behind ip_net_aqtion.h show: the
+ * semaphore, which is one, is not read in stage A.
+ *
  * The cable: this port is 192.168.152.2, UDP port 51000, and the PC at the other end has to be
  * 192.168.152.1. Both are fixed, as on the direct cable of the link; the PC's port gets its address by hand.
  *
- * The card is the one function of class 0200h with the number of the driver's chip. With two of them it stops:
+ * The card is the one function of class 0200h with the number of the driver's chip; in aq-look the one network
+ * function of that vendor, and the driver says whether it knows the number. With two of them it stops:
  * which one has the cable cannot be told, and the other may be the machine's way to its network.
  *
  * What it changes, and what of it is as before when it returns:
  *  - the firmware's driver leaves the port, with everything on top of it, and is asked to come back;
  *  - the command register, Link Control and the enable bits of MSI and MSI-X are put back, and L0s at the port
- *    above the card (ip_net_above.h);
+ *    above the card (ip_net_above.h). In aq-look Device Control in place of Link Control, and L0s stays as it is
+ *    all the time: the reason to switch it off is an erratum of the 82574;
  *  - not put back: the chip has been reset, and Wake on LAN is off, in its own registers and by PME_En in its
  *    power management register (data sheet physical p. 270, 371). A driver may switch it on again, and so
- *    may a reset, which reads the card's NVM anew (physical p. 64);
+ *    may a reset, which reads the card's NVM anew (physical p. 64). An AQtion's firmware was started anew. A chip
+ *    that slept is awake;
  *  - not given back: the memory of the rings, if the chip does not say that it has stopped. Bus mastering then
  *    stays off too, until a driver switches it on. The name of that is in the line HV:NET:BACK, and in the last
  *    line if nothing else went wrong;
  *  - the firmware's watchdog timer is off, as it has to be behind a return (p. 289);
  *  - as in ip_look.c: the registers of the serial port, port CF8h, the serial card's I/O decode until the
- *    return, and IDTR for the time of some RDMSRs. No MSR, variable, disk or file is written.
+ *    return, and IDTR for the time of some RDMSRs; in aq-look the text mode too. No MSR, variable, disk or file is
+ *    written.
  *
  * Lines: HV:CFG, HV:NET:<what>, and HV:STOCK:STOP:NET DONE or the name of a stop. While frames come nothing
- * is printed, for a line takes longer than the ring lasts; HV:NET:SEEN follows a quiet second.
- * No hardware address is printed.
+ * is printed, for a line takes longer than the ring lasts; HV:NET:SEEN follows a quiet second. In aq-look they are
+ * HV:AQ:<what>, and the last one says AQ LOOK DONE behind stage A alone, AQ DONE behind both.
+ * No hardware address is printed, but for the maker's half in aq-look.
  *
  * Stops, besides those of ip_net_start(), ip_net_stop(), ip_net_above(), ip_net_l0s(), ip_acpi_find(),
  * ip_pci_mcfg(), ip_clock_measure(), probe_begin():
  *   CF8 FAULTS, NET MTRR      this processor does not let us ask;
- *   NET LIST CUT, NET NO CARD, NET TWO CARDS;
+ *   NET LIST CUT, NET NO CARD (in aq-look AQ NONE), NET TWO CARDS;
  *   PCI MCFG DIFFERS          the two ways to configuration space lead to different functions;
  *   NET NOT MAPPED, NET NOT UNCACHED   registers that the firmware's page tables do not give us as we need them;
  *   NET ENABLE                the firmware refuses memory or transfers to the card; its driver was left alone;
@@ -59,7 +80,18 @@
 #include "ip_tables.h"
 #include "ip_udp.h"
 #include "stock_memory_type.h"
+#if HV_IP_NET == 4
+#include "ip_look_page.h"
+#include "ip_net_aqtion.h"
+#define HEAD "HV:AQ:"
+#define NONE "AQ NONE"
+#define DONE "AQ DONE"
+#else
 #include "ip_net_82574.h"
+#define HEAD "HV:NET:"
+#define NONE "NET NO CARD"
+#define DONE "NET DONE"
+#endif
 #include "ip_net_above.h"
 
 #if !HV_IP_NET
@@ -69,6 +101,10 @@
 enum {
     EchoChip = 0x10d38086, /**< of the driver above: Intel's data sheet 317694 Rev. 3.4, physical p. 264 */
     EchoClass = 0x0200,    /**< Ethernet: the same, physical p. 265 */
+    EchoMaker = 0x1d6a,    /**< aq-look: the vendor, and the driver judges the rest of the number */
+    EchoAsk = 60,          /**< aq-look: seconds for the answer to its question */
+    EchoL0s = HV_IP_NET != 4,               /**< is L0s switched off at the port above? */
+    EchoExpress = HV_IP_NET == 4 ? 8 : 16,  /**< the word of the PCI Express capability that the driver changes */
     EchoTime = 120,        /**< seconds until the port goes back */
     EchoPages = sizeof(IpNetRings) / 4096,
     EchoSecond = 10000000, /**< units of ip_clock.h */
@@ -84,6 +120,12 @@ static EFI_BOOT_SERVICES *bs;
 /* ---- output ---- */
 static IpLog port;
 static IpLookLine line;
+#if HV_IP_NET == 4
+static IpLookLine brief;
+static IpLookPage page;
+#define SCREEN_HEAD HEAD
+#include "ip_look_screen.h"
+#else
 static void screen(const char *text)
 {
     static CHAR16 wide[IpLookLineMost + 3];
@@ -107,8 +149,9 @@ static void said(const char *head, const char *name)
     text(name ? name : "OK");
     end();
 }
+#endif
 /** @param seconds 0: off. The codes up to FFFFh are the firmware's own (p. 289). */
-static void watchdog(UINTN seconds) { (void)bs->SetWatchdogTimer(seconds, 0x10000, 0, 0); }
+static void watched(UINTN seconds) { (void)bs->SetWatchdogTimer(seconds, 0x10000, 0, 0); }
 
 /* ---- what this processor says ---- */
 /** A #GP that is none of ip_msr_read(): nothing can go on. */
@@ -153,14 +196,14 @@ static StockMemoryView memory_view(void)
 static const char *registers_open(uint64_t at, uint32_t bytes)
 {
     const StockMemoryView view = memory_view();
-    for (uint64_t page = at & ~UINT64_C(0xfff); page < at + bytes; page += 4096) {
-        const int index = stock_memory_pat_index(&view, page);
+    for (uint64_t each = at & ~UINT64_C(0xfff); each < at + bytes; each += 4096) {
+        const int index = stock_memory_pat_index(&view, each);
         const char *why = 0;
         if (index < 0) why = "NET NOT MAPPED";
-        else if ((stock_mtrr_type(&memory.mtrr, page) & 7) || (memory.pat >> 8 * index & 7) == 1) why = "NET NOT UNCACHED";
+        else if ((stock_mtrr_type(&memory.mtrr, each) & 7) || (memory.pat >> 8 * index & 7) == 1) why = "NET NOT UNCACHED";
         if (!why) continue;
-        field("HV:NET:PAGE:AT=", page); field(":INDEX=", (uint64_t)(int64_t)index); field(":PAT=", memory.pat);
-        field(":MTRR=", stock_mtrr_type(&memory.mtrr, page)); end();
+        field(HEAD "PAGE:AT=", each); field(":INDEX=", (uint64_t)(int64_t)index); field(":PAT=", memory.pat);
+        field(":MTRR=", stock_mtrr_type(&memory.mtrr, each)); end();
         return why;
     }
     return 0;
@@ -208,7 +251,7 @@ static const char *clock_start(void)
     if (!why) why = ip_pm_timer_from_fadt(table, bytes, &timer);
     if (!why && timer.memory) why = registers_open(timer.address, 4);
     if (!why) why = ip_clock_measure(&timer, &clock);
-    if (!why) { field("HV:NET:CLOCK:HZ=", clock.hz); end(); }
+    if (!why) { field(HEAD "CLOCK:HZ=", clock.hz); end(); }
     return why;
 }
 static void note(void *ctx, const IpLookFunction *f) { ip_net_note(ctx, f); }
@@ -221,13 +264,23 @@ static const char *card_find(void)
     (void)ip_look_pci(ip_card_read, 0, note, &list, &room);
     for (uint32_t i = 0; i < list.count; ++i) {
         const IpNetFunction *f = &list.f[i];
+#if HV_IP_NET == 4
+        if (!ip_net_is(f)) continue;
+        const IpNetExpress e = ip_net_express(ip_card_read, 0, f->at, ip_pci_capability(ip_card_read, 0, f->at >> 8, 0x10));
+        /* 2Ch, subsystem ID << 16 | subsystem vendor ID, is from memory, as in ip_look.c. */
+        field(HEAD "CARD:AT=", f->at); field(":ID=", f->id); field(":SUBSYSTEM=", ip_card_read(0, f->at | 0x2c));
+        field(":CLASS=", f->class_code >> 8); small(":REVISION=", f->class_code & 0xff);
+        small(":SPEED=", e.speed); small(":WIDTH=", e.width); end();
+        if ((f->id & 0xffff) != EchoMaker) continue;
+#else
         if (!ip_net_is(f) || f->class_code >> 16 != EchoClass || f->id != EchoChip) continue;
-        field("HV:NET:CARD:AT=", f->at); field(":CLASS=", f->class_code); end();
+        field(HEAD "CARD:AT=", f->at); field(":CLASS=", f->class_code); end();
+#endif
         place = f->at >> 8;
         ++cards;
     }
     if (list.lost) return "NET LIST CUT";
-    if (cards != 1) return cards ? "NET TWO CARDS" : "NET NO CARD";
+    if (cards != 1) return cards ? "NET TWO CARDS" : NONE;
     const char *why = ip_acpi_find(rsdp, acpi_at, &memory_map, "MCFG", &table, &bytes);
     ways.devices = 1;
     ways.device[0] = (uint16_t)place;
@@ -294,7 +347,7 @@ static const char *port_release(void)
     keep(EchoCommand); /* first, so that it is put back first: card_back() reads it again */
     const EFI_STATUS on = io->Attributes(io, EfiPciIoAttributeOperationEnable, memory_and_master, 0);
     if (on != EFI_SUCCESS) {
-        field("HV:NET:ENABLED=", on); end();
+        field(HEAD "ENABLED=", on); end();
         return "NET ENABLE";
     }
 #if HV_IP_NET == 2
@@ -307,7 +360,7 @@ static const char *port_release(void)
     released = !drivers;
     if (released) (void)io->Attributes(io, EfiPciIoAttributeOperationDisable, EFI_PCI_IO_ATTRIBUTE_BUS_MASTER, 0); /* p. 732 */
     const uint32_t now = config_word(EchoCommand);
-    field("HV:NET:RELEASED=", place); field(":ENABLED=", on); field(":GONE=", gone); field(":BEFORE=", drivers_before);
+    field(HEAD "RELEASED=", place); field(":ENABLED=", on); field(":GONE=", gone); field(":BEFORE=", drivers_before);
     field(":DRIVERS=", drivers); field(":COMMANDBEFORE=", kept[0].value); field(":COMMAND=", now); end();
     return gone != EFI_SUCCESS || !released || now & EchoMaster ? "LINK IN USE" : 0;
 }
@@ -318,10 +371,10 @@ static const char *way_open(void)
 {
     const char *why = ip_net_above(&list, place << 8, ip_card_read, 0, &above);
     for (uint32_t i = 0; i < above.bridges; ++i) {
-        field("HV:NET:BRIDGE:AT=", above.at[i]); field(":COMMAND=", above.command[i]); end();
+        field(HEAD "BRIDGE:AT=", above.at[i]); field(":COMMAND=", above.command[i]); end();
     }
-    if (!why) why = ip_net_l0s(ip_card_read, ip_net_port_write, 0, &above, 0);
-    text("HV:NET:WAY="); text(why ? why : "OK"); field(":LINK=", above.link); field(":L0S=", above.l0s); end();
+    if (!why && EchoL0s) why = ip_net_l0s(ip_card_read, ip_net_port_write, 0, &above, 0);
+    text(HEAD "WAY="); text(why ? why : "OK"); field(":LINK=", above.link); field(":L0S=", above.l0s); end();
     return why;
 }
 
@@ -344,13 +397,13 @@ static const char *rings_make(void)
         mapping = 0;
         return "NET MEMORY";
     }
-    field("HV:NET:RINGS=", (uint64_t)rings); field(":SEEN=", seen); field(":BYTES=", bytes); end();
+    field(HEAD "RINGS=", (uint64_t)rings); field(":SEEN=", seen); field(":BYTES=", bytes); end();
     if (seen != (uint64_t)rings || bytes < sizeof(IpNetRings)) return "NET DEVICE ADDRESS";
     const StockMemoryView view = memory_view();
     const StockMemorySpan span = {"RINGS", (uint64_t)rings, EchoPages, 0};
     StockMemoryRefusal bad;
     if (stock_memory_wb(&view, &span, 1, &bad)) return 0;
-    field("HV:NET:RINGS:PAGE=", bad.pa); field(":PATTYPE=", bad.pat); field(":MTRRTYPE=", bad.mtrr); end();
+    field(HEAD "RINGS:PAGE=", bad.pa); field(":PATTYPE=", bad.pat); field(":MTRRTYPE=", bad.mtrr); end();
     return "NET NOT WRITE-BACK";
 }
 
@@ -366,14 +419,107 @@ static const char *card_start(void)
     const uint32_t express = ip_net_capability(&net, 0x10);
     if (message) keep(message + 2);
     if (vectors) keep(vectors + 2);
-    if (express) keep(express + 16);
+    if (express) keep(express + EchoExpress);
     const char *why = registers ? registers_open(registers, IpNetRegisters) : "NET BAR";
     if (!why) why = ip_net_start(&net, config, registers, rings, &clock);
-    field("HV:NET:START:BAR=", registers); field(":COMMAND=", config_word(EchoCommand));
+    field(HEAD "START:BAR=", registers); field(":COMMAND=", config_word(EchoCommand));
     text(":STOP="); text(why ? why : "OK"); end();
     if (!why) ip_udp_copy(cable.mac, net.mac, 6);
     return why;
 }
+#if HV_IP_NET == 4
+static const char *speed_text(uint32_t megabits)
+{
+    switch (megabits) {
+    case 10: return "10M";
+    case 100: return "100M";
+    case 1000: return "1G";
+    case 2500: return "2.5G";
+    case 5000: return "5G";
+    case 10000: return "10G";
+    default: return "NONE";
+    }
+}
+/** The ranges with their sizes: the device itself says a size only when its BAR is written to, so the firmware is
+ * asked, which has none for a BAR that is not there (p. 734). */
+static void ranges_say(void)
+{
+    static IpNetRange range[IpNetRanges];
+    for (UINT8 bar = 0; bar < 6; ++bar) {
+        void *descriptors = 0;
+        uint32_t count = 0;
+        if (io->GetBarAttributes(io, bar, 0, &descriptors) != EFI_SUCCESS) continue;
+        const char *why = ip_net_ranges(descriptors, range, &count);
+        for (uint32_t i = 0; i < count; ++i) {
+            small(HEAD "RANGE:BAR=", bar); text(range[i].kind == 0 ? ":MEMORY=" : range[i].kind == 1 ? ":IO=" : ":BUS=");
+            field("", range[i].base); field(":BYTES=", range[i].bytes); end();
+        }
+        if (why) { small(HEAD "RANGE:BAR=", bar); text(":STOP="); text(why); end(); }
+        if (descriptors) bs->FreePool(descriptors);
+    }
+}
+/** Stage A behind card_find(): what the port is, without a write to it. The firmware's driver may be using it.
+ * @return NULL: stage B may be offered. Else the name with which our driver would refuse this chip, or why its
+ *         registers cannot be used. */
+static const char *chip_look(void)
+{
+    static IpNet look; /* not `net`: card_back() stops that one */
+    IpNetFirmware firmware;
+    uint32_t rates;
+    uint8_t mac[6];
+    const char *why = ip_net_known(ip_mmcfg_read(config), &rates);
+    interface_find();
+    if (handle) ranges_say();
+    else said(HEAD "RANGE:STOP=", "NO PCI IO");
+    if (why) return why; /* the places of its registers are not known */
+
+    look.config = config;
+    look.clock = &clock;
+    look.registers = ip_net_registers(config);
+    const uint32_t command = config_word(EchoCommand), power = ip_net_capability(&look, 0x01);
+    const uint32_t state = power ? config_word(power + 4) & 3 : 0;
+    const char *closed = !(command & EchoMemory) ? "MEMORY OFF" : state ? "ASLEEP" : 0;
+    why = look.registers ? registers_open(look.registers, IpNetRegisters) : "NET BAR";
+    if (!why && !closed && IP_NET_READ(&look, IpNetBoot) == ~0u) why = "NET NO ANSWER";
+    field(HEAD "STATE:COMMAND=", command); small(":POWER=", state); field(":BAR=", look.registers);
+    text(":REGISTERS="); text(why ? why : closed ? closed : "OK"); end();
+    if (why || closed) return why;
+
+    field(HEAD "CHIP:REVISION=", IP_NET_READ(&look, IpNetRevision)); field(":LOGIC=", IP_NET_READ(&look, IpNetFpga));
+    field(":BOOT=", IP_NET_READ(&look, IpNetBoot)); field(":ASKS=", IP_NET_READ(&look, IpNetAsk)); end();
+    why = ip_net_firmware(&look, &firmware);
+    field(HEAD "FIRMWARE:VERSION=", firmware.version); field(":INTERFACE=", firmware.speaks); field(":ROWS=", firmware.base);
+    text(":STOP="); text(why ? why : "OK"); end();
+    const char *nobody = ip_net_own(&look, mac);
+    field(HEAD "PORT:LINK=", IP_NET_READ(&look, IpNetLink)); text(":SPEED="); text(speed_text(ip_net_speed(&look)));
+    text(":MAKER="); ip_look_bytes(&line, mac, 3); text(":ADDRESS="); text(nobody ? nobody : "OK"); end();
+    return why;
+}
+/** A line for the screen only, without CR and LF. */
+static void shown(const char *t)
+{
+    uint32_t length = 0;
+    while (t[length]) ++length;
+    show(t, length);
+}
+/** Is stage B wanted? Only the letter says so. A key that was pressed before does not count. A letter comes with the
+ * scan code 0 (p. 486), and without a key there is EFI_NOT_READY (p. 495). */
+static int stage_wanted(void)
+{
+    EFI_SIMPLE_TEXT_INPUT_PROTOCOL *in = system_table->ConIn;
+    EFI_INPUT_KEY key;
+    shown("Stage B takes this network port from the firmware, for 2 minutes or until a key, and gives it back.");
+    shown("For that: the cable to the other PC, lab/net_echo.py running there, and then the letter T here.");
+    shown("Any other key, or 60 seconds, ends the program without it. So far nothing was written to the port.");
+    for (unsigned i = 0; in && i < 64 && in->ReadKeyStroke(in, &key) == EFI_SUCCESS; ++i) {}
+    for (unsigned i = 0; in && i < EchoAsk * 10; ++i) {
+        if (in->ReadKeyStroke(in, &key) == EFI_SUCCESS)
+            return !key.ScanCode && (key.UnicodeChar == 'T' || key.UnicodeChar == 't');
+        bs->Stall(100000);
+    }
+    return 0;
+}
+#endif
 /** From the firmware's driver to ours. The way above is open before the chip can start anything. */
 static const char *port_take(void)
 {
@@ -432,7 +578,7 @@ static void serve(void)
     uint32_t said_frames = 0;
     int up = 0;
     for (unsigned i = 0; in && i < 64 && in->ReadKeyStroke(in, &key) == EFI_SUCCESS; ++i) {}
-    said("HV:NET:SERVES", "");
+    said(HEAD "SERVES", "");
     const uint64_t last = ip_clock_deadline(&clock, (uint64_t)EchoTime * EchoSecond);
     uint64_t look = ip_clock_deadline(&clock, 0), quiet = look;
     while (!why) {
@@ -448,23 +594,27 @@ static void serve(void)
             look = ip_clock_deadline(&clock, EchoLook);
             if (ip_net_up(&net) != up) {
                 up = !up;
-                field("HV:NET:UP=", (uint64_t)up); end();
+                field(HEAD "UP=", (uint64_t)up);
+#if HV_IP_NET == 4
+                text(":SPEED="); text(speed_text(ip_net_speed(&net)));
+#endif
+                end();
             }
             if (in && in->ReadKeyStroke(in, &key) == EFI_SUCCESS) why = "KEY"; /* else EFI_NOT_READY (p. 495) */
         }
         if (seen.frames != said_frames && ip_clock_due(quiet)) {
             said_frames = seen.frames;
-            seen_say("HV:NET:SEEN=");
+            seen_say(HEAD "SEEN=");
         }
         if (ip_clock_due(last)) why = "TIME";
         _mm_pause();
     }
     const uint64_t most = ip_clock_deadline(&clock, EchoLook);
     while (!ip_net_idle(&net) && !ip_clock_due(most)) _mm_pause();
-    text("HV:NET:END="); text(why); field(":IDLE=", (uint64_t)ip_net_idle(&net)); field(":UP=", (uint64_t)up); end();
-    seen_say("HV:NET:TOTAL=");
+    text(HEAD "END="); text(why); field(":IDLE=", (uint64_t)ip_net_idle(&net)); field(":UP=", (uint64_t)up); end();
+    seen_say(HEAD "TOTAL=");
 #if HV_IP_NET == 3
-    field("HV:NET:SPOILT=", spoilt); end();
+    field(HEAD "SPOILT=", spoilt); end();
 #endif
 }
 
@@ -488,10 +638,10 @@ static const char *card_back(void)
     if (released) {
         (void)io->Attributes(io, EfiPciIoAttributeOperationEnable, on, 0);
         for (uint32_t i = 0; i < keeps; ++i) ip_mmcfg_write16(config + kept[i].at, kept[i].value);
-        link = ip_net_l0s(ip_card_read, ip_net_port_write, 0, &above, 1);
+        if (EchoL0s) link = ip_net_l0s(ip_card_read, ip_net_port_write, 0, &above, 1);
     }
     if (!asked && !released) return 0; /* nobody was told to go */
-    field("HV:NET:BACK=", place); field(":COMMAND=", config_word(EchoCommand)); field(":WAS=", was);
+    field(HEAD "BACK=", place); field(":COMMAND=", config_word(EchoCommand)); field(":WAS=", was);
     text(":STOP="); text(stop ? stop : "OK"); text(":L0S="); text(link ? link : "OK");
     /* EFI_NOT_FOUND: no driver has taken it (p. 269). Without one before us there is nobody to ask. */
     if (asked && drivers_before) {
@@ -506,8 +656,14 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     (void)image;
     system_table = st;
     bs = st->BootServices;
-    screen("HV:NET:START\r\n");
-    watchdog(300);
+    screen(HEAD "START\r\n");
+#if HV_IP_NET == 4
+    (void)end_brief; /* no line here is too long for the screen */
+    console_open();
+    ip_look_page_group(&page, 1);
+    shown(HEAD "START"); /* again: the new mode has cleared the screen */
+#endif
+    watched(300);
     const char *why = processor_read();
     log_open(why);
     field("HV:CFG:V=", HV_CFG_LINE_VERSION); field(":DEBUG=", HV_BUILD_DEBUG); field(":MASK=", HV_CFG_MASK);
@@ -515,21 +671,34 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     field(":SMP=", 0); end();
     rsdp_find();
     if (!why) why = map_read(bs, &memory_map);
+#if HV_IP_NET == 4
+    if (!why) why = card_find(); /* first: a clock that is refused shall not hide which card there is */
+    if (!why) why = clock_start();
+    if (!why) why = chip_look();
+    watched(300);
+    if (!why && !stage_wanted()) why = "AQ LOOK DONE";
+    watched(300);
+    if (!why) ip_look_page_group(&page, 0); /* a stop in stage B would let frames wait */
+#else
     if (!why) why = clock_start();
     if (!why) why = card_find();
+#endif
     if (!why) why = port_take();
     if (!why) {
-        watchdog(300);
+        watched(300);
         serve();
     }
     const char *left = card_back();
     if (!why) why = left;
     map_drop(bs, &memory_map);
-    said("HV:STOCK:STOP:", why ? why : "NET DONE");
+    said("HV:STOCK:STOP:", why ? why : DONE);
     ip_log_drain(&port);
     ip_card_back(card_switched);
-    watchdog(300);
+    watched(300);
     wait_for_key(st);
-    watchdog(0);
+#if HV_IP_NET == 4
+    console_back(); /* clears the screen, so behind the wait */
+#endif
+    watched(0);
     return EFI_ABORTED; /* not EFI_SUCCESS, behind which the boot manager may stop at its menu (p. 153) */
 }

@@ -463,7 +463,9 @@ rem machine, prints and returns: build\hv-inplace-look.iso (HV_IP_LOOK=1).
 rem With net it is ip_net_echo.c: no hypervisor, only the driver of the network
 rem port, which answers ARP and UDP for a time: build\hv-inplace-net.iso. With
 rem net-in-use nobody asks the firmware's driver to go (HV_IP_NET=2), with
-rem net-spoilt now and then an echo has a wrong byte (HV_IP_NET=3).
+rem net-spoilt now and then an echo has a wrong byte (HV_IP_NET=3). aq-look is
+rem the same program for a Marvell AQtion port (HV_IP_NET=4): it reads and prints,
+rem and takes the port only behind a key: build\hv-inplace-aq-look.iso.
 rem With guest-alone it is the guest for all processors (ip_fixture_smp.c) without
 rem a hypervisor, started by ip_guest_alone.c: build\hv-inplace-guest-alone.iso.
 rem guest-alone-no-start, guest-alone-no-message, guest-alone-old-page,
@@ -578,6 +580,7 @@ if /i "%~2"=="look" (
 if /i "%~2"=="net" set "IP_NET=1"
 if /i "%~2"=="net-in-use" set "IP_NET=2"
 if /i "%~2"=="net-spoilt" set "IP_NET=3"
+if /i "%~2"=="aq-look" set "IP_NET=4"
 if defined IP_NET (
   set "EFI=IPNET%IP_NET%"
   set "ISO=hv-inplace-%~2"
