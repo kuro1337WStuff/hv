@@ -24,9 +24,9 @@
  *
  * MEMORY. The chip gets the addresses of `IpNetRings` alone. The caller gives write-back memory, identity mapped. The
  * chip has to snoop: No Snoop and Relaxed Ordering are switched off in its Device Control (DS p. 276, 277). The
- * order of the processor's own accesses is as in ip_net_82574.h: writes to write-back memory stay in order, and an
- * uncached write waits for them (AMD64 APM vol. 2, 24593 Rev. 3.46, physical p. 665, rules a, b and g). So the
- * compiler alone has to be held.
+ * order of the processor's own accesses is as in ip_net_82574.h: reads of write-back memory stay in order, writes to
+ * it too, and an uncached write does not pass them (AMD64 APM vol. 2, 24593 Rev. 3.46, physical p. 665, rules a
+ * and g). So the compiler alone has to be held.
  *
  * WHAT ENDS A TRANSFER. None of the three asks the chip whether a request is still open. Here ip_net_quiet() does:
  * rings off and read back, bus mastering off and read back, then Transaction Pending (DS p. 277) has to be 0. That bit
