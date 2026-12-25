@@ -161,6 +161,10 @@ static void check_machine(const Machine *m)
     for (uint32_t id = 0; id < IpIommuDevices; ++id)
         wrong += !leads(id, demand.devices, id == m->port ? ~UINT64_C(0) : demand.hidden[0].shown + m->own);
     CHECK(!wrong);
+    /* SE, bit 97 (p. 69). The walk does not ask for it: without it nothing gets through, but the log fills. */
+    uint32_t loud = 0;
+    for (uint32_t id = 0; id < IpIommuDevices; ++id) loud += !(devices[4 * id + 1] >> 33 & 1);
+    CHECK(!loud);
 }
 
 static uint64_t seed = 1;

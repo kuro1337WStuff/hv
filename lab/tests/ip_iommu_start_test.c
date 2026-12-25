@@ -60,6 +60,9 @@ typedef struct {
     uint32_t refuses;   /* INVALIDATE_IOMMU_ALL is unknown to it, whatever its features say */
     uint32_t still;     /* Run bits that do not come */
     uint32_t keeps;     /* EventLogRun does not go away */
+    uint32_t gone;      /* from the moment it is switched on every register reads as ones */
+    uint32_t wakes;     /* ticks until the Run bits come */
+    uint64_t waking, awake; /* those bits, and when */
     uint32_t storm;     /* events in the moment it is switched on */
     uint32_t late;      /* ticks from the tail to its record; Never */
     uint64_t hold;      /* once, ticks that the processor is away while it waits for the next commands */
@@ -117,6 +120,7 @@ static int unit_command(uint64_t first, uint64_t second)
 }
 static void unit_moves(void)
 {
+    if (unit.waking && unit.now >= unit.awake) { unit.status |= unit.waking; unit.waking = 0; }
     if (unit.late_due && unit.late != Never && unit.now >= unit.late_due) {
         buffers.event[unit.late_slot][1] = unit.late_record[1];
         buffers.event[unit.late_slot][0] = unit.late_record[0];
@@ -159,6 +163,7 @@ static uint64_t unit_read(uint32_t at)
 {
     ++unit.reads;
     unit_moves();
+    if (unit.gone && unit.ons) return ~UINT64_C(0);
     return *unit_register(at);
 }
 static void unit_write(uint32_t at, uint64_t value)
@@ -186,6 +191,12 @@ static void unit_write(uint32_t at, uint64_t value)
         }
         if (!(value & 4) && !unit.keeps) unit.status &= ~UINT64_C(8);
         for (uint32_t i = 0; value & 1 && !(was & 1) && i < unit.storm; ++i) unit_event(UINT64_C(2) << 60 | 0x10, i);
+        if (unit.wakes) {
+            unit.waking = unit.status & 0x18;
+            unit.status &= ~UINT64_C(0x18);
+            unit.awake = unit.now + unit.wakes;
+            unit.held = unit.hold ? 2 : 0;
+        }
         return;
     }
     if (at == 0x08 || at == 0x10) { /* clears both pointers (pp. 122, 140) */
@@ -453,6 +464,11 @@ static void check_start(void)
     ready();
     unit.hold = 3 * (uint64_t)Second;
     CHECK(!start().why && protects());
+    bench(); /* the same while it waits for the Run bits */
+    ready();
+    unit.wakes = 2000000;
+    unit.hold = 3 * (uint64_t)Second;
+    CHECK(!start().why && protects());
     bench(); /* nearly a second */
     ready();
     unit.delay = Second / 100 * 99;
@@ -517,6 +533,7 @@ static void check_stops(void)
     unit.stuck = 0x18; STOPPED("IOMMU REGISTER", 0x18); bench(); ready();
     unit.still = 0x10; STOPPED("IOMMU NOT RUNNING", ANY_STATUS); bench(); ready();
     unit.still = 8; STOPPED("IOMMU NOT RUNNING", ANY_STATUS); bench(); ready();
+    unit.gone = 1; STOPPED("IOMMU NOT RUNNING", ANY_STATUS); bench(); ready(); /* ones are no Run bits */
     unit.delay = Never; STOPPED("IOMMU NO ANSWER", ANY_STATUS); CHECK(unit.stale_devices == IpIommuDevices); bench(); ready();
     unit.delay = 2 * (uint32_t)Second; STOPPED("IOMMU NO ANSWER", ANY_STATUS); bench(); ready();
 
@@ -608,6 +625,11 @@ static void check_events(void)
     unit.event_tail = 4096;
     unit.writes = 0;
     CHECK(is(ip_iommu_event(&mine, &e, &got), "IOMMU LOG POINTER") && !got && !unit.writes);
+
+    on(); /* the first record of all comes late: what the memory held before the start is none */
+    unit.late = 3000000;
+    unit_event(fault(9), next = 5);
+    CHECK(take(&next) == 1);
 
     on(); /* it was full and does not stop to run: the pointers are not safe (p. 141) */
     unit.keeps = 1;
