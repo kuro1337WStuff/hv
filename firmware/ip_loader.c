@@ -27,9 +27,10 @@
  * behind CPU come two lines HV:IP:CPUS, what the other processors answered (ip_ask.h); behind
  * NPT comes HV:IP:HIDE if a device is hidden, and before it HV:IP:TRAPS if the firmware has I/O
  * accesses raise an SMI. A refusal can have a line of its own before its name: HV:IP:CPUS:REFUSED,
- * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:VOLUME, HV:IP:DIFFERS. With HV_IP_LINK HV:IP:CONNECT
- * comes behind START, and in front of MEM the lines of ip_shut_ask.h and ip_shut_start.h. Behind CFG
- * HV:IP:LINK:FOR then says what device the image was built for: ID= on a real machine, CLASS= on the bench.
+ * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:VOLUME, HV:IP:DIFFERS, HV:IP:PACKETS:ADDRESSES (ip_link_ask.h).
+ * With HV_IP_LINK HV:IP:CONNECT comes behind START, and in front of MEM the lines of ip_shut_ask.h and
+ * ip_shut_start.h. Behind CFG HV:IP:LINK:FOR then says what device the image was built for: ID= on a real
+ * machine, CLASS= on the bench.
  *
  * With HV_IP_COST nothing is started: behind HV:IP:SAME come the lines of ip_cost_run.h
  * and the stop COST DONE, with the answer on the screen as well. So it also runs without a port
@@ -66,6 +67,17 @@
 #define ASK_END() ip_out("\r\n")
 #include "ip_ask.h"
 #include "ip_same.h"
+#if HV_IP_PACKETS
+#include "ip_link_ask.h"
+#endif
+/** The hypervisor has a device of its own, which the firmware's driver has to leave. */
+#define PORT_TAKES (HV_IP_PACKETS == 1 || HV_IP_LINK)
+#if PORT_TAKES
+#include "ip_port_take.h"
+#endif
+#if HV_IP_PACKETS == 1
+#include "ip_link_card.h"
+#endif
 #if HV_IP_LINK
 #if HV_IP_PORT_ID
 #define SHUT_PICK(list, shut) ip_shut_device(list, HV_IP_PORT_ID, shut)
@@ -375,6 +387,10 @@ static const char *host_build(IpHv *hv, const uint8_t *image, const IpImage *im,
 #if HV_IP_LINK
     if (!why) why = shut_host(hv, root);
 #endif
+#if HV_IP_PACKETS == 1
+    if (!why) why = ip_host_map(&hv->pool, root, hv->chip.config, 0x1000, IpMapWrite | IpMapUncached);
+    if (!why) why = ip_host_map(&hv->pool, root, hv->chip.registers, IpNetRegisters, IpMapWrite | IpMapUncached);
+#endif
     if (why || !several) return why;
     why = ip_host_map(&hv->pool, root, hv->apic, 0x1000, IpMapWrite | IpMapUncached);
     if (!why) why = ip_host_map(&hv->pool, root, hv->low, 0x1000, IpMapExec);
@@ -407,14 +423,18 @@ static void cost_turn(void) { (void)bs->SetWatchdogTimer(300, 0x10000, 0, 0); }
 #if HV_IP_LINK
 static EFI_STATUS connect_all(void);
 /** connect_all() in front of every question, for LINK WINDOWS ALONE has to see all disks, and behind
- * port_release() a second one would give the device back to its driver through the bus above it (UEFI
+ * port_take() a second one would give the device back to its driver through the bus above it (UEFI
  * p. 268). A driver for serial ports meets the real log port here. What it leaves there is what the
- * guest finds, if it is not our own setting, and the port is set up again.
+ * guest finds, if it is not our own setting, and the port is set up again. An image with HV_IP_PACKETS may have
+ * no such port at all, and then none is touched.
  * @return NULL; "LINK NO HANDLES": the firmware did not list them, so that no disk was connected; or "NO LOG
  *         PORT": behind the drivers no UART answers there any more. */
 static const char *connect_before(void)
 {
     static IpUart ours, now;
+#if HV_IP_PACKETS /* EfiMain() goes on without a serial port: there is no setting to keep */
+    if (!ip_log.ports) return connect_all() == EFI_SUCCESS ? 0 : "LINK NO HANDLES";
+#endif
     ip_log_drain(&ip_log);
     ip_log_take(&ours, ip_log.base);
     if (connect_all() != EFI_SUCCESS) return "LINK NO HANDLES";
@@ -497,6 +517,12 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #else
     if (!why) why = volumes_ask(bs, loaded->DeviceHandle, 1, 0, &volumes);
 #endif
+#if HV_IP_PACKETS
+    IpUdpCable cable;
+    IpUdpPeer peer;
+    if (!why) why = link_addresses(bs, loaded->DeviceHandle, &cable, &peer);
+    if (!why && !ip_random_there()) why = "LINK NO RANDOM"; /* asked here as well: nothing has been taken yet */
+#endif
     if (!why) why = look_at(&look_before, 1); /* look_steady() is behind the clock, 1/4 s later or more */
     if (why) return why;
 
@@ -534,7 +560,20 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     if (!why) why = shut_ask(bs, &view, rsdp, &memory_map, table, len, cpus, &hide, &link_base, &sleep);
     /* LINK GAP and LINK TABLES belong here: ip_shut_start.h says from what file. */
     if (!why) why = alone_ask(system_table, loaded);
-    if (!why) why = port_release(hide.shut.place[0].at); /* the first change, behind every question about it */
+#endif
+#if PORT_TAKES
+#if HV_IP_LINK
+    const uint32_t port = hide.shut.place[0].at;
+#else /* with a serial card for the log that card is the hidden one, and link_card_ask() refuses: NET CARD */
+    const uint32_t port = hide.device[0];
+#endif
+#if HV_IP_PACKETS == 1
+    const uint64_t chip_config = ip_pci_page(&hide, port);
+    uint64_t chip_registers = 0;
+    if (!why) why = link_card_ask(&memory.mtrr, chip_config, &chip_registers);
+#endif
+    /* The first change, behind every question about the device. Where a refusal returns, refuse() gives it back. */
+    if (!why) why = port_take(bs, port, HV_IP_PACKETS == 1);
 #endif
     if (!why) why = ask_state(&live);
     if (!why) why = look_steady();
@@ -605,6 +644,20 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     copy_bytes(&hv->sleep, &sleep, sizeof sleep);
     hv->link_base = link_base;
 #endif
+#if HV_IP_PACKETS
+    copy_bytes(&hv->packets.cable, &cable, sizeof cable);
+    copy_bytes(&hv->packets.link.peer, &peer, sizeof peer);
+#if HV_IP_PACKETS == 1
+    hv->chip.config = chip_config;
+    hv->chip.registers = chip_registers;
+#endif
+#if HV_IP_PACKETS == 5
+    static uint8_t key[IpHmacKey];
+    why = ip_random_fill(key, IpHmacKey / 8);
+    if (why) return why;
+    copy_bytes(hv->packets.link.key, key, sizeof key);
+#endif
+#endif
     copy_bytes(&hv->hide, &hide, sizeof hide);
     copy_bytes(&hv->way, &way, sizeof way);
 #if HV_IP_SCREEN
@@ -652,6 +705,9 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     if (why) return why;
 #endif
     screen("HV:IP: taking over the machine\r\n");
+#if HV_IP_PACKETS == 1
+    screen(link_wait_text);
+#endif
 #if HV_IP_SCREEN /* that was the firmware's last text: no other one can change the mode behind this */
     static IpScreen now;
     why = screens_find(memory.pat, &now, 0);
@@ -712,8 +768,10 @@ static VOID EFIAPI boot_services_end(EFI_EVENT event, VOID *context)
  * that a driver for serial ports meets the model of ip_uart.h and does not set up the real
  * log port anew; with HV_IP_LINK in front of it (connect_before()). The line comes first: a driver that
  * hangs is then seen as such. With HV_IP_LINK a second one, HV:IP:CONNECT:ODD, says how many answers were
- * neither success nor "no driver for it" (UEFI p. 269), and STATUS is the first of them: a disk whose driver
- * did not start is missing behind it.
+ * neither success nor EFI_NOT_FOUND, and STATUS is the first of them. 0 does not say that every driver has
+ * started: EFI_NOT_FOUND comes as well if there was one and it did not start, and one that did hides another that did
+ * not behind EFI_SUCCESS (UEFI p. 269). The disk of such a driver is missing. alone_disks() refuses if no other
+ * disk is there, and HV:IP:ALONE:NODISK names the controllers that nothing was seen behind (ip_shut_start.h).
  * @return the firmware's answer to the question for all handles. */
 static EFI_STATUS connect_all(void)
 {
@@ -747,6 +805,10 @@ static const char *boot(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL *loaded)
     (void)connect_all; /* a driver that starts now could change the mode of the screen */
 #elif !HV_IP_LINK
     (void)connect_all();
+#endif
+#if PORT_TAKES
+    const char *held = port_still(bs);
+    if (held) return held;
 #endif
     const char *why = volumes_ask(bs, loaded->DeviceHandle, 0, 0, &volumes);
     ip_field("HV:IP:BOOTMGR:VOLUMES=", volumes.count); ip_field(":WITH=", volumes.with);
@@ -800,12 +862,15 @@ static EFI_STATUS refuse(const char *name)
     if (own_block.pages) bs->FreePages(own_block.at, own_block.pages);
 #if HV_IP_LINK && HV_IP_LINK_START != 1
     map_drop(bs, &memory_map);
-    (void)wait_for_key; (void)ip_card_back; /* for a loader that returns */
+    (void)wait_for_key; (void)ip_card_back; (void)port_back; /* for a loader that returns */
     link_stays(system_table, name);
 }
 #else
     map_drop(bs, &memory_map);
     ip_card_back(card_switched);
+#if PORT_TAKES
+    port_back(bs);
+#endif
     screen("The hypervisor did not start. Windows starts next: a key, or 20 seconds.\r\n");
     wait_for_key(system_table);
     return EFI_ABORTED;
@@ -820,8 +885,9 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     bs = st->BootServices;
     const char *found = 0;
     const char *why = log_open(&found);
-#if HV_IP_COST || HV_IP_SCREEN
-    /* The text goes to the ring only (ip_log.h), no port is hidden, and the screen has the answer. */
+#if HV_IP_COST || HV_IP_SCREEN || HV_IP_PACKETS
+    /* The text goes to the ring only (ip_log.h), no port is hidden, and the screen has the answer; with
+     * HV_IP_PACKETS the PC gets it from the ring. */
     if (why && ip_look_same(why, "NO LOG PORT")) why = 0;
 #endif
     ip_field("HV:CFG:V=", HV_CFG_LINE_VERSION); ip_field(":DEBUG=", HV_BUILD_DEBUG); ip_field(":MASK=", HV_CFG_MASK);

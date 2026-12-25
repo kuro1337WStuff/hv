@@ -37,6 +37,18 @@
  * "ORDERS NOT STARTED", "ORDERS ROOM", or a name of ip_start_build().
  * @param send one message: the APIC ID and the low half of the ICR. */
 void ip_fixture_serial(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_t low));
+/** With HV_IP_PACKETS the orders are packets, by ip_fixture_packets.h and IpCallFrame. Further stops:
+ * "ORDERS PACKET" (the hypervisor has sent something that is no packet of its own), "ORDERS LOG" (its text did not
+ * begin with its first line), and "FIXTURE LINK FORGED" and "FIXTURE LINK OLD": an order was carried out that
+ * nobody with the key has made, or one from before. Further line: IP:ORDERS:LOG:BYTES=:GAPS=.
+ *
+ * Before it, once: learn the key from the first frame, and prepare the search for it. Stop: "ORDERS NO KEY" (the
+ * frame does not have it, or the search does not find it where it is). */
+void ip_fixture_key(void);
+/** Is the key in this memory, in one of the forms of ip_fixture_packets.h?
+ * @param at,bytes readable, whole pages.
+ * @return the address; ~0: no. */
+uint64_t ip_fixture_key_at(uint64_t at, uint64_t bytes);
 
 enum {
     SfTicks = 50,                         /**< interrupts of one count of exits */

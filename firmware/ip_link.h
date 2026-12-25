@@ -92,6 +92,7 @@ typedef struct {
 } IpLink;
 
 typedef enum {
+    IpLinkNone,    /**< no packet was there: ip_link_port.h */
     IpLinkDrop,    /**< nothing to do */
     IpLinkHasKey,  /**< the first Ready: the PC has the key */
     IpLinkDo,      /**< carry the order out, then ip_link_answer() */
@@ -133,7 +134,7 @@ static inline uint32_t ip_link_key(IpLink *l, uint8_t *text)
  * @param from  who has sent it. Kept only from a Ready that counts and from a new order: a packet that
  *              somebody sends again does not turn the answers to him.
  * @param order written for IpLinkDo and IpLinkRefuse only. Its number is 0 always: repeats are decided
- *              here, and ip_serial_turn() must not decide about them a second time.
+ *              here, so ip_link_turn() has to follow, and not ip_serial_turn().
  * @param why   for IpLinkRefuse: "ORDER UNKNOWN" or "ORDER LENGTH", as from ip_serial_open(). */
 static inline IpLinkTook ip_link_take(IpLink *l, const uint8_t *text, uint32_t bytes, const IpUdpPeer *from, IpSerialOrder *order,
                                       const char **why)
@@ -144,10 +145,12 @@ static inline IpLinkTook ip_link_take(IpLink *l, const uint8_t *text, uint32_t b
         return IpLinkDrop;
     }
     ip_hmac(&l->work, l->key, text + IpHmacBytes, bytes - IpHmacBytes);
+#if !defined(HV_IP_PACKETS) || HV_IP_PACKETS != 3 /* packet-forged: whoever is on the cable gives orders */
     if (!ip_hmac_same(l->work.mac, text)) {
         ++l->forged;
         return IpLinkDrop;
     }
+#endif
     const uint64_t number = ip_serial_get(text + 40, 8);
     const uint32_t body = bytes - IpLinkHead;
     if (text[33] == IpLinkReady && !number && !body) {
@@ -165,10 +168,12 @@ static inline IpLinkTook ip_link_take(IpLink *l, const uint8_t *text, uint32_t b
         l->next = 0;
         return IpLinkAgain;
     }
+#if !defined(HV_IP_PACKETS) || HV_IP_PACKETS != 4 /* packet-old: an order from before is carried out again */
     if (number <= l->last) {
         ++l->old;
         return IpLinkDrop;
     }
+#endif
     l->last = number; /* before anything is carried out */
     ip_udp_copy(l->mac, text, IpHmacBytes);
     l->peer = *from;
@@ -185,6 +190,16 @@ static inline IpLinkTook ip_link_take(IpLink *l, const uint8_t *text, uint32_t b
     return IpLinkDo;
 }
 
+/** The rules of a session for an order of IpLinkDo. There is no knock on this line: Hello or Resume opens
+ * the session too, and without one nothing is open that could end.
+ * @param quiet ticks of IP_SERIAL_QUIET.
+ * @return IpSerialDo; IpSerialAlone: refuse it with "ORDER ALONE". */
+static inline IpSerialTurn ip_link_turn(IpSerialSession *s, const IpSerialOrder *order, uint64_t now, uint64_t quiet)
+{
+    if (ip_serial_begins(order->kind)) s->open = 1;
+    return ip_order_turn(s, order, now, quiet, 0);
+}
+
 /** The answer to the last order is there. It has to stay as it is until the next order is taken.
  * @param bytes of it, without a CRC: 4 to IpLinkAnswerMost. */
 static inline void ip_link_answer(IpLink *l, uint32_t bytes)
@@ -192,6 +207,8 @@ static inline void ip_link_answer(IpLink *l, uint32_t bytes)
     l->bytes = bytes;
     l->next = 0;
 }
+/** Are there pieces of the kept answer that have not gone out? */
+static inline int ip_link_waits(const IpLink *l) { return l->next * l->piece < l->bytes; }
 /** The next piece of the kept answer. It counts as sent from here on, so the caller looks first that the
  * send ring has a free place. A piece that is thrown away comes only when the PC repeats the order.
  * @param answer the bytes that ip_link_answer() was told about.

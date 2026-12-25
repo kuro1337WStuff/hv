@@ -4,7 +4,9 @@ usage: python -B lab/make_cd.py <tree> <loader> <new .iso>
 
   <tree>    the files of the volume that `bcdboot C:\\Windows /s M: /f UEFI` wrote to, with EFI\\Microsoft\\Boot\\bootmgfw.efi
             renamed to hvbootmg.efi, the name that the loader starts
-  <loader>  build\\IPLINK-<ID>.EFI of `firmware\\build.cmd inplace port-<ID> link`
+  <loader>  build\\IPLINK-<ID>.EFI of `firmware\\build.cmd inplace port-<ID> link`, or with the word packets behind it
+            build\\IPLINKN-<ID>.EFI, which reads hvlink.txt in the root of the tree. No other loader is taken: those of the
+            bench do not close the port, or go back to the firmware from a refusal, and Windows would start with it open
 
 The tree is on the CD twice, with the same bytes:
   - in a FAT image behind the El Torito entry with platform EFh. The firmware reads this one and starts \\EFI\\BOOT\\BOOTX64.EFI;
@@ -30,6 +32,7 @@ from pyfatfs.PyFat import PyFat
 from pyfatfs.PyFatFS import PyFatFS
 
 LEFT_OUT = {'$recycle.bin', 'system volume information'}
+FOR_A_PORT = b'HV:IP:LINK:FOR:ID='  # a line of the log that only an image with HV_IP_PORT_ID has (firmware/ip_loader.c)
 SIZE = 31 * 2**20  # below 65536 sectors of 512 bytes, so that the catalog's 16-bit count can hold it
 WRITE = r'''
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
@@ -63,6 +66,8 @@ def make(tree, loader, iso):
     windows = tree / 'EFI' / 'Microsoft' / 'Boot'
     if (windows / 'bootmgfw.efi').exists() or not (windows / 'hvbootmg.efi').is_file():
         raise SystemExit(f'{windows}: bootmgfw.efi has to be renamed to hvbootmg.efi, or the loader refuses')
+    if FOR_A_PORT not in loader.read_bytes():
+        raise SystemExit(f'{loader}: not the loader of `inplace port-<ID> link`, so it may start Windows with the port open')
     with TemporaryDirectory(dir=iso.parent) as folder:
         clean, fat, made = (Path(folder) / name for name in ('tree', 'boot.img', 'cd.iso'))
         shutil.copytree(tree, clean, ignore=lambda _, names: [n for n in names if n.lower() in LEFT_OUT])

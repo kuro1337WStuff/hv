@@ -41,7 +41,11 @@ typedef enum {
                      *   memory as it is now (ip_copy_process()). a is 0: b, c: the frame of the first
                      *   page and how many (ip_copy_frames()). The answer is 1, or 0 if it was refused with
                      *   ip_copy_soon. HV_IP_COPY only */
-    IpCallPart      /**< a: an IpCopyTell; b, c: as for IpCallTold, about the last copy. HV_IP_COPY only */
+    IpCallPart,     /**< a: an IpCopyTell; b, c: as for IpCallTold, about the last copy. HV_IP_COPY only */
+#if HV_IP_PACKETS >= 2 /* one name more changes other fixtures' images, though they do not use it */
+    IpCallFrame     /**< the guest is the cable of the hypervisor's network port, and the PC at its other end.
+                     *   a: an IpFrameCall of ip_net_guest.h; b, c, d: as it says there. Processor 0 only */
+#endif
 } IpCall;
 
 /** Events whose delivery an exit has interrupted (ip_event.h), on the processor that asks. */

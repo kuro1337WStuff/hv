@@ -359,17 +359,20 @@ static inline int ip_serial_knock(IpSerialSession *s, uint8_t byte, uint64_t now
     s->open = 1;
     return 1;
 }
-/** A good order. Hello and Resume begin a session, also in the middle of one: a PC that has begun anew
- * knows nothing of the numbers before. State without a session puts no end off.
- * @param quiet ticks of IP_SERIAL_QUIET. */
-static inline IpSerialTurn ip_serial_turn(IpSerialSession *s, const IpSerialOrder *order, uint64_t now, uint64_t quiet)
+/** A good order, by whatever line it came. Hello and Resume begin a session, also in the middle of one: a PC
+ * that has begun anew knows nothing of the numbers before. State without a session puts no end off.
+ * @param quiet    ticks of IP_SERIAL_QUIET.
+ * @param numbered 1: an order with the number of the last one is that one again. 0: the line finds its repeats
+ *                 itself, and this is none. */
+static inline IpSerialTurn ip_order_turn(IpSerialSession *s, const IpSerialOrder *order, uint64_t now, uint64_t quiet,
+                                         int numbered)
 {
     if (ip_serial_begins(order->kind)) {
         s->on = 1;
         s->orders = 0;
         s->keeps = s->silent = 0;
     } else if (!s->on) return order->kind == IpSerialState ? IpSerialDo : IpSerialAlone;
-    else if (s->answered && s->number == order->number) {
+    else if (numbered && s->answered && s->number == order->number) {
         s->end = now + quiet;
         return IpSerialRepeat;
     }
@@ -383,6 +386,11 @@ static inline IpSerialTurn ip_serial_turn(IpSerialSession *s, const IpSerialOrde
     }
     ++s->orders;
     return IpSerialDo;
+}
+/** The same for the serial line. The link has ip_link_turn() in ip_link.h. */
+static inline IpSerialTurn ip_serial_turn(IpSerialSession *s, const IpSerialOrder *order, uint64_t now, uint64_t quiet)
+{
+    return ip_order_turn(s, order, now, quiet, 1);
 }
 /** The port has taken bytes of an answer: a long one may take longer than IP_SERIAL_QUIET. It has an
  * end, and a transmitter that is stuck takes none. */

@@ -63,6 +63,10 @@
  *                number is that of the knock; the first 32, then each power of two. OFF alone:
  *                nobody said Hello behind it. LISTENED counts the exits that listening has cost
  *                since the start. SILENT=1: it ends here, by order
+ *   HV:IP:PACKETS:KEY
+ *                the PC has the key of ip_link.h, before the guest runs: the UDP ports of the
+ *                hypervisor and of the PC. Without it the stops are LINK NO RANDOM, LINK NO PC
+ *                and LINK KEY HELD
  *   HV:IP:STARTUP:AGAIN, HV:IP:STRAY, HV:IP:INIT:FIRST, HV:IP:NOANSWER
  *                a STARTUP was sent a second time; a processor arrived that nobody has
  *                started, and halts; an INIT for processor 0, which resets the machine;
@@ -117,8 +121,19 @@
 #if HV_WIRE
 #include "ip_orders.h"
 #endif
-#if HV_IP_ORDERS
+#if HV_ORDERS
 #include "ip_order.h"
+#endif
+#if HV_IP_PACKETS
+#include "ip_random.h"
+#if HV_IP_PACKETS == 1
+#include "ip_net_82574.h"
+#else
+#include "ip_net_guest.h"
+#endif
+static void ip_packets_window(void);
+#define IP_LINK_PORT_WINDOW() ip_packets_window()
+#include "ip_link_port.h"
 #endif
 #include "stock_smp_ipi.h" /* stock_smp_vmcb_init_state, stock_smp_vmcb_sipi_state */
 #pragma intrinsic(_disable)
@@ -248,7 +263,7 @@ typedef struct {
     IpTrack *track;                /**< in the block; changed with the lock of the map held */
     volatile long track_lines;     /**< of ip_track_line(), with those that were not printed */
 #endif
-#if HV_IP_ORDERS /* ip_serial.h; processor 0 only */
+#if HV_ORDERS /* ip_serial.h; processor 0 only */
     IpSerialLine line;
     IpSerialList met;
     uint8_t hears;                 /**< processor 0 exits at its interrupts for the port */
@@ -264,6 +279,13 @@ typedef struct {
         uint64_t begun;            /**< C0h among them */
     } heard;                       /**< since the start, for State: why a knock was heard late */
 #endif
+#if HV_IP_PACKETS
+    IpLinkPort packets;            /**< with the key; for the owner of packets_lock */
+#if HV_IP_PACKETS == 1
+    struct { uint64_t config, registers; } chip; /**< physical addresses, mapped UC by the loader: ip_net_start() */
+#endif
+    volatile long packets_lock;    /**< 1 + the processor: 0 in a look, or the one that stops the machine */
+#endif
 #if HV_IP_ORDERS >= 2 /* IpCallPort: two FIFOs of a UART */
     struct { uint8_t in[16], out[16]; uint32_t in_count, out_count, out_next; } port;
 #endif
@@ -275,12 +297,17 @@ typedef struct {
 } IpHv;
 _Static_assert(offsetof(IpHv, block) % 0x1000 == 0, "pages are whole");
 #define IP_HV_BYTES ((sizeof(IpHv) + 0xfff) & ~(size_t)0xfff)
-/** What the tracking needs in the block: its record, with the store of ip_copy.h behind it, and nested tables
- * beside those of ip_map_pages(). */
+#if HV_IP_PACKETS
+#define IP_NET_BYTES ((sizeof(IpNetRings) + 0xfff) & ~(size_t)0xfff)
+#else
+#define IP_NET_BYTES ((size_t)0)
+#endif
+/** What the tracking needs in the block: its record, with the store of ip_copy.h and the rings of the network
+ * port behind it, and nested tables beside those of ip_map_pages(). */
 #if HV_TRACKS
 #define IP_TRACK_OWN ((sizeof(IpTrack) + 0xfff) & ~(size_t)0xfff)
 #if HV_COPIES
-#define IP_TRACK_BYTES (IP_TRACK_OWN + ((sizeof(IpCopy) + 0xfff) & ~(size_t)0xfff))
+#define IP_TRACK_BYTES (IP_TRACK_OWN + ((sizeof(IpCopy) + 0xfff) & ~(size_t)0xfff) + IP_NET_BYTES)
 #else
 #define IP_TRACK_BYTES IP_TRACK_OWN
 #endif
@@ -327,6 +354,11 @@ static void ip_let_in(IpCpu *c)
 }
 /** May this processor have a window in the middle of an output? See ip_log_take_lock(). */
 static int ip_may_let_in(void) { return ip_hv->cpus > 1 && (__readmsr(0xc0010114u) >> 1 & 1); }
+#if HV_IP_PACKETS
+/** While the PC is waited for: the exchange may take a minute, and with GIF = 0 an external SMI is held back
+ * (p. 1015). With a single processor, whose IDT has no gates that return, it waits. */
+static void ip_packets_window(void) { if (ip_may_let_in()) ip_let_in(ip_cpu()); }
+#endif
 /** Has this processor taken an INIT while the guest can still write the xAPIC page? A STARTUP that
  * comes before ip_page_close() is lost, and its sender waits 10 ms (MP p. 77), less than a long
  * line takes. So no output holds the processor up then. */
@@ -508,11 +540,17 @@ __declspec(noreturn) static void ip_halt(const IpCpu *c)
     for (;;) { _disable(); __halt(); }
 }
 static void ip_others_stop(IpCpu *c); /* ip_processors.h */
+#if HV_IP_PACKETS
+static void ip_packets_last(const IpCpu *c); /* ip_serial.h */
+#endif
 
 static void ip_reset_say(const char *way, uint16_t port, uint8_t value)
 {
     ip_out("HV:IP:RESET="); ip_out(way); ip_field(":PORT=", port); ip_field(":VALUE=", value); ip_out("\r\n");
     ip_log_drain(&ip_log);
+#if HV_IP_PACKETS
+    ip_packets_last(ip_cpu());
+#endif
 }
 /** Reset the machine by its ports, now. The other processors are in the guest or in ip_halt().
  * An NMI and an INIT must be able to return: with a single processor behind ip_end_gates() only.
@@ -549,6 +587,9 @@ __declspec(noreturn) static void ip_reset_all(IpResetSay say)
 __declspec(noreturn) static void ip_stop_end(const IpCpu *c)
 {
     ip_log_drain(&ip_log);
+#if HV_IP_PACKETS
+    if (c) ip_packets_last(c);
+#endif
     if (ip_hv) {
         ip_end_gates();
         ip_reset_wait(&ip_hv->clock, 60 * IP_CLOCK_UNITS_PER_SECOND, 0, 0);
@@ -637,7 +678,7 @@ static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }
 #if HV_COPIES
 #include "ip_copying.h"
 #endif
-#if HV_IP_ORDERS
+#if HV_ORDERS
 #include "ip_serial.h"
 #endif
 
@@ -726,6 +767,44 @@ static int ip_start_other(IpCpu *c)
     return ip_enter(c);
 }
 
+#if HV_IP_PACKETS
+/** The network port and the key, on a stack of the hypervisor's own and before the guest runs: the key is
+ * made in the hidden block and leaves it only in the packet. Without a PC that has it the machine stops.
+ *
+ * The rings are the last part of the block. The loader has judged all of it to be write-back
+ * (stock_memory_wb()), and the hypervisor's own tables map it one to one and write-back, so what the driver
+ * demands of that memory holds (ip_net_82574.h).
+ *
+ * A chip that does not say that it has stopped may still write to them. Nobody else gets that memory: the stop
+ * behind it ends in a reset of the machine. HV:IP:PACKETS:LEFT= names what the chip did not do. */
+static void ip_packets_start(void)
+{
+    IpHv *hv = ip_hv;
+    IpLinkPort *p = &hv->packets; /* the loader has written the addresses */
+    const char *why = 0, *left = 0;
+#if HV_IP_PACKETS != 5 /* packet-key: the loader has made it, in memory that the guest reads */
+    why = ip_random_fill(p->link.key, IpHmacKey / 8);
+#endif
+    if (!why) {
+        IpNetRings *rings = (IpNetRings *)((uint8_t *)hv->track + IP_TRACK_BYTES - IP_NET_BYTES);
+#if HV_IP_PACKETS == 1
+        why = ip_net_start(&p->net, hv->chip.config, hv->chip.registers, rings, &hv->clock);
+#else
+        why = ip_net_start(&p->net, rings);
+#endif
+        if (why) left = ip_net_stop(&p->net);
+    }
+    if (!why) {
+        ip_udp_copy(p->cable.mac, p->net.mac, 6);
+        p->link.piece = IpLinkPiece;
+        why = ip_link_port_key(p, &hv->clock, &left);
+    }
+    if (left) { ip_out("HV:IP:PACKETS:LEFT="); ip_out(left); ip_out("\r\n"); }
+    if (why) ip_stop(why);
+    ip_field("HV:IP:PACKETS:KEY:PORT=", p->cable.port); ip_field(":PEER=", p->link.peer.port); ip_out("\r\n");
+}
+#endif
+
 int IpHostStart(IpStart *start)
 {
     IpHv *hv = ip_hv;
@@ -736,6 +815,9 @@ int IpHostStart(IpStart *start)
         __invlpg((void *)(hv->bridge + at));
     }
     ip_own_registers(c);
+#if HV_IP_PACKETS
+    ip_packets_start();
+#endif
     /* #GP: a write of MTRRcap (p. 688), and the GHCB register in host mode (p. 1087). */
     uint64_t ghcb;
     const int write_faulted = ip_msr_write(0xfe, 0), read_faulted = ip_msr_read(0xc0010130u, &ghcb);
@@ -928,6 +1010,12 @@ static int ip_exit_call(IpCpu *c)
         ip_vmcb_put64(c->vmcb, 0x5f8, value);
         return 1;
     }
+#endif
+#if HV_IP_PACKETS >= 2
+    case IpCallFrame:
+        if (c->index) return 0;
+        ip_vmcb_put64(c->vmcb, 0x5f8, ip_net_call(&hv->packets.net, part[0], part[1], part[2], part[3]));
+        return 1;
 #endif
 #if HV_IP_ORDERS >= 2
     case IpCallPort: {
@@ -1341,7 +1429,7 @@ static const char *ip_exit_one(IpCpu *c, uint32_t nmis)
     /* Before the exits of a hit, which has the same 60h: ip_listen_entry() has seen to it that one
      * exit does for both. */
     if (ip_listen_exit(v, &c->listen, code)) {
-#if HV_IP_ORDERS
+#if HV_ORDERS
         if (!c->index && hv->hears) ++ip_hv->heard.listened;
 #endif
         return ip_resume(c);
@@ -1459,7 +1547,7 @@ int IpExit(IpStart *start)
 #if HV_TRACKS
     ip_track_look(c);
 #endif
-#if HV_IP_ORDERS
+#if HV_ORDERS
     if (!c->index) ip_serial_look(c);
 #endif
     return ip_enter(c);

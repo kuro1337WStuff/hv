@@ -807,12 +807,16 @@ HOST_CASES = (
     ('hv_config', '/DHV_EVENT_FIXTURE=1 /DHV_FAULT_REG=1 /DEXPECT_MASK=0xff /DEXPECT_DEF=0xff /DEXPECT_FIX=0x91'),
     ('hv_config', '/DHV_STOCK_SMP=2 /DHV_SMP_FIXTURE=1 /DHV_FAULT_REG=1 /DEXPECT_MASK=0xff /DEXPECT_DEF=0xff /DEXPECT_FIX=0x94'),
     ('stock_apstart', ''), ('stock_apstart', '/DHV_BUILD_DEBUG=0'), ('stock_apstart', '/DHV_APSTART_OBSERVE=1'),
-    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_DELIVERY=1 /DHV_IP_SCREEN=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x81 /DEXPECT_RESET=0'),
-    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_DELIVERY=4 /DHV_IP_SCREEN=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x84 /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_DELIVERY=1 /DHV_IP_SCREEN=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x89 /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_DELIVERY=4 /DHV_IP_SCREEN=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x8c /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_BREAKPOINT=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc3 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_BREAKPOINT=5 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc7 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_ORDERS=1 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc8 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_ORDERS=4 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xcb /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_PORT_OPEN=1 /DEXPECT_MASK=0x9000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x81 /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_PACKETS=1 /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_LINK=1 /DEXPECT_MASK=0xb000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x87 /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=2 /DEXPECT_MASK=0xb000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x88 /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_PACKETS=5 /DEXPECT_MASK=0x9000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x85 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_VIEW=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xcc /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_VIEW=2 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xcd /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_VIEW=4 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xcf /DEXPECT_RESET=0'),
@@ -823,6 +827,7 @@ HOST_CASES = (
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=1 /DHV_IP_LINK_SHARED=1 /DHV_FAULT_IP=19 /DEXPECT_MASK=0x7000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xae /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=11 /DHV_FAULT_IP=19 /DEXPECT_MASK=0x3000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xaf /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0c03 /DHV_IP_LINK=1 /DHV_IP_LINK_START=2 /DEXPECT_MASK=0x3000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xbe /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=2 /DHV_IP_LINK_START=3 /DEXPECT_MASK=0x3000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x86 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_LINK=1 /DEXPECT_MASK=0x3000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xa3 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_TRACK=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xb9 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_TRACK=4 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xbc /DEXPECT_RESET=0'),
@@ -848,7 +853,9 @@ INVALID_CASES = (
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_LINK=2', 'hv_config.h: HV_IP_PORT_ID is built with HV_IP_LINK = 1'),
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_LINK=1 /DHV_IP_LINK_SHARED=1',
      'hv_config.h: HV_IP_PORT_ID is built with HV_IP_LINK = 1'),
-    ('/DHV_IP_LINK_START=3', 'hv_config.h: HV_IP_LINK_START is 0 to 2'),
+    ('/DHV_IP_LINK_START=4', 'hv_config.h: HV_IP_LINK_START is 0 to 3'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=1 /DHV_IP_LINK_START=3',
+     'hv_config.h: HV_IP_LINK_START is built with HV_IP_LINK = 1'),
     ('/DHV_IP_LINK_START=1', 'hv_config.h: HV_IP_LINK_START is built with HV_IP_LINK = 1'),
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=2 /DHV_IP_LINK_START=2',
      'hv_config.h: HV_IP_LINK_START is built with HV_IP_LINK = 1'),
@@ -944,6 +951,30 @@ INVALID_CASES = (
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_ORDERS=1 /DHV_IP_DELIVERY=1', 'hv_config.h: HV_IP_ORDERS is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_ORDERS=1', 'hv_config.h: HV_IP_ORDERS is built with HV_WIRE = 0'),
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_ORDERS=1 /DHV_IP_COST=1', 'hv_config.h: HV_IP_COST is built with HV_INPLACE = 1'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=6', 'hv_config.h: HV_IP_PACKETS is 0 to 5'),
+    ('/DHV_WIRE=0 /DHV_IP_PACKETS=2', 'hv_config.h: HV_IP_PACKETS is built with HV_INPLACE = 1 and no other variant'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=2 /DHV_IP_ORDERS=1', 'hv_config.h: HV_IP_PACKETS is built with HV_INPLACE = 1'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=1', 'hv_config.h: HV_IP_PACKETS = 1 needs HV_IP_HIDE_CLASS'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=2 /DHV_IP_HIDE_CLASS=0x0200', 'hv_config.h: HV_IP_PACKETS = 1 needs HV_IP_HIDE_CLASS'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200', 'hv_config.h: HV_IP_PORT_OPEN = 1 is HV_IP_PACKETS = 1 without'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=2 /DHV_IP_PORT_OPEN=1',
+     'hv_config.h: HV_IP_PORT_OPEN = 1 is HV_IP_PACKETS = 1 without'),
+    ('/DHV_IP_PORT_OPEN=2', 'hv_config.h: HV_IP_PORT_OPEN is 0 or 1'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=3',
+     'hv_config.h: HV_IP_PACKETS is built with HV_IP_LINK = 1 or 2'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=2 /DHV_IP_LINK_SHARED=1',
+     'hv_config.h: HV_IP_PACKETS is built with HV_IP_LINK = 1 or 2'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=2 /DHV_IP_LINK_START=3',
+     'hv_config.h: HV_IP_PACKETS is built with HV_IP_LINK = 1 or 2'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=1',
+     'hv_config.h: HV_IP_PACKETS for the system on the disk needs HV_IP_PORT_ID'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=1 /DHV_IP_PORT_ID=0x15f28086 /DHV_IP_LINK=1',
+     'hv_config.h: HV_IP_PACKETS has a driver for HV_IP_PORT_ID = 0x10d38086 only'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=2 /DHV_IP_NET=1', 'hv_config.h: HV_IP_NET is built with HV_INPLACE = 1'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_LINK=1 /DHV_IP_NET=1',
+     'hv_config.h: HV_IP_PORT_ID is built with HV_IP_LINK = 1'),
+    ('/DHV_INPLACE=1 /DHV_IP_PACKETS=2', 'hv_config.h: HV_IP_PACKETS is built with HV_WIRE = 0'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=2 /DHV_IP_COPY=1', 'hv_config.h: HV_IP_COPY is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_VIEW=6', 'hv_config.h: HV_IP_VIEW is 0 to 5'),
     ('/DHV_IP_VIEW=1', 'hv_config.h: HV_IP_VIEW is built with HV_INPLACE = 1 and no other variant'),
     ('/DHV_INPLACE=1 /DHV_IP_VIEW=1 /DHV_IP_BREAKPOINT=1', 'hv_config.h: HV_IP_VIEW is built with HV_INPLACE = 1'),
@@ -1572,6 +1603,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(bits.pop('NoWire'), '12')     # the same
         self.assertEqual(bits.pop('Link'), '13')       # the same
         self.assertEqual(bits.pop('LinkShared'), '14') # the same
+        self.assertEqual(bits.pop('Packets'), '15')    # the same
         self.assertEqual([name.lower() for name, bit in sorted(bits.items(), key=lambda item: int(item[1]))],
                          list(COMPONENTS))
         script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')
@@ -1636,9 +1668,11 @@ class Rules(unittest.TestCase):
             '(0xa0 + HV_BREAKPOINTS)': upto('HV_BREAKPOINTS'),
             '(0xb0 + HV_RESET_FIXTURE)': upto('HV_RESET_FIXTURE'),
             '(0xa2 + HV_IP_LINK)': upto('HV_IP_LINK'),
-            '(0xbc + HV_IP_LINK_START)': upto('HV_IP_LINK_START'),
+            '(0xbc + HV_IP_LINK_START)': range(1, 3),  # 3 has a line of its own
             '(0xc2 + HV_IP_BREAKPOINT)': upto('HV_IP_BREAKPOINT'),
             '(0xc7 + HV_IP_ORDERS)': upto('HV_IP_ORDERS'),
+            '(0x80 + HV_IP_PACKETS)': upto('HV_IP_PACKETS'),
+            '(0x86 + HV_IP_LINK)': range(1, 3),       # with HV_IP_PACKETS = 1; from 3 on not built with it
             '(0xcb + HV_IP_VIEW)': range(1, 5),       # 5 has a line of its own
             '(0xb8 + HV_IP_TRACK)': upto('HV_IP_TRACK'),
             '(0xb5 + HV_IP_COPY)': upto('HV_IP_COPY'),
@@ -1648,7 +1682,7 @@ class Rules(unittest.TestCase):
             '(0xe2 + HV_FAULT_GUEST)': upto('HV_FAULT_GUEST', 0),
             '(0xe8 + HV_IP_HIDE_OPEN)': upto('HV_IP_HIDE_OPEN', 0),
             '(0xea + HV_IP_DELIVERY)': upto('HV_IP_DELIVERY'),
-            '(0x80 + HV_IP_DELIVERY)': upto('HV_IP_DELIVERY'),  # HV_IP_SCREEN
+            '(0x88 + HV_IP_DELIVERY)': upto('HV_IP_DELIVERY'),  # HV_IP_SCREEN
             '(0xf0 + HV_IP_REFUSE)': range(1, 8),     # 8 has a line of its own
             '(0xf8 + HV_IP_PAGE_FAULT)': upto('HV_IP_PAGE_FAULT'),
         }

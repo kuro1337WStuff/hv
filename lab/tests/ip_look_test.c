@@ -440,7 +440,7 @@ static const struct { const char *code, *what; } stays[] = {
     {"    const char *why = ask_link(at, 0);\n    link_said(\"HV:LOOK:WOULD:LINK=\", at, stand_in, why);\n"
      "    if (why && ip_look_same(why, \"LINK NOT ALONE\")) {\n        why = ask_link(at, 1);\n"
      "        link_said(\"HV:LOOK:WOULD:LINK:SHARED=\", at, stand_in, why);\n    }\n"
-     "    said(\"HV:LOOK:WOULD:LINK:NOT ASKED=\", \"GAP,TABLES,WINDOWS,IN USE,IOMMU\");\n}",
+     "    said(\"HV:LOOK:WOULD:LINK:NOT ASKED=\", \"GAP,TABLES,WINDOWS,TWO DEVICES,IN USE,NET,IOMMU\");\n}",
      "each answer about `link` is the one that was given, and what was not asked stands below"},
     {"    const IpIommuAnswer a = ip_iommu_would(&q);\n    text(\"HV:LOOK:WOULD:IOMMU=\"); text(a.why ? a.why : \"OK\");\n",
      "OK about the IOMMU stands only where nothing refused"},
@@ -507,6 +507,18 @@ static const struct { const char *code, *what; } stays[] = {
     {"static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }", "the lines that a guest can cause are bounded"},
     {"    ip_reset();\n    ip_stop(\"INIT OF PROCESSOR 0\");", "an INIT for processor 0 resets by the same ports"},
     {"    ip_others_stop(ip_cpu());\n    ip_out(\"HV:IP:INIT:FIRST\\r\\n\");", "but not a machine that another processor stops"},
+    {"    ip_log_drain(&ip_log);\n#if HV_IP_PACKETS\n    if (c) ip_packets_last(c);\n#endif\n    if (ip_hv) {\n        ip_end_gates();\n",
+     "the PC gets the text of a stop before the wait for the reset"},
+    {"    ip_log_drain(&ip_log);\n#if HV_IP_PACKETS\n    ip_packets_last(ip_cpu());\n#endif\n}\n", "and the line of a reset before the reset"},
+    {"    ip_log_drain(&ip_log);\n#if HV_IP_PACKETS\n    ip_packets_last(c);\n#endif\n    ip_end_gates();\n",
+     "and the line of a machine that goes off before it does"},
+    {"    if (left) { ip_out(\"HV:IP:PACKETS:LEFT=\"); ip_out(left); ip_out(\"\\r\\n\"); }\n    if (why) ip_stop(why);\n",
+     "no guest runs without a network port and a PC that has the key"},
+    {"    screen(\"HV:IP: taking over the machine\\r\\n\");\n#if HV_IP_PACKETS == 1\n    screen(link_wait_text);\n#endif\n",
+     "what to do if no PC answers is on the screen before the entry"},
+    {"#if HV_IP_LINK && HV_IP_LINK_START != 1\n    map_drop(bs, &memory_map);\n"
+     "    (void)wait_for_key; (void)ip_card_back; (void)port_back; \n    link_stays(system_table, name);\n}\n#else\n",
+     "a refusal with a closed port does not go back to the firmware, which would start the next entry"},
 };
 /** Does `first` stand in the text, and in front of the first `then`? */
 static int before(const char *text, const char *first, const char *then)
@@ -528,7 +540,7 @@ static void check_never(void)
 {
     static const char *const holds[] = {"firmware/ip_look.c", "firmware/ip_log_card.h", "firmware/ip_firmware.h", "firmware/ip_ask.h",
                                         "firmware/ip_same.h", "firmware/ip_loader.c", "firmware/ip_host.h", "firmware/ip_processors.h",
-                                        "firmware/ip_shut_ask.h"};
+                                        "firmware/ip_shut_ask.h", "firmware/ip_shut_host.h"};
     enum { Holds = sizeof holds / sizeof holds[0] };
     for (unsigned i = 0; i < sizeof stays / sizeof stays[0]; ++i) {
         unsigned h = 0;

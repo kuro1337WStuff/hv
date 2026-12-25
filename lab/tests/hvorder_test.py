@@ -585,7 +585,8 @@ class HvOrderTest(unittest.TestCase):
             first = part(1, 0x10000, end, 0x13000, moved=h.UNKNOWN)
             second = part(2, 0x13000, 0x15000, gaps=[(ABSENT, 0x900000, 7), (ABSENT, 0x910000, 1), (REFUSED, 0xA00000, 5)])
             board.parts = [first, second]
-            self.assertEqual('', self.copying(board, f'copy {PROCESS:#x} "{folder}"'))
+            with mock.patch.object(h, 'SAMPLE', 0):
+                self.assertEqual('', self.copying(board, f'copy {PROCESS:#x} "{folder}"'))
             self.assertEqual(self.holds(board), [(h.PART, PROCESS, 0, 0), (h.PART, PROCESS, 0x13000, end)])
             for n, (_, rows, store) in enumerate((first, second), 1):
                 with open(os.path.join(folder, f'part-{n}.bin'), 'rb') as file:
@@ -598,7 +599,7 @@ class HvOrderTest(unittest.TestCase):
             self.assertIn('page absent address=0x900000 frame=0x0 entry=0xabc0e0 pages=7 size=0x1000 rights=--- copy=0\n', text)
             shown = '\n'.join(self.lines)
             self.assertIn('hold=70.000ms', shown)
-            self.assertLess(shown.index('3 pages to fetch, about'), shown.index('part number=2'))
+            self.assertLess(shown.index('2 pages to fetch, about'), shown.index('part number=2'))
             for word in ('and more parts behind it', 'copied parts=2 pages=5', 'copied at 2 moments', 'part 2: records= counts lines',
                          'missing absent=8: pages that are not present in the page tables, in 2 lines', 'missing refused=5: '):
                 self.assertIn(word, shown)
