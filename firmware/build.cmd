@@ -32,6 +32,7 @@ set "IP_NET="
 set "GUEST_FAULT="
 set "IP_REFUSE="
 set "DELIVERY="
+set "IP_SCREEN="
 set "BREAKPOINT="
 set "ORDERS="
 set "PACKETS="
@@ -480,7 +481,9 @@ rem page-kept and page-early are the negatives of the xAPIC page (HV_IP_PAGE_FAU
 rem starve is the fixture whose processors send without a pause (HV_IP_STARVE).
 rem delivery is a fixture on its own medium, which interrupts the delivery of
 rem events: ip_fixture_delivery.c, HV_IP_DELIVERY. delivery-stop, delivery-twice
-rem and delivery-lost are its negatives.
+rem and delivery-lost are its negatives. delivery-screen, delivery-screen-stop,
+rem delivery-screen-twice and delivery-screen-lost are the same four for a
+rem machine without a serial line: log and end are on the screen (HV_IP_SCREEN).
 rem breakpoint is a fixture on its own medium too, which arms hidden breakpoints
 rem and counts its own passes: ip_fixture_breakpoint.c, HV_IP_BREAKPOINT.
 rem dbg-hit-norf, dbg-b-intr, dbg-shadow-raw and dbg-smp-init are its negatives;
@@ -648,6 +651,19 @@ if /i "%~2"=="delivery" set "DELIVERY=1"
 if /i "%~2"=="delivery-stop" set "DELIVERY=2"
 if /i "%~2"=="delivery-twice" set "DELIVERY=3"
 if /i "%~2"=="delivery-lost" set "DELIVERY=4"
+if /i "%~2"=="delivery-screen" set "DELIVERY=1" & set "IP_SCREEN=1"
+if /i "%~2"=="delivery-screen-stop" set "DELIVERY=2" & set "IP_SCREEN=1"
+if /i "%~2"=="delivery-screen-twice" set "DELIVERY=3" & set "IP_SCREEN=1"
+if /i "%~2"=="delivery-screen-lost" set "DELIVERY=4" & set "IP_SCREEN=1"
+if defined IP_SCREEN (
+  set "IP_FAULT=0"
+  set "IP_TAG=E%DELIVERY%"
+  set "EFI=IPLOADE%DELIVERY%"
+  set "ISO=hv-inplace-fixture-%~2"
+  set "BOOT_MANAGER=build\IPFIXE%DELIVERY%.EFI"
+  set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_DELIVERY=%DELIVERY% /DHV_IP_SCREEN=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+  exit /b 0
+)
 if defined DELIVERY (
   set "IP_FAULT=0"
   set "IP_TAG=D%DELIVERY%"

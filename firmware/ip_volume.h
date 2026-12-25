@@ -53,4 +53,19 @@ static inline const char *ip_volume_before(const IpVolume *volume, unsigned coun
     }
     return found > 1 ? "BOOT MANAGER ON TWO VOLUMES" : 0;
 }
+
+#if !defined HV_IP_SCREEN || HV_IP_SCREEN /* not in the other images: their bytes stay as they were; the host test has it */
+/** The rule of an image whose guest is a test program under the boot manager's name: it is started
+ * from our own volume or not at all. The only other file of that name is an operating system that
+ * nobody meant to start. Our volume is there from the start, so the answer is the same before and
+ * behind the start of the drivers.
+ * @param pick as for ip_volume_pick().
+ * @return NULL, or "NO TEST GUEST ON OUR VOLUME". */
+static inline const char *ip_volume_guest(const IpVolume *volume, unsigned count, unsigned *pick)
+{
+    for (unsigned i = 0; i < count; ++i)
+        if (volume[i].own && volume[i].has) { *pick = i; return 0; }
+    return "NO TEST GUEST ON OUR VOLUME";
+}
+#endif
 #endif
