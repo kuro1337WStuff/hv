@@ -407,8 +407,10 @@ static const struct { const char *code, *what; } stays[] = {
     {"bs->SetWatchdogTimer(300, 0x10000, 0, 0)", "the watchdog gets 5 minutes"},
     {"    watchdog();\n    look();\n    pause(\"A key, or 20 seconds, for the next group.\");\n    ip_look_page_stop(&page);\n",
      "each group starts the watchdog and ends with a stop"},
-    {"    if (!port_stop && choice.on_card) return;\n    screen(question);\n    watchdog();\n    wait_for_key(system_table);\n",
-     "a stop starts the watchdog and waits, unless the card takes the log"},
+    {"static void pause(const char *question)\n{\n    screen(question);\n    watchdog();\n    wait_for_key(system_table);\n",
+     "a stop starts the watchdog and waits, also where the card takes the log"},
+    {"        ip_look_page_line(&page, head.used);\n        screen(ip_look_end(&head));\n    }\n",
+     "the screen says its part behind each such stop"},
     {"    if (ip_look_page_full(&page, length)) {\n        static IpLookLine head;\n        pause(", "a full screen stops"},
     {"    console_open();\n    show(start, sizeof start - 3);\n    watchdog();\n    msr_read_all();", "the text mode is chosen before the first line"},
     {"        if (out->SetMode(out, (UINTN)best) == EFI_SUCCESS) break;\n        size[best] = 0;\n",
@@ -516,6 +518,12 @@ static const struct { const char *code, *what; } stays[] = {
      "no guest runs without a network port and a PC that has the key"},
     {"    screen(\"HV:IP: taking over the machine\\r\\n\");\n#if HV_IP_PACKETS == 1\n    screen(link_wait_text);\n#endif\n",
      "what to do if no PC answers is on the screen before the entry"},
+    {"    screen(\"HV:IP: looking for the screen\\r\\n\");\n    static IpScreen screens;\n    if (!why) why = screens_find(memory.pat, &screens, 1);\n",
+     "the first look at the screen is behind the loader's first text"},
+    {"    screen(link_wait_text);\n#endif\n#if HV_IP_SCREEN \n    static IpScreen now;\n    why = screens_find(memory.pat, &now, 0);\n"
+     "    if (!why && !ip_screen_alike(&screens, &now)) why = \"SCREEN CHANGED\";\n    if (why) return why;\n#endif\n"
+     "    ip_field(\"HV:IP:ENTER:RIP=\"",
+     "and the second one behind its last, with a refusal before the entry"},
     {"#if HV_IP_LINK && HV_IP_LINK_START != 1\n    map_drop(bs, &memory_map);\n"
      "    (void)wait_for_key; (void)ip_card_back; (void)port_back; \n    link_stays(system_table, name);\n}\n#else\n",
      "a refusal with a closed port does not go back to the firmware, which would start the next entry"},

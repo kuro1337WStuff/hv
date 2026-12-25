@@ -23,6 +23,11 @@ static int check(unsigned n, unsigned has, unsigned own) /* own == n: not among 
     const int chosen=own<n && (has>>own&1);
     CHECK(!before == (chosen || holders<2));
     CHECK(!before || !strcmp(before,"BOOT MANAGER ON TWO VOLUMES"));
+    /* A test guest comes from our own volume, whatever the others have. */
+    const char *guest=ip_volume_guest(v,n,&pick);
+    CHECK(!guest == chosen && pick==(chosen ? own : Untouched));
+    CHECK(!guest || !strcmp(guest,"NO TEST GUEST ON OUR VOLUME"));
+    pick=Untouched;
     const char *stop=ip_volume_pick(v,n,&pick);
     if (own<n && (has>>own&1)) { CHECK(!stop && pick==own); return 0; }
     if (holders==1) { CHECK(!stop && pick==only); return 0; }
