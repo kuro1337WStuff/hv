@@ -36,7 +36,7 @@ typedef enum {
     IpCallTrack,    /**< a: IpTrackKeep, to copy what the watched process writes and runs (ip_track.h);
                      *   0: no longer. HV_IP_TRACK only */
     IpCallTold      /**< a: an IpTrackTell; b, c: which one, and the quadword in it; the answer is its
-                     *   value. HV_IP_TRACK only */
+                     *   value, all ones if there is none. HV_IP_TRACK only */
 } IpCall;
 
 /** Events whose delivery an exit has interrupted (ip_event.h), on the processor that asks. */

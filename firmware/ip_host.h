@@ -826,8 +826,8 @@ static int ip_exit_call(IpCpu *c)
         return 1;
     }
     case IpCallTold: {
-        uint64_t value = 0;
-        if (!ip_track_word(hv->track, (IpTrackTell)part[0], part[1], part[2], &value)) return 0;
+        uint64_t value;
+        if (!ip_track_word(hv->track, (IpTrackTell)part[0], part[1], part[2], &value)) value = ~UINT64_C(0);
         ip_vmcb_put64(c->vmcb, 0x5f8, value);
         return 1;
     }
