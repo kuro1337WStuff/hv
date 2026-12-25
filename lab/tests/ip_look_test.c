@@ -542,7 +542,7 @@ static void check_never(void)
 {
     static const char *const holds[] = {"firmware/ip_look.c", "firmware/ip_log_card.h", "firmware/ip_firmware.h", "firmware/ip_ask.h",
                                         "firmware/ip_same.h", "firmware/ip_loader.c", "firmware/ip_host.h", "firmware/ip_processors.h",
-                                        "firmware/ip_shut_ask.h", "firmware/ip_shut_host.h"};
+                                        "firmware/ip_shut_ask.h", "firmware/ip_shut_host.h", "firmware/ip_look_screen.h"};
     enum { Holds = sizeof holds / sizeof holds[0] };
     for (unsigned i = 0; i < sizeof stays / sizeof stays[0]; ++i) {
         unsigned h = 0;
@@ -561,6 +561,7 @@ static void check_never(void)
           before(look, "look_steady()", "\"NO MEMORY BELOW 4 GIB\""));
     check_source("firmware/ip_look.c", 0);
     check_source("firmware/ip_look.h", 0);
+    check_source("firmware/ip_look_screen.h", 0);
     check_source("firmware/ip_log_card.h", 0); /* shared with ip_loader.c, as the next three */
     check_source("firmware/ip_firmware.h", 0);
     check_source("firmware/ip_same.h", 0);
@@ -571,7 +572,8 @@ static void check_never(void)
     static const char *const headers[] = {
         "firmware/amd_vi_ivrs.h", "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_alike.h", "firmware/ip_ask.h", "firmware/ip_clock.h",
         "firmware/ip_firmware.h", "firmware/ip_log_pci.h", "firmware/ip_look_boot.h", "firmware/ip_look_iommu.h", "firmware/ip_look_link.h",
-        "firmware/ip_look_net.h", "firmware/ip_look_page.h", "firmware/ip_look_shut.h", "firmware/ip_look_smbios.h", "firmware/ip_map.h",
+        "firmware/ip_look_net.h", "firmware/ip_look_page.h", "firmware/ip_look_screen.h", "firmware/ip_look_shut.h",
+        "firmware/ip_look_smbios.h", "firmware/ip_map.h",
         "firmware/ip_msr.h", "firmware/ip_same.h", "firmware/ip_shut.h", "firmware/ip_shut_ask.h", "firmware/ip_shut_moves.h",
         "firmware/ip_shut_record.h", "firmware/ip_state.h", "firmware/ip_tables.h", "firmware/ip_volume.h", "firmware/stock_memory_type.h"};
     static const char *const writes[] = {"__writemsr", "__writecr", "__wbinvd", "__invd", "__svm_", "__out"};
@@ -606,10 +608,11 @@ static void check_never(void)
               strstr(body, "GetVariable(name, guid, 0, &size, value)"));
     }
     /* Nothing comes to the screen past the count of its rows but the questions and PART. */
-    CHECK(times(c, "OutputString(") == 1 && times(c, "screen(") == 6);
+    const char *shows = source("firmware/ip_look_screen.h", 1);
+    CHECK(times(shows, "OutputString(") == 1 && times(shows, "screen(") == 5 && !strstr(c, "OutputString(") && times(c, "screen(") == 1);
     /* One way back to the firmware, so the text mode is set again on each. */
     const char *entered = strstr(c, "EFI_STATUS EFIAPI EfiMain(");
-    CHECK(entered && times(entered, "return ") == 1 && times(c, "SetMode(") == 2 && times(c, "->Exit(") == 0);
+    CHECK(entered && times(entered, "return ") == 1 && times(shows, "SetMode(") == 2 && !strstr(c, "SetMode(") && times(c, "->Exit(") == 0);
     /* One place reads the IOMMU's registers, behind three questions about that very address: Enable, mapped
      * to itself, uncached. The other read is of the firmware's page tables. */
     CHECK(times(c, "(const volatile uint64_t *)") == 2 && times(c, "ip_iommu_registers(unit_read, ") == 1 &&
