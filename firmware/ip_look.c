@@ -16,8 +16,9 @@
  *
  * Lines: HV:CFG, then HV:LOOK:<group>: LOG, CPUID, MSR, FW, MAP, ACPI, PCI, NET, then IOMMU with
  * SLEEP and SMBIOS, BOOT, CPU, CLOCK, WOULD, LINK, LOG once more, END, and
- * HV:STOCK:STOP:LOOK DONE. The program waits for a key, 20 seconds at most, behind each group, also
- * where the card takes the log: nothing here notices a cable that is dead. HASH, NET, IOMMU, BOOT,
+ * HV:STOCK:STOP:LOOK DONE. The program waits for a key or some 20 seconds behind each group (Stall()
+ * waits at least as long as it is asked to, UEFI 2.11 p. 290), also where the card takes the log:
+ * nothing here notices a cable that is dead. HASH, NET, IOMMU, BOOT,
  * WOULD and LINK decide something: they stop wherever the screen is full (ip_look_page.h), and behind
  * such a stop the screen, and only it, says HV:LOOK:PART=02 and so on. Of the long dumps the screen
  * keeps the end. HV:LOOK:LOG:SCREEN names the text mode, the one before it (WAS, FF: none) and the
