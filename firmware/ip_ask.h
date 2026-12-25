@@ -327,9 +327,12 @@ static const char *volumes_ask(EFI_BOOT_SERVICES *bs, EFI_HANDLE own, int before
     EFI_HANDLE *handles = 0;
     const char *why = 0;
     v->count = v->with = 0;
+#if HV_IP_SCREEN
+    before = 0; /* no driver is started later, so no volume comes: the first answer is the whole one */
+#endif
     if (bs->LocateHandleBuffer(ByProtocol, &file_system, 0, &v->count, &handles) != EFI_SUCCESS) {
         v->count = 0;
-        return before && !HV_IP_SCREEN ? 0 : "NO VOLUMES";
+        return before ? 0 : "NO VOLUMES";
     }
     if (v->count > AskVolumes) why = "TOO MANY VOLUMES";
     for (UINTN i = 0; i < v->count && !why; ++i) {
