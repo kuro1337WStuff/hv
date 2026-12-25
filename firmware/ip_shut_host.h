@@ -1,0 +1,108 @@
+/** @file The exits of ip_shut.h and ip_shut_moves.h: a guest that writes to what is closed, or that
+ * would bring it back. Included by ip_host.h only, in images with HV_IP_LINK.
+ *
+ * What stops the machine here, and which privilege level of the guest can get there:
+ *   LINK BUSES MOVED  a store to the page of a visible bridge needs a mapping that the kernel has made;
+ *                     CF8h and CFCh need CPL <= IOPL or the port's bit in the TSS, which are checked
+ *                     before the intercept (p. 1001). So CPL 0, and CPL 3 where the kernel lets it.
+ *   PCI STORE FORM    the same mapping: a store there, or to a closed range, that is no plain MOV or
+ *                     crosses a doubleword of configuration space
+ *   LINK BASE MOVED   CPL 0 only, by WRMSR
+ *   LINK SLEEP ASKED, LINK SLEEP WAIT, LINK NOT OFF
+ *                     by a port, as CF8h
+ * Every wait here has a bound: IP_WAIT_STATE for the other processors, IP_RESET_WAIT for the machine
+ * to go off.
+ *
+ * Line: HV:IP:LINK:OFF, once, before the machine is switched off, with what the guest wrote to PM1a and
+ * PM1b control (IpShutSleep.asked).
+ *
+ * "p." is a physical page of the AMD APM volumes 1-5 PDF (24593 Rev. 3.46). */
+#ifndef HV_IP_SHUT_HOST_H
+#define HV_IP_SHUT_HOST_H
+
+/** A nested page fault at an address of ip_shut.h. A write to a closed range is lost, as one to a
+ * hidden page of configuration space is. One to a visible bridge is made if no bus number changes.
+ * @param why the answer for ip_exit_store(), written if this returns 1.
+ * @return 0: the address is neither. */
+static int ip_exit_shut_store(IpCpu *c, const char **why)
+{
+    const IpPciHide *h = &ip_hv->hide;
+    const uint64_t where = ip_vmcb64(c->vmcb, 0x080), place = (where - h->memory) >> 12;
+    IpMovStore store;
+    if (ip_shut_by_memory(&h->shut, where)) {
+        *why = ip_exit_pci_store(c);
+        return 1;
+    }
+    if (place >= 0x10000 || !ip_shut_bridge(&h->shut, (uint32_t)place)) return 0;
+    *why = ip_pci_bridge_store(c->vmcb, &c->bank, ip_mmcfg_read((where & ~UINT64_C(0xfff)) + IpShutBuses), &store);
+    if (*why) return 1;
+    IP_WAY_WRITE(where, store.bytes, (uint32_t)store.value);
+    *why = ip_done(c, store.next);
+    return 1;
+}
+
+/** The guest writes C001_0058h. */
+static const char *ip_exit_link_base(IpCpu *c, uint64_t value, uint64_t next)
+{
+    const char *why = ip_shut_base_write(ip_hv->link_base, value);
+    return why ? why : ip_done(c, next);
+}
+
+/** The guest has asked for sleep or for power-off, with all writes that this takes. First every other
+ * processor has to be out of the guest, or one could still set a waking vector behind the look at it.
+ * Without a vector the writes are made as they were asked for, with GIF = 1: the chipset may answer
+ * SLP_EN by an SMI, which would be held back otherwise (p. 1015).
+ *
+ * The FACS is flushed before it is read, from the caches of all processors (p. 674). The guest may have
+ * written it by a mapping of another memory type than the hypervisor's. */
+__declspec(noreturn) static void ip_link_sleeps(IpCpu *c)
+{
+    IpHv *hv = ip_hv;
+    const IpShutSleep *s = &hv->sleep;
+    uint64_t end = ip_clock_deadline(&hv->clock, IP_WAIT_STATE);
+    ip_others_stop(c);
+    if (hv->cpus > 1)
+        for (uint32_t i; (i = ip_shut_running(hv->smp, hv->cpus, c->index)) != hv->cpus;) {
+            if (ip_clock_due(end)) ip_stop_for("LINK SLEEP WAIT", i);
+            ip_let_in(c); /* not ip_breath(): the stop that it would obey is this processor's own */
+            _mm_pause();
+        }
+    _mm_clflush((const void *)s->facs);
+    _mm_clflush((const void *)(s->facs + 63));
+    _mm_mfence();
+    const char *why = ip_shut_wakes((const uint8_t *)s->facs);
+    if (why) ip_stop(why);
+    ip_field("HV:IP:LINK:OFF:CPU=", c->index); ip_field(":PM1=", (uint64_t)s->asked[0]);
+    ip_field(":PM1B=", (uint64_t)s->asked[1]); ip_out("\r\n");
+    ip_log_drain(&ip_log);
+    ip_end_gates();
+    end = ip_clock_deadline(&hv->clock, IP_RESET_WAIT);
+    IP_RESET_GIF(1);
+    for (uint32_t i = 0; i < s->blocks; ++i)
+        IP_PCI_OUT((uint16_t)(s->asked[i] >> 32), (unsigned)(s->asked[i] >> 48 & 7), (uint32_t)s->asked[i]);
+    while (!ip_clock_due(end)) _mm_pause();
+    IP_RESET_GIF(0);
+    ip_stop("LINK NOT OFF");
+}
+
+/** An access to the upper byte of PM1 control, which ip_shut_sleep_block() has found. */
+static const char *ip_exit_pm1(IpCpu *c, uint64_t info1, uint32_t block)
+{
+    StockIoio io;
+    uint64_t rax = ip_vmcb64(c->vmcb, 0x5f8);
+    const char *why = stock_ioio_decode(info1, &io);
+    if (why) return why;
+    if (io.string) return "PORT STRING";
+    switch (ip_shut_pm1(&ip_hv->sleep, block, &io, (uint32_t)rax)) {
+    case IpShutSleeps: ip_link_sleeps(c);
+    case IpShutKept: break;
+    case IpShutCarry:
+        if (io.in) {
+            /* IN leaves the rest of RAX alone, but one of 4 bytes clears the upper half. */
+            const uint64_t kept = io.bytes == 4 ? 0 : ~UINT64_C(0) << 8 * io.bytes;
+            ip_vmcb_put64(c->vmcb, 0x5f8, (rax & kept) | IP_PCI_IN(io.port, io.bytes));
+        } else IP_PCI_OUT(io.port, io.bytes, (uint32_t)rax);
+    }
+    return ip_done(c, ip_vmcb64(c->vmcb, 0x080));
+}
+#endif

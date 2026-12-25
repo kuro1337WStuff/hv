@@ -194,7 +194,7 @@ static const char *ask_hide(const IpLogPci *on, uint32_t svm_edx, uint64_t pat, 
     uint32_t len = 0;
     const char *why = 0;
     if (on) ip_pci_hide_card(ip_card_read, 0, on, h);
-#if HV_IP_HIDE_CLASS
+#if HV_IP_HIDE_CLASS && !HV_IP_LINK /* with it shut_choose() has chosen the device (ip_shut_ask.h) */
     else why = hwcr >> 20 & 1 ? "CF8 FAULTS" : ip_pci_hide_class(ip_card_read, 0, HV_IP_HIDE_CLASS, h);
 #else
     (void)hwcr;
