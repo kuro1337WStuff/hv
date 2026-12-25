@@ -61,9 +61,11 @@ typedef struct {
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL fs;
     EFI_FILE_PROTOCOL root;
     EFI_STATUS opens, windows, standard; /* what the volume and the two files answer */
+    uint8_t path[64]; /* of the second and third one; ours has own_volume. Begins with 0: it has none */
 } Volume;
 static Volume volume[3];
 static UINTN volumes;
+static EFI_STATUS volumes_told, disks_told; /* the answers to the question for all of them */
 typedef struct {
     EFI_BLOCK_IO_PROTOCOL io;
     EFI_BLOCK_IO_MEDIA media;
@@ -72,7 +74,7 @@ typedef struct {
     EFI_STATUS answers;
     unsigned reads;
 } Disk;
-static Disk disk[2]; /* our medium and another one */
+static Disk disk[3]; /* our medium, the PC's own disk, and one that is there in some cases only */
 static UINTN disks;
 static int files; /* open now */
 typedef struct { CHAR16 name[24]; EFI_GUID guid; EFI_STATUS status; UINTN size; uint8_t data[512]; } Variable;
@@ -86,6 +88,7 @@ typedef struct {
     uint32_t command;
     int drivers, stays, sticky, fixed; /* fixed: the firmware switches nothing on */
     EFI_STATUS gone, told;
+    UINT32 as; /* how the driver holds it */
 } Device;
 static Device device[2];
 static UINTN devices;
@@ -130,6 +133,8 @@ static EFI_STATUS EFIAPI locate(EFI_LOCATE_SEARCH_TYPE type, EFI_GUID *guid, VOI
     (void)key;
     CHECK(type == ByProtocol && (fs || block || same_guid(guid, &pci_guid)));
     *count = fs ? volumes : block ? disks : devices;
+    const EFI_STATUS told = fs ? volumes_told : block ? disks_told : EFI_SUCCESS;
+    if (told != EFI_SUCCESS) return told;
     if (!*count) return EFI_NOT_FOUND;
     *handles = malloc(*count * sizeof **handles);
     for (UINTN i = 0; *handles && i < *count; ++i)
@@ -139,8 +144,13 @@ static EFI_STATUS EFIAPI locate(EFI_LOCATE_SEARCH_TYPE type, EFI_GUID *guid, VOI
 static EFI_STATUS EFIAPI handle(EFI_HANDLE of, EFI_GUID *guid, VOID **interface)
 {
     if (same_guid(guid, &path_guid)) {
-        *interface = of == &disk[0] ? disk[0].path : of == &disk[1] ? disk[1].path : own_volume;
-        return of == &volume[0] || of == &disk[0] || of == &disk[1] ? EFI_SUCCESS : EFI_UNSUPPORTED;
+        for (unsigned i = 0; i < 3; ++i) {
+            if (of == &disk[i]) *interface = disk[i].path;
+            else if (of == &volume[i] && (!i || volume[i].path[0])) *interface = i ? volume[i].path : own_volume;
+            else continue;
+            return EFI_SUCCESS;
+        }
+        return EFI_UNSUPPORTED;
     }
     if (same_guid(guid, &block_guid) && of == &volume[0]) of = disks ? &disk[0] : 0; /* our partition's own */
     *interface = of; /* the protocol is the first member of all */
@@ -220,7 +230,7 @@ static EFI_STATUS EFIAPI information(EFI_HANDLE of, EFI_GUID *guid, EFI_OPEN_PRO
     *count = 1 + (UINTN)d->drivers;
     *entry = calloc(*count, sizeof **entry);
     for (UINTN i = 0; *entry && i < *count; ++i) /* the first only looks at it, as this test does */
-        (*entry)[i].Attributes = i ? EFI_OPEN_PROTOCOL_BY_DRIVER : EFI_OPEN_PROTOCOL_GET_PROTOCOL;
+        (*entry)[i].Attributes = i ? d->as : EFI_OPEN_PROTOCOL_GET_PROTOCOL;
     return EFI_SUCCESS;
 }
 
@@ -276,13 +286,22 @@ static uint32_t put(uint8_t *to, uint8_t type, uint8_t sub, const void *body, ui
     if (bytes) memcpy(to + 4, body, bytes);
     return bytes + 4;
 }
-static const uint8_t ports[2][6] = {{1}, {2}};
+static const uint8_t ports[3][6] = {{1}, {2}, {3}};
 /** A disk's path, then the file if there is a name, then the end. */
 static uint32_t path_to(uint8_t *to, unsigned where, const wchar_t *file)
 {
     uint32_t at = put(to, 3, 18, ports[where], 6);
     if (file) at += put(to + at, 4, 4, file, (uint32_t)(2 * wcslen(file) + 2));
     return at + put(to + at, 0x7f, 0xff, 0, 0);
+}
+/** The volume is a partition of this disk. */
+static void volume_on(unsigned n, unsigned where)
+{
+    static const uint8_t partition[38] = {1};
+    uint8_t *to = volume[n].path;
+    uint32_t at = put(to, 3, 18, ports[where], 6);
+    at += put(to + at, 4, 1, partition, sizeof partition);
+    put(to + at, 0x7f, 0xff, 0, 0);
 }
 static Variable *add(const wchar_t *name, const EFI_GUID *guid, const void *data, UINTN size)
 {
@@ -345,7 +364,7 @@ static void start(void)
     volume[0].standard = EFI_SUCCESS; /* our loader */
     volumes = 2;
     memset(disk, 0, sizeof disk);
-    for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned i = 0; i < 3; ++i) {
         disk[i].io.Media = &disk[i].media;
         disk[i].io.ReadBlocks = read_blocks;
         disk[i].media.MediaId = 7 + i;
@@ -370,6 +389,8 @@ static void start(void)
     loaded.DeviceHandle = &volume[0];
     loaded.FilePath = (EFI_DEVICE_PATH_PROTOCOL *)own_file;
     alone_others = 0;
+    volume_on(1, 0); /* a second one on our own medium */
+    volumes_told = disks_told = EFI_SUCCESS;
 
     memset(device, 0, sizeof device);
     for (unsigned i = 0; i < 2; ++i) {
@@ -378,6 +399,7 @@ static void start(void)
         device[i].bus = 3 + i;
         device[i].command = 7;
         device[i].drivers = 1;
+        device[i].as = EFI_OPEN_PROTOCOL_BY_DRIVER;
     }
     devices = 2;
     memset(events, 0, sizeof events);
@@ -412,7 +434,14 @@ static void check_volumes(void)
     /* an empty drive */
     start(); volume[1].opens = EFI_NO_MEDIA; CHECK(!refused());
     start(); volume[1].windows = volume[1].standard = EFI_NO_MEDIA; CHECK(!refused());
-    start(); volumes = 0; CHECK(refused());
+    start(); volume_on(1, 1); volume[1].opens = EFI_NO_MEDIA; CHECK(!refused());
+    /* one on another disk, without any file, and one of which nobody knows where it is */
+    start(); volume_on(1, 1);
+    CHECK(refused() && lines("OTHER=VOLUME:VOLUME=0000000000000001:STATUS=0000000000000000\r\n") == 1 && lines("OTHER=") == 1);
+    start(); volume[1].path[0] = 0; CHECK(refused() && lines("OTHER=VOLUME:") == 1);
+    /* no list: a refusal has a line that says why */
+    start(); volumes = 0; CHECK(refused() && lines("OTHER=VOLUMES:STATUS=800000000000000E\r\n") == 1);
+    start(); volumes_told = EFI_OUT_OF_RESOURCES; CHECK(refused() && lines("OTHER=VOLUMES:STATUS=8000000000000009\r\n") == 1);
 }
 
 #define PARTITION(entry) "OTHER=PARTITION:DISK=0000000000000001:ENTRY=00000000000000" entry ":STATUS="
@@ -435,6 +464,8 @@ static void check_disks(void)
     for (unsigned n = 1; n < 5; ++n) {
         start(); memset(d->at, 0, sizeof d->at); mbr(d, n, 0xef, 1); CHECK(refused() && lines("OTHER=PARTITION:") == 1);
         start(); memset(d->at, 0, sizeof d->at); mbr(d, n, 0x0c, 1); CHECK(!refused());
+        start(); memset(d->at, 0, sizeof d->at); mbr(d, n, 0x07, 1); d->at[446 + 16 * (n - 1)] = 0x80; /* bootable */
+        CHECK(refused() && lines("OTHER=PARTITION:") == 1);
         start(); memset(d->at, 0, sizeof d->at); mbr(d, n, 0xef, 0); CHECK(!refused()); /* no blocks: not a partition */
         start(); memset(d->at, 0, sizeof d->at); mbr(d, n, 0xef, 1); d->at[510] = 0; CHECK(!refused()); /* not an MBR */
     }
@@ -452,11 +483,27 @@ static void check_disks(void)
     start(); gpt(d, 1, 2, 128, 96); CHECK(refused());
     start(); gpt(d, 1, 2, 128, 192); CHECK(refused());
     start(); d->media.BlockSize = 8192; CHECK(refused() && !d->reads);
-    start(); disks = 0; CHECK(refused() && lines(":DISKS=0000000000000000:READONLY=0000000000000002\r\n") == 1);
-    /* an empty drive, and a partition, which has its disk */
-    start(); part(d, 2, 1, 128, 1); d->media.MediaPresent = FALSE; CHECK(!refused() && !d->reads);
-    start(); part(d, 2, 1, 128, 1); d->answers = EFI_NO_MEDIA; CHECK(!refused());
-    start(); part(d, 2, 1, 128, 1); d->media.LogicalPartition = TRUE; CHECK(!refused() && !d->reads);
+    /* the PC's own disk is not ready: it cannot be taken out, so this is no empty drive */
+    start(); d->media.MediaPresent = FALSE; CHECK(refused() && lines(PARTITION("00") "800000000000000C\r\n") == 1 && !d->reads);
+    start(); d->answers = EFI_NO_MEDIA; CHECK(refused() && lines(PARTITION("00") "800000000000000C\r\n") == 1);
+    /* no disk but ours was seen */
+    start(); disks = 1; CHECK(refused() && lines("OTHER=DISKS:STATUS=0000000000000000\r\n") == 1);
+    start(); d->media.LogicalPartition = TRUE; CHECK(refused() && lines("OTHER=DISKS:") == 1 && !d->reads);
+    start(); d->media.RemovableMedia = TRUE; d->media.MediaPresent = FALSE; CHECK(refused() && lines("OTHER=DISKS:") == 1);
+    start(); disks_told = EFI_OUT_OF_RESOURCES; CHECK(refused() && lines("OTHER=DISKS:STATUS=8000000000000009\r\n") == 1);
+    start(); disks = 0; CHECK(refused() && lines("OTHER=DISKS:STATUS=800000000000000E\r\n") == 1);
+    CHECK(lines(":DISKS=0000000000000000:READONLY=0000000000000002\r\n") == 1);
+    /* beside the PC's disk: an empty drive that says so, one that says so when it is read, and a partition,
+     * which has its disk. The same one with a medium counts */
+    Disk *third = &disk[2];
+    for (unsigned i = 0; i < 4; ++i) {
+        start(); disks = 3; mbr(third, 1, 0xef, 1);
+        third->media.RemovableMedia = i != 2;
+        third->media.MediaPresent = i != 0;
+        third->answers = i == 1 ? EFI_NO_MEDIA : EFI_SUCCESS;
+        third->media.LogicalPartition = i == 2;
+        CHECK(refused() == (i == 3) && !third->reads == (i == 0 || i == 2));
+    }
 }
 
 static void check_options(void)
@@ -467,8 +514,10 @@ static void check_options(void)
     start(); option(L"Driver0000", &global, 1, WINDOWS); CHECK(refused());
     start(); option(L"OsRecovery0000", &vendor, 1, WINDOWS); CHECK(refused());
     start(); option(L"Driver0000", &vendor, 1, WINDOWS); CHECK(!refused()); /* a name of somebody else's */
-    start(); last_name = EFI_DEVICE_ERROR; CHECK(refused());
-    start(); endless = 1; CHECK(refused() && asked == AloneNames);
+    start(); last_name = EFI_DEVICE_ERROR;
+    CHECK(refused() && lines("OTHER=OPTIONS:AFTER=0000000000000003:STATUS=8000000000000007\r\n") == 1);
+    start(); endless = 1;
+    CHECK(refused() && asked == AloneNames && lines("OTHER=OPTIONS:AFTER=0000000000001000:STATUS=0000000000000000\r\n") == 1);
     /* all are counted, the first ones have a line */
     start();
     for (wchar_t i = 0; i < 20; ++i) {
@@ -498,6 +547,7 @@ static void check_release(void)
     start(); device[1].command = 0; device[1].fixed = 1; CHECK(in_use(0x400) && !device[1].command);
     start(); device[1].fixed = 1; CHECK(!in_use(0x400) && device[1].command == 3);
     start(); device[1].stays = 1; CHECK(in_use(0x400) && !strcmp(events, "DI"));
+    start(); device[1].stays = 1; device[1].as = EFI_OPEN_PROTOCOL_EXCLUSIVE; CHECK(in_use(0x400) && !strcmp(events, "DI")); /* a program */
     start(); device[1].gone = EFI_DEVICE_ERROR; CHECK(in_use(0x400) && !strcmp(events, "DI"));
     start(); device[1].told = EFI_OUT_OF_RESOURCES; CHECK(in_use(0x400) && !strcmp(events, "DI"));
     start(); device[1].sticky = 1; CHECK(in_use(0x400));

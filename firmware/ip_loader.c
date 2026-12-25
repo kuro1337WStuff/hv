@@ -355,18 +355,19 @@ static void cost_turn(void) { (void)bs->SetWatchdogTimer(300, 0x10000, 0, 0); }
 #endif
 
 #if HV_IP_LINK
-static void connect_all(void);
+static EFI_STATUS connect_all(void);
 /** connect_all() in front of every question, for LINK WINDOWS ALONE has to see all disks, and behind
  * port_release() a second one would give the device back to its driver through the bus above it (UEFI
  * p. 268). A driver for serial ports meets the real log port here. What it leaves there is what the
  * guest finds, if it is not our own setting, and the port is set up again.
- * @return NULL, or "NO LOG PORT": behind the drivers no UART answers there any more. */
+ * @return NULL; "LINK NO HANDLES": the firmware did not list them, so that no disk was connected; or "NO LOG
+ *         PORT": behind the drivers no UART answers there any more. */
 static const char *connect_before(void)
 {
     static IpUart ours, now;
     ip_log_drain(&ip_log);
     ip_log_take(&ours, ip_log.base);
-    connect_all();
+    if (connect_all() != EFI_SUCCESS) return "LINK NO HANDLES";
     ip_log_drain(&ip_log);
     if (!ip_log_uart(ip_log.base)) return "NO LOG PORT";
     ip_log_take(&now, ip_log.base);
@@ -644,15 +645,30 @@ static VOID EFIAPI boot_services_end(EFI_EVENT event, VOID *context)
  * no controller is refused by the firmware, which does no harm. Called behind the entry, so
  * that a driver for serial ports meets the model of ip_uart.h and does not set up the real
  * log port anew; with HV_IP_LINK in front of it (connect_before()). The line comes first: a driver that
- * hangs is then seen as such. */
-static void connect_all(void)
+ * hangs is then seen as such. With HV_IP_LINK a second one, HV:IP:CONNECT:ODD, says how many answers were
+ * neither success nor "no driver for it" (UEFI p. 269), and STATUS is the first of them: a disk whose driver
+ * did not start is missing behind it.
+ * @return the firmware's answer to the question for all handles. */
+static EFI_STATUS connect_all(void)
 {
     EFI_HANDLE *handles = 0;
     UINTN count = 0;
-    if (bs->LocateHandleBuffer(AllHandles, 0, 0, &count, &handles) != EFI_SUCCESS) count = 0;
+    const EFI_STATUS listed = bs->LocateHandleBuffer(AllHandles, 0, 0, &count, &handles);
+    if (listed != EFI_SUCCESS) count = 0;
     ip_field("HV:IP:CONNECT:HANDLES=", count); ip_out("\r\n");
+#if HV_IP_LINK
+    EFI_STATUS first = listed;
+    uint64_t odd = 0;
+    for (UINTN i = 0; i < count; ++i) {
+        const EFI_STATUS status = bs->ConnectController(handles[i], 0, 0, TRUE);
+        if (status != EFI_SUCCESS && status != EFI_NOT_FOUND && !odd++) first = status;
+    }
+    ip_field("HV:IP:CONNECT:ODD=", odd); ip_field(":STATUS=", first); ip_out("\r\n");
+#else
     for (UINTN i = 0; i < count; ++i) (void)bs->ConnectController(handles[i], 0, 0, TRUE);
+#endif
     if (count) bs->FreePool(handles);
+    return listed;
 }
 
 /** Start the operating system's boot manager by the rule of ip_volume.h. */
@@ -662,7 +678,7 @@ static const char *boot(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL *loaded)
     EFI_HANDLE child = 0;
     EFI_EVENT event = 0;
 #if !HV_IP_LINK
-    connect_all();
+    (void)connect_all();
 #endif
     const char *why = volumes_ask(bs, loaded->DeviceHandle, 0, 0, &volumes);
     ip_field("HV:IP:BOOTMGR:VOLUMES=", volumes.count); ip_field(":WITH=", volumes.with);

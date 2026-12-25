@@ -26,10 +26,15 @@
  * Both are compared in both directions, and a missing file or a line that cannot be read refuses too.
  *
  * Lines:
- *   HV:IP:ALONE:OTHER=   another way that was found, the first 16 of them: FILE with the name, the number of
- *                        the volume and what the firmware answered, or OPTION with the kind and the number,
- *                        or PARTITION with the disk and the number of its EFI system partition in the table.
- *                        ENTRY=0: the disk's tables were not looked through, STATUS says why
+ *   HV:IP:ALONE:OTHER=   another way that was found, or something that was not seen, the first 16 of them:
+ *                          FILE       with the name, the number of the volume and the firmware's answer
+ *                          VOLUME     one that is not on our medium, empty or not, or that did not open
+ *                          OPTION     with the kind and the number
+ *                          PARTITION  with the disk and the number in its table: an EFI system partition, or a
+ *                                     bootable one of an MBR. ENTRY=0: the tables were not looked through,
+ *                                     STATUS says why
+ *                          DISKS      no disk but ours was seen. STATUS is the answer to the question for all
+ *                          VOLUMES, OPTIONS  that list did not come, or not to its end
  *   HV:IP:ALONE:VOLUMES= once. OWN=1: our loader is the default file of its volume. END=1: the list of
  *                        variables was read to its end. DISKS: with a medium in, ours among them.
  *                        READONLY of our own volume: 1 the firmware calls it so, 0 not, 2 it does not say.
@@ -85,36 +90,45 @@ static void alone_file(EFI_FILE_PROTOCOL *root, CHAR16 *path, const char *name, 
     if (status == EFI_NOT_FOUND || status == EFI_NO_MEDIA || !alone_line("FILE:NAME=")) return;
     ip_out(name); ip_field(":VOLUME=", volume); ip_field(":STATUS=", status); ip_out("\r\n");
 }
-/** Look on every volume for the two names under which a firmware or a Windows entry starts a system.
- * @param own    our volume.
+/** Look on every volume for the two names under which a firmware or a Windows entry starts a system. One that
+ * is not on our own medium counts by itself.
+ * @param handle our volume.
+ * @param own    with `medium`, from alone_disks().
  * @param usual  1: our loader is the default file there, so that this one is ours.
  * @return how many volumes there are. */
-static UINTN alone_volumes(EFI_HANDLE own, int usual)
+static UINTN alone_volumes(EFI_HANDLE handle, const IpAloneOwn *own, int usual)
 {
-    static EFI_GUID guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
+    static EFI_GUID guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, path_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
     static CHAR16 windows[] = L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi", standard[] = L"\\EFI\\BOOT\\BOOTX64.EFI"; /* p. 169 */
     EFI_HANDLE *handles = 0;
     UINTN count = 0;
-    if (bs->LocateHandleBuffer(ByProtocol, &guid, 0, &count, &handles) != EFI_SUCCESS) return 0;
+    EFI_STATUS status = bs->LocateHandleBuffer(ByProtocol, &guid, 0, &count, &handles);
+    if (status != EFI_SUCCESS) {
+        if (alone_line("VOLUMES")) { ip_field(":STATUS=", status); ip_out("\r\n"); }
+        return 0;
+    }
     for (UINTN i = 0; i < count; ++i) {
         EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs = 0;
         EFI_FILE_PROTOCOL *root = 0;
-        EFI_STATUS status = bs->HandleProtocol(handles[i], &guid, (void **)&fs);
+        const uint8_t *path = 0;
+        status = bs->HandleProtocol(handles[i], &guid, (void **)&fs);
         if (status == EFI_SUCCESS && fs) status = fs->OpenVolume(fs, &root);
         if (status == EFI_NO_MEDIA) continue;
-        if (status != EFI_SUCCESS || !root) {
-            if (alone_line("VOLUME:VOLUME=")) { ip_field("", i); ip_field(":STATUS=", status); ip_out("\r\n"); }
-            continue;
-        }
+        if (bs->HandleProtocol(handles[i], &path_guid, (void **)&path) != EFI_SUCCESS) path = 0;
+        const uint32_t bytes = alone_bytes(path);
+        const int ours = handles[i] == handle || (bytes && ip_alone_on(own, path, bytes - 4));
+        const int open = status == EFI_SUCCESS && root;
+        if ((!ours || !open) && alone_line("VOLUME:VOLUME=")) { ip_field("", i); ip_field(":STATUS=", status); ip_out("\r\n"); }
+        if (!open) continue;
         alone_file(root, windows, "BOOTMGFW", i);
-        if (!usual || handles[i] != own) alone_file(root, standard, "BOOTX64", i);
+        if (!usual || handles[i] != handle) alone_file(root, standard, "BOOTX64", i);
         root->Close(root);
     }
     bs->FreePool(handles);
     return count;
 }
 
-/** Look through the partition tables of one disk for an EFI system partition. Reads only.
+/** Look through the partition tables of one disk for an EFI system partition or a bootable one. Reads only.
  * @param entry receives its number in the table, counted from 1, or 0.
  * @return the firmware's answer to the last read, or EFI_UNSUPPORTED: blocks or a table of another form. */
 static EFI_STATUS alone_tables(EFI_BLOCK_IO_PROTOCOL *io, uint32_t *entry)
@@ -142,32 +156,44 @@ static EFI_STATUS alone_tables(EFI_BLOCK_IO_PROTOCOL *io, uint32_t *entry)
     }
     return status;
 }
-/** Look on every disk but our own medium for an EFI system partition, empty or not.
+/** Look on every disk but our own medium for an EFI system partition, empty or not. There has to be such a
+ * disk: Windows is on it, and if the firmware does not show it, nobody has looked. Without a medium in it a
+ * drive is empty only if the medium can be taken out (p. 591). Another one is a disk that is not ready.
+ * @param own receives `medium`.
  * @return how many disks have a medium, ours among them. */
-static UINTN alone_disks(const IpAloneOwn *own)
+static UINTN alone_disks(IpAloneOwn *own)
 {
     static EFI_GUID guid = EFI_BLOCK_IO_PROTOCOL_GUID, path_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
     EFI_HANDLE *handles = 0;
-    UINTN count = 0, disks = 0;
-    if (bs->LocateHandleBuffer(ByProtocol, &guid, 0, &count, &handles) != EFI_SUCCESS) return 0;
+    UINTN count = 0, disks = 0, others = 0;
+    own->medium = 0;
+    const EFI_STATUS listed = bs->LocateHandleBuffer(ByProtocol, &guid, 0, &count, &handles);
+    if (listed != EFI_SUCCESS) count = 0;
     for (UINTN i = 0; i < count; ++i) {
         EFI_BLOCK_IO_PROTOCOL *io = 0;
         const uint8_t *path = 0;
         uint32_t entry = 0;
         EFI_STATUS status = bs->HandleProtocol(handles[i], &guid, (void **)&io);
         if (status == EFI_SUCCESS && io && io->Media) {
-            if (io->Media->LogicalPartition || !io->Media->MediaPresent) continue; /* p. 591 */
-            ++disks;
+            const int present = io->Media->MediaPresent, removable = io->Media->RemovableMedia;
+            if (io->Media->LogicalPartition || (removable && !present)) continue; /* p. 591 */
+            disks += present ? 1 : 0;
             if (bs->HandleProtocol(handles[i], &path_guid, (void **)&path) != EFI_SUCCESS) path = 0;
             const uint32_t bytes = alone_bytes(path);
-            if (bytes && ip_alone_medium(own, path, bytes - 4)) continue;
-            status = alone_tables(io, &entry);
-            if (status == EFI_NO_MEDIA || (status == EFI_SUCCESS && !entry)) continue;
+            if (bytes && ip_alone_medium(own, path, bytes - 4)) {
+                if (own->medium < bytes - 4) own->medium = bytes - 4;
+                continue;
+            }
+            status = present ? alone_tables(io, &entry) : EFI_NO_MEDIA;
+            if (status == EFI_NO_MEDIA && removable) continue;
+            ++others;
+            if (status == EFI_SUCCESS && !entry) continue;
         }
         if (!alone_line("PARTITION:DISK=")) continue;
         ip_field("", i); ip_field(":ENTRY=", entry); ip_field(":STATUS=", status); ip_out("\r\n");
     }
-    bs->FreePool(handles);
+    if (listed == EFI_SUCCESS) bs->FreePool(handles);
+    if (!others && alone_line("DISKS")) { ip_field(":STATUS=", listed); ip_out("\r\n"); }
     return disks;
 }
 /** @return READONLY of the line HV:IP:ALONE:VOLUMES. */
@@ -204,7 +230,9 @@ static int alone_options(EFI_RUNTIME_SERVICES *rs, const IpAloneOwn *own, uint32
         if (!alone_line("OPTION:KIND=")) continue;
         ip_out(ip_boot_kind[kind]); ip_field(":N=", (uint64_t)number); ip_field(":STATUS=", read); ip_out("\r\n");
     }
-    return status == EFI_NOT_FOUND; /* there is no next one (p. 301) */
+    if (status == EFI_NOT_FOUND) return 1; /* there is no next one (p. 301) */
+    if (alone_line("OPTIONS:AFTER=")) { ip_field("", *names); ip_field(":STATUS=", status); ip_out("\r\n"); }
+    return 0;
 }
 
 /** Can anything but our loader start a system here?
@@ -224,12 +252,12 @@ static const char *alone_ask(EFI_SYSTEM_TABLE *st, EFI_LOADED_IMAGE_PROTOCOL *lo
     if (bytes) { own.volume = volume; own.bytes = bytes - 4; }
     int usual = own.file.length == sizeof standard - 1;
     for (uint32_t i = 0; usual && i < own.file.length; ++i) usual = own.file.name[i] == (uint8_t)standard[i];
-    const UINTN volumes = alone_volumes(loaded->DeviceHandle, usual), disks = alone_disks(&own);
+    const UINTN disks = alone_disks(&own), volumes = alone_volumes(loaded->DeviceHandle, &own, usual);
     const int whole = alone_options(st->RuntimeServices, &own, &names);
     ip_field("HV:IP:ALONE:VOLUMES=", volumes); ip_field(":VARIABLES=", names); ip_field(":OTHERS=", alone_others);
     ip_field(":OWN=", (uint64_t)usual); ip_field(":END=", (uint64_t)whole); ip_field(":DISKS=", disks);
     ip_field(":READONLY=", alone_read_only(loaded->DeviceHandle)); ip_out("\r\n");
-    return alone_others || !whole || !volumes || !disks ? "LINK WINDOWS ALONE" : 0;
+    return alone_others ? "LINK WINDOWS ALONE" : 0;
 }
 
 /* ---- the firmware's driver ---- */
@@ -249,8 +277,9 @@ static uint32_t port_command(uint32_t at) { return ip_card_read(0, at << 8 | 4) 
  * Nothing here is taken back behind a later refusal: the memory that the driver gave the device is free, and
  * the machine waits with it until it is switched off.
  * @param at bus << 8 | device << 3 | function.
- * @return NULL, or "LINK IN USE": a driver still holds it (BY_DRIVER, p. 261), the firmware does not say so
- *         or has no interface for it, or the command register does not end with bit 1 on and bit 2 off. */
+ * @return NULL, or "LINK IN USE": a driver or a program still holds it (BY_DRIVER, EXCLUSIVE; p. 261), the
+ *         firmware does not say so or has no interface for it, or the command register does not end with
+ *         bit 1 on and bit 2 off. */
 static const char *port_release(uint32_t at)
 {
     static EFI_GUID guid = EFI_PCI_IO_PROTOCOL_GUID;
@@ -277,7 +306,8 @@ static const char *port_release(uint32_t at)
     count = 0;
     const EFI_STATUS told = bs->OpenProtocolInformation(handle, &guid, &entry, &count);
     if (told == EFI_SUCCESS) {
-        for (UINTN i = 0; i < count; ++i) drivers += entry[i].Attributes & EFI_OPEN_PROTOCOL_BY_DRIVER ? 1 : 0;
+        for (UINTN i = 0; i < count; ++i)
+            drivers += entry[i].Attributes & (EFI_OPEN_PROTOCOL_BY_DRIVER | EFI_OPEN_PROTOCOL_EXCLUSIVE) ? 1 : 0;
         if (entry) bs->FreePool(entry);
     }
     const int held = gone != EFI_SUCCESS || told != EFI_SUCCESS || drivers;
@@ -296,9 +326,10 @@ static const char *port_release(uint32_t at)
 static const char *link_advice(const char *name)
 {
     if (ip_look_same(name, "LINK WINDOWS ALONE"))
-        return "Something else on this PC can start Windows without the hypervisor: Windows' boot files\r\n"
-               "on a disk, an entry in the firmware's boot list, or an EFI system partition on a disk.\r\n"
-               "Even an empty one counts, for Windows may put its boot files there. The log names it.\r\n"
+        return "Something else on this PC could start Windows without the hypervisor: an entry in the\r\n"
+               "firmware's boot list, also one for the network, or a partition that the firmware can\r\n"
+               "read or start, even an empty one. A USB drive that is still connected counts as well.\r\n"
+               "Or the firmware did not show the PC's disk. The log names it.\r\n"
                "What to do: remove it, or restore it to a normal PC, as the guide describes.\r\n";
     if (ip_look_same(name, "LINK IN USE"))
         return "The PC's firmware still uses the network port that belongs to the hypervisor.\r\n"

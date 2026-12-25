@@ -210,12 +210,14 @@ void ip_mmcfg_write32(uint64_t at, uint32_t value) { never(); }
 static const Uart left = {.dll = 12, .ier = 1, .fcr = 0, .lcr = 0x03, .mcr = 0x03, .scr = 0x5a}; /* in front of us */
 /* A driver's own setting. LCR is as ours: another one would be noticed by ip_log_text(), which sets the port up again. */
 static const Uart theirs = {.dll = 6, .ier = 0, .fcr = 1, .lcr = 0x03, .mcr = 0x01, .scr = 0x11};
-static int serial_driver, takes_port;
+static int serial_driver, takes_port, unlisted;
+static EFI_STATUS connect_says;
 static unsigned allocations;
 static EFI_STATUS EFIAPI locate(EFI_LOCATE_SEARCH_TYPE type, EFI_GUID *guid, VOID *key, UINTN *count, EFI_HANDLE **handles)
 {
     static EFI_HANDLE one[1] = {&com1};
     CHECK(type == AllHandles);
+    if (unlisted) return EFI_OUT_OF_RESOURCES;
     *count = 1;
     *handles = one;
     return EFI_SUCCESS;
@@ -227,7 +229,7 @@ static EFI_STATUS EFIAPI connect(EFI_HANDLE of, EFI_HANDLE *image, EFI_DEVICE_PA
     driver = 1;
     if (serial_driver) { com1 = theirs; busy = 0; }
     if (takes_port) uart_gone = 1;
-    return EFI_SUCCESS;
+    return connect_says;
 }
 static EFI_STATUS EFIAPI free_pool(VOID *at) { return EFI_SUCCESS; }
 static EFI_STATUS EFIAPI no_pages(EFI_ALLOCATE_TYPE type, EFI_MEMORY_TYPE memory, UINTN pages, EFI_PHYSICAL_ADDRESS *at)
@@ -291,6 +293,19 @@ int main(void)
     takes_port = 1;
     CHECK(is(run(Steps), "NO LOG PORT") && connects == 1 && !released && driver && !allocations);
     for (int i = 0; i < Steps; ++i) CHECK(!asked[i]);
+    takes_port = 0;
+
+    /* the firmware does not list its handles: no disk has a driver then, and no question would find that out */
+    unlisted = 1;
+    CHECK(is(run(Steps), "LINK NO HANDLES") && !connects && !released && driver && !allocations);
+    for (int i = 0; i < Steps; ++i) CHECK(!asked[i]);
+    unlisted = 0;
+
+    /* a driver that did not start has its line, and a handle without one is nothing odd */
+    connect_says = EFI_DEVICE_ERROR;
+    CHECK(is(run(Steps), "NO MEMORY BELOW 4 GIB") && strstr(said, "HV:IP:CONNECT:ODD=0000000000000001:STATUS=8000000000000007\r\n"));
+    connect_says = EFI_NOT_FOUND;
+    CHECK(is(run(Steps), "NO MEMORY BELOW 4 GIB") && strstr(said, "HV:IP:CONNECT:ODD=0000000000000000:STATUS=0000000000000000\r\n"));
 
     if (failures) return 1;
     puts("ip_loader: all checks passed");

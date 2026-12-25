@@ -11,7 +11,8 @@
  *   HV:IP:STARTER:REFUSE RETURNED=  the loader came back, with this status. That is the failure which the
  *                                   program is for, and what refuse-returns has to show. It is no stop
  *                                   line, because the loader's own refusal is one already
- *   HV:IP:STARTER:STATUS=           in front of the stop STARTER NO LOADER: nothing was tried */
+ *   HV:IP:STARTER:STATUS=           in front of the stop STARTER NO LOADER: nothing was tried. Without a UART
+ *                                   at 3F8h nobody reads it, but it stays there all the same */
 #include <Uefi.h>
 #include <Protocol/DevicePath.h>
 #include <Protocol/LoadedImage.h>
@@ -41,7 +42,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     EFI_LOADED_IMAGE_PROTOCOL *own = 0;
     const uint8_t *volume = 0;
     EFI_HANDLE loader = 0;
-    if (ip_log_open(&log_, 0x3f8, 1, IpUartPorts)) return EFI_DEVICE_ERROR;
+    if (ip_log_open(&log_, 0x3f8, 1, IpUartPorts)) stay(NO_LOADER, EFI_DEVICE_ERROR, NO_LOADER_STOP);
     EFI_STATUS status = bs->HandleProtocol(image, &loaded_image, (void **)&own);
     if (status == EFI_SUCCESS) status = bs->HandleProtocol(own->DeviceHandle, &device_path, (void **)&volume);
     if (status != EFI_SUCCESS) stay(NO_LOADER, status, NO_LOADER_STOP);

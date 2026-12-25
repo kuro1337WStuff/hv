@@ -66,6 +66,7 @@ static IpAloneOwn ours(const char *name)
     disk(&volume, port, 7);
     own.volume = volume.at;
     own.bytes = volume.bytes;
+    own.medium = 0;
     file(&f, name);
     end(&f);
     CHECK(ip_alone_path(f.at, f.bytes, &own.file) && own.file.length && !own.file.device);
@@ -245,6 +246,19 @@ static void check_medium(void)
     IpAloneOwn nowhere = own;
     nowhere.bytes = 0;
     CHECK(!ip_alone_medium(&nowhere, own.volume, own.bytes));
+    /* a volume is on our medium if its path begins with the disk's */
+    IpAloneOwn known = own;
+    Path there = {{0}, 0};
+    disk(&there, port, 9); /* another partition */
+    CHECK(!ip_alone_on(&known, there.at, there.bytes)); /* nobody knows the disk */
+    known.medium = bridge + 10;
+    CHECK(ip_alone_on(&known, there.at, there.bytes) && ip_alone_on(&known, own.volume, own.bytes));
+    CHECK(!ip_alone_on(&known, there.at, known.medium - 1) && !ip_alone_on(&known, there.at, 0));
+    for (uint32_t i = 0; i < known.medium; ++i) {
+        Path changed = there;
+        changed.at[i] ^= 1;
+        CHECK(!ip_alone_on(&known, changed.at, changed.bytes));
+    }
 }
 
 static void wide(uint8_t *to, uint64_t value, uint32_t bytes)
@@ -287,6 +301,10 @@ static void check_tables(void)
     CHECK(ip_alone_mbr(block) == 4);
     block[446 + 32 + 4] = 0xef; wide(block + 446 + 32 + 12, 1, 4);
     CHECK(ip_alone_mbr(block) == 3);
+    block[446] = 0x80; /* bootable, but without blocks */
+    CHECK(ip_alone_mbr(block) == 3);
+    block[446 + 16] = 0x80;
+    CHECK(ip_alone_mbr(block) == 2);
     block[511] = 0;
     CHECK(!ip_alone_mbr(block));
 }

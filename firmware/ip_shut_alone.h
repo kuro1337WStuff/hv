@@ -25,11 +25,19 @@
  * Whether an entry is active is not asked: a setup program can switch it on again. One that cannot be read
  * counts as another way.
  *
+ * A volume that is not on our own medium counts, even an empty one. The firmware makes one for each FAT file
+ * system that it finds (p. 552), may use it without the type of a system partition (p. 550), and looks for
+ * the default file on fixed disks too (p. 154). So who can write a file there can start a system as soon as
+ * our medium is away. A firmware that reads other file systems as well has more volumes, perhaps the one
+ * with Windows on it, and such a PC is refused.
+ *
  * An EFI system partition on a disk that is not our medium counts too, even an empty one: it is where
  * Windows' own tools put its boot files, and the next start would find them there. It is looked for in the
  * partition tables, not among the firmware's handles, for an entry can forbid the firmware to make one
  * (bit 1 of its attributes, p. 204). Both GPT headers count, each by its signature alone: the firmware uses
  * the backup if the primary one is damaged (p. 203), and a check sum that is wrong is no reason to look away.
+ * In an MBR the partition that is marked as bootable counts as well (80h, p. 196): UEFI does not use the mark,
+ * but a firmware that can still start old systems does.
  *
  * Not seen: an order in which another entry comes first, for our loader does not run then, and neither
  * does this check. Nor a system partition inside an extended MBR partition or on our own medium, nor the
@@ -92,6 +100,7 @@ static inline int ip_alone_path(const uint8_t *path, uint32_t bytes, IpAlonePath
 typedef struct {
     const uint8_t *volume;
     uint32_t bytes;   /**< of `volume`, without its end */
+    uint32_t medium;  /**< so many of them are the path of the disk it is on; 0: not known */
     IpAlonePath file; /**< `length` 0: not known, and then nothing is ours */
 } IpAloneOwn;
 
@@ -119,12 +128,22 @@ static inline int ip_alone_medium(const IpAloneOwn *own, const uint8_t *path, ui
     return 1;
 }
 
+/** Is a volume with this path on our own medium?
+ * @param bytes of `path`, without its end. */
+static inline int ip_alone_on(const IpAloneOwn *own, const uint8_t *path, uint32_t bytes)
+{
+    if (!own->medium || bytes < own->medium) return 0;
+    for (uint32_t i = 0; i < own->medium; ++i) if (path[i] != own->volume[i]) return 0;
+    return 1;
+}
+
 /* ---- partition tables ---- */
 enum { IpAloneEntries = 4096 /**< entries of a GPT that are looked through; one with more is not */ };
 /** Where a GPT has its entries. */
 typedef struct { uint64_t lba; uint32_t entries, size; } IpAloneGpt;
 
-/** Look for a system partition, type EFh, among the four records of an MBR (pp. 196, 197).
+/** Look for a system partition, type EFh, or a bootable one, 80h, among the four records of an MBR
+ * (pp. 196, 197).
  * @param block the first 512 bytes of the disk.
  * @return its number, counted from 1, or 0. */
 static inline uint32_t ip_alone_mbr(const uint8_t *block)
@@ -132,7 +151,7 @@ static inline uint32_t ip_alone_mbr(const uint8_t *block)
     if (block[510] != 0x55 || block[511] != 0xaa) return 0;
     for (uint32_t i = 0; i < 4; ++i) {
         const uint8_t *record = block + 446 + 16 * i;
-        if (record[4] == 0xef && ip_le32(record + 12)) return i + 1;
+        if ((record[4] == 0xef || record[0] == 0x80) && ip_le32(record + 12)) return i + 1;
     }
     return 0;
 }

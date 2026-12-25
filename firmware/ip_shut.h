@@ -19,10 +19,10 @@
  *  - the board's model is known to have the device, and its lamps show a link;
  *  - the bus and the ranges look free, so the guest may give them to another device, which then
  *    reads as ones.
- * Not closed yet: the gap above the device, a bus number and a window that nothing seems to use; ACPI
- * tables that name it; Windows started by itself. The refusals LINK GAP, LINK TABLES and LINK
- * WINDOWS ALONE belong to that. Until the loader has them, an image with this is not ready for a
- * machine that has to keep the device unseen.
+ * Whether Windows can be started by itself is asked by the loader: LINK WINDOWS ALONE, ip_shut_alone.h.
+ * Not closed yet: the gap above the device, a bus number and a window that nothing seems to use, and ACPI
+ * tables that name it. The refusals LINK GAP and LINK TABLES belong to that. Until the loader has them, an
+ * image with this is not ready for a machine that has to keep the device unseen.
  *
  * "APM p." is a physical page of the AMD APM volumes 1-5 PDF (24593 Rev. 3.46). The PCI
  * specifications are not at hand: what rests on them says so.
