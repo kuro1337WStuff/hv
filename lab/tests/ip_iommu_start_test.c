@@ -59,13 +59,15 @@ typedef struct {
     uint32_t stuck;     /* a register that keeps its value */
     uint32_t refuses;   /* INVALIDATE_IOMMU_ALL is unknown to it, whatever its features say */
     uint32_t still;     /* Run bits that do not come */
-    uint32_t keeps;     /* EventLogRun does not go away */
+    uint32_t keeps;     /* EventLogRun does not go away: 1 behind an overflow (p. 256), 2 with EventLogEn = 0 too */
+    uint64_t drops;     /* bits of control that stay 0 */
     uint32_t gone;      /* from the moment it is switched on every register reads as ones */
     uint32_t wakes;     /* ticks until the Run bits come */
     uint64_t waking, awake; /* those bits, and when */
     uint32_t storm;     /* events in the moment it is switched on */
     uint64_t *stray;    /* a write of a device that it has passed while it was off, */
-    uint64_t strays;    /* and what that puts there; it comes when the unit is on (pp. 49, 139) */
+    uint64_t strays;    /* and what that puts there; it comes while the first commands run (pp. 49, 139) */
+    uint64_t falls, fallen; /* ticks that EventLogRun stays behind an overflow, for records are still written; until when */
     uint32_t late;      /* ticks from the tail to its record; Never */
     uint64_t hold;      /* once, ticks that the processor is away while it waits for the next commands */
     uint32_t held;      /* readings of the clock until then: the first one behind the tail makes the deadline */
@@ -79,7 +81,11 @@ static void unit_event(uint64_t first, uint64_t second)
 {
     if ((unit.control & 5) != 5 || !(unit.status & 8) || unit.status & 1) return; /* discarded (pp. 222, 256) */
     const uint64_t next = (unit.event_tail + 16) % 4096;
-    if (next == unit.event_head) { unit.status = (unit.status & ~(uint64_t)(unit.keeps ? 0 : 8)) | 3; return; } /* pp. 140, 142 */
+    if (next == unit.event_head) { /* pp. 140, 142 */
+        unit.status = (unit.status & ~(uint64_t)(unit.keeps || unit.falls ? 0 : 8)) | 3;
+        if (unit.falls) unit.fallen = unit.now + unit.falls;
+        return;
+    }
     if ((unit.events & UINT64_C(0x000ffffffffff000)) != demand.buffers + 4096) { breaks("event log outside"); return; }
     volatile uint64_t *slot = buffers.event[unit.event_tail / 16];
     if (unit.late) {
@@ -123,13 +129,14 @@ static int unit_command(uint64_t first, uint64_t second)
 static void unit_moves(void)
 {
     if (unit.waking && unit.now >= unit.awake) { unit.status |= unit.waking; unit.waking = 0; }
+    if (unit.fallen && unit.now >= unit.fallen) { unit.status &= ~UINT64_C(8); unit.fallen = 0; }
     if (unit.late_due && unit.late != Never && unit.now >= unit.late_due) {
         buffers.event[unit.late_slot][1] = unit.late_record[1];
         buffers.event[unit.late_slot][0] = unit.late_record[0];
         unit.late_due = 0;
     }
     if (unit.delay == Never || unit.now < unit.due) return;
-    if (unit.stray && unit.control & 1) { *unit.stray = unit.strays; unit.stray = 0; } /* before the last command is done */
+    if (unit.stray && unit.status & 0x10 && unit.head != unit.tail) { *unit.stray = unit.strays; unit.stray = 0; }
     while (unit.status & 0x10 && unit.head != unit.tail) {
         const uint64_t *c = unit.queue[unit.head / 16];
         if (!unit_command(c[0], c[1])) return;
@@ -183,17 +190,18 @@ static void unit_write(uint32_t at, uint64_t value)
     if (at == 0x2020) { unit.status &= ~(value & 7); return; } /* RW1C */
     if (at == 0x18) {
         const uint64_t was = unit.control;
-        unit.control = value;
+        unit.control = value & ~unit.drops;
         unit.ons += value & 1;
         if (was & 1 && !(value & 1)) breaks("switched off"); /* everything passes until it is on again (p. 49) */
-        if (value & 0x1000 && value & 1 && !(was & 0x1000 && was & 1)) unit.status |= 0x10 & ~unit.still;
+        if (unit.fallen && !(value & 4)) breaks("log switched off while it writes"); /* the wait of p. 141 */
+        if (value & 0x1000 && value & 1) unit.status |= 0x10 & ~unit.still; /* also where it was 1 before (p. 256) */
         if (!(value & 0x1000)) unit.status &= ~UINT64_C(0x10);
         if ((value & 5) == 5 && !(was & 4)) {
             if (was & 1 && unit.status & 1) breaks("log started again with its overflow"); /* a step of p. 141 */
             if (was & 1) unit.status &= ~UINT64_C(1); /* p. 222; with IommuEn = 0 it is not said, so an old one stays */
             unit.status |= 8 & ~unit.still;
         }
-        if (!(value & 4) && !unit.keeps) unit.status &= ~UINT64_C(8);
+        if (!(value & 4) && unit.keeps < 2) unit.status &= ~UINT64_C(8);
         for (uint32_t i = 0; value & 1 && !(was & 1) && i < unit.storm; ++i) unit_event(UINT64_C(2) << 60 | 0x10, i);
         if (unit.wakes) {
             unit.waking = unit.status & 0x18;
@@ -499,6 +507,12 @@ static void check_start(void)
     asked.head |= 1u << 25;
     ready();
     CHECK(!start().why && protects() && unit.control == 0x1407);
+    bench(); /* the table recommends HtTunEn, and the unit has no tunnel: it need not keep the bit (p. 206) */
+    table[49] |= 1;
+    ready();
+    CHECK(demand.links == 0x402);
+    unit.drops = 2;
+    CHECK(!start().why && protects() && unit.control == 0x1405);
 
     bench(); /* the answer comes while the processor is held up for longer than it would wait */
     ready();
@@ -550,12 +564,15 @@ static void stopped(int line, const char *name, uint64_t value)
 #define ANY_STATUS (~UINT64_C(0))
 static void check_stops(void)
 {
+    IpIommuEvent e;
+    uint32_t got;
     bench();
     ready();
     devices[4 * 0x1234] &= ~UINT64_C(1); /* one of 65536 lets everything pass: the walk says no, and so does the start */
     CHECK(is(ip_iommu_check(&demand, page, 0, &seen).why, "IOMMU ENTRY V"));
     UNTOUCHED("IOMMU NOT CHECKED");
     demand.devices += 0x1000; UNTOUCHED("IOMMU NOT CHECKED"); /* the walk has agreed to another place */
+    demand.buffers += 0x1000; UNTOUCHED("IOMMU NOT CHECKED");
     unit.features ^= UINT64_C(1) << 50; UNTOUCHED("IOMMU OTHER UNIT");
     unit.features = ~UINT64_C(0); UNTOUCHED("IOMMU OTHER UNIT"); /* it does not answer any more */
     unit.control |= 1; UNTOUCHED("IOMMU IS ON"); /* since it was asked */
@@ -567,11 +584,17 @@ static void check_stops(void)
     for (uint32_t i = 0; i < sizeof all / sizeof *all; ++i) {
         unit.stuck = all[i];
         STOPPED("IOMMU REGISTER", all[i]);
-        CHECK(!unit.ons && unit.writes == i + 1); /* never on with a register that is wrong */
+        /* Never on with a register that is wrong, and not by asking for its log either: that one has an old
+         * overflow and does not run, but it is not ours. */
+        for (uint32_t k = 0; k < 40; ++k) CHECK(!ip_iommu_event(&mine, &e, &got) && !got);
+        CHECK(!unit.ons && unit.writes == i + 1);
         bench();
         ready();
     }
     unit.stuck = 0x18; STOPPED("IOMMU REGISTER", 0x18); bench(); ready();
+    unit.drops = 0x400; STOPPED("IOMMU REGISTER", 0x18); bench(); /* Coherent */
+    asked.head |= 1u << 25; ready();
+    unit.drops = 2; STOPPED("IOMMU REGISTER", 0x18); bench(); ready(); /* a tunnel that stays open */
     unit.still = 0x10; STOPPED("IOMMU NOT RUNNING", ANY_STATUS); bench(); ready();
     unit.still = 8; STOPPED("IOMMU NOT RUNNING", ANY_STATUS); bench(); ready();
     unit.gone = 1; STOPPED("IOMMU NOT RUNNING", ANY_STATUS); bench(); ready(); /* ones are no Run bits */
@@ -591,11 +614,14 @@ static void check_stops(void)
     /* A command that it does not know: it stops, and its log says where. */
     unit.refuses = 1;
     STOPPED("IOMMU COMMAND REFUSED", ANY_STATUS);
-    IpIommuEvent e;
-    uint32_t got;
     CHECK(!ip_iommu_event(&mine, &e, &got) && got && e.code == 5 && is(e.name, "COMMAND UNKNOWN") &&
           e.address == demand.buffers && e.device == IP_IOMMU_NO_PORT);
     CHECK(!ip_iommu_event(&mine, &e, &got) && !got);
+    /* The log is full and starts again. The unit does not read the command once more: no second record of it. */
+    for (uint32_t k = 0; k < 256; ++k) unit_event(UINT64_C(2) << 60 | 1, k);
+    for (uint32_t k = 0; k < 255; ++k) CHECK(!ip_iommu_event(&mine, &e, &got) && got && e.code == 2);
+    for (uint32_t k = 0; k < 3; ++k) CHECK(!ip_iommu_event(&mine, &e, &got) && !got);
+    CHECK(mine.lost == 1 && (unit.status & 0x19) == 8 && unit.control == 0x405 && !unit.broken);
 }
 
 /* ---- the event log ---- */
@@ -682,17 +708,42 @@ static void check_events(void)
     unit_event(fault(9), next = 5);
     CHECK(take(&next) == 1);
 
-    on(); /* it was full and does not stop to run: the pointers are not safe (p. 141) */
-    unit.keeps = 1;
-    for (uint32_t k = 0; k < 256; ++k) unit_event(fault(1), k);
-    for (uint32_t k = 0; k < 255; ++k) CHECK(!ip_iommu_event(&mine, &e, &got) && got);
-    unit.writes = 0;
-    CHECK(is(ip_iommu_event(&mine, &e, &got), "IOMMU LOG STILL RUNS") && !got && !unit.writes);
+    for (uint32_t keeps = 1; keeps <= 2; ++keeps) { /* it was full, and its Run bit stays 1 (p. 256) */
+        on();
+        unit.keeps = keeps;
+        for (uint32_t k = 0; k < 256; ++k) unit_event(fault(1), k);
+        for (uint32_t k = 0; k < 255; ++k) CHECK(!ip_iommu_event(&mine, &e, &got) && got);
+        CHECK((unit.status & 9) == 9);
+        for (uint32_t k = 0; keeps == 2 && k < 3; ++k) { /* with EventLogEn = 0 too: it is said each time, and it stays off */
+            const uint64_t from = unit.now;
+            CHECK(is(ip_iommu_event(&mine, &e, &got), "IOMMU LOG STILL RUNS") && !got && !mine.lost && protects());
+            CHECK(!(unit.control & 4) && unit.now - from < (uint64_t)Second / 40);
+        }
+        unit.keeps = 1;
+        CHECK(!ip_iommu_event(&mine, &e, &got) && !got && mine.lost == 1 && (unit.status & 9) == 8 && protects());
+        unit_event(fault(1), next = 700);
+        CHECK(take(&next) == 1);
+    }
     on();
     for (uint32_t k = 0; k < 256; ++k) unit_event(fault(1), k);
     for (uint32_t k = 0; k < 255; ++k) CHECK(!ip_iommu_event(&mine, &e, &got) && got);
     unit.still = 8;
-    CHECK(is(ip_iommu_event(&mine, &e, &got), "IOMMU LOG STILL OFF") && !got && protects()); /* the map does not depend on it */
+    for (uint32_t k = 0; k < 3; ++k) { /* each time, or it would look like a log with nothing in it */
+        CHECK(is(ip_iommu_event(&mine, &e, &got), "IOMMU LOG STILL OFF") && !got && protects()); /* the map does not depend on it */
+        CHECK(!(unit.status & 9)); /* the overflow is gone: only the Run bit still says it */
+    }
+    unit.still = 0;
+    CHECK(!ip_iommu_event(&mine, &e, &got) && !got && unit.status & 8 && !unit.broken);
+    unit_event(fault(1), next = 900);
+    CHECK(take(&next) == 1);
+    on(); /* the last records are still under way when it is full */
+    unit.falls = Second / 200;
+    for (uint32_t k = 0; k < 256; ++k) unit_event(fault(1), k);
+    for (uint32_t k = 0; k < 255; ++k) CHECK(!ip_iommu_event(&mine, &e, &got) && got);
+    CHECK(!ip_iommu_event(&mine, &e, &got) && !got && mine.lost == 1 && (unit.status & 9) == 8 && !unit.broken);
+    on(); /* off by itself, and nothing was discarded yet */
+    unit.status &= ~UINT64_C(8);
+    CHECK(!ip_iommu_event(&mine, &e, &got) && !got && mine.lost == 1 && unit.status & 8 && !unit.broken);
 
     bench(); /* full before the start is over */
     ready();

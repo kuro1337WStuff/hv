@@ -37,6 +37,7 @@ typedef struct {
     uint64_t features, features2; /**< 0030h and 01A0h (pp. 225-228, 250) */
     uint64_t registers;           /**< base of the unit's own; ip_iommu_bytes(features) of them */
     uint64_t links;               /**< bits of 0018h that the unit gets beside those that switch it on */
+    uint64_t musts;               /**< those of `links` that have to read back as they were written */
     uint32_t misc;                /**< IpIommuBlock.misc: PAsize 14:8 and VAsize 21:15 (p. 210) */
     uint32_t port;                /**< DeviceID of the hypervisor's own port, or IP_IOMMU_NO_PORT */
 
@@ -65,7 +66,7 @@ typedef const uint64_t *(*IpIommuPage)(void *ctx, uint64_t at);
  * demand, so tables that were not checked cannot be started. */
 typedef struct {
     uint64_t devices, buffers; /**< of the demand; 0: the walk has found something */
-    uint64_t features, links;  /**< of the demand */
+    uint64_t features, links, musts; /**< of the demand */
     uint64_t root, port_root;  /**< port_root 0: no port */
     uint32_t tables;           /**< pages of both maps */
     uint32_t leaves[3];        /**< of 4 KiB, 2 MiB and 1 GiB, both maps */
@@ -266,6 +267,7 @@ static inline IpIommuAnswer ip_iommu_check(const IpIommuDemand *d, IpIommuPage p
     seen->port_root = own;
     seen->features = d->features;
     seen->links = d->links;
+    seen->musts = d->musts;
     seen->buffers = d->buffers;
     seen->devices = d->devices;
     return w.answer;
