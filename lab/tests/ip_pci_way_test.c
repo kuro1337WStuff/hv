@@ -22,6 +22,7 @@ static void way_write(uint64_t at, unsigned bytes, uint32_t value);
 #define IP_MSR_READ(msr, value) (abort(), (void)(msr), (void)(value), 1) /* nothing here uses an MSR */
 #define IP_MSR_WRITE(msr, value) (abort(), (void)(msr), (void)(value), 1)
 #include "../../firmware/ip_pci_way.h"
+#include "../../firmware/ip_shut_line.h"
 
 static int line_;
 #define CHECK(e) do { if (!(e)) { printf("line %d: failed: %s (case of line %d)\n",__LINE__,#e,line_); exit(1); } } while (0)

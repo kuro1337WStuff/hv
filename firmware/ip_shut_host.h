@@ -38,6 +38,7 @@
  * "p." is a physical page of the AMD APM volumes 1-5 PDF (24593 Rev. 3.46). */
 #ifndef HV_IP_SHUT_HOST_H
 #define HV_IP_SHUT_HOST_H
+#include "ip_shut_line.h"
 
 /** HV:IP:LINK:WROTE. Behind the write and not before it: the output has windows, and what was judged
  * before one may be different behind it. An INIT in the output came behind the instruction then.

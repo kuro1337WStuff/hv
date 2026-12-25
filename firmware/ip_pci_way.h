@@ -224,13 +224,6 @@ static inline const char *ip_way_name(IpWayEnd end)
     }
 }
 
-/** Would a line now have to open the way first? For a line about a write that the guest has just made to
- * a bridge: one that closes the way must not be undone by the line that reports it. */
-static inline int ip_way_shut(const IpPciWay *w, const IpLog *log)
-{
-    return w->on && (log->gone || IP_LOG_IN((uint16_t)(w->base + IpUartLsr)) == 0xff);
-}
-
 /** Before a text goes to the log, under the log's lock: if the port does not read like the log's
  * own, look once and open the way. A port that is gone is not even read before the way is open.
  * Says what came of it, if that is something else than the last time:
