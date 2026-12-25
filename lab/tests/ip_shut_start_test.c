@@ -487,6 +487,14 @@ static void check_disks(void)
         CHECK(lines("OTHER=PARTITION:DISK=0000000000000002:ENTRY=0000000000000001:STATUS=0000000000000000\r\n") == lines("OTHER="));
         CHECK(lines(medium ? ":DISKS=0000000000000003:" : ":DISKS=0000000000000002:") == 1);
     }
+    /* one that was put in, with a system partition in the backup of its table only: the last block is the new one */
+    start(); disks = 3; gpt(third, 39, 35, 16, 128); part(third, 35, 16, 128, 1);
+    third->media.RemovableMedia = TRUE; third->media.MediaPresent = FALSE; third->put_in = 1;
+    third->media.BlockSize = 0; third->media.LastBlock = 0;
+    CHECK(refused() && lines("OTHER=PARTITION:DISK=0000000000000002:ENTRY=0000000000000010:STATUS=0000000000000000\r\n") == 1);
+    /* one that cannot be read is not empty */
+    start(); disks = 3; third->media.RemovableMedia = TRUE; third->answers = EFI_DEVICE_ERROR;
+    CHECK(refused() && lines("OTHER=PARTITION:DISK=0000000000000002:ENTRY=0000000000000000:STATUS=8000000000000007\r\n") == 1);
     /* a partition has its disk, and is not read */
     start(); disks = 3; mbr(third, 1, 0xef, 1); third->media.LogicalPartition = TRUE; CHECK(!refused() && !third->reads);
 }
