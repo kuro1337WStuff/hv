@@ -54,6 +54,10 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 478 · The look program, joined with main](trials/478.md).** The merged tree on one and four processors.
+
+**[Trial 477 · The look program in front of Windows](trials/477.md).** The program that only reads a machine now also says whether a network port could belong to the hypervisor, and can be read from the screen alone. It is what a real machine runs first. [475](trials/475.md) has the program by itself; the first rehearsal, [476](trials/476.md), was cut off by its driver.
+
 **[Trial 474 · Two copies of one program, and only one is watched](trials/474.md).** A watched process has a nested memory map of its own, and a breakpoint can be armed for it alone. A second copy of the program ran at the same address in Windows and had no hit. The fixture is [473](trials/473.md); its first try, [470](trials/470.md), was not as declared, by a mistake in its plan.
 
 **[Trial 469 · A probe: does a program ever run where it must not?](trials/469.md).** The next step gives a watched process memory rules of its own by a second nested map. The way into it rested on an inference, which this probe has tested before anything is built on it. It holds, but for pages that the kernel marks global.
