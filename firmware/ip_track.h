@@ -41,9 +41,12 @@
  * - what a frame held before its first run. `First` says that the copy may be older than the tracking,
  *   as the page of a library is.
  *
- * Bounds. The store holds IpTrackCopies pages and IpTrackRecords records. Of what does not fit, the
- * first or the last is kept, as the order says, and each loss is counted. A page that was opened more than
- * IpTrackTold times gets a record at powers of two only, so that one loop does not fill the store. When
+ * Bounds. The store holds IpTrackRecords records, and IpTrackCopies pages, each with the record that it
+ * was made for. Of what does not fit, the first or the last is kept, as the order says. What the end of an
+ * opening shows of a page that was opened more than IpTrackTold times gets a record at powers of two only, so
+ * that one loop does not fill the store. That hides no layer: a content that runs while the page is not open
+ * gets its record then, and so does one that was written before the page is opened again. Each record that the
+ * store does not have is counted, also for its frame, so the analyst knows which page to look at. When
  * the tables, the places for frames or the time run out, or a processor makes no progress, tracking ends
  * by itself with a name (IpTrackOver), and the machine goes on.
  *
@@ -61,14 +64,15 @@ enum {
     IpTrackRecords = 1024,
     IpTrackPlaces = 8192,     /**< of the table of frames, a power of two */
     IpTrackFrames = 6144,     /**< of them in use at most, so that a search is short */
-    IpTrackTables = 4096,     /**< pages of the map's pool for all trackings of a run: ip_track_map.h */
+    IpTrackTables = 4096,     /**< pages of the map's pool for all trackings of a run: ip_track_map.h. What
+                               *   the splits in O have taken comes back with a new start of the machine only */
     IpTrackOpenings = 16,     /**< pages open at the same time */
     IpTrackEach = 2,          /**< of them by one processor: an instruction lies in two pages at most */
     IpTrackCycles = 8,
     IpTrackTold = 16,
     IpTrackAgainMost = 64,    /**< faults of a processor at one instruction with no way forward: at the same
-                               *   page as before or for the other right, and no opening closed between.
-                               *   One that lies in two pages and writes to both needs six */
+                               *   page as before or for the other right, no opening closed and no quiet
+                               *   second between. One that lies in two pages and writes to both needs six */
     IpTrackSteps = 3          /**< lengths of an opening */
 };
 
@@ -119,26 +123,32 @@ typedef struct {
 } IpTrackRecord;
 _Static_assert(sizeof(IpTrackRecord) == 128, "the PC knows this layout");
 
-typedef struct { uint8_t hash[32]; uint64_t number; } IpTrackCopy;
+typedef struct {
+    uint8_t hash[32];
+    uint64_t number;
+    IpTrackRecord from; /**< the one that it was made for: it stays as long as the copy */
+} IpTrackCopy;
 
-/** What is known of a frame. The PC reads those with an opening as they are. */
+/** What is known of a frame. The PC reads those of ip_track_missed() as they are. */
 typedef struct {
     uint64_t frame;     /**< 0: a free place. Frame 0 is never tracked */
     uint64_t rip;       /**< at the last opening */
     uint64_t linear;    /**< as in the record */
     uint64_t longest;   /**< opening, in ticks */
     uint32_t opens, changed; /**< openings; those behind which the page was another one */
-    uint32_t skipped;   /**< records that IpTrackTold has left out */
+    uint32_t lost;      /**< records of it that the store does not have: left out by IpTrackTold, without a
+                         *   place, or overwritten */
     uint8_t state;      /**< IpTrackState */
     uint8_t cycles;     /**< from Run to Written, without a quiet second */
     uint8_t step;       /**< length of the next opening */
-    uint8_t flags;      /**< IpTrackHashed, IpTrackShut */
+    uint8_t flags;      /**< IpTrackHashed, IpTrackShut, IpTrackBare */
     uint64_t busy;      /**< TSC of the last change */
     uint8_t hash[32];   /**< of the last content that was looked at */
 } IpTrackFrame;
 enum {
     IpTrackHashed = 1, /**< `hash` has a value */
-    IpTrackShut = 2    /**< Written because an opening has ended, not for a write that was seen */
+    IpTrackShut = 2,   /**< Written because an opening has ended, not for a write that was seen */
+    IpTrackBare = 4    /**< IpTrackTold has left out the record for `hash` */
 };
 _Static_assert(sizeof(IpTrackFrame) == 88, "the PC knows this layout");
 
@@ -146,8 +156,7 @@ typedef struct {
     uint64_t frame;       /**< 0: free */
     uint64_t rip, count;  /**< RIP and RCX at the fault that has opened it */
     uint64_t began, due, last;
-    uint32_t cpu;
-    uint32_t guard;       /**< processor that looks after it because the opener was at CPL 0; or `cpu` */
+    uint32_t cpu, cpl;    /**< of the opener */
     IpTrackRecord from;   /**< what the caller knows of the fault that has opened it, for the record at
                            *   its end */
 } IpTrackOpening;
@@ -190,7 +199,7 @@ typedef struct {
     volatile long opens;  /**< pages open now. Read without the lock as a hint */
     uint32_t takes;       /**< goes up when a right is taken away: ip_track_gate() */
     uint64_t free;        /**< first table page that nobody uses, by its address; 0: none */
-    uint64_t window, busy; /**< ip_track_spent() */
+    uint64_t window, busy, before; /**< ip_track_spent() */
     IpTrackTicks ticks;
     IpTrackSeen seen;
     IpTrackOpening opening[IpTrackOpenings];
@@ -203,7 +212,7 @@ typedef struct {
 
 /** The last fault of one processor. Zeroed by the loader. */
 typedef struct {
-    uint64_t frame, rip, process;
+    uint64_t frame, rip, process, when;
     uint32_t number, closes; /**< of the tracking then */
     uint32_t again;          /**< IpTrackAgainMost */
     uint32_t takes;          /**< at the last entry: ip_track_gate() */
@@ -225,8 +234,7 @@ static inline void ip_track_times(IpTrackTicks *t, uint64_t hz)
     t->open[1] = hz / 100;
     t->open[2] = hz / 10;
     t->last = t->quiet = hz;
-    t->window = 10 * hz;
-    t->busy = 5 * hz;
+    t->window = t->busy = 5 * hz;
 }
 /** Begin with empty stores. The caller has seen that none is on, and does the tables. */
 static inline void ip_track_begin(IpTrack *t, IpTrackKeep keep, uint64_t hz, uint64_t now)
@@ -239,7 +247,7 @@ static inline void ip_track_begin(IpTrack *t, IpTrackKeep keep, uint64_t hz, uin
     t->keep = keep;
     t->opens = 0;
     t->window = now;
-    t->busy = 0;
+    t->busy = t->before = 0;
 }
 /** Records and copies stay for the PC. The caller gives the rights back first. */
 static inline void ip_track_finish(IpTrack *t, IpTrackOver over)
@@ -309,8 +317,11 @@ static inline IpTrackStep ip_track_fault(IpTrack *t, IpTrackCpu *c, const IpTrac
     const int here = c->number == t->number && c->rip == f->rip && c->process == f->process;
     const int pair = here && c->frame == f->frame && c->kind != f->kind;
     /* Between two closings only: a loop comes back to the same instruction for ever, and may. One that
-     * copies to many pages needs the same right to another page each time: that is a way forward. */
-    c->again = here && c->closes == t->closes ? c->again + (c->frame == f->frame || c->kind != f->kind) : 0;
+     * copies to many pages needs the same right to another page each time: that is a way forward. And an
+     * instruction that gets nowhere faults again at once: behind a quiet second it is another round. */
+    c->again = here && c->closes == t->closes && now - c->when <= t->ticks.quiet
+                   ? c->again + (c->frame == f->frame || c->kind != f->kind) : 0;
+    c->when = now;
     c->number = t->number;
     c->closes = t->closes;
     c->frame = f->frame;
@@ -375,14 +386,9 @@ static inline IpTrackOpening *ip_track_crowded(IpTrack *t, uint32_t cpu)
     }
     return mine >= IpTrackEach ? own : used == IpTrackOpenings ? all : 0;
 }
-/** Who looks after a page that this processor opens? Code below CPL 3 can keep interrupts away, now or
- * later, so another processor has to do it: ip_track_due().
- * @param other another processor in the guest, or `cpu` if there is none: ip_smp_other(). */
-static inline uint32_t ip_track_guard(uint32_t cpu, unsigned cpl, uint32_t other) { return cpl == 3 ? cpu : other; }
 /** Behind IpTrackOpens, and with room by ip_track_crowded().
- * @param guard as in IpTrackOpening.
  * @return the opening. The caller fills `from`. */
-static inline IpTrackOpening *ip_track_open(IpTrack *t, IpTrackFrame *p, uint32_t cpu, uint32_t guard, uint64_t rip,
+static inline IpTrackOpening *ip_track_open(IpTrack *t, IpTrackFrame *p, uint32_t cpu, uint32_t cpl, uint64_t rip,
                                             uint64_t count, uint64_t now)
 {
     IpTrackOpening *o = t->opening;
@@ -394,7 +400,7 @@ static inline IpTrackOpening *ip_track_open(IpTrack *t, IpTrackFrame *p, uint32_
     o->due = now + t->ticks.open[p->step];
     o->last = o->due + t->ticks.last;
     o->cpu = cpu;
-    o->guard = guard;
+    o->cpl = cpl;
     p->rip = rip;
     p->step += p->step < IpTrackSteps - 1;
     ++p->opens;
@@ -402,12 +408,14 @@ static inline IpTrackOpening *ip_track_open(IpTrack *t, IpTrackFrame *p, uint32_
     ++t->opens;
     return o;
 }
-/** Does this processor have to exit at its interrupts, for a page that is open? */
-static inline int ip_track_listens(const IpTrack *t, uint32_t cpu)
+/** Does this processor have to exit at its interrupts, for a page that is open? The opener does, and each
+ * one that is in W, as it can run the page. All do if the opener was below CPL 3: ip_track_due().
+ * @param in 1: it is in W. */
+static inline int ip_track_listens(const IpTrack *t, uint32_t cpu, int in)
 {
-    if (!t->opens) return 0;
+    if (!t->opens || in) return t->opens != 0;
     for (unsigned i = 0; i < IpTrackOpenings; ++i)
-        if (t->opening[i].frame && (t->opening[i].cpu == cpu || t->opening[i].guard == cpu)) return 1;
+        if (t->opening[i].frame && (t->opening[i].cpu == cpu || t->opening[i].cpl != 3)) return 1;
     return 0;
 }
 /** Is it time to close it, at an exit of processor `cpu`? The opener closes it once it is due, but not
@@ -422,12 +430,18 @@ static inline int ip_track_listens(const IpTrack *t, uint32_t cpu)
  * nor for POPF with PVI = 1 (24593 Rev. 3.46, physical pp. 756, 759). This relies on the descriptions;
  * if the table were right, such a page would stay open until the next exit of any kind.
  *
- * Code at CPL 0 can put it off, with IF = 0 or with a high CR8 (24593 Rev. 3.46, physical pp. 731, 1018).
- * If it is such code which opens the page, `guard` exits at its own interrupts as well, and its closing
- * takes the opener out of the guest with an NMI, which no TPR holds back (p. 1123): open until the first
- * interrupt of the guard behind `last`. On a machine with one processor nobody can do that: open until the
- * code lets interrupts in or exits by itself. The same holds for code that opens the page at CPL 3 and goes
- * on in a kernel that keeps interrupts away. The longest opening is counted for each page, so that shows. */
+ * The processor of the opener can sleep: behind a HLT it goes on at an interrupt (24594 Rev. 3.39, physical
+ * p. 1714), and nobody knows when one comes. So each processor in W listens too and closes the page behind
+ * `last`. If none is in W, none can run the page, and the way back into W is an exit (ip_view.h), at which
+ * a page behind `last` is closed before anything runs.
+ *
+ * Code at CPL 0 can put the exit off, with IF = 0 or with a high CR8 (24593 Rev. 3.46, physical pp. 731,
+ * 1018). If it is such code which opens the page, all processors listen, and the closing takes the opener
+ * out of the guest with an NMI, which no TPR holds back (p. 1123): open until the first interrupt of any
+ * processor behind `last`. On a machine with one processor nobody can do that: open until the code lets
+ * interrupts in or exits by itself. The same holds for code that opens the page at CPL 3 and goes on in a
+ * kernel that keeps interrupts away, while no other processor is in W. The longest opening is counted for
+ * each page, so that shows. */
 static inline int ip_track_due(const IpTrackOpening *o, uint32_t cpu, uint64_t rip, uint64_t count, uint64_t now)
 {
     if (!o->frame) return 0;
@@ -465,25 +479,32 @@ static inline const uint8_t *ip_track_copy(const IpTrack *t, uint64_t number)
     const uint32_t at = (uint32_t)((number - 1) % IpTrackCopies);
     return number && t->copy[at].number == number ? t->page[at] : 0;
 }
-/** The first record from this number on that the store has. NULL: none. */
+/** The first record from this number on that the store has, by itself or with a copy. NULL: none. */
 static inline const IpTrackRecord *ip_track_next(const IpTrack *t, uint64_t number)
 {
     if (!number) number = 1;
-    if (t->keep == IpTrackKeepLast && t->seen.records > IpTrackRecords && number <= t->seen.records - IpTrackRecords)
-        number = t->seen.records - IpTrackRecords + 1;
-    const IpTrackRecord *r = &t->record[(number - 1) % IpTrackRecords];
-    return r->number == number ? r : 0;
+    const IpTrackRecord *r = &t->record[(number - 1) % IpTrackRecords], *next = 0;
+    if (r->number == number) return r;
+    for (unsigned i = 0; i < IpTrackRecords + IpTrackCopies; ++i) {
+        r = i < IpTrackRecords ? &t->record[i] : &t->copy[i - IpTrackRecords].from;
+        if (r->number >= number && (!next || r->number < next->number)) next = r;
+    }
+    return next;
 }
-/** The first frame from this place on that was open at some time. NULL: none.
+/** The first frame from this place on of which something can have run that the store does not show: it was
+ * open, a record of it is lost, or it cannot be copied. NULL: none.
  * @param at of 0 to IpTrackPlaces - 1; it becomes the place of the frame. */
-static inline const IpTrackFrame *ip_track_opened(const IpTrack *t, uint64_t *at)
+static inline const IpTrackFrame *ip_track_missed(const IpTrack *t, uint64_t *at)
 {
-    for (; *at < IpTrackPlaces; ++*at) if (t->frame[*at].frame && t->frame[*at].opens) return &t->frame[*at];
+    for (; *at < IpTrackPlaces; ++*at) {
+        const IpTrackFrame *p = &t->frame[*at];
+        if (p->frame && (p->opens || p->lost || p->state == IpTrackBlind)) return p;
+    }
     return 0;
 }
 /** A page was looked at: make a record, and keep the content if it is a new one.
  * Not for a page that was opened, closed, or runs again only because it was closed, and has the content
- * of the last look: that is `same`.
+ * of the last look: that is `same`. If that look has left no record, the content gets it when it runs again.
  * @param r     all but `number`, `copy`, `stored` and `opens`; `hash` is that of t->stage.
  * @return the record in the store; NULL: none was made, or none was kept. */
 static inline const IpTrackRecord *ip_track_keep(IpTrack *t, IpTrackFrame *p, IpTrackRecord *r)
@@ -495,15 +516,17 @@ static inline const IpTrackRecord *ip_track_keep(IpTrack *t, IpTrackFrame *p, Ip
     p->flags |= IpTrackHashed;
     if (r->why != IpTrackClosed) p->flags &= (uint8_t)~IpTrackShut;
     if (r->linear) p->linear = r->linear;
-    if (same && (r->why == IpTrackOpened || r->why == IpTrackClosed || (r->why == IpTrackAgain && shut))) {
+    if (same && (r->why == IpTrackOpened || r->why == IpTrackClosed || (r->why == IpTrackAgain && shut && !(p->flags & IpTrackBare)))) {
         ++t->seen.same;
         return 0;
     }
-    if (p->opens > IpTrackTold && (p->opens & (p->opens - 1))) {
-        ++p->skipped;
+    if (r->why == IpTrackClosed && p->opens > IpTrackTold && (p->opens & (p->opens - 1))) {
+        p->flags |= IpTrackBare;
+        ++p->lost;
         ++t->seen.skipped;
         return 0;
     }
+    p->flags &= (uint8_t)~IpTrackBare;
     r->opens = p->opens;
     r->number = ++t->seen.records;
     r->copy = 0;
@@ -513,17 +536,28 @@ static inline const IpTrackRecord *ip_track_keep(IpTrack *t, IpTrackFrame *p, Ip
             r->copy = (uint32_t)t->copy[i].number;
             r->stored = IpTrackKnown;
         }
+    IpTrackCopy *copy = 0;
     if (!r->copy && (t->keep == IpTrackKeepLast || t->seen.copies < IpTrackCopies)) {
         const uint32_t at = (uint32_t)(t->seen.copies % IpTrackCopies);
+        copy = &t->copy[at];
+        /* A record is lost when neither the copy nor the store has it any more. */
+        if (copy->number && t->record[(copy->from.number - 1) % IpTrackRecords].number != copy->from.number)
+            ++ip_track_find(t, copy->from.frame, 0)->lost;
         r->copy = (uint32_t)++t->seen.copies;
         r->stored = IpTrackKept;
-        t->copy[at].number = r->copy;
-        __movsb(t->copy[at].hash, r->hash, 32);
+        copy->number = r->copy;
+        __movsb(copy->hash, r->hash, 32);
+        __movsb((unsigned char *)&copy->from, (const unsigned char *)r, sizeof *r);
         __movsb(t->page[at], t->stage, 0x1000);
     }
     if (!r->copy && !t->seen.full++) t->seen.full_first = r->number;
-    if (t->keep == IpTrackKeepFirst && r->number > IpTrackRecords) return 0;
+    if (t->keep == IpTrackKeepFirst && r->number > IpTrackRecords) {
+        p->lost += !copy;
+        return copy ? &copy->from : 0;
+    }
     IpTrackRecord *to = &t->record[(r->number - 1) % IpTrackRecords];
+    if (to->number && t->copy[(to->copy - 1) % IpTrackCopies].from.number != to->number)
+        ++ip_track_find(t, to->frame, 0)->lost;
     __movsb((unsigned char *)to, (const unsigned char *)r, sizeof *to);
     return to;
 }
@@ -566,18 +600,21 @@ static inline int ip_track_word(const IpTrack *t, IpTrackTell what, uint64_t whi
 
 /* ---- the time, and the last check ---- */
 /** Work of the tracking is done, with the lock held. Whoever is watched can make faults as often as it
- * likes, and each may take every processor out of the guest. So tracking ends once it has taken half of
- * a window of ten seconds. What an exit costs outside of the handler is not in this.
+ * likes, and each may take every processor out of the guest. So tracking ends once it has taken five
+ * seconds of this window of five and the one before. Both count, or nearly ten seconds could come in one
+ * piece, longer than others wait at the gate. What an exit costs outside of the handler is not in this, nor
+ * is ip_track_sync() behind other work on the map, an order of the PC for example.
  * @return 1: it has to end, IpTrackOverBusy. */
 static inline int ip_track_spent(IpTrack *t, uint64_t now, uint64_t ticks)
 {
     if (now - t->window >= t->ticks.window) {
+        t->before = now - t->window < 2 * t->ticks.window ? t->busy : 0;
         t->window = now;
         t->busy = 0;
     }
     t->busy += ticks;
     t->seen.spent += ticks;
-    return t->busy >= t->ticks.busy;
+    return t->before + t->busy >= t->ticks.busy;
 }
 /** The last check before VMRUN: has a right been taken away since the last entry of this processor, and
  * its translations stay? TLB_CONTROL is byte 05Ch of the VMCB (24593 Rev. 3.46, physical p. 1244), and 1

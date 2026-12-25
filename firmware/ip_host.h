@@ -175,7 +175,7 @@ typedef struct {
     IpViewCpu view;
 #endif
 #if HV_TRACKS
-    IpListen listen;       /**< what its VMCB waits for: ip_track_listen() */
+    IpListen listen;       /**< what its VMCB waits for: ip_track_enter() */
     IpTrackCpu track;
 #endif
     char line[IpLineMost]; /**< goes to the log as a whole, so that no two lines mix */

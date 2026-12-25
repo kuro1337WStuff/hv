@@ -1059,23 +1059,9 @@ static void guest_nmi(void)
     CHECK(ip_smp_note(&c) && c.noted==3);
 }
 
-/** The next one behind a processor, round the end, and never one in another state. */
-static void neighbours(void)
-{
-    scene="neighbours";
-    memset(&w,0,sizeof w);
-    for (int i=0;i<Most;++i) w.c[i].state=IpSmpGuest;
-    CHECK(ip_smp_other(w.c,3,0,IpSmpGuest)==1 && ip_smp_other(w.c,3,2,IpSmpGuest)==0);
-    w.c[1].state=IpSmpInited;
-    CHECK(ip_smp_other(w.c,3,0,IpSmpGuest)==2 && ip_smp_other(w.c,2,0,IpSmpGuest)==0);
-    w.c[2].state=IpSmpStopped;
-    CHECK(ip_smp_other(w.c,3,0,IpSmpGuest)==0 && ip_smp_other(w.c,1,0,IpSmpGuest)==0);
-}
-
 int main(void)
 {
     states();
-    neighbours();
     messages();
     board();
     page();

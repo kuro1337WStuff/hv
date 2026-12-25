@@ -264,10 +264,8 @@ static void ip_map_done(int changed)
 static void ip_map_give(int changed)
 {
 #if HV_TRACKS
-    if (ip_hv->track->on) ip_track_sync(&ip_hv->map, &ip_hv->view);
-    else
-#endif
-#if HV_VIEWS && HV_IP_VIEW != 5 /* view-old: ip_watch() does it, and nobody else */
+    ip_track_roots(&ip_hv->map, &ip_hv->view, ip_hv->track);
+#elif HV_VIEWS && HV_IP_VIEW != 5 /* view-old: ip_watch() does it, and nobody else */
     ip_view_sync(&ip_hv->map, &ip_hv->view);
 #endif
     ip_map_done(changed);
@@ -512,7 +510,7 @@ static int ip_leave(IpCpu *c)
     return 1;
 }
 #if HV_TRACKS
-static void ip_track_listen(IpCpu *c, int port); /* ip_tracking.h */
+static const char *ip_track_enter(IpCpu *c, int port); /* ip_tracking.h */
 #endif
 /** The last thing before VMRUN, on every way to it.
  * @return 0: enter. 1: the processor waits for a real INIT. */
@@ -550,14 +548,15 @@ static int ip_enter(IpCpu *c)
 #endif
 #if HV_SITES
     IpListen listens = IpListenNo;
-    why = ip_breakpoint_enter(c);
 #if HV_TRACKS
 #if HV_IP_ORDERS
-    ip_track_listen(c, !c->index && hv->hears);
+    why = ip_track_enter(c, !c->index && hv->hears);
 #else
-    ip_track_listen(c, 0);
+    why = ip_track_enter(c, 0);
 #endif
     listens = c->listen;
+#else
+    why = ip_breakpoint_enter(c);
 #endif
     if (!why) why = ip_entry_gate(c->vmcb, c->start.efer, several, c->debug.resume, listens);
 #else

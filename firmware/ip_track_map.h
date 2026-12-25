@@ -58,6 +58,12 @@ static inline void ip_track_sync(const IpMap *map, const IpView *view)
 {
     ip_track_follow(map, view, map->root, view->table[0], 39, 0);
 }
+/** Behind any work on O: W follows it. While tracking is on it must not get back what it may not run. */
+static inline void ip_track_roots(const IpMap *map, const IpView *view, const IpTrack *t)
+{
+    if (t->on) ip_track_sync(map, view);
+    else ip_view_sync(map, view);
+}
 /** Tracking begins, behind an ip_view_sync(): nothing may run in W. */
 static inline void ip_track_deny(const IpMap *map, const IpView *view, IpTrack *t, BOOLEAN *flush)
 {
@@ -78,10 +84,12 @@ static inline UINT64 ip_track_take(IpMap *map, IpTrack *t)
     }
     return page;
 }
-/** Are there tables enough to give this frame rights of its own in both roots? */
+/** Are there tables enough to give this frame rights of its own in both roots? Only W can use those that a
+ * tracking has left. What the map keeps for itself in the pool stays there: without it a write of an MTRR
+ * would stop the machine ("MAP PAGES OUT"), and a program must not be able to bring that about. */
 static inline int ip_track_room(const IpMap *map, const IpView *view, const IpTrack *t, UINT64 gpa)
 {
-    UINT32 pages = 0, left = 0;
+    UINT32 pages = 0, mine = 0, left = 0;
     const UINT64 *o = stock_npt_pool_at(&map->pool, map->root), *w = stock_npt_pool_at(&map->pool, view->table[0]);
     for (unsigned shift = 39; shift > 12; shift -= 9) {
         const UINT64 from = o ? o[gpa >> shift & 511] : 0, to = w ? w[gpa >> shift & 511] : 0;
@@ -89,11 +97,11 @@ static inline int ip_track_room(const IpMap *map, const IpView *view, const IpTr
         if (o && (from & IP_MAP_PS)) o = 0;
         else if (o) o = stock_npt_pool_at(&map->pool, from & STOCK_NPT_FRAME);
         pages += !o;
-        pages += !own;
+        mine += !own;
         w = own ? stock_npt_pool_at(&map->pool, to & STOCK_NPT_FRAME) : 0;
     }
-    for (UINT64 page = t->free; page && left < pages; page = *stock_npt_pool_at(&map->pool, page)) ++left;
-    pages -= left;
+    for (UINT64 page = t->free; page && left < mine; page = *stock_npt_pool_at(&map->pool, page)) ++left;
+    pages += mine - left;
     return pages <= ip_map_room(map) && pages <= IpTrackTables - t->pages;
 }
 

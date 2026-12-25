@@ -139,7 +139,7 @@ typedef enum {
                          *   store has, as many as fit. None: these were all */
     IpSerialCopy,       /**< number of a copy, from the record: its 4 KiB */
     IpSerialOpened      /**< where to go on, 0 at first: the same for the next order, 0 behind the last;
-                         *   then the IpTrackFrames that were open at some time, as many as fit */
+                         *   then the IpTrackFrames of ip_track_missed(), as many as fit */
 } IpSerialKind;
 
 /** @return the words of an order; -1: there is no such order. */

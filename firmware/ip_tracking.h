@@ -81,6 +81,14 @@ static void ip_track_record(IpCpu *c, IpTrackRecord *r, const IpTrackFault *f)
     r->cpl = f->cpl;
 }
 
+/** Look at a page that runs at CPL 3, or has run: the copy and its record. What runs below is only counted. */
+static void ip_track_note(IpCpu *c, IpTrackFrame *p, IpTrackRecord *r)
+{
+    if (r->cpl != 3) return;
+    if (ip_track_stage(c, r->frame, r->hash)) (void)ip_track_keep(ip_hv->track, p, r);
+    else ++p->lost;
+}
+
 /** Close an opening: look at the page once more, and take the right to run away.
  * @return as ip_track_put(). */
 static const char *ip_track_shut(IpCpu *c, IpTrackOpening *o, BOOLEAN *flush)
@@ -93,7 +101,7 @@ static const char *ip_track_shut(IpCpu *c, IpTrackOpening *o, BOOLEAN *flush)
     IpTrackFrame *p = ip_track_close(t, o, __rdtsc());
     r.tsc = __rdtsc() + ip_vmcb64(c->vmcb, 0x050);
     r.why = IpTrackClosed;
-    if (r.cpl == 3 && ip_track_stage(c, frame, r.hash)) (void)ip_track_keep(t, p, &r);
+    ip_track_note(c, p, &r);
     return ip_track_put(&hv->map, &hv->view, t, frame, IpTrackWritten, flush);
 }
 
@@ -173,12 +181,11 @@ static int ip_track_exit(IpCpu *c, const char **why)
             if (step != IpTrackMoves) {
                 ip_track_record(c, &r, &f);
                 r.why = (uint8_t)reason;
-                if (r.cpl == 3 && ip_track_stage(c, f.frame, r.hash)) (void)ip_track_keep(t, p, &r);
-            }
+                ip_track_note(c, p, &r);
+            } else if (p->state == IpTrackBlind) p->linear = ip_track_linear(c, f.frame);
             if (!out) out = ip_track_put(&hv->map, &hv->view, t, f.frame, (IpTrackState)p->state, &flush);
             if (step == IpTrackOpens && !out) {
-                const uint32_t other = ip_smp_other(hv->smp, hv->cpus, c->index, IpSmpGuest);
-                o = ip_track_open(t, p, c->index, ip_track_guard(c->index, f.cpl, other), f.rip, c->bank.rcx, __rdtsc());
+                o = ip_track_open(t, p, c->index, f.cpl, f.rip, c->bank.rcx, __rdtsc());
                 __movsb((unsigned char *)&o->from, (const unsigned char *)&r, sizeof r);
             }
         }
@@ -241,12 +248,17 @@ static const char *ip_track_order(IpCpu *c, uint64_t keep)
     return why;
 }
 
-/** Before each entry, behind ip_breakpoint_enter(): does the processor exit at its interrupts?
- * @param port 1: it listens to the serial port. */
-static void ip_track_listen(IpCpu *c, int port)
+/** Before each entry, behind ip_view_enter(): does the processor exit at its interrupts, and what do the
+ * sites need? The listening ends or begins first. Behind ip_breakpoint_enter() its end would take away the
+ * intercept of INTR that the entry behind a hit needs, and an interrupt would get in with RF = 1.
+ * @param port 1: it listens to the serial port.
+ * @return as ip_breakpoint_enter(). */
+static const char *ip_track_enter(IpCpu *c, int port)
 {
-    const int wants = port || ip_track_listens(ip_hv->track, c->index);
+    const int wants = port || ip_track_listens(ip_hv->track, c->index, c->view.in);
     if (wants != (c->listen != IpListenNo)) ip_listen_set(c->vmcb, &c->listen, wants ? IpListenIntr : IpListenNo);
+    const char *why = ip_breakpoint_enter(c);
     ip_listen_entry(c->vmcb, &c->listen);
+    return why;
 }
 #endif

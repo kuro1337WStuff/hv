@@ -281,7 +281,7 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
         uint8_t *next = ip_answer_room(a, 8), *to;
         uint64_t at = first;
         const IpTrackFrame *p;
-        while ((p = ip_track_opened(t, &at)) != 0 && (to = ip_answer_room(a, sizeof *p)) != 0) {
+        while ((p = ip_track_missed(t, &at)) != 0 && (to = ip_answer_room(a, sizeof *p)) != 0) {
             __movsb(to, (const unsigned char *)p, sizeof *p);
             ++at;
         }

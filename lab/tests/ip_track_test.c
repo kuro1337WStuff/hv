@@ -120,9 +120,10 @@ static int check_pairs(void)
         CHECK(fault(1, PAGE, IpTrackWrite, 0x300, 10 * i + 5) == IpTrackMoves);
     }
     CHECK(fault(0, PAGE, IpTrackFetch, 0x200, 100) == IpTrackOpens && !place->cycles);
-    /* with a quiet second in between it does not */
+    /* With a quiet second in between it does not, and both get on, however often they come back to the same
+     * instruction. */
     start(IpTrackKeepFirst);
-    for (unsigned i = 0; i < 20; ++i) {
+    for (unsigned i = 0; i < 200; ++i) {
         CHECK(fault(0, PAGE, IpTrackFetch, 0x200, (uint64_t)i * 2 * Hz) == IpTrackRuns);
         CHECK(fault(1, PAGE, IpTrackWrite, 0x300, (uint64_t)i * 2 * Hz + 5) == IpTrackMoves);
     }
@@ -179,20 +180,21 @@ static IpTrackOpening *open_at(unsigned c, uint64_t frame, uint64_t now)
     const IpTrackStep fetch = fault(c, frame, IpTrackFetch, 0x100, now);
     if (fetch != (half ? IpTrackOpens : IpTrackRuns)) return 0;
     if (!half && fault(c, frame, IpTrackWrite, 0x100, now) != IpTrackOpens) return 0;
-    ip_track_open(&t, place, c, c, 0x100, 7, now);
+    ip_track_open(&t, place, c, 3, 0x100, 7, now);
     for (unsigned i = 0; i < IpTrackOpenings; ++i) if (t.opening[i].frame == frame) return &t.opening[i];
     return 0;
 }
 static int check_openings(void)
 {
     start(IpTrackKeepFirst);
-    CHECK(!ip_track_listens(&t, 0));
+    CHECK(!ip_track_listens(&t, 0, 0) && !ip_track_listens(&t, 0, 1));
     static const uint64_t length[] = {1000, 10000, 100000, 100000};
     uint64_t now = 0;
     for (unsigned i = 0; i < 4; ++i) {
         IpTrackOpening *o = open_at(0, PAGE, now);
         CHECK(o && o->due == now + length[i] && o->last == o->due + Hz && t.opens == 1);
-        CHECK(ip_track_listens(&t, 0) && !ip_track_listens(&t, 1));
+        /* the opener, and whoever can run the page: the opener may sleep */
+        CHECK(ip_track_listens(&t, 0, 0) && !ip_track_listens(&t, 1, 0) && ip_track_listens(&t, 1, 1));
         /* not before it is due, and not at the instruction that needs it */
         CHECK(!ip_track_due(o, 0, 0x200, 7, o->due - 1));
         CHECK(ip_track_due(o, 0, 0x200, 7, o->due) && ip_track_due(o, 0, 0x100, 6, o->due));
@@ -204,7 +206,7 @@ static int check_openings(void)
         const uint32_t closes = t.closes;
         IpTrackFrame *p = ip_track_close(&t, o, now);
         CHECK(p->state == IpTrackWritten && (p->flags & IpTrackShut) && !o->frame && !t.opens);
-        CHECK(!ip_track_due(o, 0, 0x200, 7, now + 100 * Hz) && !ip_track_listens(&t, 0));
+        CHECK(!ip_track_due(o, 0, 0x200, 7, now + 100 * Hz) && !ip_track_listens(&t, 0, 0) && !ip_track_listens(&t, 1, 1));
         CHECK(p->opens == i + 1 && p->longest == length[i] + 5 && t.seen.longest == length[i] + 5);
         CHECK(t.seen.opened == i + 1 && t.seen.closed == i + 1 && t.closes == closes + 1);
         now += 10;
@@ -213,13 +215,9 @@ static int check_openings(void)
     IpTrackOpening *o = open_at(0, PAGE, now + 2 * Hz);
     CHECK(o && o->due == now + 2 * Hz + 1000);
 
-    /* who looks after a page: another one for all code that can keep interrupts away */
-    CHECK(ip_track_guard(1, 0, 2) == 2 && ip_track_guard(1, 1, 2) == 2 && ip_track_guard(1, 2, 2) == 2);
-    CHECK(ip_track_guard(1, 3, 2) == 1 && ip_track_guard(1, 0, 1) == 1);
-
-    /* the guard listens too */
-    o->guard = 2;
-    CHECK(ip_track_listens(&t, 0) && !ip_track_listens(&t, 1) && ip_track_listens(&t, 2));
+    /* Code below CPL 3 can keep interrupts away from its processor: all others look after its page. */
+    for (o->cpl = 0; o->cpl < 3; ++o->cpl)
+        CHECK(ip_track_listens(&t, 0, 0) && ip_track_listens(&t, 1, 0) && ip_track_listens(&t, 2, 1));
 
     /* a third one of the same processor: its oldest goes first */
     start(IpTrackKeepFirst);
@@ -232,11 +230,11 @@ static int check_openings(void)
     memset(cpu, 0, sizeof cpu);
     for (unsigned i = 0; i < IpTrackOpenings; ++i) {
         CHECK(!ip_track_crowded(&t, 99));
-        ip_track_open(&t, ip_track_find(&t, 0x1000ull * (i + 1), 1), 100 + i, 0, 0, 0, i == 5 ? 1 : 50 + i);
+        ip_track_open(&t, ip_track_find(&t, 0x1000ull * (i + 1), 1), 100 + i, 3, 0, 0, i == 5 ? 1 : 50 + i);
     }
     CHECK(ip_track_crowded(&t, 99) && ip_track_crowded(&t, 99)->frame == 0x6000);
     ip_track_finish(&t, IpTrackOverWatch);
-    CHECK(!t.on && t.over == IpTrackOverWatch && !t.opens && !t.opening[5].frame && !ip_track_listens(&t, 100));
+    CHECK(!t.on && t.over == IpTrackOverWatch && !t.opens && !t.opening[5].frame && !ip_track_listens(&t, 100, 1));
     return 0;
 }
 
@@ -300,7 +298,24 @@ static int check_store(void)
     /* a page that is opened for ever: records at powers of two behind the 16th */
     unsigned made = 0;
     for (p->opens = 1; p->opens <= 64; ++p->opens) made += look(PAGE, IpTrackClosed, 1000 + p->opens) != 0;
-    CHECK(made == 18 && p->skipped == 46 && t.seen.skipped == 46);
+    CHECK(made == 18 && p->lost == 46 && t.seen.skipped == 46);
+    /* That hides no layer: what is written there and runs while the page is not open has its record. */
+    for (unsigned i = 0; i < 40; ++i) {
+        r = look(PAGE, IpTrackAgain, 2000 + i);
+        CHECK(r && r->stored == IpTrackKept && has(r->copy, 2000 + i));
+    }
+    CHECK(p->lost == 46 && t.seen.skipped == 46);
+    /* Nor one that is written in an opening and runs behind it, */
+    CHECK(p->opens == 65 && !look(PAGE, IpTrackClosed, 3000) && p->lost == 47);
+    p->flags |= IpTrackShut;
+    r = look(PAGE, IpTrackAgain, 3000);
+    CHECK(r && r->stored == IpTrackKept && has(r->copy, 3000));
+    p->flags |= IpTrackShut;
+    CHECK(!look(PAGE, IpTrackAgain, 3000)); /* once is enough */
+    /* or is written behind it and opens the page anew. The loop itself gets no more records by that. */
+    CHECK(!look(PAGE, IpTrackClosed, 3001) && !look(PAGE, IpTrackOpened, 3001));
+    r = look(PAGE, IpTrackOpened, 3002);
+    CHECK(r && r->stored == IpTrackKept && has(r->copy, 3002) && p->lost == 48);
 
     /* full, and the first ones stay */
     start(IpTrackKeepFirst);
@@ -311,8 +326,17 @@ static int check_store(void)
     CHECK(look(0x1000ull * 601, IpTrackFirst, 601) && t.seen.full == 2 && t.seen.full_first == 513);
     CHECK(look(0x1000ull * 602, IpTrackFirst, 5)->stored == IpTrackKnown && has(1, 1) && has(512, 512));
     for (unsigned i = 516; i <= IpTrackRecords; ++i) CHECK(look(0x1000ull, IpTrackAgain, 1 + i % 2));
-    CHECK(!look(0x1000, IpTrackAgain, 1) && t.seen.records == IpTrackRecords + 1);
+    CHECK(!look(0x1000, IpTrackAgain, 1) && t.seen.records == IpTrackRecords + 1 && ip_track_find(&t, 0x1000, 0)->lost == 1);
     CHECK(ip_track_next(&t, 1)->number == 1 && ip_track_next(&t, IpTrackRecords) && !ip_track_next(&t, IpTrackRecords + 1));
+
+    /* Records run out before copies: a new content still gets both, and the record is found. */
+    start(IpTrackKeepFirst);
+    for (unsigned i = 0; i < IpTrackRecords + 5; ++i) (void)look(PAGE, IpTrackAgain, 1 + i % 2);
+    CHECK(ip_track_find(&t, PAGE, 0)->lost == 5 && t.seen.copies == 2);
+    r = look(PAGE + 0x1000, IpTrackFirst, 777);
+    CHECK(r && r->number == IpTrackRecords + 6 && r->copy == 3 && r->stored == IpTrackKept && has(3, 777));
+    CHECK(ip_track_next(&t, IpTrackRecords + 1) == r && !ip_track_next(&t, IpTrackRecords + 7));
+    CHECK(!ip_track_find(&t, PAGE + 0x1000, 0)->lost && !t.seen.full);
 
     /* full, and the last ones stay */
     start(IpTrackKeepLast);
@@ -323,8 +347,12 @@ static int check_store(void)
     r = look(0x1000, IpTrackAgain, 1);
     CHECK(r->stored == IpTrackKept && r->copy == 516 && has(516, 1));
     while (t.seen.records < IpTrackRecords + 10) CHECK(look(0x1000, IpTrackAgain, 1));
-    r = ip_track_next(&t, 1);
-    CHECK(r && r->number == 11 && ip_track_next(&t, 1034) && !ip_track_next(&t, 1035));
+    /* The records 1 to 10 have lost their places. Those of the copies 5 to 10 are still with them. */
+    for (unsigned i = 1; i <= 12; ++i) {
+        r = ip_track_next(&t, i);
+        CHECK(r && r->number == (i < 5 ? 5u : i) && ip_track_find(&t, 0x1000ull * i, 0)->lost == (i < 5 ? 1u : 0u));
+    }
+    CHECK(ip_track_next(&t, 1034) && !ip_track_next(&t, 1035));
     return 0;
 }
 
@@ -343,17 +371,20 @@ static int check_word(void)
     CHECK(ip_track_word(&t, IpTrackTellFrame, PAGE, 0, &v) && v == PAGE && !ip_track_word(&t, IpTrackTellFrame, 0x9000, 0, &v));
     CHECK(!ip_track_word(&t, IpTrackTellFrame, 0, 0, &v) && !ip_track_word(&t, (IpTrackTell)9, 0, 0, &v));
 
-    /* Frames that were open, from one place to the next: each once, and nothing behind the last place. */
+    /* Frames that were open, have lost a record or cannot be copied, from one place to the next: each once,
+     * and nothing behind the last place. */
     uint64_t at = 0;
-    CHECK(!ip_track_opened(&t, &at) && at == IpTrackPlaces);
+    CHECK(!ip_track_missed(&t, &at) && at == IpTrackPlaces);
     t.frame[IpTrackPlaces - 1].frame = 0x5000;
     t.frame[IpTrackPlaces - 1].opens = 1;
     ip_track_find(&t, PAGE, 0)->opens = 2;
-    unsigned found = 0;
-    for (at = 0; ip_track_opened(&t, &at); ++at) found += t.frame[at].opens;
-    CHECK(found == 3 && at == IpTrackPlaces);
+    ip_track_find(&t, PAGE + 0x1000, 0)->lost = 4;
+    ip_track_find(&t, PAGE + 0x2000, 1)->state = IpTrackBlind;
+    unsigned found = 0, places = 0;
+    for (at = 0; ip_track_missed(&t, &at); ++at, ++places) found += t.frame[at].opens + t.frame[at].lost;
+    CHECK(found == 7 && places == 4 && at == IpTrackPlaces);
     at = ~0ull; /* the PC can send anything */
-    CHECK(!ip_track_opened(&t, &at));
+    CHECK(!ip_track_missed(&t, &at));
     return 0;
 }
 
@@ -364,8 +395,13 @@ static int check_time(void)
     CHECK(!ip_track_spent(&t, 100, 4999999) && ip_track_spent(&t, 200, 1));
     start(IpTrackKeepFirst);
     CHECK(!ip_track_spent(&t, 100, 4999999));
-    CHECK(!ip_track_spent(&t, 10 * Hz, 4999999)); /* the next window */
+    CHECK(!ip_track_spent(&t, 10 * Hz, 4999999)); /* long behind it */
     CHECK(t.seen.spent == 9999998);
+    /* no edge of a window hides a piece of more than five seconds */
+    start(IpTrackKeepFirst);
+    CHECK(!ip_track_spent(&t, 4 * Hz, 4 * Hz) && ip_track_spent(&t, 6 * Hz, Hz));
+    start(IpTrackKeepFirst);
+    CHECK(!ip_track_spent(&t, 9 * Hz, 4 * Hz) && ip_track_spent(&t, 11 * Hz, 4 * Hz));
 
     static uint8_t vmcb[0x1000];
     IpTrackCpu c = {.takes = t.takes};
@@ -497,7 +533,7 @@ static int check_roots(void)
 
         /* a change of O elsewhere arrives in W and leaves what may run */
         CHECK(!ip_map_rights(&map, TOP + 0x7000, IpMapR, &flush));
-        ip_track_sync(&map, &view);
+        ip_track_roots(&map, &view, &t);
         CHECK(rights(TOP + 0x7000, 1, 5 & 1) && rights(at[0], 5, 5) && rights(at[1], 5, 5) && rights(at[3], 5, 5));
         CHECK(rights(TOP, 7, 5));
         CHECK(!ip_map_open_write(&map, TOP + 0x7000));
@@ -535,10 +571,35 @@ static int check_roots(void)
     return 0;
 }
 
+/* Whatever trackings take, the map keeps its reserve: behind them the guest can still give one page a memory
+ * type of its own, for which a leaf is split. Each frame here is in 2 MiB of its own. */
+static int check_reserve(void)
+{
+    enum { Reserve = 300 };
+    BOOLEAN flush = FALSE;
+    uint64_t region = 0x8000000000ull;
+    OK(build(1));
+    CHECK(map.pool.used + Reserve + IpTrackTables <= map.pool.pages);
+    map.pool.pages = map.pool.used + Reserve + IpTrackTables;
+    for (unsigned n = 0; n < 3; ++n) {
+        const char *end = 0;
+        ip_track_roots(&map, &view, &t);
+        start(IpTrackKeepFirst);
+        ip_track_deny(&map, &view, &t, &flush);
+        for (; !end; region += 0x200000) end = put(region, IpTrackRun, &flush);
+        CHECK(is(end, "TRACK TABLES OUT") && t.pages <= IpTrackTables && t.pages > IpTrackTables - 4);
+        CHECK(ip_map_room(&map) >= Reserve);
+        ip_track_end(&map, &view, &t, IpTrackOverTables, &flush);
+    }
+    IpMapCpu now = types;
+    CHECK(!ip_map_write(&map, &now, 0x200, 0x7000001000ull, &flush) && !ip_map_write(&map, &now, 0x201, 0xfffffff800ull, &flush));
+    return 0;
+}
+
 int main(void)
 {
     if (check_states() || check_info() || check_pairs() || check_frames() || check_openings() || check_store() ||
-        check_word() || check_time() || check_roots()) return 1;
+        check_word() || check_time() || check_roots() || check_reserve()) return 1;
     puts("ip_track: all checks passed");
     return 0;
 }

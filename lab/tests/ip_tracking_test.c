@@ -1,0 +1,384 @@
+/* Host test of firmware/ip_tracking.h: the order of the lock, the gate, the copy and the flush at a fault of a
+ * tracked page, whose faults are judged, who closes a page that is open, and the intercept of INTR behind a hit.
+ * The map, both roots, the walk, the store and the listening are the real ones. The lock, the gate, the log, the
+ * clock and the guest's memory are made here, and note what is asked of them. Offsets and bits are written here
+ * from AMD APM vol. 2 (24593 Rev. 3.46), not taken from the headers: physical pp. 1241-1250 for the VMCB, 988 for
+ * the attributes of CS, 1014 for TLB_CONTROL, 1038 for EXITINFO1, 1264 for the exit code, 517 for RF, 519-520 for
+ * EFER, 511 for CR4.PAE, 692 for the types in the PAT, 618-619 for the entries of the guest's tables.
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_tracking_test.c */
+#include <intrin.h>
+#include <malloc.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#define HV_NPT_HOST_TYPES 1
+#include "../../firmware/hv_sha256.h"
+#include "../../firmware/ip_debug.h"
+#include "../../firmware/ip_gate.h"
+#include "../../firmware/ip_listen.h"
+#include "../../firmware/ip_pci_hide.h"
+#include "../../firmware/ip_track_map.h"
+
+#define CHECK(x) do { if (!(x)) { printf("line %d: failed: %s\n", __LINE__, #x); return 1; } } while (0)
+#define OK(x) do { if (x) return 1; } while (0)
+static int is(const char *got, const char *want) { return got && !strcmp(got, want); }
+
+/* ---- what ip_host.h, ip_processors.h and ip_breakpoint.h give it ---- */
+typedef struct {
+    uint8_t vmcb[0x1000];
+    uint32_t index;
+    struct { uint64_t rcx; } bank;
+    uint8_t sx;
+    IpDebugCpu debug;
+    IpViewCpu view;
+    IpListen listen;
+    IpTrackCpu track;
+} IpCpu;
+typedef struct {
+    uint32_t cpus;
+    uint64_t apic;
+    struct { long closed; } board;
+    struct { uint64_t hz; } clock;
+    IpPciHide hide;
+    IpMap map;
+    IpView view;
+    IpTrack *track;
+    volatile long track_lines;
+} IpHv;
+static IpTrack store;
+static IpHv board, *ip_hv = &board;
+static IpCpu one, two;
+static IpMapCpu kinds;
+
+/* The guest's memory: its page tables, and code behind them. */
+enum { Ram = 0x200000, Code = 4, RamPages = 12, Block = 0x40000000, BlockBytes = 0x1800000, Hz = 1000000 };
+#define TOP ((uint64_t)Ram)
+#define APIC UINT64_C(0xfee00000)
+#define LINEAR UINT64_C(0x400000) /* of the first page of code */
+static uint64_t ram[RamPages][512];
+static uint64_t *tables;
+
+static uint64_t clock_now, slow; /* slow: ticks that each closing of the gate takes */
+#define __rdtsc() (clock_now)
+static char steps[64];     /* t: lock taken, c: gate closed, r: a page of code read, g: given back, G: with a flush for all, f: own flush */
+static char told[0x8000];
+static int held, wrong, leaves; /* wrong: out of order; leaves: an INIT comes in the wait */
+
+static void step(char what)
+{
+    const size_t n = strlen(steps);
+    if (n + 1 < sizeof steps && !(what == 'r' && n && steps[n - 1] == 'r')) steps[n] = what;
+}
+static int ip_map_take(IpCpu *c, int quit)
+{
+    if (quit && leaves) { c->sx = 1; return 0; }
+    wrong += held;
+    held = 1;
+    step('t');
+    return 1;
+}
+static void ip_map_close(IpCpu *c) { (void)c; wrong += !held || board.board.closed; board.board.closed = 1; clock_now += slow; step('c'); }
+static void ip_map_done(int changed) { wrong += !held; held = 0; board.board.closed = 0; step(changed ? 'G' : 'g'); }
+static void ip_flush(IpCpu *c) { c->vmcb[0x05c] = 3; step('f'); }
+static const char *ip_resume(IpCpu *c) { (void)c; wrong += held; return 0; }
+static const IpMapCpu *ip_types(IpCpu *c) { (void)c; return &kinds; }
+static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }
+static void ip_out(const char *text) { wrong += held; strcat_s(told, sizeof told, text); }
+static void ip_field(const char *name, uint64_t value)
+{
+    char digits[17];
+    ip_out(name);
+    snprintf(digits, sizeof digits, "%llX", (unsigned long long)value);
+    ip_out(digits);
+}
+static int ip_guest_word(IpCpu *c, uint64_t at, uint64_t *value)
+{
+    (void)c;
+    if (at < Ram || at >= Ram + RamPages * 0x1000) return 0;
+    wrong += !held || (board.cpus > 1 && !board.board.closed); /* another processor could still write there */
+    if (at >= Ram + Code * 0x1000) step('r');
+    *value = ram[(at - Ram) >> 12][at >> 3 & 511];
+    return 1;
+}
+static void ip_guest_done(IpCpu *c) { (void)c; }
+static IpWalkStep ip_guest_walk(IpCpu *c, IpWalkStep next, IpWalk *w)
+{
+    uint64_t word;
+    while (next == IpWalkOn)
+        next = ip_guest_word(c, ip_walk_slot(w) & ~UINT64_C(7), &word) ? ip_walk_step(c->vmcb, w, word) : IpWalkNo;
+    return next;
+}
+static const char *ip_breakpoint_enter(IpCpu *c) { (void)ip_debug_entry(c->vmcb, &c->debug); return 0; }
+#include "../../firmware/ip_tracking.h"
+
+/* ---- a machine ---- */
+static void put(IpCpu *c, unsigned at, uint64_t value) { memcpy(c->vmcb + at, &value, 8); }
+static uint64_t frame_of(unsigned page) { return Ram + 0x1000 * (uint64_t)(Code + page); }
+static void put_cpu(IpCpu *c, uint32_t index)
+{
+    memset(c, 0, sizeof *c);
+    c->index = index;
+    put(c, 0x410, UINT64_C(1) << 25);           /* CS.L */
+    c->vmcb[0x4cb] = 3;                         /* CPL */
+    put(c, 0x4d0, 0x1500);                      /* EFER: SVME, LMA, LME */
+    put(c, 0x548, 0x20);                        /* CR4.PAE */
+    put(c, 0x550, TOP);
+    put(c, 0x558, 0x80010001);                  /* CR0: PG, WP, PE */
+    put(c, 0x570, 0x202);                       /* IF */
+    put(c, 0x668, UINT64_C(0x0007040600070406)); /* PAT */
+}
+/* The entry of a processor. @param in 1: the watched process runs there, in W. */
+static const char *enter(IpCpu *c, int in)
+{
+    (void)ip_view_enter(c->vmcb, &board.map, &board.view, &c->view);
+    ip_view_set(c->vmcb, &board.map, &board.view, &c->view, in);
+    const char *why = ip_track_enter(c, 0);
+    if (!why) why = ip_track_gate(board.track, &c->track, c->vmcb);
+    c->vmcb[0x05c] = 0;
+    memset(steps, 0, sizeof steps);
+    return why;
+}
+static int fresh(uint32_t cpus)
+{
+    static const uint64_t top[2] = {TOP, 0};
+    IpMapHidden hidden = {Block, BlockBytes, Block + BlockBytes};
+    BOOLEAN flush = FALSE;
+    uint32_t msr;
+    memset(&board, 0, sizeof board);
+    memset(&store, 0, sizeof store);
+    memset(&kinds, 0, sizeof kinds);
+    memset(steps, 0, sizeof steps);
+    told[0] = 0;
+    held = wrong = leaves = 0;
+    clock_now = slow = 0;
+    ip_map_cpu_init(&kinds, 0x2fd3fbff, 0x3028, 0, 0x0007040600070406ull);
+    for (unsigned i = 0; (msr = ip_map_cpu_msr(&kinds, i)) != 0; ++i)
+        ip_map_cpu_set(&kinds, msr, msr == 0xfe ? 0x508 : msr == 0x2ff ? 0xc06 : msr >= 0x250 && msr <= 0x26f ? 0x0606060606060606ull : 0);
+    if (!tables) tables = _aligned_malloc(BlockBytes, 4096);
+    CHECK(tables);
+    memset(tables, 0, BlockBytes);
+    StockNptPool pool = {.virt = tables, .phys = Block, .pages = BlockBytes >> 12};
+    CHECK(!ip_map_build(&board.map, &kinds, &hidden, 1, pool));
+    board.cpus = cpus;
+    board.apic = cpus > 1 ? APIC : 0;
+    board.clock.hz = Hz;
+    board.track = &store;
+    memset(ram, 0, sizeof ram);
+    ram[0][0] = (Ram + 0x1000) | 7;
+    ram[1][0] = (Ram + 0x2000) | 7;
+    ram[2][LINEAR >> 21] = (Ram + 0x3000) | 7;
+    for (unsigned i = 0; i < RamPages - Code; ++i) {
+        ram[3][i] = frame_of(i) | 7;
+        for (unsigned k = 0; k < 512; ++k) ram[Code + i][k] = 1000 * i + k;
+    }
+    put_cpu(&one, 0);
+    put_cpu(&two, 1);
+    CHECK(!ip_view_begin(&board.map, &kinds, &board.view, top, &flush));
+    ip_view_sync(&board.map, &board.view);
+    CHECK(!enter(&one, 1) && !enter(&two, 1));
+    return 0;
+}
+static int begin(IpTrackKeep keep)
+{
+    CHECK(!ip_track_order(&one, keep) && store.on);
+    CHECK(!enter(&one, 1));
+    two.vmcb[0x05c] = 3; /* its gate has seen the new epoch */
+    CHECK(!enter(&two, 1));
+    return 0;
+}
+/* A fault: a fetch has bit 4 and a write bit 1, with bits 0 and 2 for a page that is there and CPL 3 in the nested walk. */
+enum { Fetch = 0x15, Write = 0x07 };
+static int fault(IpCpu *c, uint64_t gpa, uint64_t rip, uint64_t info1)
+{
+    const char *why = "not touched";
+    put(c, 0x070, 0x400);
+    put(c, 0x078, info1 | UINT64_C(1) << 32);
+    put(c, 0x080, gpa);
+    put(c, 0x578, rip);
+    memset(steps, 0, sizeof steps);
+    const int ours = ip_track_exit(c, &why);
+    return ours ? (why ? -1 : 1) : 0;
+}
+static unsigned state(uint64_t frame) { const IpTrackFrame *p = ip_track_find(&store, frame, 0); return p ? p->state : 99u; }
+static int intr(const IpCpu *c) { return c->vmcb[0x00c] & 1; }
+
+/* ---- an order ---- */
+static int check_orders(void)
+{
+    OK(fresh(2));
+    CHECK(is(ip_track_order(&one, 3), "TRACK KEEP") && !steps[0] && is(ip_track_order(&one, 0), "TRACK NONE"));
+    memset(steps, 0, sizeof steps);
+    CHECK(!ip_track_order(&one, IpTrackKeepFirst) && !strcmp(steps, "tcGf") && store.on);
+    CHECK(is(ip_track_order(&two, IpTrackKeepLast), "TRACK TWICE") && store.keep == IpTrackKeepFirst);
+    CHECK(!ip_track_order(&one, 0) && !store.on && store.over == IpTrackOverOrder);
+    CHECK(is(told, "HV:IP:TRACK:ON:ID=1:CPU=0:N=1:RECORDS=0:COPIES=0:FULL=0:OPENED=0:FRAMES=0:PAGES=0\r\n"
+                   "HV:IP:TRACK:OFF=ORDER:ID=1:CPU=0:N=2:RECORDS=0:COPIES=0:FULL=0:OPENED=0:FRAMES=0:PAGES=0\r\n"));
+    /* an INIT in the wait: nothing has changed */
+    leaves = 1;
+    CHECK(!ip_track_order(&one, IpTrackKeepFirst) && one.sx && !store.on && store.number == 1);
+    leaves = 0;
+    BOOLEAN flush;
+    CHECK(!ip_view_end(&board.map, &board.view, IpViewOverOrder, &flush));
+    CHECK(is(ip_track_order(&two, IpTrackKeepFirst), "TRACK NO WATCH") && !wrong);
+    return 0;
+}
+
+/* ---- a fault ---- */
+static int check_faults(void)
+{
+    uint8_t hash[32];
+    OK(fresh(2));
+    CHECK(!fault(&one, frame_of(0), LINEAR, Fetch) && !steps[0]); /* tracking is off */
+    OK(begin(IpTrackKeepFirst));
+    clock_now = 77;
+    put(&one, 0x050, 1000); /* TSC_OFFSET */
+    /* The page is copied, and its rights change, with every other processor outside the guest. */
+    CHECK(fault(&one, frame_of(0) + 0x123, LINEAR + 0x123, Fetch) == 1 && !strcmp(steps, "tcrGf") && !wrong);
+    const IpTrackRecord *r = ip_track_next(&store, 1);
+    hv_sha256((const uint8_t *)ram[Code], 0x1000, hash);
+    CHECK(r && r->frame == frame_of(0) && r->linear == LINEAR + 0x123 && r->rip == LINEAR + 0x123 && r->process == TOP);
+    CHECK(r->tsc == 1077 && r->cpl == 3 && !r->cpu && r->why == IpTrackFirst && r->efer == 0x500 && r->cs == 0x200);
+    CHECK(!memcmp(r->hash, hash, 32) && !memcmp(ip_track_copy(&store, r->copy), ram[Code], 0x1000));
+    CHECK(state(frame_of(0)) == IpTrackRun && is(enter(&two, 1), "TRACK STALE")); /* without the flush that G asks for */
+    /* An instruction at the end of a page reaches into the next one: the address is that of the page. */
+    CHECK(fault(&one, frame_of(1), LINEAR + 0xffe, Fetch) == 1 && ip_track_next(&store, 2)->linear == LINEAR + 0x1000);
+    /* Nothing leads there: no address. */
+    CHECK(fault(&one, frame_of(3), LINEAR, Fetch) == 1 && ip_track_next(&store, 3)->linear == 0);
+    /* a write by another processor, and the next run */
+    CHECK(!enter(&one, 1) && fault(&one, frame_of(0), 0x9000, Write) == 1 && !strcmp(steps, "tcGf") && state(frame_of(0)) == IpTrackWritten);
+    ram[Code][0] = 4711;
+    CHECK(fault(&one, frame_of(0), LINEAR, Fetch) == 1 && store.seen.records == 4);
+    r = ip_track_next(&store, 4);
+    CHECK(r->why == IpTrackAgain && *(const uint64_t *)ip_track_copy(&store, r->copy) == 4711);
+    /* code below CPL 3 is counted, and leaves nothing */
+    one.vmcb[0x4cb] = 0;
+    CHECK(fault(&one, frame_of(2), LINEAR + 0x2000, Fetch) == 1 && store.seen.records == 4 && store.seen.kernel == 1);
+    CHECK(state(frame_of(2)) == IpTrackRun && !wrong);
+    one.vmcb[0x4cb] = 3;
+    /* What is not of the tracking: no right is missing; a page with rights of its own; a watched table; above the reach. */
+    CHECK(!fault(&one, frame_of(4), LINEAR, Fetch & ~1u) && !fault(&one, APIC + 0x80, LINEAR, Write));
+    CHECK(!fault(&one, TOP, LINEAR, Write) && !fault(&one, board.map.reach, LINEAR, Fetch) && !steps[0]);
+    /* a watched table as code cannot be copied: it has its name for the analyst */
+    CHECK(fault(&one, TOP, LINEAR, Fetch) == 1 && state(TOP) == IpTrackBlind && store.seen.blind == 1 && store.seen.records == 4);
+    uint64_t at = 0;
+    CHECK(ip_track_missed(&store, &at) && store.frame[at].frame == TOP);
+    /* An INIT in the wait for the lock comes first. */
+    leaves = 1;
+    CHECK(fault(&one, frame_of(5), LINEAR, Fetch) == 1 && !steps[0] && state(frame_of(5)) == 99);
+    leaves = 0;
+
+    /* one processor has nobody to wait for */
+    OK(fresh(1));
+    OK(begin(IpTrackKeepFirst));
+    CHECK(fault(&one, frame_of(0), LINEAR, Fetch) == 1 && !strcmp(steps, "trGf") && store.seen.records == 1 && !wrong);
+    return 0;
+}
+
+/* A fault belongs to the tracking of the last entry. If that is over, the next one must not judge it. */
+static int check_stale(void)
+{
+    OK(fresh(2));
+    OK(begin(IpTrackKeepFirst));
+    CHECK(two.track.was == 1);
+    CHECK(!ip_track_order(&one, 0) && !ip_track_order(&one, IpTrackKeepFirst) && store.number == 2);
+    CHECK(fault(&two, frame_of(0), LINEAR, Fetch) == 1 && !strcmp(steps, "tgf"));
+    CHECK(!store.seen.records && !store.seen.frames && state(frame_of(0)) == 99);
+    CHECK(!ip_track_order(&one, 0) && fault(&two, frame_of(0), LINEAR, Fetch) == 1 && !strcmp(steps, "tgf"));
+    CHECK(!enter(&two, 1) && !two.track.was && !fault(&two, frame_of(0), LINEAR, Fetch) && !wrong);
+    return 0;
+}
+
+/* ---- openings ---- */
+/* Processor 0 has an instruction that writes into its own page. */
+static int open_page(unsigned cpl)
+{
+    one.vmcb[0x4cb] = (uint8_t)cpl;
+    CHECK(fault(&one, frame_of(0), LINEAR, Fetch) == 1 && fault(&one, frame_of(0), LINEAR, Write) == 1);
+    CHECK(state(frame_of(0)) == IpTrackOpen && store.opens == 1 && store.opening[0].cpl == cpl);
+    two.vmcb[0x05c] = 3;
+    return 0;
+}
+static int check_openings(void)
+{
+    OK(fresh(2));
+    OK(begin(IpTrackKeepFirst));
+    OK(open_page(3));
+    CHECK(!enter(&one, 1) && intr(&one)); /* the opener exits at its interrupts, */
+    CHECK(!enter(&two, 1) && intr(&two)); /* as does who can run the page, */
+    CHECK(!enter(&two, 0) && !intr(&two)); /* and nobody else */
+    /* The opener closes it once it is due and behind the instruction: a look, and the right to run is gone. */
+    clock_now = store.opening[0].due;
+    ip_track_look(&one);
+    CHECK(!steps[0] && store.opens == 1);
+    ram[Code][1] = 99;
+    put(&one, 0x578, LINEAR + 6);
+    ip_track_look(&one);
+    CHECK(!strcmp(steps, "tcrGf") && !store.opens && state(frame_of(0)) == IpTrackWritten && store.seen.changed == 1);
+    const IpTrackRecord *r = ip_track_next(&store, 2);
+    CHECK(r && r->why == IpTrackClosed && ((const uint64_t *)ip_track_copy(&store, r->copy))[1] == 99);
+    CHECK(!enter(&one, 1) && !intr(&one));
+
+    /* The opener sleeps. The other one is made to exit, and closes the page a second behind its time. */
+    OK(fresh(2));
+    OK(begin(IpTrackKeepFirst));
+    OK(open_page(3));
+    CHECK(!enter(&two, 1) && intr(&two));
+    clock_now = store.opening[0].last - 1;
+    ip_track_look(&two);
+    CHECK(store.opens == 1);
+    ++clock_now;
+    ip_track_look(&two);
+    CHECK(!strcmp(steps, "tcrGf") && !store.opens && !wrong);
+
+    /* Code below CPL 3 can keep interrupts away for ever: one that is not even in W does it. */
+    OK(fresh(2));
+    OK(begin(IpTrackKeepFirst));
+    OK(open_page(0));
+    CHECK(!enter(&two, 0) && intr(&two));
+    clock_now = store.opening[0].last;
+    ip_track_look(&two);
+    CHECK(!strcmp(steps, "tcGf") && !store.opens && !store.seen.records && !wrong);
+    return 0;
+}
+
+/* An opening ends at the exit of a hit. The entry behind it still needs the intercept of INTR, or an interrupt gets
+ * in with RF = 1. */
+static int check_hit(void)
+{
+    static const IpListen before[] = {IpListenNo, IpListenIntr, IpListenReady};
+    for (unsigned i = 0; i < 3; ++i) {
+        OK(fresh(2));
+        if (before[i] != IpListenNo) ip_listen_set(one.vmcb, &one.listen, before[i]);
+        one.debug.held = 8;
+        ip_debug_go_on(one.vmcb, &one.debug, 7);
+        CHECK(!enter(&one, 1) && one.vmcb[0x572] == 1 && intr(&one) && one.listen == IpListenNo);
+    }
+    return 0;
+}
+
+/* ---- the ends that nobody has ordered ---- */
+static int check_ends(void)
+{
+    OK(fresh(2));
+    OK(begin(IpTrackKeepFirst));
+    CHECK(fault(&one, frame_of(0), LINEAR, Fetch) == 1);
+    store.pages = IpTrackTables;
+    told[0] = 0;
+    CHECK(fault(&one, UINT64_C(0x8000000000), LINEAR, Fetch) == 1 && !store.on && store.over == IpTrackOverTables);
+    CHECK(!strncmp(told, "HV:IP:TRACK:OFF=TABLES:ID=1:", 28) && !strcmp(steps, "tcGf") && !wrong);
+    /* It has taken five seconds: over, at the end of the work that was one too many. */
+    OK(fresh(2));
+    OK(begin(IpTrackKeepFirst));
+    slow = 5 * Hz;
+    told[0] = 0;
+    CHECK(fault(&one, frame_of(0), LINEAR, Fetch) == 1 && !store.on && store.over == IpTrackOverBusy && store.seen.records == 1);
+    CHECK(!strncmp(told, "HV:IP:TRACK:OFF=BUSY:ID=1:", 26) && !wrong);
+    return 0;
+}
+
+int main(void)
+{
+    if (check_orders() || check_faults() || check_stale() || check_openings() || check_hit() || check_ends()) return 1;
+    puts("ip_tracking: all checks passed");
+    return 0;
+}

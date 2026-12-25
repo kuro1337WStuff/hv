@@ -321,18 +321,6 @@ static inline int ip_smp_taken(const IpSmpCpu *c, long *last, uint32_t *still, u
     return *still >= polls;
 }
 
-/** The next processor behind this one in this state, with the first behind the last; or `self` if no other
- * one is in it. */
-static inline uint32_t ip_smp_other(const IpSmpCpu *cpu, uint32_t count, uint32_t self, IpSmpState state)
-{
-    for (uint32_t n = 1; n < count; ++n) {
-        const uint32_t i = (self + n) % count;
-        IP_SMP_STEP();
-        if (cpu[i].state == (long)state) return i;
-    }
-    return self;
-}
-
 /** The first processor in this state, or `count`. */
 static inline uint32_t ip_smp_find(const IpSmpCpu *cpu, uint32_t count, IpSmpState state)
 {

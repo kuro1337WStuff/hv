@@ -30,11 +30,15 @@
  *   IP:TRACK:SELF:OPENED=:CHANGED=:LONGEST=:SPIN=
  *       every processor runs a loop at CPL 3 that writes into its own page. LONGEST and SPIN are the
  *       longest opening and the time of the loop in units of 100 ns
- *   IP:TRACK:SHUT:... the same on processor 0 at CPL 0 with IF = 0, while the others take interrupts
+ *   IP:TRACK:LATER:LAYERS=:OPENED=
+ *       each processor goes on until its page was opened more than IpTrackTold times, and then a layer is
+ *       written there and runs. It has to be caught all the same: one from each
+ *   IP:TRACK:SHUT:... SELF on processor 0 at CPL 0 with IF = 0, while the others take interrupts
  *   IP:TRACK:FULL:KEEP=:RECORDS=:COPIES=:FULL=:FIRST=
  *       TrFullRuns different pages, more than the store has room for: with each IpTrackKeep
  *   IP:TRACK:HOT:OVER=:RUNS=:SPENT=:TIME=
- *       a program that writes and runs as fast as it can. OVER is an IpTrackOver
+ *       a program on every processor that writes and runs as fast as it can, so each waits for the others.
+ *       OVER is an IpTrackOver, RUNS a sum
  *   IP:TRACK:END:OVER=  the watch ends while tracking is on
  *
  * A failure is a line IP:TRACK:FAIL and a stop: "WRITE MISSED" (a content ran and was not caught);
@@ -69,7 +73,8 @@ typedef enum {
     TrStubCode, TrLayer1, TrLayer2, TrLayer3,
     TrMore,      /**< a last layer that comes through TrAlias */
     TrForeign,   /**< and one that another processor writes from another process */
-    TrWriterCode
+    TrWriterCode,
+    TrLater      /**< a last layer in the page TrSelf */
 } TrContent;
 enum {
     TrTables = 4,                          /**< of a process: top, and one on each level below */
@@ -245,6 +250,7 @@ static inline const char *tr_exits(int watch, uint64_t exits, uint64_t in, uint6
 /* ---- openings ---- */
 enum {
     TrSelfMs = 700,   /**< each length of an opening comes at least once */
+    TrMoreRounds = 20, /**< of TrSelfMs each, at most, for more than IpTrackTold openings */
     TrShutMs = 3000,
     TrLateMs = 900,   /**< how late an opening may end behind what ip_track_due() says: a virtual processor
                        *   can stand still that long */
@@ -284,7 +290,7 @@ static inline const char *tr_full(IpTrackKeep keep, uint64_t records, uint64_t c
 }
 
 /* ---- as fast as it can ---- */
-enum { TrHotPages = 64, TrHotMs = 12000 };
+enum { TrHotPages = TrFullPages / (512 / TrEach), TrHotMs = 12000 }; /**< pages of each processor: tr_fits() */
 /** Tracking has either ended or left the guest half of the time. A second more, as a window of
  * ip_track_spent() can begin in the middle.
  * @param spent,time in units of 100 ns. */
