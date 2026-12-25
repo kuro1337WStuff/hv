@@ -147,7 +147,7 @@ typedef struct {
     uint64_t rip, count;  /**< RIP and RCX at the fault that has opened it */
     uint64_t began, due, last;
     uint32_t cpu;
-    uint32_t guard;       /**< processor that looks after it because the opener has IF = 0; or `cpu` */
+    uint32_t guard;       /**< processor that looks after it because the opener was at CPL 0; or `cpu` */
     IpTrackRecord from;   /**< what the caller knows of the fault that has opened it, for the record at
                            *   its end */
 } IpTrackOpening;
@@ -375,6 +375,10 @@ static inline IpTrackOpening *ip_track_crowded(IpTrack *t, uint32_t cpu)
     }
     return mine >= IpTrackEach ? own : used == IpTrackOpenings ? all : 0;
 }
+/** Who looks after a page that this processor opens? Code below CPL 3 can keep interrupts away, now or
+ * later, so another processor has to do it: ip_track_due().
+ * @param other another processor in the guest, or `cpu` if there is none: ip_smp_other(). */
+static inline uint32_t ip_track_guard(uint32_t cpu, unsigned cpl, uint32_t other) { return cpl == 3 ? cpu : other; }
 /** Behind IpTrackOpens, and with room by ip_track_crowded().
  * @param guard as in IpTrackOpening.
  * @return the opening. The caller fills `from`. */
@@ -412,12 +416,18 @@ static inline int ip_track_listens(const IpTrack *t, uint32_t cpu)
  * RCX. Behind `last`, a second later, everybody closes it wherever the opener is.
  *
  * So a page is open until the first exit behind `due`. The opener exits at its next interrupt. Code at
- * CPL 3 cannot put that off, as CLI is a #GP there while IOPL is below 3 (24594 Rev. 3.39, physical
- * p. 1709, IOPL of the whole system). Code at CPL 0 with IF = 0 can. If it is that code which opens the
- * page, `guard` exits at its own interrupts as well, and its closing takes the opener out of the guest
- * with an NMI: open until the first interrupt of the guard behind `last`. On a machine with one
- * processor nobody can do that: open until the code sets IF or exits by itself. The longest opening is
- * counted for each page, so that shows. */
+ * CPL 3 cannot put that off while IOPL is below 3, by the descriptions of the instructions (24594
+ * Rev. 3.39, physical pages): CLI is a #GP, or with CR4.PVI = 1 clears VIF and not IF (p. 1709); POPF
+ * and IRET leave IF as it is (pp. 1617, 1618, 1732, 1733). Table 8-12 has no such condition for IRET,
+ * nor for POPF with PVI = 1 (24593 Rev. 3.46, physical pp. 756, 759). This relies on the descriptions;
+ * if the table were right, such a page would stay open until the next exit of any kind.
+ *
+ * Code at CPL 0 can put it off, with IF = 0 or with a high CR8 (24593 Rev. 3.46, physical pp. 731, 1018).
+ * If it is such code which opens the page, `guard` exits at its own interrupts as well, and its closing
+ * takes the opener out of the guest with an NMI, which no TPR holds back (p. 1123): open until the first
+ * interrupt of the guard behind `last`. On a machine with one processor nobody can do that: open until the
+ * code lets interrupts in or exits by itself. The same holds for code that opens the page at CPL 3 and goes
+ * on in a kernel that keeps interrupts away. The longest opening is counted for each page, so that shows. */
 static inline int ip_track_due(const IpTrackOpening *o, uint32_t cpu, uint64_t rip, uint64_t count, uint64_t now)
 {
     if (!o->frame) return 0;

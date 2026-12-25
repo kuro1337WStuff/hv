@@ -213,6 +213,10 @@ static int check_openings(void)
     IpTrackOpening *o = open_at(0, PAGE, now + 2 * Hz);
     CHECK(o && o->due == now + 2 * Hz + 1000);
 
+    /* who looks after a page: another one for all code that can keep interrupts away */
+    CHECK(ip_track_guard(1, 0, 2) == 2 && ip_track_guard(1, 1, 2) == 2 && ip_track_guard(1, 2, 2) == 2);
+    CHECK(ip_track_guard(1, 3, 2) == 1 && ip_track_guard(1, 0, 1) == 1);
+
     /* the guard listens too */
     o->guard = 2;
     CHECK(ip_track_listens(&t, 0) && !ip_track_listens(&t, 1) && ip_track_listens(&t, 2));

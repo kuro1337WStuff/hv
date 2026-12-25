@@ -122,19 +122,6 @@ static void ip_track_give(IpCpu *c, uint64_t begin, IpTrackOver over, BOOLEAN fl
     if (over != IpTrackOn) ip_track_line(c, over, &seen, number, pages);
 }
 
-/** Who else can close a page that this processor opens? Code at CPL 0 with IF = 0 takes no interrupt, so
- * another processor in the guest has to look after it: ip_track_due(). */
-static uint32_t ip_track_guard(const IpCpu *c)
-{
-    const IpHv *hv = ip_hv;
-    if (c->vmcb[0x4cb] == 3 || (ip_vmcb64(c->vmcb, 0x570) >> 9 & 1)) return c->index;
-    for (uint32_t n = 1; n < hv->cpus; ++n) {
-        const uint32_t i = (c->index + n) % hv->cpus;
-        if (hv->smp[i].state == IpSmpGuest) return i;
-    }
-    return c->index;
-}
-
 /** Exit 400h, before everybody else looks at it.
  * @param why what the exit comes to, if it was one of the tracking.
  * @return 0: it was not. */
@@ -190,7 +177,8 @@ static int ip_track_exit(IpCpu *c, const char **why)
             }
             if (!out) out = ip_track_put(&hv->map, &hv->view, t, f.frame, (IpTrackState)p->state, &flush);
             if (step == IpTrackOpens && !out) {
-                o = ip_track_open(t, p, c->index, ip_track_guard(c), f.rip, c->bank.rcx, __rdtsc());
+                const uint32_t other = ip_smp_other(hv->smp, hv->cpus, c->index, IpSmpGuest);
+                o = ip_track_open(t, p, c->index, ip_track_guard(c->index, f.cpl, other), f.rip, c->bank.rcx, __rdtsc());
                 __movsb((unsigned char *)&o->from, (const unsigned char *)&r, sizeof r);
             }
         }
