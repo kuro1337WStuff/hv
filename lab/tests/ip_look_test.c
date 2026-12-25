@@ -367,7 +367,7 @@ static const struct { const char *word, *what; int asked; } never[] = {
     {"AllocatePages", "takes memory for good"}, {"ConnectController", "starts drivers"},
     {"LoadImage", "starts an image"}, {"StartImage", "starts an image"}, {"EFI_PCI_ROOT_BRIDGE", "configuration writes"},
     {"Pci.Write", "a configuration write"}, {"Io.Write", "a port write"}, {"Mem.Write", "a memory write"},
-    {"Smbios", "serial numbers"}, {"SMBIOS", "serial numbers"}, {"SerialNumber", "serial numbers"},
+    {"SerialNumber", "serial numbers"}, {"EFI_SMBIOS", "changes the SMBIOS table"}, {"SetBarAttributes", "changes a BAR"},
     {"__outbyte", "a port write"}, {"__outword", "a port write"}, {"__outbytestring", "a port write"},
     {"__outwordstring", "a port write"}, {"__outdwordstring", "a port write"}, {"IP_LOG_OUT", "a port write"},
 };
@@ -397,13 +397,33 @@ static const struct { const char *code, *what; } stays[] = {
     {"return ip_acpi_readable(m->at, m->bytes, m->stride, pa, len) ? (const uint8_t *)pa : 0;",
      "no table is read outside the firmware's memory map"},
     {"have >> i & 1 ? __readmsr(ip_look_value_msr[i]) : 0;", "another processor reads only what the first read"},
+    {"p->cfg_base = have_cfg_base ? __readmsr(0xc0010058u) : 0;", "the same for the base of configuration space"},
+    {"have_cfg_base = msr_known(0xc0010058u, &ignored);", "that one is known from a read without fault"},
     {"if (ip_look_value_msr[i] && msr_known(ip_look_value_msr[i], &ignored)) have |= 1u << i;",
      "what the first processor read is what it read without fault"},
     {"if (ip_look_mtrr(msr_number[i]) && !msr_fault[i]) mtrr_list[mtrr_count++] = msr_number[i];",
      "another processor reads no MTRR that faulted"},
     {"bs->SetWatchdogTimer(300, 0x10000, 0, 0)", "the watchdog gets 5 minutes"},
-    {"    watchdog();\n    look();\n    if (port_stop || !choice.on_card) {",
-     "each group starts the watchdog, and waits unless the card takes the log"},
+    {"    watchdog();\n    look();\n    pause(\"A key, or 20 seconds, for the next group.\");\n    ip_look_page_stop(&page);\n",
+     "each group starts the watchdog and ends with a stop"},
+    {"    if (!port_stop && choice.on_card) return;\n    screen(question);\n    watchdog();\n    wait_for_key(system_table);\n",
+     "a stop starts the watchdog and waits, unless the card takes the log"},
+    {"    if (ip_look_page_full(&page, length)) {\n        static IpLookLine head;\n        pause(", "a full screen stops"},
+    {"    console_open();\n    show(start, sizeof start - 3);\n    watchdog();\n    msr_read_all();", "the text mode is chosen before the first line"},
+    {"        if (out->SetMode(out, (UINTN)best) == EFI_SUCCESS) break;\n        size[best] = 0;\n",
+     "a mode that cannot be set is asked once"},
+    {"    wait_for_key(system_table);\n    console_back(); \n    \n    return EFI_ABORTED;\n}",
+     "the old text mode is set again on the way back, behind the last wait"},
+    {"    const uint32_t length = line.used;\n    const char *t = ip_look_end(&line);\n    show(t, length);\n    ip_log_text(&port, t);\n",
+     "each line is counted, shown, and goes whole to the serial port"},
+    {"    show(ip_look_end(&brief), length);\n    ip_log_text(&port, ip_look_end(&line));\n", "the serial port gets the whole hash"},
+    {"out->QueryMode(out, (UINTN)out->Mode->Mode, &columns, &rows)", "the size of the screen is that of its mode"},
+    {"    group(look_log, 0);\n    group(look_cpuid, 0);\n    group(look_msr, 0);\n    group(look_firmware, 0);\n    group(look_map, 0);\n"
+     "    group(look_tables, 0);\n    group(look_hashes, 1);\n    group(look_pci, 0);\n    group(look_net, 1);\n    group(look_other, 1);\n"
+     "    group(look_boots, 1);\n    group(look_cpus, 0);\n    group(look_clock, 0);\n    group(look_would, 1);\n    group(look_link, 1);\n",
+     "no group goes without its stop, and those that decide something stop at each full screen"},
+    {"text(\":LISTED=\"); text(ip_boot_listed(boot_order, boot_order_bytes, boot_order_known, number));",
+     "LISTED is what BootOrder says"},
     {"    watchdog();\n    look_log();\n    said(\"HV:LOOK:WOULD:GO=\", go);\n    const uint64_t lines",
      "the choice of the port and the loader's answer are said at the end"},
     {"if (ask_have >> i & 1) p->msr[i] = __readmsr(ip_alike_msr[i]);", "another processor reads only what the first read"},
@@ -492,8 +512,9 @@ static void check_never(void)
     /* The headers it takes code from: inline functions there write no register either. */
     static const char *const headers[] = {
         "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_alike.h", "firmware/ip_ask.h", "firmware/ip_clock.h",
-        "firmware/ip_firmware.h", "firmware/ip_log_pci.h", "firmware/ip_map.h", "firmware/ip_msr.h", "firmware/ip_same.h",
-        "firmware/ip_state.h", "firmware/ip_tables.h", "firmware/ip_volume.h", "firmware/stock_memory_type.h"};
+        "firmware/ip_firmware.h", "firmware/ip_log_pci.h", "firmware/ip_look_boot.h", "firmware/ip_look_link.h",
+        "firmware/ip_look_net.h", "firmware/ip_look_page.h", "firmware/ip_look_smbios.h", "firmware/ip_map.h",
+        "firmware/ip_msr.h", "firmware/ip_same.h", "firmware/ip_state.h", "firmware/ip_tables.h", "firmware/ip_volume.h", "firmware/stock_memory_type.h"};
     static const char *const writes[] = {"__writemsr", "__writecr", "__wbinvd", "__invd", "__svm_", "__out"};
     for (unsigned h = 0; h < sizeof headers / sizeof headers[0]; ++h) {
         const char *text = source(headers[h], 1);
@@ -509,9 +530,31 @@ static void check_never(void)
     CHECK(times(card, "__outdword") == 1 && times(card, "__outdword(0xcf8, 0x80000000u | address);") == 1);
     CHECK(!strstr(source("firmware/ip_look.h", 1), "__out"));
     /* The one change of a PCI function: its I/O decode, switched on and off by the firmware. */
-    CHECK(!strstr(c, "Attributes(") && times(card, "Attributes(") == 2 &&
+    CHECK(times(c, "Attributes(") == 1 && times(c, "io->GetBarAttributes(io, bar, 0, &list)") == 1 && times(card, "Attributes(") == 2 &&
           times(card, "Attributes(io, EfiPciIoAttributeOperationEnable, EFI_PCI_IO_ATTRIBUTE_IO, 0)") == 1 &&
           times(card, "Attributes(switched, EfiPciIoAttributeOperationDisable, EFI_PCI_IO_ATTRIBUTE_IO, 0)") == 1);
+    /* The SMBIOS table goes to the walk and nowhere else, and that hands out four types
+     * (ip_look_smbios_test.c). Of a boot entry the raw bytes go to ip_boot_option() only. */
+    const char *names = strstr(c, "static void look_names(void)"), *entry = strstr(c, "static void see_boot(");
+    CHECK(names && times(c, "ip_smbios_walk(") == 1 && strstr(names, "ip_smbios_walk(table, bytes, see_named, 0, &count)"));
+    CHECK(entry && times(c, "ip_boot_option(") == 1 && strstr(entry, "ip_boot_option(value, (uint32_t)size, &o)"));
+    static char body[4000];
+    const char *close = entry ? strstr(entry, "\n}\n") : 0;
+    CHECK(close && close - entry < (ptrdiff_t)sizeof body);
+    if (close && close - entry < (ptrdiff_t)sizeof body) {
+        memcpy(body, entry, (size_t)(close - entry)); /* its size, its reading, its parsing: no fourth use */
+        CHECK(times(body, "value") == 4 && strstr(body, "static uint8_t value[4096];") && strstr(body, "sizeof value;") &&
+              strstr(body, "&global_variable, 0, &size, value)"));
+    }
+    /* Nothing comes to the screen past the count of its rows but the questions and PART. */
+    CHECK(times(c, "OutputString(") == 1 && times(c, "screen(") == 6);
+    /* One way back to the firmware, so the text mode is set again on each. */
+    const char *entered = strstr(c, "EFI_STATUS EFIAPI EfiMain(");
+    CHECK(entered && times(entered, "return ") == 1 && times(c, "SetMode(") == 2 && times(c, "->Exit(") == 0);
+    /* One read of a device's memory, behind the three questions. */
+    CHECK(times(c, "(const volatile uint64_t *)") == 2 && before(c, "if (!u->enabled) return", "(u->base + 0x18)") &&
+          before(c, "stock_memory_pat_index(&view, u->base) < 0) return", "(u->base + 0x18)") &&
+          before(c, "stock_mtrr_type(&memory.mtrr, u->base) & 7) return", "(u->base + 0x18)"));
     /* MSVC's __cpuid and __readmsr read only; nothing else reaches the processor. */
     CHECK(strstr(c, "return EFI_ABORTED;") && !strstr(c, "return EFI_SUCCESS;"));
     /* The build links the access routines and nothing else. ip_pci_hide.h and ip_pci_way.h hold
