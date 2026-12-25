@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[479 · Each layer of a packer, copied before it runs](trials/479.md) — `feature/inplace-track` at `e2521936`.** Not as declared: the plan of five boots wanted lines that the image does not print. The review found a way to hide a layer.
+
 **[478 · The look program, joined with main](trials/478.md) — `feature/look-link` at `8cf59f23`.** Two boots as declared.
 
 **[477 · The look program in front of Windows](trials/477.md) — `feature/look-link` at `e606a60a`.** The program gives the screen back as it was, and Windows starts behind it with the same settings. As declared.
