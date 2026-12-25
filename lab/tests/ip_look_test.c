@@ -102,8 +102,7 @@ static void check_msrs(void)
           ip_look_value_msr[IpLookApicBase] == 0x1b && ip_look_value_msr[IpLookPatch] == 0x8b &&
           ip_look_value_msr[IpLookHwcr] == 0xc0010015u && ip_look_value_msr[IpLookEfer] == 0xc0000080u &&
           ip_look_value_msr[IpLookSyscfg] == 0xc0010010u && ip_look_value_msr[IpLookTom] == 0xc001001au &&
-          ip_look_value_msr[IpLookTom2] == 0xc001001du && ip_look_value_msr[IpLookTscAdjust] == 0x3b &&
-          ip_look_value_msr[IpLookCfgBase] == 0xc0010058u);
+          ip_look_value_msr[IpLookTom2] == 0xc001001du && ip_look_value_msr[IpLookTscAdjust] == 0x3b);
     for (unsigned i = 0; i < IpLookValues; ++i) CHECK(ip_look_value_name[i] != 0);
     CHECK(!ip_look_differs(IpLookApicBase, 0xfee00800u, 0xfee00900u));
     CHECK(ip_look_differs(IpLookApicBase, 0xfee00000u, 0xfee00900u));
@@ -398,6 +397,8 @@ static const struct { const char *code, *what; } stays[] = {
     {"return ip_acpi_readable(m->at, m->bytes, m->stride, pa, len) ? (const uint8_t *)pa : 0;",
      "no table is read outside the firmware's memory map"},
     {"have >> i & 1 ? __readmsr(ip_look_value_msr[i]) : 0;", "another processor reads only what the first read"},
+    {"p->cfg_base = have_cfg_base ? __readmsr(0xc0010058u) : 0;", "the same for the base of configuration space"},
+    {"have_cfg_base = msr_known(0xc0010058u, &ignored);", "that one is known from a read without fault"},
     {"if (ip_look_value_msr[i] && msr_known(ip_look_value_msr[i], &ignored)) have |= 1u << i;",
      "what the first processor read is what it read without fault"},
     {"if (ip_look_mtrr(msr_number[i]) && !msr_fault[i]) mtrr_list[mtrr_count++] = msr_number[i];",

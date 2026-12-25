@@ -702,6 +702,7 @@ static void look_boots(void)
 enum { IpLookCpus = 512 };
 typedef struct {
     uint64_t value[IpLookValues];
+    uint64_t cfg_base; /**< C001_0058h; not in ip_look.h's list, which the loader compiles too */
     uint32_t apic;
     volatile uint8_t done;
 } Processor;
@@ -710,6 +711,7 @@ static volatile long arrived;
 static uint32_t mtrr_list[IpLookMsrMost];
 static unsigned mtrr_count;
 static uint32_t have; /* bit i: the first processor read the MSR of value i */
+static int have_cfg_base; /* the same for C001_0058h */
 
 static uint32_t apic_id(void)
 {
@@ -730,6 +732,7 @@ static void processor_read(Processor *p)
     for (unsigned i = 0; i < mtrr_count; ++i) sum = ip_look_sum(sum, __readmsr(mtrr_list[i]));
     for (unsigned i = 0; i < IpLookValues; ++i)
         p->value[i] = i == IpLookMtrrs ? sum : have >> i & 1 ? __readmsr(ip_look_value_msr[i]) : 0;
+    p->cfg_base = have_cfg_base ? __readmsr(0xc0010058u) : 0;
     p->apic = apic_id();
     p->done = 1;
 }
@@ -750,11 +753,14 @@ static void look_cpus(void)
         if (ip_look_mtrr(msr_number[i]) && !msr_fault[i]) mtrr_list[mtrr_count++] = msr_number[i];
     for (unsigned i = 0; i < IpLookValues; ++i)
         if (ip_look_value_msr[i] && msr_known(ip_look_value_msr[i], &ignored)) have |= 1u << i;
+    have_cfg_base = msr_known(0xc0010058u, &ignored);
     processor_read(&first);
     field("HV:LOOK:CPU:FIRST:APIC=", first.apic); field(":HAVE=", have); field(":MTRRS=", mtrr_count);
     for (unsigned i = 0; i < IpLookValues; ++i) {
         text(":"); text(ip_look_value_name[i]); field("=", first.value[i]);
     }
+    if (have_cfg_base) field(":CFGBASE=", first.cfg_base);
+    else text(":CFGBASE=NOT READ");
     end();
     if (bs->LocateProtocol(&guid, 0, (void **)&mp) != EFI_SUCCESS || !mp ||
         mp->GetNumberOfProcessors(mp, &total, &enabled) != EFI_SUCCESS || mp->WhoAmI(mp, &self) != EFI_SUCCESS) {
@@ -784,6 +790,11 @@ static void look_cpus(void)
             if (!ip_look_differs(i, p->value[i], first.value[i])) continue;
             field("HV:LOOK:CPU:DIFFERS:APIC=", p->apic); text(":WHAT="); text(ip_look_value_name[i]);
             field(":VALUE=", p->value[i]); field(":FIRST=", first.value[i]); end();
+            ++differs;
+        }
+        if (p->cfg_base != first.cfg_base) {
+            field("HV:LOOK:CPU:DIFFERS:APIC=", p->apic); text(":WHAT=CFGBASE"); field(":VALUE=", p->cfg_base);
+            field(":FIRST=", first.cfg_base); end();
             ++differs;
         }
         same += !differs;
@@ -981,7 +992,7 @@ static void look_link(void)
         for (long n = 0; n < arrived && n < IpLookCpus; ++n) {
             if (!others[n].done) continue;
             ++answered;
-            same += others[n].value[IpLookCfgBase] == value;
+            same += others[n].cfg_base == value;
         }
         field("HV:LOOK:LINK:C0010058=", base.base); small(":ENABLE=", base.enabled); field(":BUSES=", base.buses); end();
         field("HV:LOOK:LINK:C0010058:OTHERS=", answered); field(":SAME=", same); end();
