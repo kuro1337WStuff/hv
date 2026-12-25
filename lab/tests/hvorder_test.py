@@ -52,9 +52,9 @@ class Board:
         self.level = 3  # and its privilege level, as Arm takes it
         self.watch = (0,) * 23
         self.records = []
-        self.track = [1, 1, 0, 1, 7, 2] + [0] * 20  # the answer to Tracking
+        self.track = [1, 1, 0, 1, 7, 2] + [0] * 27  # the answer to Tracking
         self.runs, self.pages, self.opened = [], {}, []  # caught records; copies by their number; frames
-        self.part, self.parts = ((0,) * 18, [], {}), []  # the last copy of a process, as part() makes them; those to come
+        self.part, self.parts = ((0,) * 20, [], {}), []  # the last copy of a process, as part() makes them; those to come
         self.soon = 0  # so many orders for a copy come before that machine has run long enough
 
     def write(self, data):
@@ -104,7 +104,7 @@ class Board:
     def _answer(self, kind, words):
         if kind in (h.HELLO, h.RESUME):
             self.on, self.room = True, self.window
-            return struct.pack('<6Q', 5, self.window, 2, 1000, 5000, 77)
+            return struct.pack('<6Q', 6, self.window, 2, 1000, 5000, 77)
         if kind == h.BYE:
             self.on = False
             return b''
@@ -130,7 +130,7 @@ class Board:
         if kind in (h.TRACK, h.UNTRACK):
             return struct.pack('<Q', 1)
         if kind == h.TRACKING:
-            return struct.pack('<26Q', *self.track)
+            return struct.pack('<33Q', *self.track)
         if kind == h.CAUGHT:  # two in one answer
             return struct.pack('<Q', 1) + b''.join([run for run in self.runs if struct.unpack_from('<Q', run)[0] >= words[0]][:2])
         if kind == h.COPY:
@@ -144,7 +144,7 @@ class Board:
                 return 'COPY TOO SOON'
             self.part = self.parts.pop(0)
         if kind in (h.PART, h.FRAMES, h.PART_NOW):
-            return struct.pack('<18Q', *self.part[0])
+            return struct.pack('<20Q', *self.part[0])
         if kind in (h.PART_LIST, h.PART_PAGE) and words[0] != self.part[0][0]:
             return 'COPY ANOTHER'
         if kind == h.PART_LIST:  # two in one answer
@@ -173,26 +173,28 @@ def record():
             struct.pack('<4Q', 0xAA, 0xBB, 0xCC, 0xDD) + struct.pack('<IiBBBxi', 1, 5, 0, 3, 2, 4))
 
 
-def run(number, page, copy, why=2, stored=1, linear=0x401000, opens=0, efer=0x500, cs=0x29B):
+def run(number, page, copy, why=2, stored=1, linear=0x401000, opens=0, efer=0x500, cs=0x29B, since=0):
     """An IpTrackRecord of ip_track.h, field by field."""
     return (struct.pack('<9Q', number, 5000 + 1000 * number, PROCESS, linear, 0x7000, linear + 0x10, 0, 0x80050033, efer) +
-            struct.pack('<3I', cs, copy, 1) + bytes([why, stored, 3, 0]) + hashlib.sha256(page).digest() + struct.pack('<Q', opens))
+            struct.pack('<3I', cs, copy, 1) + bytes([why, stored, 3, 0]) + hashlib.sha256(page).digest() + struct.pack('<2Q', opens, since))
 
 
 ABSENT, REFUSED = 3, 4
 
 
-def part(number, low, high, following=0, moved=0, process=PROCESS, gaps=()):
+def part(number, low, high, following=0, moved=0, process=PROCESS, gaps=(), changing=(), compared=None):
     """A copy of the pages from `low` on up to `following` or `high`: the IpCopyTold, the IpCopyRecords and the store.
-    @param gaps (ABSENT or REFUSED, address, pages): records of more than one page."""
+    @param gaps (ABSENT or REFUSED, address, pages): records of more than one page.
+    @param changing numbers of the pages that were others at the second read.
+    @param compared pages that were read twice, if not all."""
     store, rows = {}, []
     for n, linear in enumerate(range(low, following or high, 0x1000), 1):
         store[n] = bytes([number, n]) * 0x800
-        rows.append(struct.pack('<4QI4B', linear, 0x700000 + 0x1000 * n, 0x700007 + 0x1000 * n, 1, n, 1, 3, 12, 0))
+        rows.append(struct.pack('<4QI4B', linear, 0x700000 + 0x1000 * n, 0x700007 + 0x1000 * n, 1, n, 1, 3, 12, n in changing))
     rows += [struct.pack('<4QI4B', linear, 0, 0xABC0E0, count, 0, what, 0, 12, 0) for what, linear, count in gaps]
     absent, refused = (sum(count for what, _, count in gaps if what == kind) for kind in (ABSENT, REFUSED))
     told = (number, 4 if following else 1, process, low, high, following, len(rows), len(store), 0, absent, refused, moved, 5000 + number, 20,
-            70, 0x80050033, 0x6F8, 0xD01)
+            70, 0x80050033, 0x6F8, 0xD01, len(store) if compared is None else compared, len(changing))
     return told, rows, store
 
 
@@ -327,29 +329,33 @@ class HvOrderTest(unittest.TestCase):
         for command, order in (('track', (24, 1)), ('track --last', (24, 2)), ('untrack', (25,))):
             analyst.do(command)
             self.assertEqual(board.done[-1], order, command)
-        self.assertEqual(self.lines, ['track id=1', 'track id=1', 'untrack id=1'])
+        self.assertEqual([line for line in self.lines if ' id=' in line], ['track id=1', 'track id=1', 'untrack id=1'])
+        self.assertEqual(sum('can notice that in its own timing' in line for line in self.lines), 2)
         for wrong in ('track first', 'track --last 1', 'untrack 1', 'tracking 1', 'caught x', 'save'):
             count = len(board.done)
             with self.assertRaises(h.Refused, msg=wrong):
                 analyst.do(wrong)
             self.assertEqual(len(board.done), count, wrong)
         del self.lines[:]
-        board.track[2], board.track[6:] = 5, list(range(100, 120))
-        board.opened = [struct.pack('<4Q3I4BQ32x', 0x7000, 0x401234, 0x401000, 2500, 3, 1, 0, 1, 0, 0, 0, 0),
-                        struct.pack('<4Q3I4BQ32x', 0x8000, 0x402234, 0x402000, 1, 17, 0, 2, 1, 0, 0, 0, 0),
-                        struct.pack('<4Q3I4BQ32x', 0x9000, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0)]
+        board.track[2], board.track[6:] = 5, list(range(100, 127))
+        board.opened = [struct.pack('<4Q3I4BQ32xQ2I', 0x7000, 0x401234, 0x401000, 2500, 3, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0),
+                        struct.pack('<4Q3I4BQ32xQ2I', 0x8000, 0x402234, 0x402000, 1, 17, 0, 2, 1, 0, 0, 0, 0, 77, 88, 4),
+                        struct.pack('<4Q3I4BQ32xQ2I', 0x9000, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0)]
         analyst.do('tracking')
         self.assertEqual(board.done[-4:], [(26,), (29, 0), (29, 1), (29, 2)])
         self.assertEqual(self.lines, [
             'tracking too much time id=1 keeps=first pages=7 open=2 records=100 copies=101 full=102 full_first=103 skipped=104 first=105 '
             'again=106 kernel=107 written=108 walked=109 outside=110 opened=111 closed=112 changed=113 same=114 longest=115.000ms stale=116 '
-            'blind=117 frames=118 spent=119.000ms',
-            'may have missed address=0x401000 frame=0x7000 rip=0x401234 opens=3 changed=1 longest=2500.000ms lost=0',
-            'may have missed address=0x402000 frame=0x8000 rip=0x402234 opens=17 changed=0 longest=1.000ms lost=2',
-            'may have missed address=? frame=0x9000 rip=0x0 opens=0 changed=0 longest=0.000ms lost=0 cannot be copied'])
-        board.track = [0] * 26
+            'blind=117 frames=118 spent=119.000ms compared=120 hashed=121 device=122 gap=123.000ms gap_hashed=124.000ms '
+            'comparing=125.000ms left=126',
+            'compared: longest time between two looks at a page 123.000ms with a copy, 124.000ms without one. What a device has written and '
+            'replaced within that time can have run unseen',
+            'may have missed address=0x401000 frame=0x7000 rip=0x401234 opens=3 changed=1 longest=2500.000ms device=0 lost=0',
+            'may have missed address=0x402000 frame=0x8000 rip=0x402234 opens=17 changed=0 longest=1.000ms device=4 lost=2',
+            'may have missed address=? frame=0x9000 rip=0x0 opens=0 changed=0 longest=0.000ms device=0 lost=0 cannot be copied'])
+        board.track = [0] * 33
         analyst.do('tracking')
-        self.assertEqual(self.lines[4], 'tracking nothing so far')
+        self.assertEqual(self.lines[5], 'tracking nothing so far')
         board.track[0] = 1
         del self.lines[:]
         board.track[6] = 3
@@ -364,6 +370,12 @@ class HvOrderTest(unittest.TestCase):
         self.assertIn(' bits=16 ', self.lines[2])
         self.assertIn(' copy=0 no room ', self.lines[2])
         self.assertEqual(self.lines[3], 'caught records=3')
+        # What a device wrote: when it was found, and when the page was last as before. Nothing is known to have run.
+        del self.lines[:]
+        board.track[6], board.runs = 4, [run(4, page, 2, 5, since=8000)]
+        analyst.do('caught 4')
+        self.assertEqual(self.lines, ['run 4 by a device address=0x401000 frame=0x7000 process=0x1ab000 cpu=1 tsc=9000 at=4.000000 since=8000 '
+                                      f'opens=0 copy=2 new sha256={hashlib.sha256(page).hexdigest()}', 'caught records=1'])
 
     def test_save(self):
         """Each content becomes one file, whose name is its hash, and all that is missing is named."""
@@ -430,19 +442,32 @@ class HvOrderTest(unittest.TestCase):
         board.runs, board.pages, board.track[2] = [run(9, a, 1)], {1: a}, 3
         board.track[10], board.track[17], board.track[19] = 5, 2, 1
         board.track[13], board.track[23] = 7, 1  # runs at CPL 0; pages that cannot be copied
-        lost = struct.pack('<4Q3I4BQ32x', 0x8000, 0x402234, 0x402000, 1, 17, 0, 5, 1, 0, 0, 0, 0)
-        blind = struct.pack('<4Q3I4BQ32x', 0x9000, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0)
+        lost = struct.pack('<4Q3I4BQ32xQ2I', 0x8000, 0x402234, 0x402000, 1, 17, 0, 5, 1, 0, 0, 0, 0, 0, 0, 0)
+        blind = struct.pack('<4Q3I4BQ32xQ2I', 0x9000, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0)
         board.opened = [lost, blind]
-        fails(board, '8 records no longer or never in the store; 5 records left out, as what comes into open pages has half of the store; '
-                     '1 pages that cannot be copied; all behind its end: no more tables')
-        named = ['may have missed address=0x402000 frame=0x8000 rip=0x402234 opens=17 changed=0 longest=1.000ms lost=5',
-                 'may have missed address=? frame=0x9000 rip=0x0 opens=0 changed=0 longest=0.000ms lost=0 cannot be copied']
+        why = ('8 records no longer or never in the store; 5 records left out, as what comes into open pages or from devices has half of '
+               'the store; 1 pages that cannot be copied; all behind its end: no more tables')
+        fails(board, why)
+        named = ['may have missed address=0x402000 frame=0x8000 rip=0x402234 opens=17 changed=0 longest=1.000ms device=0 lost=5',
+                 'may have missed address=? frame=0x9000 rip=0x0 opens=0 changed=0 longest=0.000ms device=0 lost=0 cannot be copied']
         self.assertEqual(self.lines[1:], named + [
             'saved opened=2 changed=1: a content can have been missed while one of these pages was open',
             'saved kernel=7: runs at CPL 0, which are counted and not copied'])
-        fails(board, '8 records no longer or never in the store; 5 records left out, as what comes into open pages has half of the store; '
-                     '1 pages that cannot be copied; all behind its end: no more tables', '0x500000..0x501000')
+        fails(board, why, '0x500000..0x501000')
         self.assertEqual(self.lines[1:2], named[1:])  # not at these addresses, and one of which that is not known
+        # A device wrote into a page that had run, and at the end the time was not enough for all pages.
+        board = Board()
+        board.runs, board.pages = [run(1, a, 1, 1), run(2, b, 2, 5, since=5500)], {1: a, 2: b}
+        board.track[24], board.track[26], board.track[28:31], board.track[32] = 2, 9, [1, 2, 3], 4
+        self.assertEqual(fails(board, '4 pages that were not compared at the end, as the time for it was over'), sorted((name[a], name[b])))
+        self.assertTrue(self.lines[1].startswith('saved device=1: '), self.lines)
+        self.assertTrue(self.lines[2].startswith('compared: longest time between two looks at a page 2.000ms with a copy, 3.000ms without'))
+        # No page was compared so far: that is said, and nothing is missing because of it.
+        board = Board()
+        board.runs, board.pages, board.track[24] = [run(1, a, 1, 1)], {1: a}, 1
+        with tempfile.TemporaryDirectory() as folder:
+            save(board, folder)
+        self.assertIn('compared: no page so far, so nobody knows whether a device has written into one that has run', self.lines)
         # It ends by itself while the copies are taken, and it makes records meanwhile.
         class Ends(Board):
             def _answer(self, kind, words):
@@ -501,7 +526,7 @@ class HvOrderTest(unittest.TestCase):
             save(board, folder, '0x401000..0x402000')
             self.assertEqual(sorted(os.listdir(folder)), sorted([name[a], 'caught-1.txt']))
         board = Board()
-        board.track, board.runs = [0] * 26, [run(1, a, 1)]
+        board.track, board.runs = [0] * 33, [run(1, a, 1)]
         with self.assertRaisesRegex(h.Refused, 'nothing was tracked so far'):
             save(board, 'nowhere')
         self.assertFalse(os.path.exists('nowhere'))
@@ -594,8 +619,9 @@ class HvOrderTest(unittest.TestCase):
                     self.assertEqual(len(file.read().splitlines()), 2 + len(rows))
             with open(os.path.join(folder, 'part-2.txt'), encoding='ascii') as file:
                 text = file.read()
-            self.assertIn('page kept address=0x14000 frame=0x702000 entry=0x702007 pages=1 size=0x1000 rights=w-u copy=2\n', text)
-            self.assertIn('page absent address=0x900000 frame=0x0 entry=0xabc0e0 pages=7 size=0x1000 rights=--- copy=0\n', text)
+            self.assertIn('page kept address=0x14000 frame=0x702000 entry=0x702007 pages=1 size=0x1000 rights=w-u copy=2 '
+                          'changing=0\n', text)
+            self.assertIn('page absent address=0x900000 frame=0x0 entry=0xabc0e0 pages=7 size=0x1000 rights=--- copy=0 changing=0\n', text)
             shown = '\n'.join(self.lines)
             self.assertIn('hold=70.000ms', shown)
             self.assertLess(shown.index('3 pages to fetch, about'), shown.index('part number=2'))
@@ -611,6 +637,20 @@ class HvOrderTest(unittest.TestCase):
             # The folder is for this copy only.
             self.assertIn('has another copy', self.copying(board, f'copy {PROCESS:#x} 0x10000..0x12000 "{folder}"'))
             self.assertFalse(self.holds(board))
+
+    def test_copy_while_a_device_writes(self):
+        """A page that was another one at the second read has a mark, and so has a part with pages that were read once."""
+        with tempfile.TemporaryDirectory() as folder:
+            board = Board()
+            board.parts = [part(1, 0x10000, 0x15000, 0x13000, moved=h.UNKNOWN, changing=(2,)), part(2, 0x13000, 0x15000, compared=1)]
+            self.assertEqual('', self.copying(board, f'copy {PROCESS:#x} 0x10000..0x15000 "{folder}"'))
+            with open(os.path.join(folder, 'part-1.txt'), encoding='ascii') as file:
+                self.assertEqual([line.rpartition(' copy=')[2] for line in file.read().splitlines()[2:]],
+                                 ['1 changing=0', '2 changing=1', '3 changing=0'])
+            shown = '\n'.join(self.lines)
+            self.assertIn('copied changing=1: ', shown)
+            self.assertIn('part 2: only 1 of 2 pages were read twice', shown)
+            self.assertNotIn('part 1: only', shown)
 
     def test_copy_goes_on(self):
         line = f'copy {PROCESS:#x} 0x10010..0x12001 "%s"'
@@ -722,7 +762,8 @@ class HvOrderTest(unittest.TestCase):
     def test_copy_with_other_numbers_in_its_list(self):
         """The numbers of the pages lead from the list into the file, which has only the first page yet."""
         line = f'copy {PROCESS:#x} 0x10000..0x13000 "%s"'
-        for what, old, new in (('a gap', 'copy=2\n', 'copy=9\n'), ('one twice', 'copy=2\n', 'copy=1\n'), ('one less', 'copy=2\n', 'copy=0\n'),
+        for what, old, new in (('a gap', 'copy=2 ', 'copy=9 '), ('one twice', 'copy=2 ', 'copy=1 '), ('one less', 'copy=2 ', 'copy=0 '),
+                               ('a mark that the head does not count', 'copy=2 changing=0\n', 'copy=2 changing=1\n'),
                                ('another count', ' kept=0x3 ', f' kept={2**63:#x} ')):
             with tempfile.TemporaryDirectory() as folder:
                 board = Board()
@@ -734,7 +775,7 @@ class HvOrderTest(unittest.TestCase):
                 with open(os.path.join(folder, 'part-1.txt'), 'w', encoding='ascii') as file:
                     file.write(text.replace(old, new))
                 os.truncate(os.path.join(folder, 'part-1.bin'), 0x1000)
-                board.part = (0,) * 18, [], {}  # that machine has started anew
+                board.part = (0,) * 20, [], {}  # that machine has started anew
                 board.done.clear()
                 try:
                     why = self.copying(board, line % folder)
@@ -1115,7 +1156,7 @@ class HvOrderTest(unittest.TestCase):
     def test_replay(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, 'raw')
-            hello = h.frame(h.HELLO | 0x80, 1, struct.pack('<6Q', 5, 15, 2, 1000, 5000, 77))
+            hello = h.frame(h.HELLO | 0x80, 1, struct.pack('<6Q', 6, 15, 2, 1000, 5000, 77))
             hit = h.frame(h.RECORD | 0x80, 2, struct.pack('<2Q', 0, 0) + record())
             for damage, code in ((0, 0), (4, 1)):
                 with open(path, 'wb') as file:

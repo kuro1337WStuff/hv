@@ -483,8 +483,8 @@ rem with a second nested root: ip_fixture_view.c, HV_IP_VIEW. view-open,
 rem view-no-flush, view-kept and view-old are its negatives.
 rem track is a fixture on its own medium whose watched process unpacks three
 rem layers, each of which has to be copied before it runs: ip_fixture_track.c,
-rem HV_IP_TRACK. track-one-root, track-no-open and track-no-flush are its
-rem negatives.
+rem HV_IP_TRACK. track-one-root, track-no-open, track-no-flush and
+rem track-no-compare are its negatives.
 rem copy is a fixture on its own medium whose processors keep pages of a process
 rem equal while it is copied: ip_fixture_copy.c, HV_IP_COPY. copy-open and
 rem copy-held are its negatives; the last one needs two processors.
@@ -652,6 +652,7 @@ if /i "%~2"=="track" set "TRACK=1"
 if /i "%~2"=="track-one-root" set "TRACK=2"
 if /i "%~2"=="track-no-open" set "TRACK=3"
 if /i "%~2"=="track-no-flush" set "TRACK=4"
+if /i "%~2"=="track-no-compare" set "TRACK=5"
 if defined TRACK (
   set "IP_FAULT=0"
   set "IP_TAG=T%TRACK%"

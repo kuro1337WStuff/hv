@@ -197,8 +197,11 @@ static IpTrackOpening *open_at(unsigned c, uint64_t frame, uint64_t now)
 }
 static int check_openings(void)
 {
-    start(IpTrackKeepFirst);
+    ip_track_finish(&t, IpTrackOverOrder);
     CHECK(!ip_track_listens(&t, 0, 0) && !ip_track_listens(&t, 0, 1));
+    start(IpTrackKeepFirst);
+    /* in W always, for a device can write to what runs there */
+    CHECK(!ip_track_listens(&t, 0, 0) && ip_track_listens(&t, 0, 1));
     static const uint64_t length[] = {1000, 10000, 100000, 100000};
     uint64_t now = 0;
     for (unsigned i = 0; i < 4; ++i) {
@@ -217,7 +220,7 @@ static int check_openings(void)
         const uint32_t closes = t.closes;
         IpTrackFrame *p = ip_track_close(&t, o, now);
         CHECK(p->state == IpTrackWritten && (p->flags & IpTrackShut) && !o->frame && !t.opens);
-        CHECK(!ip_track_due(o, 0, 0x200, 7, now + 100 * Hz) && !ip_track_listens(&t, 0, 0) && !ip_track_listens(&t, 1, 1));
+        CHECK(!ip_track_due(o, 0, 0x200, 7, now + 100 * Hz) && !ip_track_listens(&t, 0, 0) && !ip_track_listens(&t, 1, 0));
         CHECK(p->opens == i + 1 && p->longest == length[i] + 5 && t.seen.longest == length[i] + 5);
         CHECK(t.seen.opened == i + 1 && t.seen.closed == i + 1 && t.closes == closes + 1);
         now += 10;
@@ -369,6 +372,75 @@ static int check_store(void)
     return 0;
 }
 
+/* ---- what a device writes ---- */
+/** A page that has run at `now`, with this content in the store. */
+static IpTrackFrame *ran(uint64_t frame, unsigned content, uint64_t now)
+{
+    if (fault(0, frame, IpTrackFetch, 0x100, now) != IpTrackRuns) return 0;
+    IpTrackFrame *p = place;
+    return look(frame, why, content) ? p : 0;
+}
+static int check_devices(void)
+{
+    static const uint8_t other[32] = {1};
+    uint64_t frames = 100, at = 0;
+    start(IpTrackKeepFirst);
+    CHECK(!t.seen.frames && (frames = t.seen.frames) == 0 && !ip_track_turn(&t, 0, &frames));
+    /* Three pages with a copy and one without come in turn, each kind for itself. */
+    IpTrackFrame *p[4];
+    for (unsigned i = 0; i < 3; ++i) CHECK((p[i] = ran(PAGE + 0x1000ull * i, 10 + i, 100 + i)) != 0 && p[i]->checked == 100 + i);
+    const IpTrackFault f = {.frame = PAGE + 0x3000, .rip = 0x100, .kind = IpTrackFetch, .cpl = 0};
+    CHECK(ip_track_fault(&t, &cpu[0], &f, 103, &p[3], &why, &over) == IpTrackRuns);
+    ip_track_below(p[3], other);
+    CHECK(ip_track_same(p[3]->hash, other) && !p[3]->copy && t.seen.records == 3);
+    for (unsigned i = 0; i < 7; ++i) {
+        frames = t.seen.frames;
+        CHECK(ip_track_turn(&t, 0, &frames) == p[i % 3]);
+    }
+    for (unsigned i = 0; i < 2; ++i) { frames = t.seen.frames; CHECK(ip_track_turn(&t, 1, &frames) == p[3] && !ip_track_turn(&t, 1, &frames)); }
+    /* one that is written, open or blind is not compared: a processor may write there, or nothing is known of it */
+    static const uint8_t others[] = {IpTrackWritten, IpTrackOpen, IpTrackBlind};
+    for (unsigned i = 0; i < 3; ++i) {
+        p[1]->state = others[i];
+        frames = t.seen.frames;
+        for (IpTrackFrame *q; (q = ip_track_turn(&t, 0, &frames)) != 0;) CHECK(q != p[1]);
+        CHECK(!frames);
+    }
+    p[1]->state = IpTrackRun;
+
+    /* the same content: known up to now, and the longest time between two looks is counted for each kind */
+    ip_track_compared(&t, p[0], 0, 1, 600);
+    ip_track_compared(&t, p[3], 1, 1, 1103);
+    CHECK(p[0]->checked == 600 && p[0]->state == IpTrackRun && t.seen.gap == 500 && t.seen.gap_hashed == 1000);
+    CHECK(t.seen.compared == 2 && t.seen.hashed == 1 && !t.seen.device && !ip_track_missed(&t, &at));
+    /* another one: the page cannot run, has its name, and `checked` is that of the last look with the old content */
+    ip_track_compared(&t, p[0], 0, 0, 900);
+    CHECK(p[0]->checked == 600 && p[0]->state == IpTrackWritten && p[0]->device == 1 && t.seen.device == 1 && t.seen.gap == 500);
+    at = 0;
+    CHECK(ip_track_missed(&t, &at) == p[0]);
+    CHECK(stored(PAGE, IpTrackDevice, 20) == IpTrackKept && t.seen.records == 4);
+    /* and if the device brings the old one back: that is a record too, and needs no second copy */
+    CHECK(fault(0, PAGE, IpTrackFetch, 0x100, 1000) == IpTrackRuns && why == IpTrackAgain && stored(PAGE, why, 20) == IpTrackKnown);
+    ip_track_compared(&t, p[0], 0, 0, 1100);
+    CHECK(stored(PAGE, IpTrackDevice, 10) == IpTrackKnown && t.seen.device == 2 && t.seen.copies == 4);
+
+    /* All together rest for fifteen times what it took. */
+    start(IpTrackKeepFirst);
+    CHECK(ip_track_rested(&t, 0));
+    ip_track_rest(&t, 1000, 10);
+    CHECK(!ip_track_rested(&t, 1149) && ip_track_rested(&t, 1150) && t.seen.comparing == 10);
+    ip_track_finish(&t, IpTrackOverOrder);
+    CHECK(!ip_track_rested(&t, 5000));
+
+    /* A device can write without end. That leaves half of the store to all others, and the page has its name. */
+    start(IpTrackKeepFirst);
+    (void)ip_track_find(&t, PAGE, 1);
+    for (unsigned i = 1; i <= 1000; ++i) CHECK((look(PAGE, IpTrackDevice, i) != 0) == (i <= IpTrackHalf));
+    CHECK(t.seen.skipped == 744 && t.seen.copies == IpTrackHalf && !t.seen.full);
+    CHECK(stored(PAGE + 0x1000, IpTrackFirst, 5000) == IpTrackKept);
+    return 0;
+}
+
 /* What came while a page was open has half of the store. */
 static int check_half(void)
 {
@@ -506,7 +578,7 @@ static int check_word(void)
     CHECK(!ip_track_word(&t, IpTrackTellNow, 5, 0, &v));
     CHECK(ip_track_word(&t, IpTrackTellSeen, 0, 0, &v) && v == 2 && !ip_track_word(&t, IpTrackTellSeen, 0, IpTrackCounts, &v));
     CHECK(ip_track_word(&t, IpTrackTellRecord, 2, 4, &v) && v == PAGE + 0x1000 && !ip_track_word(&t, IpTrackTellRecord, 3, 4, &v));
-    CHECK(!ip_track_word(&t, IpTrackTellRecord, 0, 0, &v) && !ip_track_word(&t, IpTrackTellRecord, 1, 16, &v));
+    CHECK(!ip_track_word(&t, IpTrackTellRecord, 0, 0, &v) && !ip_track_word(&t, IpTrackTellRecord, 1, 17, &v));
     CHECK(ip_track_word(&t, IpTrackTellCopy, 2, 0, &v) && v == 78 && !ip_track_word(&t, IpTrackTellCopy, 2, 512, &v));
     CHECK(ip_track_word(&t, IpTrackTellFrame, PAGE, 0, &v) && v == PAGE && !ip_track_word(&t, IpTrackTellFrame, 0x9000, 0, &v));
     CHECK(!ip_track_word(&t, IpTrackTellFrame, 0, 0, &v) && !ip_track_word(&t, (IpTrackTell)9, 0, 0, &v));

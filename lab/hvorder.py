@@ -34,8 +34,12 @@ standard input, one in a line, and the session is kept until its end.
                                of a driver for example, is counted (kernel=) and not copied, and a page that
                                ran there first and then in the process has no copy either, if it was not
                                written between, or only while it was open for that code. What a device writes
-                               (DMA) into a page that has run is not seen, and no line names a page because
-                               of it. A program can ask its system for such a write on purpose
+                               (DMA) into a page that has run is found by comparing these pages again and
+                               again, and copied as `by a device`: tsc= is when it was found, and since= when
+                               the page was last known as it was. It may have run in between, and what was
+                               replaced once more by then is gone. For this each processor leaves the program
+                               at its interrupts while tracking is on: the program can notice that in its own
+                               timing
     tracking                   its state and its counts. A page that writes into itself is open for a time:
                                what it has written, run and wiped within one opening is not copied. A
                                `may have missed` line names each such page, each with a record that the
@@ -77,8 +81,11 @@ standard input, one in a line, and the session is kept until its end.
                                without a page that have the same entry share a line, with pages=.
                                moved= counts entries of the top page table that lead elsewhere since the copy
                                before. In part 1 that is one of another folder, and nothing follows from it.
-                               Fails if the process seems to have ended between two parts. What a device
-                               writes (DMA) goes on during a hold, so such a page can be half old
+                               Fails if the process seems to have ended between two parts. Devices go on
+                               writing (DMA) during a hold. So all pages are read twice, and one that was
+                               another the second time has changing=1: it can be half old. compared= tells
+                               for how many the time was enough. A transfer that begins before the hold and
+                               ends behind it can leave a page half filled without that mark
     frames ADDRESS PAGES FOLDER [SECONDS]
                                the same for physical pages, whoever they belong to
     arm [--view] ADDRESS [PROCESS [CPL]] | disarm SITE | again SITE | site SITE
@@ -141,7 +148,7 @@ REFUSED = 0xFF
 KEEP, SILENCE = 1, 2  # of Bye
 VIEW = 0x100  # beside the privilege level of a site
 KEEP_FIRST, KEEP_LAST = 1, 2  # of Track
-VERSION, PAGE = 5, 0x1000
+VERSION, PAGE = 6, 0x1000
 LONGEST = 8 * (PAGE + 8) // 6  # six-bit values of the longest answer: a page of memory
 NAMES = {HELLO: 'hello', BYE: 'bye', STATE: 'state', PROCESSORS: 'processors', REGISTERS: 'registers', PHYSICAL: 'physical',
          MEMORY: 'memory', PROCESSES: 'processes', RESUME: 'resume', ARM: 'arm', DISARM: 'disarm', AGAIN: 'again', SITE: 'site', RECORD: 'record',
@@ -153,15 +160,16 @@ DOWN = ('up', 'order', 'paused: breakpoint repeated', 'foreign hits', 'session',
 OVER = ('on', 'order', 'too many writes from outside', 'session')                            # IpViewOver
 ENDED = ('on', 'order', 'watch ended', 'no more tables', 'too many frames', 'too much time',  # IpTrackOver
          'an instruction got nowhere')
-WHY = ('?', 'first', 'again', 'opened', 'closed')                                            # IpTrackWhy
+WHY = ('?', 'first', 'again', 'opened', 'closed', 'by a device')                             # IpTrackWhy
 STORED = ('?', 'new', 'known', 'no room')                                                    # IpTrackStored
 SEEN = ('records copies full full_first skipped first again kernel written walked outside opened closed changed same '
-        'longest stale blind frames spent').split()                                          # IpTrackSeen
+        'longest stale blind frames spent compared hashed device gap gap_hashed comparing left').split()  # IpTrackSeen
+TICKS = ('longest', 'spent', 'gap', 'gap_hashed', 'comparing')                               # of SEEN
 TOLD = ('number end process from to next records kept zero absent refused moved tsc closing hold '
-        'cr0 cr4 efer').split()                                                              # IpCopyTold
+        'cr0 cr4 efer compared changing').split()                                            # IpCopyTold
 PART_END = ('never', 'done', 'store full', 'list full', 'time over')                         # IpCopyEnd
 WHAT = ('?', 'kept', 'zero', 'absent', 'refused')                                            # IpCopyWhat
-PAGE_LINE = 'address frame entry pages size rights copy'.split()                             # page_line()
+PAGE_LINE = 'address frame entry pages size rights copy changing'.split()                    # page_line()
 UNKNOWN = 2**64 - 1  # `moved`, if the last copy was of something else
 COUNTS = 'session orders damaged listened looks busy gone bytes begun'.split()               # of State
 GENERAL = 'rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15'.split()
@@ -504,7 +512,7 @@ class Session:
 FORMS = {HELLO: (48, 0), RESUME: (48, 0), BYE: (0, 0), STATE: (72, 0), PROCESSORS: (0, 24), PROCESSES: (8, 32),
          REGISTERS: (392, 0), ARM: (16, 0), DISARM: (16, 0), AGAIN: (16, 0), SITE: (40, 48), RECORD: (16, 208),
          WATCH: (8, 0), UNWATCH: (8, 0), WATCHING: (40, 72), TRACK: (8, 0), UNTRACK: (8, 0), TRACKING: (48 + 8 * len(SEEN), 0),
-         CAUGHT: (8, 128), COPY: (PAGE, 0), OPENED: (8, 88), PART: (8 * len(TOLD), 0), FRAMES: (8 * len(TOLD), 0),
+         CAUGHT: (8, 136), COPY: (PAGE, 0), OPENED: (8, 104), PART: (8 * len(TOLD), 0), FRAMES: (8 * len(TOLD), 0),
          PART_NOW: (8 * len(TOLD), 0), PART_LIST: (0, 40), PART_PAGE: (PAGE, 0)}
 
 
@@ -538,15 +546,20 @@ def hit(body):
     return Hit(*head[:4], head[4:20], head[20:20 + count], cpu, state, site, cpl, ident)
 
 
-Run = collections.namedtuple('Run', 'number tsc process linear frame rip cs_base cr0 efer cs copy cpu why stored cpl hash opens')
+Run = collections.namedtuple('Run', 'number tsc process linear frame rip cs_base cr0 efer cs copy cpu why stored cpl hash opens since')
+DEVICE = 5  # IpTrackWhy
 
 
 def runs(body):
-    """The IpTrackRecords, 128 bytes each, in an answer to CAUGHT."""
-    return [Run(*struct.unpack_from('<9Q3I3Bx32sQ', body, at)) for at in range(8, len(body), 128)]
+    """The IpTrackRecords, 136 bytes each, in an answer to CAUGHT."""
+    return [Run(*struct.unpack_from('<9Q3I3Bx32s2Q', body, at)) for at in range(8, len(body), 136)]
 
 
 def run_line(r, since=None, hz=None):
+    if r.why == DEVICE:  # nothing is known to have run there since, so there is no RIP and no mode
+        return (f'run {r.number} {WHY[DEVICE]} address={f"{r.linear:#x}" if r.linear else "?"} frame={r.frame:#x} process={r.process:#x} '
+                f'cpu={r.cpu} tsc={r.tsc}' + (f' at={(r.tsc - since) / hz:.6f}' if hz else '') + f' since={r.since} opens={r.opens} '
+                f'copy={r.copy} {down_name(r.stored, STORED)} sha256={r.hash.hex()}')
     bits = 64 if r.efer >> 10 & 1 and r.cs >> 9 & 1 else 32 if r.cs >> 10 & 1 else 16
     return (f'run {r.number} {down_name(r.why, WHY)} address={f"{r.linear:#x}" if r.linear else "?"} frame={r.frame:#x} rip={r.rip:#x} '
             f'process={r.process:#x} bits={bits} cpu={r.cpu} tsc={r.tsc}' + (f' at={(r.tsc - since) / hz:.6f}' if hz else '') +
@@ -554,32 +567,42 @@ def run_line(r, since=None, hz=None):
             f'sha256={r.hash.hex()}')
 
 
-Frame = collections.namedtuple('Frame', 'frame rip linear longest opens changed lost state')
+Frame = collections.namedtuple('Frame', 'frame rip linear longest opens changed lost state device')
 BLIND = 4  # IpTrackState
 
 
 def frames(body):
-    """The IpTrackFrames, 88 bytes each, in an answer to OPENED."""
-    return [Frame(*struct.unpack_from('<4Q3IB', body, at)) for at in range(8, len(body), 88)]
+    """The IpTrackFrames, 104 bytes each, in an answer to OPENED."""
+    return [Frame(*struct.unpack_from('<4Q3IB55xI', body, at)) for at in range(8, len(body), 104)]
 
 
 def frame_line(f, hz=None):
     return (f'may have missed address={f"{f.linear:#x}" if f.linear else "?"} frame={f.frame:#x} rip={f.rip:#x} opens={f.opens} '
-            f'changed={f.changed} longest={time_text(f.longest, hz)} lost={f.lost}' + (' cannot be copied' if f.state == BLIND else ''))
+            f'changed={f.changed} longest={time_text(f.longest, hz)} device={f.device} lost={f.lost}' +
+            (' cannot be copied' if f.state == BLIND else ''))
 
 
-Page = collections.namedtuple('Page', 'linear frame entry pages copy what rights shift')
+def between_looks(seen, hz=None):
+    """The limit of what is found of a device's writes, from the counts by their names."""
+    if seen['compared']:
+        yield (f'compared: longest time between two looks at a page {time_text(seen["gap"], hz)} with a copy, '
+               f'{time_text(seen["gap_hashed"], hz)} without one. What a device has written and replaced within that time can have run unseen')
+    elif seen['frames']:
+        yield 'compared: no page so far, so nobody knows whether a device has written into one that has run'
+
+
+Page = collections.namedtuple('Page', 'linear frame entry pages copy what rights shift changing')
 
 
 def pages(body):
     """The IpCopyRecords, 40 bytes each, in an answer to PART_LIST."""
-    return [Page(*struct.unpack_from('<4QI3Bx', body, at)) for at in range(0, len(body), 40)]
+    return [Page(*struct.unpack_from('<4QI4B', body, at)) for at in range(0, len(body), 40)]
 
 
 def page_line(r):
     rights = ''.join(name if r.rights & bit else '-' for bit, name in ((1, 'w'), (4, 'x'), (2, 'u')))
     return (f'page {down_name(r.what, WHAT)} address={r.linear:#x} frame={r.frame:#x} entry={r.entry:#x} pages={r.pages} '
-            f'size={1 << r.shift:#x} rights={rights} copy={r.copy}')
+            f'size={1 << r.shift:#x} rights={rights} copy={r.copy} changing={r.changing}')
 
 
 def part_line(told, hz=None):
@@ -587,7 +610,8 @@ def part_line(told, hz=None):
     moved = 'unknown' if t['moved'] == UNKNOWN else t['moved']
     return (f'part number={t["number"]} {down_name(t["end"], PART_END)} process={t["process"]:#x} from={t["from"]:#x} to={t["to"]:#x} '
             f'next={t["next"]:#x} records={t["records"]} kept={t["kept"]} zero={t["zero"]} absent={t["absent"]} refused={t["refused"]} '
-            f'moved={moved} tsc={t["tsc"]} closing={time_text(t["closing"], hz)} hold={time_text(t["hold"], hz)}')
+            f'compared={t["compared"]} changing={t["changing"]} moved={moved} tsc={t["tsc"]} closing={time_text(t["closing"], hz)} '
+            f'hold={time_text(t["hold"], hz)}')
 
 
 def on_line(size):
@@ -600,7 +624,7 @@ def part_path(folder, n, end='txt'):
 
 
 def read_part(folder, n):
-    """@return its first line, the numbers of its IpCopyTold by their names, [(name of WHAT, address, pages, copy)]."""
+    """@return its first line, the numbers of its IpCopyTold by their names, [(name of WHAT, address, pages, copy, changing)]."""
     try:
         with open(part_path(folder, n), encoding='ascii') as file:
             text = file.read()
@@ -612,10 +636,11 @@ def read_part(folder, n):
             row = dict(word.split('=') for word in some)
             if list(row) != PAGE_LINE:
                 raise ValueError(line)
-            rows.append((what, *(int(row[name], 0) for name in ('address', 'pages', 'copy'))))
-        copies = [copy for *_, copy in rows if copy]  # the store has them in the order of the list
+            rows.append((what, *(int(row[name], 0) for name in ('address', 'pages', 'copy', 'changing'))))
+        copies = [copy for *_, copy, _ in rows if copy]  # the store has them in the order of the list
         if list(told) != TOLD or len(rows) != told['records'] or not text.endswith('\n') or \
-                len(copies) != told['kept'] or copies != list(range(1, len(copies) + 1)):
+                len(copies) != told['kept'] or copies != list(range(1, len(copies) + 1)) or \
+                sum(changing for *_, changing in rows) != told['changing']:
             raise ValueError(head)
     except ValueError:
         raise Refused(f'{part_path(folder, n)} is not a whole list of this program: take a new folder') from None
@@ -720,7 +745,8 @@ def show(kind, body, address=0, since=None, hz=None):
         yield 'tracking nothing so far'
     elif kind == TRACKING:
         yield (f'tracking {down_name(w[2], ENDED)} id={w[0]} keeps={"last" if w[3] == KEEP_LAST else "first"} pages={w[4]} open={w[5]} ' +
-               ' '.join(f'{name}={time_text(value, hz) if name in ("longest", "spent") else value}' for name, value in zip(SEEN, w[6:])))
+               ' '.join(f'{name}={time_text(value, hz) if name in TICKS else value}' for name, value in zip(SEEN, w[6:])))
+        yield from between_looks(dict(zip(SEEN, w[6:])), hz)
     elif kind == CAUGHT:
         for r in runs(body):
             yield run_line(r, since, hz)
@@ -1013,6 +1039,8 @@ class Analyst:
         if last not in (None, '--last'):
             raise Refused('track: [--last]')
         self.show(TRACK, KEEP_LAST if last else KEEP_FIRST)
+        self.out('track: from now on each processor leaves the program at its interrupts, to look for what devices have written. The '
+                 'program can notice that in its own timing')
 
     def tracking(self):
         self.show(TRACKING)
@@ -1085,7 +1113,7 @@ class Analyst:
                  f'list={os.path.basename(path)} folder={folder}')
         state = self.still(state)  # it can have gone on, or ended, since
         seen = dict(zip(SEEN, state[6:]))
-        missing['left out, as what comes into open pages has half of the store'] = seen['skipped']
+        missing['left out, as what comes into open pages or from devices has half of the store'] = seen['skipped']
         for f in self.missed():
             if asked(f.linear):
                 self.out(frame_line(f, self.s.hz))
@@ -1095,9 +1123,16 @@ class Analyst:
             self.out(f'saved opened={seen["opened"]} changed={seen["changed"]}: a content can have been missed while one of these pages was open')
         if seen['kernel']:
             self.out(f'saved kernel={seen["kernel"]}: runs at CPL 0, which are counted and not copied')
+        if seen['device']:
+            self.out(f'saved device={seen["device"]}: a device wrote into pages that had run, and what it brought can have run before it was '
+                     'found')
+        for line in between_looks(seen, self.s.hz):
+            self.out(line)
         told = [f'{count} records {why}' for why, count in missing.items() if count]
         if seen['blind']:
             told.append(f'{seen["blind"]} pages that cannot be copied')
+        if seen['left']:
+            told.append(f'{seen["left"]} pages that were not compared at the end, as the time for it was over')
         if state[2] not in (0, ENDED.index('order'), ENDED.index('watch ended')):
             told.append(f'all behind its end: {down_name(state[2], ENDED)}')
         if told:
@@ -1186,7 +1221,7 @@ class Analyst:
                 got = self.fetch(folder, n, told, end)
                 at, to = told['next'], told['to']
                 if got < told['kept']:
-                    at = next(address for _, address, _, copy in rows if copy == got + 1)
+                    at = next(address for _, address, _, copy, _ in rows if copy == got + 1)
                     self.out(f'part {n} has only {got} of {told["kept"]} pages: that machine has made another copy since, or has started '
                              f'anew. The rest comes from another moment, in part {n + 1}')
                 elif told['end'] == PART_END.index('done'):
@@ -1286,15 +1321,18 @@ class Analyst:
 
     def copied(self, folder, count):
         """What is there, and what is missing."""
-        total, lines, files, unknown = collections.Counter(), collections.Counter(), 0, []
+        total, lines, files, unknown, once = collections.Counter(), collections.Counter(), 0, [], []
         parts = [read_part(folder, n) for n in range(1, count + 1)]
         for n, (_, told, rows) in enumerate(parts, 1):
             behind = parts[n][1]['from'] if n < count else 2**64  # the next part has all from there on, if this one is not whole
             files += pages_there(folder, n, told)
-            for what, address, size, _ in rows:
+            for what, address, size, _, changing in rows:
                 if address < behind:
                     total[what] += size
                     lines[what] += 1
+                    total['changing'] += changing
+            if told['compared'] < told['kept'] + told['zero']:
+                once.append((n, told['compared'], told['kept'] + told['zero']))
             if n > 1 and told['process'] and told['moved'] == UNKNOWN:
                 unknown.append(n)
         self.out(f'copied parts={count} pages={files} zero={total["zero"]} folder={folder}')
@@ -1302,6 +1340,12 @@ class Analyst:
             self.out(f'copied at {count} moments: pages of one part were in memory together, and of two parts nobody can say that')
         for n in unknown:
             self.out(same_process(n))
+        if total['changing']:
+            self.out(f'copied changing={total["changing"]}: pages that a device has written while they were copied. They can be half old, and '
+                     'one that the list has as zero was not zero any more at the end')
+        for n, compared, there in once:
+            self.out(f'part {n}: only {compared} of {there} pages were read twice, as the time of the hold was over. Of the others nobody '
+                     'can say whether a device has written them meanwhile')
         if total['absent']:
             self.out(f'missing absent={total["absent"]}: pages that are not present in the page tables, in {lines["absent"]} lines of the list. '
                      'They can still be in memory. If the entry of one names a frame, `frames` fetches that, at a later moment')
