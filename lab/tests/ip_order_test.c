@@ -228,6 +228,20 @@ static int check_line(void)
     return 0;
 }
 
+/** Behind whatever was done for the PC nothing is taken for as long as it has lasted, and no longer. */
+static int check_rest(void)
+{
+    static IpSerialLine l;
+    const uint64_t start = ~0ull - 100;                            /* the TSC wraps in the middle */
+    CHECK(!ip_serial_rests(&l, 0) && !ip_serial_rests(&l, 5000));
+    ip_serial_rest(&l, start, start + 150);
+    CHECK(ip_serial_rests(&l, start + 150) && ip_serial_rests(&l, start + 299));
+    CHECK(!ip_serial_rests(&l, start + 300) && !ip_serial_rests(&l, start + 100000));
+    ip_serial_rest(&l, start + 400, start + 400);
+    CHECK(!ip_serial_rests(&l, start + 400));
+    return 0;
+}
+
 static uint8_t body[8192];
 /** Read an answer from the line as the PC does. @return bytes of its body; -1: it is damaged. */
 static int read_answer(IpSerialAnswer *a, unsigned *kind, unsigned *number)
@@ -383,7 +397,7 @@ static int check_processes(void)
 int main(void)
 {
     if (check_orders() || check_between() || check_damage() || check_long() || check_line() || check_answers() ||
-        check_session() || check_bye() || check_processes()) return 1;
+        check_rest() || check_session() || check_bye() || check_processes()) return 1;
     puts("ip_order: whole orders come through, damaged ones do not, and a session has its end");
     return 0;
 }

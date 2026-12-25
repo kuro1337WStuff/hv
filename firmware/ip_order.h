@@ -47,6 +47,14 @@
  * A watch (ip_view.h) ends and stays as the sites do, and the tracking of written pages (ip_track.h) with
  * the watch. What it has caught stays until the next tracking begins, also behind the end of a session.
  *
+ * Half of the time is the guest's. Many orders close the gate of the nested map (ip_smp.h), for registers,
+ * a site, a watch or a copy, and no processor is in the guest meanwhile. The serial line is slow enough to
+ * keep them apart, another carrier need not be. So behind the work for an order, and behind the end of a
+ * session, nothing is taken from the PC for as long as that has lasted: ip_serial_rest(). What the PC
+ * sends meanwhile waits in the port, which has room for all that may come ahead, and an answer goes out as
+ * ever. Whoever carries orders out for another line has to ask ip_serial_rests() before he takes one. The
+ * orders by VMMCALL do not ask: only images for the bench have them.
+ *
  * Silence. With IpSerialSilence Bye ends the listening too. Then there is no exit that the machine
  * would not make anyway, and the port is looked at only at those. They are few: a Windows with nothing
  * to do was seen to exit about once in ten thousand calls of a program or less (trial 464), and one did
@@ -405,7 +413,14 @@ typedef struct {
                              *   asks for again */
     uint8_t refuses;        /**< the refusal is what goes out */
     uint8_t owes;           /**< an acknowledgement */
+    uint64_t rests;         /**< TSC: nothing is taken from the PC before it */
 } IpSerialLine;
+
+/** Something was done for the PC. The machine runs at least as long as that has lasted before the next.
+ * @param began,now values of the TSC around all of it, with whatever closes the gate. */
+static inline void ip_serial_rest(IpSerialLine *l, uint64_t began, uint64_t now) { l->rests = now + (now - began); }
+/** Has the machine still to run before anything is taken from the PC? */
+static inline int ip_serial_rests(const IpSerialLine *l, uint64_t now) { return (int64_t)(now - l->rests) < 0; }
 
 /** A byte has come.
  * @return 1: a frame has ended, and ip_serial_frame() has to follow. */
