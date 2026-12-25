@@ -9,10 +9,17 @@
  *  - the function's page in configuration space, 4 KiB, and the first IpNetRegisters bytes behind BAR 0
  *    (ip_net_registers()), both mapped uncached: ip_host_map() with IpMapWrite | IpMapUncached. All
  *    accesses are of 32 bits (p. 290), except those to configuration space;
- *  - IpNetRings, zeroed or not: ordinary memory, contiguous, on a page boundary, mapped one to one. The
- *    chip is told to snoop (p. 317), so write-back memory is right. No other address is ever given to it;
+ *  - IpNetRings, zeroed or not: contiguous, on a page boundary, mapped one to one, and write-back. The order
+ *    of a descriptor and its frame, and of a descriptor and the tail, rests on that type: no load passes an
+ *    earlier load, and no store an earlier one, the uncached ones included (AMD APM vol. 2, 24593 Rev. 3.46,
+ *    physical p. 665, rules a and g). From write-combining memory a frame could be read before its DD (rule b).
+ *    The chip is told to snoop (p. 317). No other address is ever given to it;
+ *  - an open way to memory: every bridge above lets through what the card starts, before the start. The chip
+ *    fetches descriptors as soon as there are any (p. 145). If a request comes back as unsupported or aborted, it
+ *    also reports a completion time-out, which "can bring down the operating system" (SU p. 18, erratum 16). That
+ *    a closed bridge answers so is from memory. See ip_net_above.h;
  *  - a measured clock (ip_clock.h).
- * All of it from ip_net_start() until ip_net_stop() has returned, also if the start failed.
+ * All of it from ip_net_start() until ip_net_stop() has returned NULL, also if the start failed.
  * Nobody else may use the port: the firmware's driver has left it, and the guest does not reach it.
  * One processor at a time; there is no lock here.
  *
@@ -26,8 +33,8 @@
  *  - Wake on LAN (p. 270, 371, 372). A reset loads WUC.APME from the NVM again, so ip_net_stop() does it too;
  *  - ASPM at the chip's end of the link: SU p. 22, errata 24 and 25. Erratum 20 (SU p. 20) asks for L0s
  *    off at the port above. It was reported for ports of Intel's 5 Series chipset; the failures "do not occur
- *    on all PCIe switch ports".
- *    That port is not the driver's: the caller has to see to it.
+ *    on all PCIe switch ports". That port is not the driver's: the caller sees to it with ip_net_l0s()
+ *    (ip_net_above.h).
  * What stays as it was found: the PCIe completion time-out of 21 to 42 ms (GCR bit 31, p. 316), which is on
  * unless somebody has switched it off. Where a completion may take longer than 21 ms the chip sends its request
  * again, and SU p. 12 asks for the time-out to be off. Whether a PC is such a system has not been measured.
@@ -101,6 +108,7 @@ typedef struct {
     uint32_t errors;   /**< frames dropped with a bit of IP_NET_BAD */
     uint32_t spans;    /**< dropped, as they did not fit into one place */
     uint32_t lengths;  /**< dropped: empty, or longer than IpNetFrame */
+    const char *left;  /**< what the last ip_net_stop() has said */
     uint8_t mac[6];    /**< the card's own address, from its NVM; valid behind a start that succeeded */
 } IpNet;
 
@@ -207,18 +215,19 @@ static inline int ip_net_command(const IpNet *n, uint32_t master)
 }
 
 /** End every transfer, then reset the chip (p. 299). Configuration space stays (p. 64), the PHY too (p. 65).
- * If the function may not start transfers any more there is nothing to wait for (p. 37).
+ * The chip is asked for open transfers also where the command register forbids new ones: p. 299 wants that before
+ * each reset, and what ip_net_stop() says rests on the answer. It is STATUS bit 19 at 0 (p. 37, 300; p. 297 says
+ * that the bit "is set" then, against both).
  * @return NULL; "NET MASTER": transfers are still open, and the reset was done; "NET RESET": it does not end;
  *         "NET NVM": the card does not finish reading its NVM. */
 static inline const char *ip_net_reset(const IpNet *n)
 {
     const char *why = 0;
     IP_NET_WRITE(n, IpNetImc, IpNetCauses);
-    if (IP_NET_PCI_READ(n->config, 4) & 4) {
-        IP_NET_WRITE(n, IpNetCtrl, IP_NET_READ(n, IpNetCtrl) | IpNetNoMaster);
-        if (!ip_net_wait(n, IpNetStatus, IpNetMasters, 0, IpNetMost)) why = "NET MASTER";
-        (void)ip_net_command(n, 0);
-    }
+    /* Without RST: behind a reset that has not ended it still reads as 1, and a written 1 begins another (p. 298). */
+    IP_NET_WRITE(n, IpNetCtrl, (IP_NET_READ(n, IpNetCtrl) & ~(uint32_t)IpNetReset) | IpNetNoMaster);
+    if (!ip_net_wait(n, IpNetStatus, IpNetMasters, 0, IpNetMost)) why = "NET MASTER";
+    (void)ip_net_command(n, 0);
     /* The packet buffers as at power-on: 20 of 40 KB to receive. The two registers outlive the reset and take
      * effect with it, and they have to fit together (p. 313, 420). */
     IP_NET_WRITE(n, IpNetPba, 20);
@@ -288,7 +297,7 @@ static inline void ip_net_give(IpNet *n, uint32_t i)
  * @param config    the function's page in configuration space.
  * @param registers BAR 0, mapped for IpNetRegisters bytes; see ip_net_registers().
  * @return NULL, or the name of the stop, and then the chip has none of our addresses in use once
- *         ip_net_stop() has returned:
+ *         ip_net_stop() has returned NULL:
  *         "NET CARD"       another chip than 8086h:10D3h;
  *         "NET BAR"        `registers` is not where BAR 0 is, or the card lost it on its way to D0;
  *         "NET RINGS"      the memory is not on a page boundary;
@@ -307,6 +316,7 @@ static inline const char *ip_net_start(IpNet *n, uint64_t config, uint64_t regis
     n->rings = rings;
     n->clock = clock;
     n->in = n->out = n->sent = n->inside = n->errors = n->spans = n->lengths = 0;
+    n->left = 0;
     if (IP_NET_PCI_READ(config, 0) != 0x10d38086u) return "NET CARD"; /* p. 264 */
     if ((uintptr_t)rings & 0xfff) return "NET RINGS";
 
@@ -368,16 +378,17 @@ static inline const char *ip_net_start(IpNet *n, uint64_t config, uint64_t regis
         ip_net_give(n, i);
         rings->out[i].at = rings->out[i].rest = 0;
     }
-    /* Receiving (p. 83). A descriptor is to be written back at once. With RDTR 0 every frame is reported
-     * without a delay (p. 338), and used descriptors are written back before that (p. 145). The threshold of
-     * one descriptor asks for the same, but p. 339 says that it counts only with timers that are not 0. */
+    /* Receiving (p. 83). A descriptor is to be written back as soon as it is used: the threshold is one. It counts
+     * only if both timers are not 0 (p. 339), and a timer that ends writes back what is left (p. 145). So both
+     * have their least value, 1.024 us. RDTR 0 would report each frame at once (p. 338), but p. 148 calls the
+     * timer "always disabled" then, and a single frame might wait in the chip for the next one. */
     const uint64_t in = (uint64_t)(uintptr_t)rings->in, out = (uint64_t)(uintptr_t)rings->out;
     IP_NET_WRITE(n, IpNetRdbal, (uint32_t)in);
     IP_NET_WRITE(n, IpNetRdbah, (uint32_t)(in >> 32));
     IP_NET_WRITE(n, IpNetRdlen, (uint32_t)sizeof rings->in);
     IP_NET_WRITE(n, IpNetRdh, 0);
-    IP_NET_WRITE(n, IpNetRdtr, 0);
-    IP_NET_WRITE(n, IpNetRadv, 0);
+    IP_NET_WRITE(n, IpNetRdtr, 1);
+    IP_NET_WRITE(n, IpNetRadv, 1);
     IP_NET_WRITE(n, IpNetRxdctl, 1 << 24 | 1 << 16);
     /* Sending (p. 83, 84). A descriptor is written back at once: no threshold, RS set, IDE not (p. 162). */
     IP_NET_WRITE(n, IpNetTdbal, (uint32_t)out);
@@ -474,14 +485,17 @@ static inline void ip_net_send(IpNet *n, uint32_t bytes)
 }
 
 /** Stop the chip: no transfer, no ring, no wake-up. Its interrupts stay off in the command register too.
- * Frames that it has not sent yet are lost. Two or three IpNetMost at the longest. Behind it the memory of
- * the rings is the caller's again, also where the chip did not answer: bus mastering is off, and from then
- * on it "must not issue master accesses" (p. 37). */
-static inline void ip_net_stop(IpNet *n)
+ * Frames that it has not sent yet are lost. Two or three IpNetMost at the longest.
+ * @return NULL: the memory of the rings is the caller's again. The chip has said that no request of its own is
+ *         pending (p. 37), or it never got an address. Otherwise the name of what failed, one of ip_net_reset(),
+ *         "NET NO ANSWER" or "NET COMMAND", and the chip may still read and write the rings: nobody else may use
+ *         that memory until the machine is reset. A second call says the same and touches nothing. */
+static inline const char *ip_net_stop(IpNet *n)
 {
-    if (!n->registers) return;
-    if (IP_NET_READ(n, IpNetStatus) != ~0u) (void)ip_net_reset(n);
-    (void)ip_net_command(n, 0);
+    if (!n->registers) return n->left;
+    n->left = IP_NET_READ(n, IpNetStatus) == ~0u ? "NET NO ANSWER" : ip_net_reset(n);
+    if (!ip_net_command(n, 0) && !n->left) n->left = "NET COMMAND";
     n->registers = 0;
+    return n->left;
 }
 #endif
