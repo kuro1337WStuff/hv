@@ -98,6 +98,30 @@ static int check_verdict(void)
     return 0;
 }
 
+#if HV_IP_SCREEN
+/** The two sentences behind a failed INT1. The first one clears the other kinds, so it must not come while
+ * one of them can still fail; the second one is for an INT1 that is missing, not for any other failure of it. */
+static int check_says(void)
+{
+    const uint32_t last = DlKinds - 1;
+    const char *cleared = dl_fail_says(last, 1, DlChain - 1, 1, 0), *known = dl_fail_says(last, 1, DlChain - 1, 1, 1);
+    CHECK(DlKinds - 1 == 9 && cleared && strstr(cleared, "THE OTHER 9 KINDS") && strstr(cleared, "ONLY INT1 FAILED"));
+    CHECK(known && strstr(known, "A LOST INT1") && !dl_fail_says(last, 1, DlChain - 1, 1, 2));
+    CHECK(dl_fail_says(last, 1, 0, 1, 1) == known); /* none of the chain arrived */
+    for (unsigned line = 0; line < 3; ++line) {
+        for (uint32_t kind = 0; kind < last; ++kind) CHECK(!dl_fail_says(kind, 1, DlChain - 1, dl_kind[kind].vector, line));
+        CHECK(!dl_fail_says(last, 0, DlChain - 1, 1, line)); /* a processor is not through with the others */
+    }
+    /* A wrong frame, one too many, and another event in its place: INT1 failed, but it was not lost. */
+    static const struct { uint32_t count; uint64_t vector; } other[] = {{DlChain, 1}, {DlChain + 1, 1}, {DlChain - 1, 13}};
+    for (unsigned i = 0; i < sizeof other / sizeof other[0]; ++i) {
+        CHECK(dl_fail_says(last, 1, other[i].count, other[i].vector, 0) == cleared);
+        CHECK(!dl_fail_says(last, 1, other[i].count, other[i].vector, 1));
+    }
+    return 0;
+}
+#endif
+
 /** Any stack address of a block leads to its start, and block 1 begins behind the chains. */
 static int check_memory(void)
 {
@@ -136,6 +160,9 @@ static int check_descriptors(void)
 int main(void)
 {
     if (check_chains() || check_kinds() || check_frames() || check_verdict() || check_memory() || check_descriptors()) return 1;
+#if HV_IP_SCREEN
+    if (check_says()) return 1;
+#endif
     puts("ip_fixture_delivery: chains, frames, blocks, descriptors, verdict");
     return 0;
 }

@@ -45,12 +45,9 @@ __declspec(noreturn) static void fail(const DlCpu *me, const char *name, uint64_
     field(":WRONG=", me->wrong); field(":VECTOR=", vector); field(":RIP=", rip);
     field(":START=", me->frame[0]); field(":DR6=", me->dr6);
     ip_say("\r\n");
-#if HV_IP_SCREEN /* for the picture: what this end leaves open and what not */
-    if (me->kind == DlKinds - 1 && others == (long)cpus) {
-        ip_say("IP:DELIVERY:THE OTHER 9 KINDS ARRIVED ONCE ON EVERY PROCESSOR. ONLY INT1 FAILED.\r\n");
-        if (me->count < DlChain && vector == 1)
-            ip_say("IP:DELIVERY:A LOST INT1 IS KNOWN TO BE POSSIBLE: APM 24593 REV. 3.46, PAGES 712 AND 1004.\r\n");
-    }
+#if HV_IP_SCREEN
+    const char *says;
+    for (unsigned i = 0; (says = dl_fail_says(me->kind, others == (long)cpus, me->count, vector, i)) != 0; ++i) ip_say(says);
 #endif
     stop(name);
 }

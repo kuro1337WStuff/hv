@@ -539,6 +539,9 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     if (!why) why = ask_state(&live);
     if (!why) why = look_steady();
 #if HV_IP_SCREEN
+    /* The program's first text through the firmware. Nothing says that it leaves the mode of the screen
+     * alone (UEFI p. 500), so it comes before the first look and not between the two. */
+    screen("HV:IP: looking for the screen\r\n");
     static IpScreen screens;
     if (!why) why = screens_find(memory.pat, &screens, 1);
 #endif

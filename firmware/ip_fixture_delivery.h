@@ -116,6 +116,22 @@ static inline const char *dl_verdict(uint32_t count, uint32_t wrong)
 {
     return count < DlChain ? "DELIVERY LOST" : count > DlChain ? "DELIVERY TWICE" : wrong ? "DELIVERY FRAME" : 0;
 }
+#if HV_IP_SCREEN
+/** For the picture: what a failure leaves open and what not. Only INT1, the last kind, has something to say,
+ * and only if every processor is through with the others.
+ * @param through 1: all processors have run all kinds but the last one.
+ * @param vector  that arrived, or that of the kind if one is missing.
+ * @param line    from 0 on.
+ * @return a line with its end; NULL: there is no such line. */
+static inline const char *dl_fail_says(uint32_t kind, int through, uint32_t count, uint64_t vector, unsigned line)
+{
+    if (kind != DlKinds - 1 || !through) return 0;
+    if (line == 0) return "IP:DELIVERY:THE OTHER 9 KINDS ARRIVED ONCE ON EVERY PROCESSOR. ONLY INT1 FAILED.\r\n";
+    if (line == 1 && count < DlChain && vector == 1)
+        return "IP:DELIVERY:A LOST INT1 IS KNOWN TO BE POSSIBLE: APM 24593 REV. 3.46, PAGES 712 AND 1004.\r\n";
+    return 0;
+}
+#endif
 
 /* ---- memory ---- */
 /** The block of a processor. It is aligned to its size, so a handler finds it by its stack. */
