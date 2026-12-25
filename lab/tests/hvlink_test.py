@@ -548,6 +548,16 @@ class LinkTest(Made):
             code, _, told = self.main(line, '--wait', '5', '--log', os.devnull, 'quiet')
             self.assertEqual((code, line.guest.done.count(bye), 'still listens' in told), (want, byes, want == 2), times)
 
+    def test_last_line_counts_the_gaps(self):
+        """Text that never came must not look like a whole log, also when the program fails."""
+        for command, want in (('state', 0), ('arm', 1)):
+            line = Machine(KEY)
+            state = self.session(line).state
+            at = state.log
+            line.come = [packet(KEY, l.LOG, at, b'one\r\n'), packet(KEY, l.LOG, at + 12, b'two\r\n'), packet(KEY, l.LOG, at + 20, b'three\r\n')]
+            code, lines, _ = self.main(line, '--wait', '5', '--log', os.devnull, command)
+            self.assertEqual((code, lines[-1]), (want, 'log gaps=2 missing=10'), command)
+
     # ---- hvorder.py ----
     def test_name_of_the_link(self):
         """link:FILE takes the file of the medium, and one that is wrong is told at once."""
@@ -835,8 +845,8 @@ class BothEndsTest(Made):
         self.assertEqual(code, 0, lines)
         self.assertEqual(lines[1:3], [f'found my calls.exe process={PROCESS:#x} base={BASE:#x}', 'arm site=0 id=4'])
         self.assertTrue(any(line.startswith('record site=0') for line in lines))
-        self.assertRegex(lines[-2], '^state session=1 .* busy=11 shape=12 forged=13 old=14$')  # the last three are of packets
-        self.assertEqual(lines[-1], 'state here shape=0 forged=0 late=0 seen=0 old_key=0')
+        self.assertRegex(lines[-3], '^state session=1 .* busy=11 shape=12 forged=13 old=14$')  # the last three are of packets
+        self.assertEqual(lines[-2:], ['state here shape=0 forged=0 late=0 seen=0 old_key=0', 'log gaps=0 missing=0'])
         self.assertIn((h.ARM, PROCESS, BASE + 0x1080, 3), hv.guest.done)
         self.assertEqual([order for order in hv.guest.done if order[0] in (h.HELLO, h.BYE, h.RESUME)],
                          [(h.HELLO,), (h.BYE, h.KEEP), (h.RESUME,), (h.BYE, 0)])

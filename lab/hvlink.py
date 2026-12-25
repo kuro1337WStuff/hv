@@ -7,7 +7,7 @@ its main(). Standard library only.
 What comes from the cable is not trusted. A packet counts only with a right HMAC, and then only
   Answer   with the counter of the order that is open now;
   Log      at a position that was not seen yet. What is missing before it is named in the text:
-           HVLINK:LOG:MISSING=<characters>:AT=<position>;
+           HVLINK:LOG:MISSING=<characters>:AT=<position>, and counted in Session.gaps and Session.missing;
   Key      if it was not in use before the good one. A new one is a candidate, beside the good one, until
            an Answer under it has come: a Key proves nothing about its sender, and one that somebody else
            has sent must not cost the good one. Text of the log under a candidate waits for that Answer.
@@ -219,6 +219,7 @@ class Session:
         self.early = []              # packets with text under a candidate
         self.open, self.parts, self.whole = None, {}, None  # counter of the open order; its answer
         self.dropped = dict.fromkeys(('shape', 'forged', 'late', 'seen', 'old key'), 0)
+        self.gaps = self.missing = 0  # in the log, and their characters
 
     # ---- what comes ----
     def _hear(self):
@@ -290,6 +291,8 @@ class Session:
         if position < self.state.log:
             return 'seen'
         if position > self.state.log:
+            self.gaps += 1
+            self.missing += position - self.state.log
             self._text(f'\r\nHVLINK:LOG:MISSING={position - self.state.log}:AT={self.state.log}\r\n'.encode())
         self.state.log = position + len(body)  # in the file with the next order, or at the end
         self._text(body)

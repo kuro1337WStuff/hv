@@ -125,6 +125,10 @@ network cable it keeps the log and the answers in the same form, and never the k
 forged=, those without the right HMAC; old=, those with a counter from before. Its second line counts what
 this program has dropped. Only somebody else on the cable makes forged ones, or a key of another start.
 
+By the network cable the last line of all is `log gaps=N missing=N`: how many times text of the log is missing
+that came to this program too late or not at all, and its characters. Each place is named in the log itself,
+HVLINK:LOG:MISSING=. What is missing behind the last text nobody can count. The exit code does not say it.
+
 Exit code: 0; 1 an order was refused or a command failed; 2 nobody has answered, the line is gone, nothing
 shows that `quiet` was carried out, or --log, --raw or --state cannot be written. A line that goes away behind `quiet`
 is no failure, if the answer or the log has said that the order was carried out: then the code is that of what
@@ -406,7 +410,7 @@ class Session:
         self.window, self.number, self.last = 1, 0, 0.0
         self.version = self.cpus = self.hz = self.tsc = self.exits = None
         self.on = self.kept = False  # kept: there are sites that wait for the next session
-        self.dropped = {}  # of hvlink.py
+        self.dropped, self.gaps = {}, None  # of hvlink.py
 
     def _hear(self, sent=0):
         data = self.link.read()
@@ -1514,6 +1518,8 @@ def main(argv=None):
             if file:
                 with contextlib.suppress(OSError):  # each write was flushed, so this one was told above
                     file.close()
+        if session and session.gaps is not None:
+            print(f'log gaps={session.gaps} missing={session.missing}', flush=True)
     return code
 
 

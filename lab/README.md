@@ -888,7 +888,7 @@ The hypervisor listens from the start, so `hvorder.py` can come and go. The pric
 
 The port has to be one that carries bytes both ways: a serial cable, `tcp:host:port`, or the named pipe of a virtual machine. A virtual port that writes to a file only shows the log.
 
-`link:FILE --state FOLDER` in the place of the port takes a network cable between the two machines, for an image that takes its orders in packets. FILE is the text file with the addresses that also stands on the medium of that machine as `hvlink.txt` (`firmware\ip_link_file.h`). That machine sends its key once, at its start and before Windows runs, so `hvorder.py` has to wait for it then; FOLDER keeps the key for the next time. So far only images for tests without an operating system take packets.
+`link:FILE --state FOLDER` in the place of the port takes a network cable between the two machines, for an image that takes its orders in packets. FILE is the text file with the addresses that also stands on the medium of that machine as `hvlink.txt` (`firmware\ip_link_file.h`). That machine sends its key once, at its start and before Windows runs, so `hvorder.py` has to wait for it then; FOLDER keeps the key for the next time. Its last line, `log gaps=N missing=N`, says how often text of the log is missing. So far only images for tests without an operating system take packets.
 
 `lab\guest\build_hvcalls.cmd` builds `build\hvcalls.exe` for a test in Windows. It gives no order and knows of no hypervisor: it calls one exported function with consecutive numbers and prints how many calls it has made. The hits of a site at `target`, less the interrupted ones, have to be the calls since it was armed, and RCX in the records has to count up.
 
