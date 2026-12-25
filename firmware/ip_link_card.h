@@ -13,8 +13,10 @@
  *       drivers that hold it behind connect_all()
  *
  * What this does not do: the guest finds no such card, as its configuration space is hidden (ip_pci_hide.h), but the
- * range of BAR 0 is closed to it only with HV_IP_LINK (ip_shut.h). And erratum 20 of the chip (ip_net_82574.h) asks
- * for L0s off at some ports above it; nobody looks at that here.
+ * range of BAR 0 is closed to it only with HV_IP_LINK (ip_shut.h). Behind BAR 0 is the chip's packet buffer too, and
+ * it can be read there, from 10000h to 19FFFh (DS p. 297, 420). No page says how long a frame that was sent stays in
+ * it: without HV_IP_LINK a guest that knows the place may find the one with the key. And erratum 20 of the chip
+ * (ip_net_82574.h) asks for L0s off at some ports above it; nobody looks at that here.
  *
  * "p." is a physical page of UEFI 2.11, "DS p." one of Intel's data sheet 317694 Rev. 3.4. */
 #ifndef HV_IP_LINK_CARD_H
