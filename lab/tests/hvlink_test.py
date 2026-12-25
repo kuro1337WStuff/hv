@@ -128,6 +128,25 @@ class Guest(Board):
         return got
 
 
+class Machine(Paper):
+    """A hypervisor with this key behind a cable without harm. An order under another key gets no answer."""
+
+    def __init__(self, key):
+        super().__init__()
+        self.key, self.guest = key, Guest()
+
+    def send(self, data):
+        self.sent.append(data)
+        if data[33] == l.ORDER and hmac.digest(self.key, data[32:], 'sha256') == data[:32]:
+            kind, *rest = struct.unpack(f'<{(len(data) - 48) // 8}Q', data[48:])
+            got = self.guest.order(kind, *rest)
+            whole = answer(h.REFUSED, bytes([kind]) + got.encode()) if isinstance(got, str) else answer(kind, got)
+            self.come.append(packet(self.key, l.ANSWER, counter_of(data), whole))
+
+    def close(self):
+        pass
+
+
 class Hypervisor:
     """ip_link_test.c as a program: the records are explained there."""
 
@@ -238,13 +257,16 @@ class Cable:
         heapq.heappush(self.way, (self.clock.now + late, self.number, to_hv, frame))
 
     def _damage(self, frame, to_hv):
-        """In the frame, where a sum may find it, or in the packet, with all sums right."""
+        """In the frame, where a sum may find it, or in the packet, with all sums right. Never in the sender's
+        hardware address: only the FCS is over that, and a chip drops such a frame. Here it would come through,
+        and the answers to that order would all go to the wrong address."""
         r = self.random
         whole = r.random() < 0.5
         data = bytearray(frame if whole else frame[42:])
         how = r.randrange(3)
         if how == 0:
-            data[r.randrange(len(data))] ^= 1 << r.randrange(8)
+            at = r.randrange(len(data))
+            data[at + 6 if whole and 6 <= at < 12 else at] ^= 1 << r.randrange(8)
         elif how == 1:
             del data[r.randrange(len(data)):]
         else:
@@ -270,6 +292,7 @@ class Made(unittest.TestCase):
         state = l.State(self.place)
         if key and not state.key:
             state.take_key(key)
+            state.prove(key)
         return l.Session(h, link, state, self.log.extend, raw)
 
 
@@ -278,10 +301,11 @@ class LinkTest(Made):
     def test_state_is_kept(self):
         state = l.State(self.place)
         self.assertEqual((state.key, state.counter), (None, 0))
-        self.assertTrue(state.take_key(KEY))
+        self.assertTrue(state.take_key(KEY) and state.take_key(NEXT))
+        state.prove(KEY)  # NEXT has come behind it: that machine may have started once more
         first = state.count()
         again = l.State(self.place)
-        self.assertEqual((again.key, again.counter), (KEY, first))
+        self.assertEqual((again.key, again.new, again.counter), (KEY, [NEXT], first))
         self.clock.now -= 500  # the clock was set back
         self.assertEqual(again.count(), first + 1)
         self.clock.now += 1000  # the file is an old copy: the clock is ahead of all that was sent
@@ -303,40 +327,121 @@ class LinkTest(Made):
         with mock.patch.object(l, 'sys', types.SimpleNamespace(version_info=(3, 12, 3))), self.assertRaises(OSError):
             l.State(self.place + '2')
 
+    def test_damaged_file(self):
+        state = l.State(self.place)
+        state.take_key(KEY)
+        whole = pathlib.Path(state.path).read_text()
+        for text in ('', whole[:40], '\0' * len(whole), '[]', '{}', whole.replace(KEY.hex(), 'no key')):
+            pathlib.Path(state.path).write_text(text)
+            try:
+                with self.assertRaisesRegex(OSError, 'damaged', msg=text):
+                    l.State(self.place)
+            except (ValueError, KeyError, TypeError) as error:
+                self.fail(f'{text!r}: {error!r}')
+
+    @unittest.skipUnless(os.name == 'nt', 'elsewhere a file that is open can be replaced')
+    def test_file_held_open(self):
+        """Another program has the file open: for a moment, and for good."""
+        state = l.State(self.place)
+        state.take_key(KEY)
+        waits = []
+        with open(state.path) as held:
+            def wait(seconds):
+                waits.append(seconds)
+                if len(waits) == 3:
+                    held.close()
+
+            self.clock.sleep = wait
+            try:
+                number = state.count()
+            except OSError as error:
+                self.fail(f'given up after {len(waits)} waits: {error}')
+        self.assertEqual((len(waits), l.State(self.place).counter), (3, number))
+        del waits[:]
+        with open(state.path), self.assertRaisesRegex(OSError, 'could not be stored'):
+            state.count()
+        self.assertEqual((len(waits), state.counter, l.State(self.place).counter), (l.HELD - 1, number, number))
+
     def test_key(self):
         line = Paper(packet(KEY, l.KEY, 0, KEY), packet(KEY, l.KEY, 0, KEY))
         in_file = []
-        line.reply = lambda data: in_file.append(l.State(self.place).key) or ()
+        line.reply = lambda data: in_file.append(l.State(self.place).new) or ()
         session = self.session(line, key=None)
         session._hear()
-        self.assertEqual((line.sent, in_file), ([l.seal(KEY, l.READY, 0)] * 2, [KEY] * 2))  # stored before it is told
+        self.assertEqual((line.sent, in_file), ([l.seal(KEY, l.READY, 0)] * 2, [[KEY]] * 2))  # stored before it is told
+        self.assertEqual((session.state.key, session.state.new), (None, [KEY]))
+
+        line = session.link = Machine(KEY)
+        session.begin(5)
+        self.assertEqual((l.State(self.place).key, line.guest.done), (KEY, [(h.STATE,), (h.HELLO,)]))
         session.state.log = 77
-        line.come = [packet(KEY, l.KEY, 0, KEY)]  # twice: nothing begins anew
-        session.anew = False
+        line.come = [packet(KEY, l.KEY, 0, KEY)]  # the good one once more: nothing begins anew
         session._hear()
-        self.assertEqual((session.anew, session.state.log), (False, 77))
-        line.come = [packet(NEXT, l.KEY, 0, NEXT)]
+        self.assertEqual((line.sent[-1], session.anew, session.on, session.state.new, session.state.log),
+                         (l.seal(KEY, l.READY, 0), False, True, [], 77))
+
+        line.key, line.guest = NEXT, Guest()  # that machine starts anew
+        line.come = [packet(NEXT, l.KEY, 0, NEXT), packet(NEXT, l.LOG, 0, b'early\r\n')]
         session._hear()
-        self.assertEqual((session.anew, session.state.key, session.state.log), (True, NEXT, 0))
+        self.assertEqual((session.anew, session.state.key, session.state.log, bytes(self.log)), (False, KEY, 77, b''))
+        with self.assertRaisesRegex(h.Nobody, 'started anew'):
+            session.ask(h.ARM, 1, 2, 3)
+        self.assertEqual((session.on, session.state.key, session.state.log, bytes(self.log)), (False, NEXT, 7, b'early\r\n'))
+        self.assertEqual((l.State(self.place).key, line.guest.done), (NEXT, [(h.STATE,)]))
         for one in (session, self.session(line)):  # an old one, also behind a new start of this program
             sent = len(line.sent)
             line.come = [packet(KEY, l.KEY, 0, KEY)]
             one._hear()
-            self.assertEqual((one.state.key, one.dropped['old key'], len(line.sent)), (NEXT, 1, sent))
+            self.assertEqual((one.state.key, one.state.new, one.dropped['old key'], len(line.sent)), (NEXT, [], 1, sent))
         line.come = [packet(KEY, l.KEY, 0, WRONG), packet(WRONG, l.KEY, 0, WRONG[:31]), packet(WRONG, l.KEY, 0, WRONG + b'0')]
         session._hear()
-        self.assertEqual((session.state.key, session.dropped['forged'], session.dropped['shape']), (NEXT, 1, 2))
+        self.assertEqual((session.state.key, session.state.new, session.dropped['forged'], session.dropped['shape']), (NEXT, [], 1, 2))
+
+    def test_forged_key(self):
+        """A Key packet of somebody else, from the hypervisor's address and port, in a good session. It has a
+        good HMAC, for that is made with the key inside it. So has an Answer under it, but whoever does not
+        see the cable does not know the counter."""
+        forged = [packet(WRONG, l.KEY, 0, WRONG), packet(WRONG, l.ANSWER, 1, answer(h.STATE, bytes(72)))]
+        line = Machine(KEY)
+        session = self.session(line)
+        session.begin(5)
+        line.come = [*forged]
+        session._hear()
+        try:
+            self.assertEqual(h.words(session.ask(h.ARM, 1, 2, 3)), (0, 4))
+            line.come = [*forged]
+            session._hear()
+            session.begin(5)
+            line.come = [*forged]
+            session._hear()
+            session = self.session(line)  # this program is started again
+            self.assertEqual((session.state.key, session.state.new), (KEY, [WRONG]))
+            session.begin(5, h.RESUME)
+        except h.Nobody as error:
+            self.fail(f'the good key is lost: {error}')
+        self.assertEqual((session.state.new, line.guest.done), ([], [(h.HELLO,), (h.ARM, 1, 2, 3), (h.HELLO,), (h.RESUME,)]))
+
+        for before, behind in ((forged, []), ([], forged)):  # nor does it cost the real one of the next start
+            line.key, line.guest = bytes([len(before)]) * 32, Guest()
+            line.come = [*before, packet(line.key, l.KEY, 0, line.key), *behind]
+            session._hear()
+            with self.assertRaisesRegex(h.Nobody, 'started anew'):
+                session.ask(h.ARM, 1, 2, 3)
+            session.begin(5)
+            self.assertEqual((session.state.key, session.state.new, line.guest.done), (line.key, [], [(h.STATE,), (h.HELLO,)]))
 
     def test_new_key_ends_the_order(self):
-        """That machine knows nothing of an order from before: it ends at once and is not sent again."""
-        line = Paper(reply=lambda data: [packet(NEXT, l.KEY, 0, NEXT)] if data[33] == l.ORDER else ())
+        """That machine knows nothing of an order from before: it ends with the proof, and is not sent under
+        the new key."""
+        line = Machine(NEXT)
         session = self.session(line)
+        line.come = [packet(NEXT, l.KEY, 0, NEXT)]
         before = self.clock.now
         for _ in range(2):  # the open one, and the next one without begin()
             with self.assertRaisesRegex(h.Nobody, 'started anew'):
                 session.ask(h.ARM, 1, 2, 3)
-        self.assertLess(self.clock.now - before, l.REPEAT)
-        self.assertEqual([data[33] for data in line.sent], [l.ORDER, l.READY])
+        self.assertLess(self.clock.now - before, 2 * l.REPEAT)
+        self.assertEqual(line.guest.done, [(h.STATE,)])
 
     def test_nothing_goes_out_that_is_not_stored(self):
         line = Paper()
@@ -353,8 +458,36 @@ class LinkTest(Made):
             line.come = [packet(NEXT, l.KEY, 0, NEXT)]
             with self.assertRaises(OSError):
                 session._hear()
-        self.assertEqual((len(line.sent), session.state.key, vars(l.State(self.place))), (1, KEY, before))
+        self.assertEqual((len(line.sent), vars(session.state), vars(l.State(self.place))), (1, before, before))
         self.assertGreater(before['counter'], kept.counter)
+
+    def test_full_disk(self):
+        """From some moment on nothing can be stored. No other order goes out then, but what ends the session
+        does, hvorder.py tells it, and the next program has a higher counter."""
+        replace = os.replace
+        for commands, full, rest in ((('state', 'processors'), (h.STATE,), [(h.BYE, 0)]),
+                                     (('state',), (h.STATE,), [(h.BYE, 0)]),
+                                     (('leave --keep 1', 'state'), (h.BYE, h.KEEP), [(h.HELLO,), (h.BYE, 0)])):
+            line, told = Machine(KEY), io.StringIO()
+            state = self.session(line).state
+
+            def store(new, path):
+                if full in line.guest.done:
+                    raise OSError(28, 'No space left on device')
+                replace(new, path)
+
+            with mock.patch.object(l.os, 'replace', store), mock.patch.object(h, 'open_link', lambda name: line), \
+                    mock.patch.object(h, 'Session', lambda link, text, raw: l.Session(h, link, state, text, raw)), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(told):
+                try:
+                    code = h.main(['x', '--wait', '5', '--log', os.devnull, *commands])
+                except OSError as error:
+                    self.fail(f'{commands}: out of main(): {error}')
+            self.assertEqual((code, line.guest.on, line.guest.done), (2, False, [(h.HELLO,), full, *rest]), commands)
+            self.assertIn('could not be stored', told.getvalue())
+            counters = [counter_of(data) for data in line.sent]
+            self.assertEqual(counters, sorted(set(counters)))
+            self.assertGreater(l.State(self.place).count(), counters[-1])
 
     # ---- answers ----
     def test_answer_in_pieces(self):
@@ -433,6 +566,9 @@ class LinkTest(Made):
         session._hear()
         self.assertEqual(bytes(self.log), b'one\r\ntwo\r\n\r\nHVLINK:LOG:MISSING=4294967293:AT=10\r\nfar\r\n')
         self.assertEqual((session.dropped['seen'], session.dropped['forged'], line.sent), (2, 1, []))  # nothing is acknowledged
+        raw = io.BytesIO()  # what looks like a frame there is none
+        self.session(Paper(packet(KEY, l.LOG, 0, b'a\xc0\x80\xc1\r\n')), raw=raw)._hear()
+        self.assertEqual((bytes(self.log[-6:]), raw.getvalue()), (b'a\xc0\x80\xc1\r\n', b'a???\r\n'))
 
     # ---- the socket ----
     def test_udp(self):
@@ -441,7 +577,7 @@ class LinkTest(Made):
             for one in (other, hv):
                 one.bind(('127.0.0.1', 0))
                 one.settimeout(5)
-            with contextlib.closing(l.Udp(hv.getsockname(), ('127.0.0.1', 0))) as link:
+            with contextlib.closing(l.Udp(('localhost', hv.getsockname()[1]), ('127.0.0.1', 0))) as link:
                 here = link.socket.getsockname()
 
                 def come():
@@ -525,7 +661,7 @@ class BothEndsTest(Made):
             dropped.update(hv_forged=hv.forged, hv_old=hv.old, hv_shape=hv.shape)
 
         session = self.session(cable, key=None)
-        asked.append((h.HELLO,))
+        asked += (h.STATE,), (h.HELLO,)  # State shows that the key is good
         session.begin(60)
         work(session)
         gaps += self.check_log(cable.log, 0)
@@ -539,13 +675,19 @@ class BothEndsTest(Made):
         gaps += self.check_log(cable.log, at)
         count(session)
 
+        before, at, prove, proved = cable.log, session.state.log, session.state.prove, []
+        session.state.prove = lambda key: proved.append(len(self.log)) or prove(key)
         hv.start(NEXT, piece)  # the hypervisor has
         cable.log = bytearray()
         with self.assertRaisesRegex(h.Nobody, 'started anew'):
             session.ask(h.ARM, PROCESS, BASE, 3)
-        del self.log[:]
+        self.assertEqual(len(proved), 1)
+        text = self.log[proved[0]:]  # of the new start. The text before it can come late
+        del self.log[proved[0]:]
+        gaps += self.check_log(before, at)
+        self.log.extend(text)
         session.dropped = dict.fromkeys(session.dropped, 0)
-        asked.append((h.HELLO,))
+        asked += (h.STATE,), (h.HELLO,)
         session.begin(60)
         cable.again(KEY)  # only the packets with the key have it in them
         work(session)
@@ -587,7 +729,7 @@ class BothEndsTest(Made):
         self.assertIn((h.ARM, PROCESS, BASE + 0x1080, 3), hv.guest.done)
         self.assertEqual([order for order in hv.guest.done if order[0] in (h.HELLO, h.BYE, h.RESUME)],
                          [(h.HELLO,), (h.BYE, h.KEEP), (h.RESUME,), (h.BYE, 0)])
-        self.assertGreaterEqual(hv.guest.done.count((h.STATE,)), 2)  # the session was kept
+        self.assertGreaterEqual(hv.guest.done.count((h.STATE,)), 3)  # one for the key; the session was kept
         self.assertEqual(pathlib.Path(log).read_bytes(), bytes(cable.log))
         shown = []
         self.assertEqual(h.replay(raw, shown.append), 0)

@@ -8,11 +8,14 @@ What comes from the cable is not trusted. A packet counts only with a right HMAC
   Answer   with the counter of the order that is open now;
   Log      at a position that was not seen yet. What is missing before it is named in the text:
            HVLINK:LOG:MISSING=<characters>:AT=<position>;
-  Key      if it is new. The one in use is answered once more, and one of before is dropped.
+  Key      if it was not in use before the good one. A new one is a candidate, beside the good one, until
+           an Answer under it has come: a Key proves nothing about its sender, and one that somebody else
+           has sent must not cost the good one. Text of the log under a candidate waits for that Answer.
 Everything else is dropped and counted in Session.dropped.
 
 The key comes in the clear at each start of the hypervisor, before Windows runs there, so a program with a
-Session has to listen then. Whoever can capture the cable, or take this port first, has the key. An ordinary
+Session has to listen then. Whoever can capture the cable, or take this port first, has the key, and whoever
+can also send and answer from the hypervisor's address can put one of his own in its place. An ordinary
 program on this PC cannot send one, for Udp takes packets from the hypervisor's address only, and it cannot
 take the port away from a Udp that has it.
 
@@ -39,6 +42,10 @@ REPEAT = 0.25    # seconds from one try of an order to the next. A repeat is not
 PATIENCE = 20.0  # without an answer: the hypervisor ends a session after that time (IP_SERIAL_QUIET)
 PAUSE = 0.002    # when nothing has come
 AT_ONCE = 64     # packets taken before the clock is looked at: a flood must not stop it
+CANDIDATES = 8   # new keys that wait for an answer. One more pushes the oldest out
+EARLY = 64       # packets with text under a candidate that wait with it: more than the hypervisor's ring holds
+HELD = 50        # tries to replace the file of State while another program has it open,
+HELD_PAUSE = 0.005  # and the seconds between them
 
 
 def seal(key, kind, number, body=b''):
@@ -48,13 +55,18 @@ def seal(key, kind, number, body=b''):
 
 
 class State:
-    """Key, counter, position of the log, and the digests of all keys so far, in a file.
+    """The good key, the candidates (`new`), counter, position of the log, and the digests of all keys that
+    were good so far, in a file.
 
     `folder` is made for this user alone: os.mkdir() with 0o700 does that on Windows since Python 3.12.4,
     and an older one is refused there. One that exists is taken as it is. Every change is a new file that
-    replaces the old one, and it is on the disk before anything goes out that relies on it. The file grows by
-    68 bytes with each start of the hypervisor. OSError: it cannot be read or written, and nothing has
-    changed."""
+    replaces the old one, and it is on the disk before anything goes out that relies on it; count() has the
+    one exception. The file grows by 68 bytes with each start of the hypervisor. OSError: it cannot be read
+    or written, or is damaged, and nothing has changed.
+
+    One State at a time for a folder: an older one would write the old key back. So make the Udp first,
+    whose port only one program can have. A program that is killed leaves the position of the log as it was
+    at its last order: the next one names text as missing that had come."""
 
     def __init__(self, folder):
         if os.name == 'nt' and sys.version_info < (3, 12, 4):
@@ -62,38 +74,70 @@ class State:
         with contextlib.suppress(FileExistsError):
             os.mkdir(folder, 0o700)
         self.path = os.path.join(folder, 'link.json')
-        self.key, self.counter, self.log, self.used = None, 0, 0, []
-        with contextlib.suppress(FileNotFoundError), open(self.path, encoding='ascii') as file:
-            kept = json.load(file)
-            self.key = bytes.fromhex(kept['key']) if kept['key'] else None
-            self.counter, self.log, self.used = kept['counter'], kept['log'], kept['used']
+        self.key, self.new, self.counter, self.log, self.used = None, [], 0, 0, []
+        try:
+            with contextlib.suppress(FileNotFoundError), open(self.path, encoding='ascii') as file:
+                kept = json.load(file)
+                self.key = bytes.fromhex(kept['key']) if kept['key'] else None
+                self.new = [bytes.fromhex(key) for key in kept['new']]
+                self.counter, self.log, self.used = kept['counter'], kept['log'], kept['used']
+        except (ValueError, KeyError, TypeError) as error:
+            raise OSError(f'{self.path} is damaged ({error!r}). Without it that machine has to start anew') from None
 
     def save(self, **changes):
         """Write the state with these changes, and only then take them over."""
-        values = {'key': self.key, 'counter': self.counter, 'log': self.log, 'used': self.used, **changes}
+        values = {'key': self.key, 'new': self.new, 'counter': self.counter, 'log': self.log, 'used': self.used, **changes}
+        text = json.dumps({**values, 'key': values['key'].hex() if values['key'] else None, 'new': [key.hex() for key in values['new']]})
         new = self.path + '.new'
-        with open(new, 'w', encoding='ascii') as file:
-            json.dump({**values, 'key': values['key'].hex() if values['key'] else None}, file)
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(new, self.path)
+        try:
+            with open(new, 'w', encoding='ascii') as file:
+                file.write(text)
+                file.flush()
+                os.fsync(file.fileno())
+            self._replace(new)
+        except OSError as error:
+            why = f'key, counter and log position of the link could not be stored: {error.strerror}'
+            raise OSError(error.errno, why, self.path) from error
         self.__dict__.update(values)
 
-    def count(self):
+    def _replace(self, new):
+        """Windows refuses it while another program has one of the two files open, as a virus scanner has
+        for a moment."""
+        for left in reversed(range(HELD)):
+            try:
+                return os.replace(new, self.path)
+            except PermissionError:
+                if not left:
+                    raise
+                time.sleep(HELD_PAUSE)
+
+    def count(self, stored=True):
         """The counter of the next order: above all before it, also if the file is an old copy, unless the
-        clock was set back too."""
-        self.save(counter=max(self.counter + 1, time.time_ns()))
-        return self.counter
+        clock was set back too. `stored` false: if it cannot be stored it is used all the same, and only the
+        clock puts the next program above it. That is for an order that ends a session: it has to go out
+        also when the disk is full."""
+        number = max(self.counter + 1, time.time_ns())
+        try:
+            self.save(counter=number)
+        except OSError:
+            if stored:
+                raise
+            self.counter = number
+        return number
 
     def take_key(self, key):
-        """A key from the cable. False: it was in use before the present one."""
-        digest = hashlib.sha256(key).hexdigest()
-        if key == self.key:
+        """A key from the cable. False: it was good before the present one. A new one is a candidate."""
+        if key == self.key or key in self.new:
             return True
-        if digest in self.used:
+        if hashlib.sha256(key).hexdigest() in self.used:
             return False
-        self.save(key=key, log=0, used=[*self.used, digest])
+        self.save(new=[*self.new, key][-CANDIDATES:])
         return True
+
+    def prove(self, key):
+        """An Answer under this candidate has come: it is the good key now. The candidates that came after
+        it stay, for that machine may have started once more since."""
+        self.save(key=key, new=self.new[self.new.index(key) + 1:], log=0, used=[*self.used, hashlib.sha256(key).hexdigest()])
 
 
 class Udp:
@@ -103,7 +147,7 @@ class Udp:
     receive() gives None when nothing is there, and b'' for a packet of somebody else."""
 
     def __init__(self, hypervisor, here):
-        self.hypervisor = hypervisor
+        self.hypervisor = socket.gethostbyname(hypervisor[0]), hypervisor[1]  # receive() compares numbers with it
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             # Windows: else a socket at one address takes the packets away from one at all addresses (0.0.0.0)
@@ -146,7 +190,8 @@ class Session:
         self.last = 0.0
         self.version = self.window = self.cpus = self.hz = self.tsc = self.exits = self.wait = None
         self.on = self.kept = False  # kept: there are sites that wait for the next session
-        self.anew = False            # a new key has come: whatever was before is gone
+        self.anew = False            # there is a new good key: whatever was before is gone
+        self.early = []              # packets with text under a candidate
         self.open, self.parts, self.whole = None, {}, None  # counter of the open order; its answer
         self.dropped = dict.fromkeys(('shape', 'forged', 'late', 'seen', 'old key'), 0)
 
@@ -157,10 +202,13 @@ class Session:
             data = self.link.receive()
             if data is None:
                 return count > 0
-            why = self._take(data)
-            if why:
-                self.dropped[why] += 1
+            self._packet(data)
         return True
+
+    def _packet(self, data):
+        why = self._take(data)
+        if why:
+            self.dropped[why] += 1
 
     def _take(self, data):
         """One packet. Why it is dropped, or None."""
@@ -170,11 +218,15 @@ class Session:
         body = data[MAC + HEAD.size:]
         if way != TO_PC or version != VERSION or piece >= pieces or kind == KEY and len(body) != KEY_BYTES:
             return 'shape'
-        key = body if kind == KEY else self.state.key
-        if key is None or not hmac.compare_digest(hmac.digest(key, data[MAC:], 'sha256'), data[:MAC]):
+        for key in [body] if kind == KEY else [self.state.key, *self.state.new]:
+            if key and hmac.compare_digest(hmac.digest(key, data[MAC:], 'sha256'), data[:MAC]):
+                break
+        else:
             return 'forged'
         if kind == KEY:
             return self._key(key)
+        if key != self.state.key:
+            return self._candidate(key, kind, number, data)
         if kind == ANSWER:
             return self._answer(number, piece, pieces, body)
         if kind == LOG:
@@ -182,12 +234,22 @@ class Session:
         return 'shape'
 
     def _key(self, key):
-        before = self.state.key
         if not self.state.take_key(key):
             return 'old key'
-        if key != before:
-            self.anew, self.on = True, False
         self.link.send(seal(key, READY, 0))  # behind the file: from now on that machine relies on it
+
+    def _candidate(self, key, kind, number, data):
+        """A good packet under a key that is not the good one yet."""
+        if kind == LOG and len(self.early) < EARLY:
+            self.early.append(data)
+            return None
+        if kind != ANSWER or number != self.open:
+            return 'late'
+        self.state.prove(key)
+        self.anew, self.on, self.open = True, False, None  # None: more pieces of this answer are not for the open order
+        early, self.early = self.early, []
+        for data in early:
+            self._packet(data)
 
     def _answer(self, number, piece, pieces, body):
         if number != self.open:
@@ -205,7 +267,7 @@ class Session:
         self._text(body)
 
     def _text(self, data):
-        self._raw(data)
+        self._raw(data.decode('latin-1').encode('ascii', 'replace'))  # from 80h on --replay sees frames
         self.ear.text(data)
 
     def _raw(self, data):
@@ -215,23 +277,38 @@ class Session:
 
     # ---- orders ----
     def _order(self, kind, words, seconds):
-        """Send one order, and the same packet again until its answer is whole: kind and body of it.
-        None: nobody has answered in that time, or that machine has started anew."""
-        packet = seal(self.state.key, ORDER, self.state.count(), struct.pack(f'<{1 + len(words)}Q', kind, *words))
-        self.open, self.parts, self.whole = self.state.counter, {}, None
+        """Send one order, and the same packet again until its answer is whole: the body of it.
+        None: nobody has answered in that time, or that machine has started anew.
+
+        Each candidate is asked for State beside it, under the same counter: that changes nothing there, and
+        needs no session. Its answer makes the key the good one. An answer under the good key shows that the
+        candidates from before this order are not of that machine, and they are dropped.
+
+        Bye, and Hello behind a session that was kept, only take down what is there. They go out also if
+        their counter cannot be stored; bye() tells that at its end."""
+        ends = kind == self.orders.BYE or kind == self.orders.HELLO and self.kept
+        number = self.open = self.state.count(stored=not ends)
+        self.parts, self.whole, before = {}, None, self.state.new
+        order, probe = struct.pack(f'<{1 + len(words)}Q', kind, *words), struct.pack('<Q', self.orders.STATE)
         now = time.monotonic()
         end, again = now + seconds, now
         while now <= end and self.whole is None and not self.anew:
             if now >= again:
-                self.link.send(packet)
+                if self.state.key:
+                    self.link.send(seal(self.state.key, ORDER, number, order))
+                for key in self.state.new:
+                    self.link.send(seal(key, ORDER, number, probe))
                 again = now + REPEAT
             if not self._hear():
                 time.sleep(PAUSE)
             now = time.monotonic()
-        number, whole, self.open = self.open, self.whole, None
+        whole, self.open = self.whole, None
         if whole is None:
             return None
         self.last = time.monotonic()
+        self.state.new = [key for key in self.state.new if key not in before]  # in the file with the next order
+        if not self.state.new:
+            self.early = []
         got, _, length = struct.unpack_from('<BBH', whole)
         body = whole[4:]
         if length != len(body) or got not in (kind | 0x80, self.orders.REFUSED):
@@ -256,10 +333,11 @@ class Session:
         self.wait = wait
         end, body = time.monotonic() + wait, None
         while body is None:
+            keys = self.state.key or self.state.new
             if time.monotonic() > end:
-                raise self.orders.Nobody(f'nobody has answered for {wait:g} s' + ('' if self.state.key else ', nor sent a key'))
+                raise self.orders.Nobody(f'nobody has answered for {wait:g} s' + ('' if keys else ', nor sent a key'))
             self.anew = False
-            if self.state.key:
+            if keys:
                 body = self._order(kind, (), end - time.monotonic())
             elif not self._hear():
                 time.sleep(PAUSE)
@@ -285,7 +363,8 @@ class Session:
 
     def bye(self, seconds, how=0):
         """End the session, then send nothing and read the log for so long. `how` as in hvorder.py. True
-        always: no answer is Nobody here, also to SILENCE, for nothing shows that the order has arrived."""
+        always: no answer is Nobody here, also to SILENCE, for nothing shows that the order has arrived.
+        OSError behind the end of the session: the counter or the position of the log is not stored."""
         self.kept = bool(how & self.orders.KEEP)  # first: Ctrl+C can come when the order is carried out already
         try:
             self.ask(self.orders.BYE, how)
