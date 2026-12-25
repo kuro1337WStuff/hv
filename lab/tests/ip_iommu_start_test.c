@@ -573,6 +573,7 @@ static void check_stops(void)
     UNTOUCHED("IOMMU NOT CHECKED");
     demand.devices += 0x1000; UNTOUCHED("IOMMU NOT CHECKED"); /* the walk has agreed to another place */
     demand.buffers += 0x1000; UNTOUCHED("IOMMU NOT CHECKED");
+    demand.devices = demand.buffers = seen.devices = seen.buffers = 0; UNTOUCHED("IOMMU NOT CHECKED"); /* they agree on nothing */
     unit.features ^= UINT64_C(1) << 50; UNTOUCHED("IOMMU OTHER UNIT");
     unit.features = ~UINT64_C(0); UNTOUCHED("IOMMU OTHER UNIT"); /* it does not answer any more */
     unit.control |= 1; UNTOUCHED("IOMMU IS ON"); /* since it was asked */
