@@ -1,6 +1,6 @@
 /** @file Host test of firmware/ip_link_port.h: the exchange of the key with a chip that fetches frames late or
- * never, and a PC that is late, silent or somebody else. The chip reads a frame when it fetches it, so a key
- * that is wiped too early does not arrive.
+ * never, and a PC that is late, silent or somebody else; answers, text and the last text with a send ring that
+ * is full. The chip reads a frame when it fetches it, so a key that is wiped too early does not arrive.
  *
  * From the repository root: cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_link_port_test.c && ip_link_port_test.exe */
 #include <stdint.h>
@@ -97,6 +97,26 @@ static void pc_sends(unsigned kind, uint64_t number, uint64_t word, uint32_t wor
     memcpy(text, work.mac, IpHmacBytes);
     arrive(frame, ip_udp_send(&back, &hypervisor, frame, bytes));
 }
+static uint8_t got[8192];   /* the answer, put together from its pieces */
+static char said[4096];     /* the log */
+static uint64_t heard;      /* its end */
+static unsigned pieces;
+static void pc_reads(const uint8_t *text, uint32_t count)
+{
+    static IpHmacWork work;
+    uint64_t number;
+    const uint32_t body = count - IpLinkHead, at = text[34] * port.link.piece;
+    memcpy(&number, text + 40, 8);
+    ip_hmac(&work, port.link.key, text + IpHmacBytes, count - IpHmacBytes);
+    if (!ip_hmac_same(work.mac, text)) ++broken;
+    else if (text[33] == IpLinkAnswer && at + body <= sizeof got) {
+        memcpy(got + at, text + IpLinkHead, body);
+        ++pieces;
+    } else if (text[33] == IpLinkLog && number == heard && number + body <= sizeof said) { /* else a gap */
+        memcpy(said + number, text + IpLinkHead, body);
+        heard += body;
+    } else ++broken;
+}
 static void pc_gets(const uint8_t *frame, uint32_t bytes)
 {
     static IpHmacWork work;
@@ -104,10 +124,9 @@ static void pc_gets(const uint8_t *frame, uint32_t bytes)
     uint32_t count;
     IpUdpPeer from;
     if (bytes >= IpUdpEther && ip_udp_get(frame + 12) == 0x0806) { ++arps; return; }
-    if (ip_udp_take(&back, frame, bytes, &text, &count, &from) || count != IpLinkHead + IpHmacKey || text[33] != IpLinkKey) {
-        ++broken;
-        return;
-    }
+    if (ip_udp_take(&back, frame, bytes, &text, &count, &from) || count < IpLinkHead) { ++broken; return; }
+    if (text[33] != IpLinkKey) { pc_reads(text, count); return; }
+    if (count != IpLinkHead + IpHmacKey) { ++broken; return; }
     ip_hmac(&work, text + IpLinkHead, text + IpHmacBytes, count - IpHmacBytes);
     if (!ip_hmac_same(work.mac, text) || memcmp(text + IpLinkHead, port.link.key, IpHmacKey)) ++broken;
     if (++key_frames <= late || pc == Silent) return;
@@ -126,6 +145,7 @@ static uint64_t tick(void)
     while (n->done != n->fetched && now - n->given[n->done % Places] >= done_after) ++n->done;
     return now;
 }
+static void pass(unsigned ticks) { while (ticks--) (void)tick(); }
 static void window(void)
 {
     if (now - last_window > gap) gap = now - last_window;
@@ -144,7 +164,8 @@ static void fresh(Pc who, unsigned misses, uint64_t fetch, uint64_t done)
     late = misses;
     fetch_after = fetch;
     done_after = done;
-    key_frames = most_keys = held_at_stop = arps = broken = 0;
+    key_frames = most_keys = held_at_stop = arps = broken = pieces = 0;
+    heard = 0;
     now = last_window = 0ull - 50 * Ms; /* it wraps */
     gap = 0;
 }
@@ -213,6 +234,61 @@ int main(void)
     }
     CHECK(!ip_net_room(&port.net) && !run() && arps == Places - 1 && key_frames == 1);
 
-    if (!failed) puts("ip_link_port: the key goes out once at a time, and stays in no frame");
+    /* An answer of more pieces than there are places: none is lost. Then once more, for a repeat. */
+    static uint8_t kept[4100];
+    for (unsigned i = 0; i < sizeof kept; ++i) kept[i] = (uint8_t)(7 * i + i / 256);
+    fresh(Answers, 0, Ms, 2 * Ms);
+    port.link.piece = 1000;
+    CHECK(!run());
+    pc_sends(IpLinkOrder, 1, IpSerialState, 1);
+    CHECK(ip_link_port_take(&port, &order, &why) == IpLinkDo && !port.repeats && !ip_link_waits(&port.link));
+    ip_link_answer(&port.link, sizeof kept);
+    CHECK(ip_link_port_answer(&port, kept, 8) == Places - 1 && ip_link_waits(&port.link));
+    CHECK(!ip_link_port_answer(&port, kept, 8) && port.link.next == Places - 1);
+    pass(5);
+    CHECK(ip_link_port_answer(&port, kept, 8) == 2 && !ip_link_waits(&port.link));
+    pass(5);
+    CHECK(pieces == 5 && !memcmp(got, kept, sizeof kept) && !broken);
+    pc_sends(IpLinkOrder, 1, IpSerialState, 1);
+    CHECK(ip_link_port_take(&port, &order, &why) == IpLinkAgain && port.repeats && ip_link_port_answer(&port, kept, 1) == 1);
+    pc_sends(IpLinkOrder, 2, IpSerialState, 1);
+    CHECK(ip_link_port_take(&port, &order, &why) == IpLinkDo && !port.repeats);
+
+    /* The log. Without a free place it waits in its ring. */
+    static char ring[4096];
+    for (unsigned i = 0; i < sizeof ring; ++i) ring[i] = (char)('a' + i % 23);
+    fresh(Answers, 0, Ms, 2 * Ms);
+    port.link.piece = 1000;
+    CHECK(!run());
+    CHECK(ip_link_port_log(&port, ring, sizeof ring, 2500, 2) == 2 && ip_link_port_log(&port, ring, sizeof ring, 2500, 2) == 1);
+    CHECK(!ip_link_port_log(&port, ring, sizeof ring, 2600, 2));
+    pass(5);
+    CHECK(ip_link_port_log(&port, ring, sizeof ring, 2600, 2) == 1);
+    pass(5);
+    CHECK(heard == 2600 && !memcmp(said, ring, 2600) && !broken);
+
+    /* A stop: all of the ring has gone out when it returns. A chip that fetches nothing does not hold it up, and
+     * without a PC that has the key nothing is sent. */
+    static const IpClock hz = {.hz = IP_CLOCK_UNITS_PER_SECOND};
+    fresh(Answers, 0, 20 * Ms, 30 * Ms);
+    port.link.piece = 300;
+    CHECK(!run());
+    ip_link_port_drain(&port, ring, sizeof ring, sizeof ring, &hz, 5 * IP_CLOCK_UNITS_PER_SECOND);
+    CHECK(heard == sizeof ring && !memcmp(said, ring, sizeof ring) && ip_net_idle(&port.net) && !broken);
+    fresh(Answers, 0, Ms, 2 * Ms);
+    CHECK(!run());
+    fetch_after = done_after = NEVER;
+    const uint64_t begin = now;
+    ip_link_port_drain(&port, ring, sizeof ring, sizeof ring, &hz, IP_CLOCK_UNITS_PER_SECOND);
+    CHECK(now - begin >= IP_CLOCK_UNITS_PER_SECOND && now - begin <= IP_CLOCK_UNITS_PER_SECOND + 10 * Ms);
+    for (unsigned held = 0; held < 2; ++held) {
+        fresh(held ? Answers : Silent, 0, Ms, held ? NEVER : 2 * Ms);
+        CHECK(is(run(), held ? "LINK KEY HELD" : "LINK NO PC"));
+        const uint32_t before = port.net.out;
+        ip_link_port_drain(&port, ring, sizeof ring, sizeof ring, &hz, IP_CLOCK_UNITS_PER_SECOND);
+        CHECK(port.net.out == before);
+    }
+
+    if (!failed) puts("ip_link_port: the key goes out once at a time, and stays in no frame; no piece and no text is lost");
     return failed;
 }

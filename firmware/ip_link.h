@@ -202,6 +202,8 @@ static inline void ip_link_answer(IpLink *l, uint32_t bytes)
     l->bytes = bytes;
     l->next = 0;
 }
+/** Are there pieces of the kept answer that have not gone out? */
+static inline int ip_link_waits(const IpLink *l) { return l->next * l->piece < l->bytes; }
 /** The next piece of the kept answer. It counts as sent from here on, so the caller looks first that the
  * send ring has a free place. A piece that is thrown away comes only when the PC repeats the order.
  * @param answer the bytes that ip_link_answer() was told about.
