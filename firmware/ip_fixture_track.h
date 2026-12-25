@@ -291,8 +291,9 @@ static inline const char *tr_full(IpTrackKeep keep, uint64_t records, uint64_t c
 
 /* ---- as fast as it can ---- */
 enum { TrHotPages = TrFullPages / (512 / TrEach), TrHotMs = 12000 }; /**< pages of each processor: tr_fits() */
-/** Tracking has either ended or left the guest half of the time. A second more, as a window of
- * ip_track_spent() can begin in the middle.
+/** Tracking has either ended or kept to the bound of ip_track_spent(): less than five seconds in the first
+ * two windows of five together, and in TrHotMs there are at most two seconds of a third. For 12 s that is
+ * half of the time and one second.
  * @param spent,time in units of 100 ns. */
 static inline const char *tr_hot(uint64_t over, uint64_t spent, uint64_t time)
 {

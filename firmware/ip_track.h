@@ -38,6 +38,9 @@
  *   what then runs there is not copied;
  * - a frame that code at CPL 0 has run first and CPL 3 runs behind it with no write between. Both must
  *   have it mapped for that;
+ * - an older content on a processor that did not write the page, where the program leaves out what it owes:
+ *   "the target thread must then execute a serializing instruction" (24593 Rev. 3.46, physical p. 671).
+ *   VMRUN is not in the list of these (p. 675), so an exit is not counted on to take its place;
  * - what a frame held before its first run. `First` says that the copy may be older than the tracking,
  *   as the page of a library is.
  *
