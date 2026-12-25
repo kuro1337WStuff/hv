@@ -896,6 +896,16 @@ The port has to be one that carries bytes both ways: a serial cable, `tcp:host:p
 
 `lab\guest\build_hvlayers.cmd` builds `build\hvlayers.exe` for a test of `track` in Windows. It unpacks two layers of code again and again, runs them and wipes them. `hvlayers.exe --seed N --write PREFIX` writes the same two layers into files on any PC, and the files of `save` have to be equal to them byte for byte.
 
+### The start medium of an image with its own network port (`make_cd.py`)
+
+`firmware\build.cmd inplace port-<ID> link` builds `build\IPLINK-<ID>.EFI`, the loader for a PC on which one network port belongs to the hypervisor. Windows' start files are on a medium of ours then, and nowhere on the PC's disks. `lab\make_cd.py` makes that medium, one ISO file, from the files that `bcdboot` has written and the loader:
+
+```
+build\tools\packenv\Scripts\python.exe -B lab\make_cd.py hvmedium build\IPLINK-10d38086.EFI hv-medium.iso
+```
+
+It prints the SHA-256 of the ISO and never writes over one that is there. What is on the CD, and why the loader is in one of its file systems only, is at the top of `make_cd.py`.
+
 ### Windows program that uses the debug facilities (`userprobe.exe`)
 
 `lab\guest\build_userprobe.cmd` builds `build\userprobe.exe`, a console program without a driver and without administrator rights. `userprobe.exe [--log PATH] [--tag NAME] [--seconds N] all | <case>...` does what a normal program can do that has stopped the board or shows it. It writes `USERPROBE:<case>:BEGIN` to the disk before each case and `:OK:` or `:WRONG:` with values behind it, then `USERPROBE:END:ok=..:wrong=..`. Without an `END` line the last line names the case that was running when the machine ended, which need not be the cause: a stop between the end of a case and its `OK` line is charged to it too. On a machine without any hypervisor every case must be `OK` (exit code 0).

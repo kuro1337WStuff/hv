@@ -236,7 +236,11 @@ static const char *ask_state(IpLive *live)
 }
 
 /* ---- the volumes ---- */
+#if HV_IP_LINK /* on our own medium only, under a name that no firmware and no Windows entry starts; pack_iso.py */
+static CHAR16 boot_path[] = L"\\EFI\\Microsoft\\Boot\\hvbootmg.efi";
+#else
 static CHAR16 boot_path[] = L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
+#endif
 enum { AskVolumes = 64 };
 /** What volumes_ask() found. */
 typedef struct { EFI_HANDLE pick; UINTN count, with; unsigned index; uint8_t own; } Volumes;

@@ -22,6 +22,7 @@ static void way_write(uint64_t at, unsigned bytes, uint32_t value);
 #define IP_MSR_READ(msr, value) (abort(), (void)(msr), (void)(value), 1) /* nothing here uses an MSR */
 #define IP_MSR_WRITE(msr, value) (abort(), (void)(msr), (void)(value), 1)
 #include "../../firmware/ip_pci_way.h"
+#include "../../firmware/ip_shut_line.h"
 
 static int line_;
 #define CHECK(e) do { if (!(e)) { printf("line %d: failed: %s (case of line %d)\n",__LINE__,#e,line_); exit(1); } } while (0)
@@ -313,6 +314,17 @@ int main(void)
     line_=__LINE__; start(); Root[1]&=~1u;
     for (unsigned i=0;i<200;++i) { Root[19]=i&1?3:0; Root[32]=i&1?1u<<29:0; ip_pci_log_way(&w_,&text); }
     CHECK(!writes && w_.lines==IpWayLines);
+
+    /* A guest that switches decode off, sizes the windows and switches it on again, with a line about each
+     * write where ip_way_shut() allows one: nothing is written for the log in between. */
+    line_=__LINE__; start(); CHECK(!ip_way_shut(&w_,&text)); say("ONE\r\n");
+    Root[1]&=~1u; Root[7]=0xffff;
+    for (unsigned i=0;i<4;++i) CHECK(ip_way_shut(&w_,&text));
+    CHECK(!writes && !(Root[1]&1) && !text.gone);
+    Root[7]=0xabcde1e1; Root[1]|=1;
+    CHECK(!ip_way_shut(&w_,&text)); say("TWO\r\n"); CHECK(!writes && !w_.tries && strstr(out,"ONE\r\nTWO\r\n"));
+    text.gone=1; CHECK(ip_way_shut(&w_,&text));             /* and a port that is gone is not read */
+    w_.on=0; CHECK(!ip_way_shut(&w_,&text));                /* no card, no way */
 
     /* More bridges beside the way than the record holds. */
     line_=__LINE__; start();
