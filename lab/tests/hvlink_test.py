@@ -403,7 +403,8 @@ class LinkTest(Made):
         see the cable does not know the counter."""
         forged = [packet(WRONG, l.KEY, 0, WRONG), packet(WRONG, l.ANSWER, 1, answer(h.STATE, bytes(72)))]
         line = Machine(KEY)
-        session = self.session(line)
+        line.come = [packet(KEY, l.KEY, 0, KEY)]
+        session = self.session(line, key=None)
         session.begin(5)
         line.come = [*forged]
         session._hear()
@@ -419,7 +420,8 @@ class LinkTest(Made):
             session.begin(5, h.RESUME)
         except h.Nobody as error:
             self.fail(f'the good key is lost: {error}')
-        self.assertEqual((session.state.new, line.guest.done), ([], [(h.HELLO,), (h.ARM, 1, 2, 3), (h.HELLO,), (h.RESUME,)]))
+        self.assertEqual((session.state.new, line.guest.done),
+                         ([], [(h.STATE,), (h.HELLO,), (h.ARM, 1, 2, 3), (h.HELLO,), (h.RESUME,)]))
 
         for before, behind in ((forged, []), ([], forged)):  # nor does it cost the real one of the next start
             line.key, line.guest = bytes([len(before)]) * 32, Guest()
@@ -436,12 +438,12 @@ class LinkTest(Made):
         line = Machine(NEXT)
         session = self.session(line)
         line.come = [packet(NEXT, l.KEY, 0, NEXT)]
-        before = self.clock.now
         for _ in range(2):  # the open one, and the next one without begin()
+            before = self.clock.now
             with self.assertRaisesRegex(h.Nobody, 'started anew'):
                 session.ask(h.ARM, 1, 2, 3)
-        self.assertLess(self.clock.now - before, 2 * l.REPEAT)
-        self.assertEqual(line.guest.done, [(h.STATE,)])
+            self.assertLess(self.clock.now - before, 2 * l.REPEAT)
+            self.assertEqual(line.guest.done, [(h.STATE,)])
 
     def test_nothing_goes_out_that_is_not_stored(self):
         line = Paper()
