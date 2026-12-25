@@ -47,6 +47,14 @@
  * A watch (ip_view.h) ends and stays as the sites do, and the tracking of written pages (ip_track.h) with
  * the watch. What it has caught stays until the next tracking begins, also behind the end of a session.
  *
+ * Half of the time is the guest's. Many orders close the gate of the nested map (ip_smp.h), for registers,
+ * a site, a watch or a copy, and no processor is in the guest meanwhile. The serial line is slow enough to
+ * keep them apart, another carrier need not be. So behind the work for an order, and behind the end of a
+ * session, nothing is taken from the PC for as long as that has lasted: ip_serial_rest(). What the PC
+ * sends meanwhile waits in the port, which has room for all that may come ahead, and an answer goes out as
+ * ever. Whoever carries orders out for another line has to ask ip_serial_rests() before he takes one. The
+ * orders by VMMCALL do not ask: only images for the bench have them.
+ *
  * Silence. With IpSerialSilence Bye ends the listening too. Then there is no exit that the machine
  * would not make anyway, and the port is looked at only at those. They are few: a Windows with nothing
  * to do was seen to exit about once in ten thousand calls of a program or less (trial 464), and one did
@@ -73,7 +81,7 @@
 
 enum { IpSerialBegin = 0xc0, IpSerialEnd = 0xc1, IpSerialTaken = 0xe0 };
 enum {
-    IpSerialVersion = 4,
+    IpSerialVersion = 5,
     IpSerialWindow = 15,       /**< the 16 bytes of a FIFO, less one: 16 would look like 0 */
     IpSerialWords = 3,         /**< of an order at most */
     IpSerialFrame = 4 + 4,     /**< what a frame has beside its body */
@@ -138,8 +146,18 @@ typedef enum {
     IpSerialCaught,     /**< number: the ID as before; then the IpTrackRecords from this number on that the
                          *   store has, as many as fit. None: these were all */
     IpSerialCopy,       /**< number of a copy, from the record: its 4 KiB */
-    IpSerialOpened      /**< where to go on, 0 at first: the same for the next order, 0 behind the last;
+    IpSerialOpened,     /**< where to go on, 0 at first: the same for the next order, 0 behind the last;
                          *   then the IpTrackFrames of ip_track_missed(), as many as fit */
+    IpSerialPart,       /**< process, from, to: the IpCopyTold of a new copy of its memory, as it was at one
+                         *   moment (ip_copy.h). `to` is behind the last byte; both 0: all that a program
+                         *   can have. The machine stands still for it. One hold may not take all: the
+                         *   answer says where the next order has to go on. The copy before is gone. Refused
+                         *   with COPY TOO SOON while that machine has to run (IP_COPY_PAUSE): ask again */
+    IpSerialFrames,     /**< address, pages: the same for physical pages, whoever they belong to */
+    IpSerialPartNow,    /**< -: the IpCopyTold of the last copy. It stays also behind the end of a session */
+    IpSerialPartList,   /**< number of the copy, number of a record from 1: the IpCopyRecords from this one
+                         *   on, as many as fit. None: these were all */
+    IpSerialPartPage    /**< number of the copy, number of a page from its record: its 4 KiB */
 } IpSerialKind;
 
 /** @return the words of an order; -1: there is no such order. */
@@ -147,11 +165,12 @@ static inline int ip_serial_words(unsigned kind)
 {
     switch (kind) {
     case IpSerialHello: case IpSerialResume: case IpSerialState: case IpSerialProcessors: case IpSerialProcesses:
-    case IpSerialRecord: case IpSerialUnwatch: case IpSerialWatching: case IpSerialUntrack: case IpSerialTracking: return 0;
+    case IpSerialRecord: case IpSerialUnwatch: case IpSerialWatching: case IpSerialUntrack: case IpSerialTracking:
+    case IpSerialPartNow: return 0;
     case IpSerialBye: case IpSerialRegisters: case IpSerialDisarm: case IpSerialAgain: case IpSerialSite:
     case IpSerialTrack: case IpSerialCaught: case IpSerialCopy: case IpSerialOpened: return 1;
-    case IpSerialPhysical: case IpSerialWatch: return 2;
-    case IpSerialMemory: case IpSerialArm: return 3;
+    case IpSerialPhysical: case IpSerialWatch: case IpSerialFrames: case IpSerialPartList: case IpSerialPartPage: return 2;
+    case IpSerialMemory: case IpSerialArm: case IpSerialPart: return 3;
     default: return -1;
     }
 }
@@ -394,7 +413,14 @@ typedef struct {
                              *   asks for again */
     uint8_t refuses;        /**< the refusal is what goes out */
     uint8_t owes;           /**< an acknowledgement */
+    uint64_t rests;         /**< TSC: nothing is taken from the PC before it */
 } IpSerialLine;
+
+/** Something was done for the PC. The machine runs at least as long as that has lasted before the next.
+ * @param began,now values of the TSC around all of it, with whatever closes the gate. */
+static inline void ip_serial_rest(IpSerialLine *l, uint64_t began, uint64_t now) { l->rests = now + (now - began); }
+/** Has the machine still to run before anything is taken from the PC? */
+static inline int ip_serial_rests(const IpSerialLine *l, uint64_t now) { return (int64_t)(now - l->rests) < 0; }
 
 /** A byte has come.
  * @return 1: a frame has ended, and ip_serial_frame() has to follow. */

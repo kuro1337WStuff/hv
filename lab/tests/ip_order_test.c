@@ -61,7 +61,8 @@ static int check_orders(void)
 {
     static const struct { uint8_t kind, words; } row[] = {{1, 0}, {2, 1}, {3, 0}, {4, 0}, {5, 1}, {6, 2}, {7, 3}, {8, 0}, {9, 0},
                                                           {16, 3}, {17, 1}, {18, 1}, {19, 1}, {20, 0}, {21, 2}, {22, 0}, {23, 0},
-                                                          {24, 1}, {25, 0}, {26, 0}, {27, 1}, {28, 1}, {29, 1}};
+                                                          {24, 1}, {25, 0}, {26, 0}, {27, 1}, {28, 1}, {29, 1},
+                                                          {30, 3}, {31, 2}, {32, 0}, {33, 2}, {34, 2}};
     IpSerialReceiver r = {0};
     uint8_t line[256];
     CHECK(crc((const uint8_t *)"123456789", 9) == 0xcbf43926 && ip_serial_sum((const uint8_t *)"123456789", 9) == 0xcbf43926);
@@ -227,6 +228,23 @@ static int check_line(void)
     return 0;
 }
 
+/** Behind whatever was done for the PC nothing is taken for as long as it has lasted, and no longer. */
+static int check_rest(void)
+{
+    static IpSerialLine l;
+    const uint64_t start = ~0ull - 100;                            /* the TSC wraps in the middle */
+    CHECK(!ip_serial_rests(&l, 0) && !ip_serial_rests(&l, 5000));
+    ip_serial_rest(&l, start, start + 150);
+    CHECK(ip_serial_rests(&l, start + 150) && ip_serial_rests(&l, start + 299));
+    CHECK(!ip_serial_rests(&l, start + 300) && !ip_serial_rests(&l, start + 100000));
+    ip_serial_rest(&l, start + 400, start + 400);
+    CHECK(!ip_serial_rests(&l, start + 400));
+    const uint64_t late = ~0ull - 200;                             /* and here in the middle of the pause */
+    ip_serial_rest(&l, late, late + 150);
+    CHECK(ip_serial_rests(&l, late + 150) && ip_serial_rests(&l, late + 299) && !ip_serial_rests(&l, late + 300));
+    return 0;
+}
+
 static uint8_t body[8192];
 /** Read an answer from the line as the PC does. @return bytes of its body; -1: it is damaged. */
 static int read_answer(IpSerialAnswer *a, unsigned *kind, unsigned *number)
@@ -382,7 +400,7 @@ static int check_processes(void)
 int main(void)
 {
     if (check_orders() || check_between() || check_damage() || check_long() || check_line() || check_answers() ||
-        check_session() || check_bye() || check_processes()) return 1;
+        check_rest() || check_session() || check_bye() || check_processes()) return 1;
     puts("ip_order: whole orders come through, damaged ones do not, and a session has its end");
     return 0;
 }

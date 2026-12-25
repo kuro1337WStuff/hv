@@ -35,8 +35,13 @@ typedef enum {
                      *   is its value. HV_IP_VIEW and HV_IP_TRACK only */
     IpCallTrack,    /**< a: IpTrackKeep, to copy what the watched process writes and runs (ip_track.h);
                      *   0: no longer. HV_IP_TRACK only */
-    IpCallTold      /**< a: an IpTrackTell; b, c: which one, and the quadword in it; the answer is its
+    IpCallTold,     /**< a: an IpTrackTell; b, c: which one, and the quadword in it; the answer is its
                      *   value, all ones if there is none. HV_IP_TRACK only */
+    IpCallCopy,     /**< a: the frame of the top page table of a process, b, c: from and to: copy its
+                     *   memory as it is now (ip_copy_process()). a is 0: b, c: the frame of the first
+                     *   page and how many (ip_copy_frames()). The answer is 1, or 0 if it was refused with
+                     *   ip_copy_soon. HV_IP_COPY only */
+    IpCallPart      /**< a: an IpCopyTell; b, c: as for IpCallTold, about the last copy. HV_IP_COPY only */
 } IpCall;
 
 /** Events whose delivery an exit has interrupted (ip_event.h), on the processor that asks. */

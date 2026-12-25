@@ -6,6 +6,7 @@
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46. */
 #include <Uefi.h>
 #include "hv_config.h"
+#include "ip_copy.h"
 #include "ip_fixture_blocks.h"
 #include "ip_fixture_serial.h"
 #include "ip_smp.h" /* IpSmpGuest */
@@ -161,8 +162,11 @@ static void frame_order(unsigned kind, uint64_t a, uint64_t b, uint64_t c, int w
  * @param bytes of the answer; -1: any number. */
 static void order(IpSerialKind kind, uint64_t a, uint64_t b, uint64_t c, int bytes)
 {
-    frame_order(kind, a, b, c, ip_serial_words(kind));
-    talk(0);
+    const uint64_t begin = ask(IpAskClock);
+    do { /* between two copies the machine has to run for a while */
+        frame_order(kind, a, b, c, ip_serial_words(kind));
+        talk(0);
+    } while (sf_refused(&heard, kind, ip_copy_soon) && ask(IpAskClock) - begin < ms(5000));
     if (heard.byte[0] == IpSerialRefused) fail("ORDERS REFUSED");
     if (heard.byte[0] != (kind | 0x80) || heard.byte[1] != number || (bytes >= 0 && sf_body(&heard) != bytes)) fail("ORDERS ANSWER");
 }
@@ -282,6 +286,46 @@ static void check_memory(void)
     /* A device: the page of the APIC. */
     refused(IpSerialPhysical, __readmsr(0x1b) & UINT64_C(0x000ffffffffff000), 4, 0, "MEMORY NOT PLAIN", "ORDERS MEMORY");
     passed("MEMORY");
+}
+
+/** A copy of the page that check_memory() has filled, with its two neighbours: nothing, and the hypervisor's. */
+static void check_copy(void)
+{
+#define TOLD(field) sf_word(&heard, offsetof(IpCopyTold, field) / 8)
+    enum { Told = 8 * IpCopyWords };
+    const uint64_t data = shared(SfDataAt), block = ask(IpAskBlock);
+    IpCopyRecord r[2];
+    order(IpSerialPartNow, 0, 0, 0, Told);
+    if (TOLD(end) != IpCopyNever) fail("ORDERS COPY");
+    refused(IpSerialPart, second, SF_LINEAR + 1, SF_LINEAR + 0x1000, "COPY RANGE", "ORDERS COPY");
+    refused(IpSerialPart, 0, 0, 0, "COPY ROOT", "ORDERS COPY");
+    refused(IpSerialFrames, data, 0, 0, "COPY RANGE", "ORDERS COPY");
+    for (unsigned n = 1; n <= 2; ++n) {
+        order(IpSerialPart, second, SF_LINEAR, SF_LINEAR + 0x3000, Told);
+        if (TOLD(number) != n || TOLD(end) != IpCopyDone || TOLD(process) != second || TOLD(records) != 2 || TOLD(kept) != 1 ||
+            TOLD(refused) != 1 || TOLD(moved) != (n == 1 ? ~UINT64_C(0) : 0)) fail("ORDERS COPY");
+    }
+    order(IpSerialPartList, 2, 1, 0, sizeof r);
+    __movsb((unsigned char *)r, heard.byte + 4, sizeof r);
+    if (r[0].linear != SF_LINEAR || r[0].frame != data || r[0].entry != (data | 3) || r[0].what != IpCopyKept || r[0].copy != 1 ||
+        r[1].linear != SF_LINEAR + 0x2000 || r[1].frame != block || r[1].what != IpCopyRefused || r[1].copy) fail("ORDERS COPY");
+    order(IpSerialPartList, 2, 2, 0, sizeof r[0]);
+    order(IpSerialPartList, 2, 3, 0, 0);
+    order(IpSerialPartPage, 2, 1, 0, IpSerialPage);
+    same_bytes(data, 0x1000);
+    refused(IpSerialPartPage, 2, 2, 0, "COPY NO PAGE", "ORDERS COPY");
+    refused(IpSerialPartPage, 1, 1, 0, "COPY ANOTHER", "ORDERS COPY");
+    refused(IpSerialPartList, 1, 1, 0, "COPY ANOTHER", "ORDERS COPY");
+    order(IpSerialFrames, data, 1, 0, Told);
+    if (TOLD(number) != 3 || TOLD(process) || TOLD(kept) != 1) fail("ORDERS COPY");
+    order(IpSerialPartPage, 3, 1, 0, IpSerialPage);
+    same_bytes(data, 0x1000);
+    order(IpSerialFrames, block, 1, 0, Told);
+    if (TOLD(kept) || TOLD(refused) != 1) fail("HIDDEN PAGE READ");
+    order(IpSerialPartNow, 0, 0, 0, Told);
+    if (TOLD(number) != 4) fail("ORDERS COPY");
+    passed("COPY");
+#undef TOLD
 }
 
 static void check_processes(void)
@@ -658,6 +702,7 @@ void ip_fixture_serial(const IpFixtureSmp *with, void (*send)(uint32_t id, uint3
     const uint64_t in_session = exits();
     check_processors(with);
     check_memory();
+    check_copy();
     check_processes();
     check_sites();
     check_watch();

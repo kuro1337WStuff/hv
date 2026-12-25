@@ -10,9 +10,11 @@
  * port, but for one case: a port that has come back is set up again, and the line about it, some 40
  * characters, goes out as any text does (ip_log_in()). An order may have to wait for the other
  * processors: ip_map_take() and ip_map_close(), whose waits have their bounds and their names there.
+ * Behind it the machine runs as long as it has lasted before the port is read again (ip_serial_rest()).
+ * Host test: lab/tests/ip_serial_test.c, for the looks and that pause.
  *
- * Reasons why an order is refused, beside those of ip_order.h, ip_debug.h, ip_view.h, ip_watch() and
- * ip_track_order():
+ * Reasons why an order is refused, beside those of ip_order.h, ip_debug.h, ip_view.h, ip_watch(),
+ * ip_track_order(), ip_copy_process() and ip_copy_frames():
  *   ORDER PROCESSOR         there is no processor with this number
  *   PROCESSOR NOT IN GUEST  it has not started, or it is about to start anew
  *   SITE NUMBER, SITE NOT ARMED, SITE NO DECODE
@@ -22,6 +24,8 @@
  *                           is and as WB: a device, the hypervisor's own, or the first page of all
  *                           (ip_guest_word())
  *   TRACK NO COPY           the store does not have this one: never made, or overwritten since
+ *   COPY ANOTHER            the last copy has another number: the one that is asked for is gone
+ *   COPY NO PAGE            it has no page with this number
  *
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46. */
 #ifndef HV_IP_SERIAL_H
@@ -101,6 +105,7 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
     IpSerialAnswer *a = &hv->line.answer;
     const IpSerialSession *s = &hv->line.session;
     const IpTrack *t = hv->track;
+    const IpCopy *copy = ip_copy_store(hv); /* only this processor makes one: to read it needs no lock */
     const uint64_t first = o->word[0];
     const char *why = 0;
     ip_answer_open(a, o->kind | 0x80u, o->number);
@@ -289,6 +294,30 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
         ip_map_done(0);
         break;
     }
+    case IpSerialPart:
+    case IpSerialFrames:
+        why = o->kind == IpSerialPart ? ip_copy_process(c, first, o->word[1], o->word[2]) : ip_copy_frames(c, first, o->word[1]);
+        if (c->sx) return;
+        if (why) break;
+        /* fall through */
+    case IpSerialPartNow:
+        for (unsigned i = 0; i < IpCopyWords; ++i) ip_answer_word(a, ((const uint64_t *)&copy->told)[i]);
+        break;
+    case IpSerialPartList: {
+        const IpCopyRecord *r;
+        uint8_t *to;
+        if (first != copy->told.number) { why = "COPY ANOTHER"; break; }
+        for (uint64_t n = o->word[1]; (r = ip_copy_record(copy, n)) != 0 && (to = ip_answer_room(a, sizeof *r)) != 0; ++n)
+            __movsb(to, (const unsigned char *)r, sizeof *r);
+        break;
+    }
+    case IpSerialPartPage: {
+        const uint8_t *page = ip_copy_page(copy, o->word[1]);
+        if (first != copy->told.number) why = "COPY ANOTHER";
+        else if (!page) why = "COPY NO PAGE";
+        else __movsb(ip_answer_room(a, IpSerialPage), page, IpSerialPage);
+        break;
+    }
     }
     if (why) ip_answer_refuse(a, o, why);
     else ip_answer_close(a);
@@ -350,12 +379,12 @@ static void ip_serial_look(IpCpu *c)
 #endif
     hv->look = now + ip_clock_ticks(&hv->clock, IP_SERIAL_LOOK);
     const uint64_t quiet = ip_clock_ticks(&hv->clock, IP_SERIAL_QUIET);
-    const int open = s->open, on = s->on;
+    const int open = s->open, on = s->on, rests = ip_serial_rests(l, now);
     IpSerialOrder order;
     int carry = 0;
     if (on) ip_serial_met(c);
-    else ++hv->heard.looks;
-    if (ip_serial_port()) {
+    else hv->heard.looks += !rests;
+    if (!rests && ip_serial_port()) {
         const uint64_t knock = ip_clock_ticks(&hv->clock, IP_SERIAL_KNOCK);
         uint8_t in[16];
         const unsigned n = ip_serial_in(in, sizeof in);
@@ -367,11 +396,12 @@ static void ip_serial_look(IpCpu *c)
             carry = ip_serial_byte(l, in[i], now, knock) && ip_serial_frame(l, &order, now, quiet);
         if (carry && ip_serial_begins(order.kind)) hv->window = ip_serial_places() > 1 ? IpSerialWindow : 1;
         ip_log_give(1);
-    } else ++hv->heard.busy;
+    } else hv->heard.busy += !rests;
     hv->knocks += s->open && !open;
     if (s->on && !on && ip_gets_line(hv->knocks)) {
         ip_field("HV:IP:SESSION:ON=", hv->knocks); ip_field(":WINDOW=", hv->window); ip_field(":EXITS=", c->exits); ip_out("\r\n");
     }
+    const uint64_t began = __rdtsc();
     if (carry) ip_serial_order(c, &order);
     if (ip_serial_waits(l) && ip_serial_port()) {
         int answers = 0;
@@ -384,6 +414,7 @@ static void ip_serial_look(IpCpu *c)
     }
     const char *why = ip_serial_over(s, __rdtsc(), ip_serial_waits(l));
     if (why) ip_serial_end(c, why);
+    if (carry || why) ip_serial_rest(l, began, __rdtsc());
     hv->hears = (uint8_t)ip_serial_listens(s); /* ip_enter() is next, and sets the VMCB */
 }
 #endif

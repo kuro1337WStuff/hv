@@ -1,0 +1,48 @@
+session version=5 window=15 processors=4 hz=4300054905
+found hvpairs.exe process=0x19f026000 base=0x7ff676630000
+also hvpairs.exe process=0x1a4c93000 base=0x7ff676630000
+state session=1 orders=125 damaged=0 listened=133663 looks=218 busy=31 gone=0 bytes=5244 begun=127
+processor 0 id=0 state=guest exits=153627
+processor 1 id=1 state=guest exits=1181
+processor 2 id=2 state=guest exits=1115
+processor 3 id=3 state=guest exits=1098
+processor 0 id=0 state=guest exits=185453
+processor 1 id=1 state=guest exits=1181
+processor 2 id=2 state=guest exits=1115
+processor 3 id=3 state=guest exits=1098
+part number=1 done process=0x19f026000 from=0x5000000000 to=0x5000020000 next=0x0 records=32 kept=32 zero=0 absent=0 refused=0 moved=unknown tsc=509380679860 closing=0.043ms hold=0.094ms file=part-1.txt
+part 1: 32 pages to fetch, about 0.6 minutes
+copied parts=1 pages=32 zero=0 folder=pairs-1
+part number=2 done process=0x19f026000 from=0x5000000000 to=0x5000020000 next=0x0 records=32 kept=32 zero=0 absent=0 refused=0 moved=0 tsc=673307478535 closing=0.037ms hold=0.081ms file=part-1.txt
+part 1: 32 pages to fetch, about 0.7 minutes
+copied parts=1 pages=32 zero=0 folder=pairs-2
+part number=3 done process=0x19f026000 from=0x5000000000 to=0x5000020000 next=0x0 records=32 kept=32 zero=0 absent=0 refused=0 moved=0 tsc=830851755884 closing=0.049ms hold=0.094ms file=part-1.txt
+part 1: 32 pages to fetch, about 0.7 minutes
+copied parts=1 pages=32 zero=0 folder=pairs-3
+part number=4 done process=0x1a4c93000 from=0x5000000000 to=0x5000020000 next=0x0 records=32 kept=32 zero=0 absent=0 refused=0 moved=unknown tsc=1002638694154 closing=0.036ms hold=0.083ms file=part-1.txt
+part 1: 32 pages to fetch, about 0.7 minutes
+copied parts=1 pages=32 zero=0 folder=other
+processor 0 id=0 state=guest exits=239395
+processor 1 id=1 state=guest exits=1185
+processor 2 id=2 state=guest exits=1119
+processor 3 id=3 state=guest exits=1102
+part number=5 done process=0x19f026000 from=0x0 to=0x800000000000 next=0x0 records=671 kept=630 zero=5 absent=90 refused=0 moved=unknown tsc=1119066870885 closing=0.037ms hold=1.330ms file=part-1.txt
+part 1: records= counts lines of the list, the others pages. Neighbours that are absent or refused and have the same entry share a line
+part 1: 630 pages to fetch, about 12.7 minutes
+part 1: 59 of 630 pages
+refused copy: broken off, with 80 of 630 pages of part 1. The same command goes on
+goes on with part 1 of whole
+part 1: 550 pages to fetch, about 11.2 minutes
+refused copy: broken off, with 109 of 630 pages of part 1. The same command goes on
+processor 0 id=0 state=guest exits=282401
+processor 1 id=1 state=guest exits=1186
+processor 2 id=2 state=guest exits=1120
+processor 3 id=3 state=guest exits=1103
+processor 0 id=0 state=guest exits=300831
+processor 1 id=1 state=guest exits=1186
+processor 2 id=2 state=guest exits=1120
+processor 3 id=3 state=guest exits=1103
+state session=1 orders=418 damaged=0 listened=280887 looks=218 busy=31 gone=0 bytes=14547 begun=420
+part number=6 done process=0x19f026000 from=0x5000000000 to=0x5000020000 next=0x0 records=0 kept=0 zero=0 absent=0 refused=0 moved=4 tsc=2564715001213 closing=0.049ms hold=0.054ms file=part-1.txt
+copied parts=1 pages=0 zero=0 folder=ended
+quiet: from now on the hypervisor hears a knock only at an exit that comes anyway, and a quiet Windows makes next to none, so to come back let this program knock until it is heard, at the latest when that machine starts anew

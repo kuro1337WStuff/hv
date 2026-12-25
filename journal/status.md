@@ -56,7 +56,7 @@
 
 **[Trial 504 · Would the loader take this machine's network port?](trials/504.md)** The program that only reads a machine now runs the loader's own check on its network port and prints the answer with the reason. [505](trials/505.md) has Windows behind it. It is what a real machine runs first.
 
-**[Trial 500 · A process as it was at one moment](trials/500.md).** All processors are held for a bounded time, and the pages of a process are copied as they are at that moment. On the fixture no copy is torn. Windows comes next.
+**[Trial 509 · A program of Windows as it was at one moment](trials/509.md).** All processors are held for a bounded time, and the pages of a process are copied as they are at that moment. In Windows a whole process was taken in one hold, and no copy was torn while the program went on writing. The fixtures are [500](trials/500.md) and [507](trials/507.md); [508](trials/508.md) was not as declared, because its course stopped the machine too soon.
 
 **[Trial 496 · Windows and the closed device, with the power-off seen](trials/496.md).** A network port of its own will carry the hypervisor's orders. With a sound card in its place, Windows and a driver of ours find every other device as without the hypervisor, and not this one, and the hypervisor sees when Windows switches the machine off. The fixtures are [483](trials/483.md) and [495](trials/495.md). It is not ready for a real machine: the comparison with the same machine whose port is switched off is missing.
 

@@ -368,16 +368,17 @@ class Session:
         self._listen(seconds, True)
 
     def bye(self, seconds, how=0):
-        """End the session, then send nothing and read the log for so long. `how` as in hvorder.py. True
+        """End the session, then send nothing and read the log for so long. `how` as in hvorder.py. ''
         always: no answer is Nobody here, also to SILENCE, for nothing shows that the order has arrived.
+        Refused, ORDER ALONE, only for SILENCE: the session was over before, and that machine listens on.
         OSError behind the end of the session: the counter or the position of the log is not stored."""
         self.kept = bool(how & self.orders.KEEP)  # first: Ctrl+C can come when the order is carried out already
         try:
             self.ask(self.orders.BYE, how)
         except self.orders.Refused as error:  # the session had ended by itself
-            if 'ORDER ALONE' not in str(error):
+            if how & self.orders.SILENCE or 'ORDER ALONE' not in str(error):
                 raise
         self.on = False
         self._listen(seconds, False)
         self.state.save()
-        return True
+        return ''
