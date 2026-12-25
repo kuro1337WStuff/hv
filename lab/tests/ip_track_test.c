@@ -151,6 +151,9 @@ static int check_pairs(void)
     for (n = 0; n < 1000; ++n)
         if (fault(0, PAGE + 0x1000 * (n % 3 == 2), IpTrackFetch, 0x400, n) == IpTrackEnds) break;
     CHECK(n > 64 && n < 200 && over == IpTrackOverFlips);
+    /* With a quiet second between them they are rounds of their own, and none of them ends it. */
+    start(IpTrackKeepFirst);
+    for (n = 0; n < 200; ++n) CHECK(fault(0, PAGE, IpTrackFetch, 0x400, (uint64_t)n * 2 * Hz) != IpTrackEnds);
     /* a loop whose page is closed each time may go on for ever, */
     start(IpTrackKeepFirst);
     for (n = 0; n < 1000; ++n) {
@@ -261,6 +264,12 @@ static const IpTrackRecord *look(uint64_t frame, IpTrackWhy reason, unsigned con
     hash_of(r.hash, content);
     return ip_track_keep(&t, ip_track_find(&t, frame, 1), &r);
 }
+/** @return the IpTrackStored of the record; -1: there is none. */
+static int stored(uint64_t frame, IpTrackWhy reason, unsigned content)
+{
+    const IpTrackRecord *r = look(frame, reason, content);
+    return r ? (int)r->stored : -1;
+}
 static int has(uint64_t number, unsigned content)
 {
     const uint8_t *page = ip_track_copy(&t, number);
@@ -323,12 +332,12 @@ static int check_store(void)
 
     /* full, and the first ones stay */
     start(IpTrackKeepFirst);
-    for (unsigned i = 1; i <= IpTrackCopies; ++i) CHECK(look(0x1000ull * i, IpTrackFirst, i)->stored == IpTrackKept);
+    for (unsigned i = 1; i <= IpTrackCopies; ++i) CHECK(stored(0x1000ull * i, IpTrackFirst, i) == IpTrackKept);
     CHECK(!t.seen.full);
     r = look(0x1000ull * 600, IpTrackFirst, 600);
     CHECK(r && r->stored == IpTrackFull && !r->copy && r->number == 513 && t.seen.full == 1 && t.seen.full_first == 513);
     CHECK(look(0x1000ull * 601, IpTrackFirst, 601) && t.seen.full == 2 && t.seen.full_first == 513);
-    CHECK(look(0x1000ull * 602, IpTrackFirst, 5)->stored == IpTrackKnown && has(1, 1) && has(512, 512));
+    CHECK(stored(0x1000ull * 602, IpTrackFirst, 5) == IpTrackKnown && has(1, 1) && has(512, 512));
     for (unsigned i = 516; i <= IpTrackRecords; ++i) CHECK(look(0x1000ull, IpTrackAgain, 1 + i % 2));
     CHECK(!look(0x1000, IpTrackAgain, 1) && t.seen.records == IpTrackRecords + 1 && ip_track_find(&t, 0x1000, 0)->lost == 1);
     CHECK(ip_track_next(&t, 1)->number == 1 && ip_track_next(&t, IpTrackRecords) && !ip_track_next(&t, IpTrackRecords + 1));
@@ -345,7 +354,7 @@ static int check_store(void)
     /* full, and the last ones stay */
     start(IpTrackKeepLast);
     CHECK(!ip_track_copy(&t, 1) && !ip_track_next(&t, 1)); /* nothing of the tracking before */
-    for (unsigned i = 1; i <= IpTrackCopies + 3; ++i) CHECK(look(0x1000ull * i, IpTrackFirst, i)->stored == IpTrackKept);
+    for (unsigned i = 1; i <= IpTrackCopies + 3; ++i) CHECK(stored(0x1000ull * i, IpTrackFirst, i) == IpTrackKept);
     CHECK(!ip_track_copy(&t, 3) && has(4, 4) && has(515, 515) && t.seen.copies == 515 && !t.seen.full);
     /* one that has lost its place comes back as a new one */
     r = look(0x1000, IpTrackAgain, 1);
@@ -372,23 +381,23 @@ static int check_half(void)
     p->flags |= IpTrackShut;
     CHECK(!look(PAGE, IpTrackAgain, 1000) && p->lost == 744); /* it is counted already */
     p->flags |= IpTrackShut;
-    CHECK(look(PAGE, IpTrackAgain, 2000)->stored == IpTrackKept); /* the closing has not shown it: written since */
-    CHECK(look(PAGE, IpTrackClosed, 7)->stored == IpTrackKnown);  /* this one needs no room */
+    CHECK(stored(PAGE, IpTrackAgain, 2000) == IpTrackKept); /* the closing has not shown it: written since */
+    CHECK(stored(PAGE, IpTrackClosed, 7) == IpTrackKnown);  /* this one needs no room */
     /* The other half is for everybody, also for this page if the write was seen. */
-    CHECK(look(PAGE, IpTrackAgain, 2001)->stored == IpTrackKept);
-    for (unsigned i = 1; i < 255; ++i) CHECK(look(PAGE + 0x1000ull * i, IpTrackFirst, 3000 + i)->stored == IpTrackKept);
-    CHECK(look(0x900000, IpTrackFirst, 4000)->stored == IpTrackFull && t.seen.full == 1 && p->lost == 744);
+    CHECK(stored(PAGE, IpTrackAgain, 2001) == IpTrackKept);
+    for (unsigned i = 1; i < 255; ++i) CHECK(stored(PAGE + 0x1000ull * i, IpTrackFirst, 3000 + i) == IpTrackKept);
+    CHECK(stored(0x900000, IpTrackFirst, 4000) == IpTrackFull && t.seen.full == 1 && p->lost == 744);
 
     /* The last ones stay: what others have pushed out makes room, and comes back when it runs again. */
     start(IpTrackKeepLast);
     p = ip_track_find(&t, PAGE, 1);
     for (unsigned i = 1; i <= 257; ++i) CHECK((look(PAGE, IpTrackClosed, i) != 0) == (i <= 256));
-    for (unsigned i = 0; i < 512; ++i) CHECK(look(PAGE + 0x1000, IpTrackAgain, 5000 + i)->stored == IpTrackKept);
+    for (unsigned i = 0; i < 512; ++i) CHECK(stored(PAGE + 0x1000, IpTrackAgain, 5000 + i) == IpTrackKept);
     CHECK(!look(PAGE, IpTrackClosed, 257)); /* nothing has run there */
     p->flags |= IpTrackShut;
-    CHECK(look(PAGE, IpTrackAgain, 257)->stored == IpTrackKept && look(PAGE, IpTrackClosed, 258)->stored == IpTrackKept);
-    for (unsigned i = 0; i < 512; ++i) CHECK(look(PAGE + 0x1000, IpTrackAgain, 6000 + i)->stored == IpTrackKept);
-    CHECK(look(PAGE, IpTrackOpened, 258)->stored == IpTrackKept && !look(PAGE, IpTrackOpened, 258));
+    CHECK(stored(PAGE, IpTrackAgain, 257) == IpTrackKept && stored(PAGE, IpTrackClosed, 258) == IpTrackKept);
+    for (unsigned i = 0; i < 512; ++i) CHECK(stored(PAGE + 0x1000, IpTrackAgain, 6000 + i) == IpTrackKept);
+    CHECK(stored(PAGE, IpTrackOpened, 258) == IpTrackKept && !look(PAGE, IpTrackOpened, 258));
     return 0;
 }
 
