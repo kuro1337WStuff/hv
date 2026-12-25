@@ -8,6 +8,12 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[556 · Does an interrupted event arrive once, with the answer on the screen](trials/556.md) — `feature/real-pc-steps` at `6f078afe`.** Ten kinds of events, up to eight processors, three negatives, and one machine without a serial port. As declared.
+
+**[558 · The look program behind the network link](trials/558.md) — `feature/look-stops` joined with main, at `285445a1`.** The same image as in 557, with the right lines. As declared.
+
+**[557 · The look program behind the network link: my declaration was wrong](trials/557.md) — `feature/look-stops` joined with main, at `285445a1`.** A port with I/O ports is no refusal any more. Not as declared; the program was right.
+
 **[552 · The look program waits at its stops with the serial card too](trials/552.md) — `feature/look-stops` at `38484e77`.** The lines of trial 528 again, without and with an emulated IOMMU. As declared; this machine has no serial card.
 
 **[550 · Orders over a network port that Windows does not see](trials/550.md) — `feature/link-seam` at `e8a22e3e`.** Windows runs above the hypervisor while another PC gives orders over a card that is not in Windows' list. As declared.

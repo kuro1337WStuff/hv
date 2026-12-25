@@ -561,6 +561,21 @@
 #error hv_config.h: HV_IP_DELIVERY is built with HV_INPLACE = 1 and no other variant
 #endif
 
+/** 1 in the images of `build.cmd inplace delivery-screen` and its negatives, the same as those of
+ * HV_IP_DELIVERY for a machine without a serial line: the hypervisor draws its log and the end on the
+ * screen (ip_screen.h). They run without a port for the log, and let the firmware connect no further
+ * drivers, for one of them could change the mode of the screen. They start the test guest of their own
+ * medium or refuse before the entry (ip_volume_guest()), and test INT1 last (ip_fixture_delivery.h). */
+#ifndef HV_IP_SCREEN
+#define HV_IP_SCREEN 0
+#endif
+#if HV_IP_SCREEN != 0 && HV_IP_SCREEN != 1
+#error hv_config.h: HV_IP_SCREEN is 0 or 1
+#endif
+#if HV_IP_SCREEN && !HV_IP_DELIVERY
+#error hv_config.h: HV_IP_SCREEN is built with HV_IP_DELIVERY = 1 to 4
+#endif
+
 /** 1 in the look program of the same machine (`build.cmd inplace look`, ip_look.c),
  * which takes nothing: it reads, prints and returns. */
 #ifndef HV_IP_LOOK
@@ -871,7 +886,8 @@
  * unit's registers are closed to the guest, but its function and the table IVRS are still there to be found, so this
  * is no image for a system. 1: as it is. The negatives, both of which have to end in FIXTURE IOMMU MARK:
  *   2  unit-off   the unit is not switched on
- *   3  hole-open  behind the check of the tables one page of the hypervisor leads to itself */
+ *   3  hole-open  behind the start, which checks the tables a second time, one page of the hypervisor leads to
+ *                 itself */
 #ifndef HV_IP_IOMMU
 #define HV_IP_IOMMU 0
 #endif
@@ -1001,7 +1017,8 @@ enum {
  * processors alone (HV_GUEST_ALONE), E3h to E7h its negatives (HV_FAULT_GUEST 1 to 5); E8h the
  * in-place hypervisor with a hidden PCI device (HV_IP_HIDE_CLASS), E9h and EAh its negatives
  * (HV_IP_HIDE_OPEN 1 and 2); EBh the in-place hypervisor that interrupts deliveries, ECh to EEh
- * its negatives (HV_IP_DELIVERY 1 to 4); EFh the image that times instructions (HV_IP_COST);
+ * its negatives (HV_IP_DELIVERY 1 to 4), 89h to 8Ch the same four with HV_IP_SCREEN; EFh the image
+ * that times instructions (HV_IP_COST);
  * F1h to F7h the loader that refuses (HV_IP_REFUSE 1 to
  * 7); F8h the in-place fixture in x2APIC mode (HV_IP_X2APIC), F9h and FAh the negatives of the
  * xAPIC page (HV_IP_PAGE_FAULT 1 and 2); FBh and FCh the in-place hypervisor with HV_FAULT_IP 17
@@ -1020,7 +1037,7 @@ enum {
  * 81h the in-place hypervisor that takes orders as packets over a chip that is not closed, 82h the one whose
  * guest is the cable, 83h to 85h the negatives (HV_IP_PACKETS 1 to 5); 87h the one for real use, with its port
  * closed, 88h the same beneath its fixture (HV_IP_PACKETS 1 with HV_IP_LINK 1 and 2);
- * 89h the one with an IOMMU of its own, 8Ah and 8Bh its negatives (HV_IP_IOMMU 1 to 3). */
+ * 8Dh the one with an IOMMU of its own, 8Eh and 8Fh its negatives (HV_IP_IOMMU 1 to 3). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -1088,6 +1105,8 @@ enum {
 #define HV_CFG_FIXTURE (0xe8 + HV_IP_HIDE_OPEN)
 #elif HV_FAULT_IP > 16
 #define HV_CFG_FIXTURE (0xea + HV_FAULT_IP)
+#elif HV_IP_SCREEN
+#define HV_CFG_FIXTURE (0x88 + HV_IP_DELIVERY)
 #elif HV_IP_DELIVERY
 #define HV_CFG_FIXTURE (0xea + HV_IP_DELIVERY)
 #elif HV_IP_BREAKPOINT
@@ -1107,7 +1126,7 @@ enum {
 #elif HV_IP_NET
 #define HV_CFG_FIXTURE (0xbf + HV_IP_NET)
 #elif HV_IP_IOMMU
-#define HV_CFG_FIXTURE (0x88 + HV_IP_IOMMU)
+#define HV_CFG_FIXTURE (0x8c + HV_IP_IOMMU)
 #elif HV_IP_COST
 #define HV_CFG_FIXTURE 0xef
 #elif HV_INPLACE

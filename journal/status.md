@@ -54,6 +54,8 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 556 · Does an interrupted event arrive once, with the answer on the screen](trials/556.md).** The step between the measuring image and the first Windows on a real PC. On the bench only.
+
 **[Trial 504 · Would the loader take this machine's network port?](trials/504.md)** The program that only reads a machine now runs the loader's own check on its network port and prints the answer with the reason. [505](trials/505.md) has Windows behind it. It is what a real machine runs first.
 
 **[Trial 550 · Orders over a network port that Windows does not see](trials/550.md).** Another PC looks at Windows, copies a process and sets breakpoints over a card that belongs to the hypervisor. On the bench only, with an emulated card.
@@ -64,7 +66,7 @@
 
 **[Trial 534 · A Windows that starts only from our write-protected medium](trials/534.md).** Its start files are on one ISO behind our loader, and the PC's disk has no system partition. It runs on when the ISO is taken out, and without the ISO nothing starts.
 
-**[Trial 528 · The look program asks about the IOMMU](trials/528.md).** The program that only reads a machine now says what the hypervisor could do with its IOMMU. [Trial 529](trials/529.md) is the rehearsal with Windows behind it. Since [552](trials/552.md) it waits at its stops with the serial card too.
+**[Trial 528 · The look program asks about the IOMMU](trials/528.md).** The program that only reads a machine now says what the hypervisor could do with its IOMMU. [Trial 529](trials/529.md) is the rehearsal with Windows behind it. Since [552](trials/552.md) it waits at its stops with the serial card too. Joined with the network link it is trial [558](trials/558.md).
 
 **[Trial 527 · A refusal that never starts Windows](trials/527.md).** With a port that is the hypervisor's alone, the loader looks for everything that could start another system. If it finds something it refuses, says why and stays, for ten minutes in one of the boots.
 
