@@ -202,7 +202,7 @@ enum {
 };
 /* Times in 100 ns: the longest that one of the three waits. */
 enum {
-    IpNetWake = 100000,       /**< D3 to D0, 10 ms (DS p. 91) */
+    IpNetWake = 100000,       /**< D3 to D0, 10 ms (DS p. 78) */
     IpNetMost = 1000000,      /**< 100 ms, where they have 10 ms or 100 ms (o:2087, 3955, fh:79, o:1947) */
     IpNetBeginMost = 20000000, /**< 2 s, o:1986 */
     IpNetBootMost = 200000000, /**< 20 s, o:1997 */
