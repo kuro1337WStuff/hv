@@ -42,6 +42,9 @@
 #if HV_IP_BREAKPOINT
 #include "ip_fixture_breakpoint.h"
 #endif
+#if HV_IP_PACKETS == 1
+#include "ip_fixture_served.h"
+#endif
 #if HV_ORDERS
 #include "ip_fixture_serial.h"
 #endif
@@ -763,7 +766,7 @@ static int read_map(UINTN *key)
     return bs->GetMemoryMap(&map_bytes, (EFI_MEMORY_DESCRIPTOR *)map, key, &map_stride, &version) == EFI_SUCCESS && map_stride;
 }
 
-#if HV_IP_PACKETS
+#if HV_IP_PACKETS >= 2
 static uint64_t mapped; /* by map_all(), from 0 */
 /** Is the key of the packets in memory that the guest can read? Every page that the last memory map calls memory
  * (UEFI p. 237), also what an operating system has to preserve: the hidden block is among it, and the guest reads
@@ -807,7 +810,7 @@ static void alone(void)
     /* A global translation of the firmware may be read-only: MOV CR3 has kept it. */
     const uint64_t cr4 = __readcr4();
     if (cr4 & 0x80) { __writecr4(cr4 & ~UINT64_C(0x80)); __writecr4(cr4); }
-#if HV_IP_PACKETS
+#if HV_IP_PACKETS >= 2
     ip_fixture_key();
     find_key(":START"); /* the memory of the loader and of the firmware is still as they have left it */
 #endif
@@ -842,6 +845,8 @@ static void alone(void)
     ip_fixture_delivery(&together, apic_send);
 #elif HV_IP_BREAKPOINT
     ip_fixture_breakpoint(&together, apic_send);
+#elif HV_IP_PACKETS == 1
+    ip_fixture_served(&together, apic_send);
 #elif HV_ORDERS
     ip_fixture_serial(&together, apic_send);
 #if HV_IP_PACKETS
@@ -939,7 +944,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE handle, EFI_SYSTEM_TABLE *st)
     area = (pool + (own << 12) + 0x1fffff) & ~UINT64_C(0x1fffff);
     __stosq((unsigned long long *)pool, 0, pages * 512);
     map_all((uint64_t *)pool, top);
-#if HV_IP_PACKETS
+#if HV_IP_PACKETS >= 2
     mapped = top;
 #endif
     ip_gdt_build(gdt, 0);

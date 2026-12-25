@@ -659,7 +659,8 @@
  * end in:
  *   3  packet-forged  the HMAC of a packet is not compared: FIXTURE LINK FORGED
  *   4  packet-old     the counter of an order is not compared: FIXTURE LINK OLD
- *   5  packet-key     the key stays in memory that the guest gets: FIXTURE LINK KEY */
+ *   5  packet-key     the key stays in memory that the guest gets: FIXTURE LINK KEY
+ * packets-card is 1 beneath a guest that only runs while a real PC gives its orders: ip_fixture_served.h. */
 #ifndef HV_IP_PACKETS
 #define HV_IP_PACKETS 0
 #endif
@@ -671,7 +672,7 @@
 #error hv_config.h: HV_IP_PACKETS is built with HV_INPLACE = 1 and no other variant but the hidden device
 #endif
 #if HV_IP_PACKETS && (HV_IP_PACKETS == 1) != (HV_IP_HIDE_CLASS != 0)
-#error hv_config.h: HV_IP_PACKETS = 1 needs HV_IP_HIDE_CLASS, the class of its chip, and the fixtures have no chip
+#error hv_config.h: HV_IP_PACKETS = 1 needs HV_IP_HIDE_CLASS, the class of its chip, and the others have no chip
 #endif
 #if HV_IP_PACKETS && HV_WIRE
 #error hv_config.h: HV_IP_PACKETS is built with HV_WIRE = 0, its guest sends no orders
