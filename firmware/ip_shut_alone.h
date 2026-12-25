@@ -6,8 +6,8 @@
  * on the volumes are looked at by ip_shut_start.h, which asks the firmware for all three.
  *
  * What counts:
- *   Boot####        always, also one that BootOrder does not name: a person can choose it in the firmware's
- *                   menu or by a key (p. 157), and a program can put its number into BootNext
+ *   Boot####        always, also one that BootOrder does not name: a person can choose it in a menu or, while
+ *                   it is active, by a key (pp. 156-158), and a program can put its number into BootNext (p. 165)
  *   Driver####, SysPrep####, OsRecovery####
  *                   always: they run before a boot option or in place of one (pp. 154, 159, 167)
  *   PlatformRecovery####

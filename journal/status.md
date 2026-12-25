@@ -56,6 +56,8 @@
 
 **[Trial 504 · Would the loader take this machine's network port?](trials/504.md)** The program that only reads a machine now runs the loader's own check on its network port and prints the answer with the reason. [505](trials/505.md) has Windows behind it. It is what a real machine runs first.
 
+**[Trial 534 · A Windows that starts only from our write-protected medium](trials/534.md).** Its start files are on one ISO behind our loader, and the PC's disk has no system partition. It runs on when the ISO is taken out, and without the ISO nothing starts.
+
 **[Trial 528 · The look program asks about the IOMMU](trials/528.md).** The program that only reads a machine now says what the hypervisor could do with its IOMMU. [Trial 529](trials/529.md) is the rehearsal with Windows behind it.
 
 **[Trial 527 · A refusal that never starts Windows](trials/527.md).** With a port that is the hypervisor's alone, the loader looks for everything that could start another system. If it finds something it refuses, says why and stays, for ten minutes in one of the boots.

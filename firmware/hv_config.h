@@ -761,6 +761,12 @@
 #error hv_config.h: HV_IP_COST is built with HV_INPLACE = 1 and no other variant
 #endif
 
+/** The network port of a real machine that belongs to the hypervisor (`build.cmd inplace port-<ID> link`):
+ * device ID << 16 | vendor ID, as in register 0 and as the look program prints it. In place of
+ * HV_IP_HIDE_CLASS, which takes the first device of a class and is for the bench. */
+#ifndef HV_IP_PORT_ID
+#define HV_IP_PORT_ID 0
+#endif
 /** The program for the network port alone (`build.cmd inplace net`, ip_net_echo.c): no hypervisor. It takes
  * the port from the firmware, answers ARP and UDP for a time and gives it back. 1: as it is. 2: the
  * negative `net-in-use`: nobody asks the firmware's driver to go, and it has to stop with LINK IN USE.
@@ -775,12 +781,6 @@
                   HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
                   HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_COST)
 #error hv_config.h: HV_IP_NET is built with HV_INPLACE = 1 and no other variant
-#endif
-/** The network port of a real machine that belongs to the hypervisor (`build.cmd inplace port-<ID> link`):
- * device ID << 16 | vendor ID, as in register 0 and as the look program prints it. In place of
- * HV_IP_HIDE_CLASS, which takes the first device of a class and is for the bench. */
-#ifndef HV_IP_PORT_ID
-#define HV_IP_PORT_ID 0
 #endif
 /** The in-place hypervisor that closes everything around a PCI device of its own, not only its pages
  * of configuration space: ip_shut.h and ip_shut_moves.h, which also say what stays open. The device
