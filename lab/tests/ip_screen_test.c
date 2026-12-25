@@ -110,7 +110,8 @@ static int alike(void)
     IpDisplay d;
     CHECK(ip_screen_alike(&a, &b));
     CHECK(ip_display_set(&d, 0x80000000, 1920 * 1080 * 4, 1920, 1080, 1920) && ip_screen_add(&a, &d));
-    CHECK(!ip_screen_alike(&a, &b) && ip_screen_add(&b, &d) && ip_screen_alike(&a, &b));
+    CHECK(!ip_screen_alike(&a, &b) && !ip_screen_alike(&b, &a));             /* one went away, one came */
+    CHECK(ip_screen_add(&b, &d) && ip_screen_alike(&a, &b));
     a.display[0].row = 5;
     a.display[0].col = 7;
     CHECK(ip_screen_alike(&a, &b));                                          /* text was drawn in between */
