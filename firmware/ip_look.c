@@ -16,12 +16,13 @@
  *
  * Lines: HV:CFG, then HV:LOOK:<group>: LOG, CPUID, MSR, FW, MAP, ACPI, PCI, NET, then IOMMU with
  * SLEEP and SMBIOS, BOOT, CPU, CLOCK, WOULD, LINK, LOG once more, END, and
- * HV:STOCK:STOP:LOOK DONE. Unless the card takes the log, the program waits for a key, 20 seconds
- * at most, behind each group. HASH, NET, IOMMU, BOOT, WOULD and LINK decide something: they stop
- * wherever the screen is full (ip_look_page.h), and behind such a stop the screen, and only it, says
- * HV:LOOK:PART=02 and so on. Of the long dumps the screen keeps the end. HV:LOOK:LOG:SCREEN names
- * the text mode, the one before it (WAS, FF: none) and the STOPS so far; with the card, those that
- * there would have been.
+ * HV:STOCK:STOP:LOOK DONE. The program waits for a key or some 20 seconds behind each group (Stall()
+ * waits at least as long as it is asked to, UEFI 2.11 p. 290), also where the card takes the log:
+ * nothing here notices a cable that is dead. HASH, NET, IOMMU, BOOT,
+ * WOULD and LINK decide something: they stop wherever the screen is full (ip_look_page.h), and behind
+ * such a stop the screen, and only it, says HV:LOOK:PART=02 and so on. Of the long dumps the screen
+ * keeps the end. HV:LOOK:LOG:SCREEN names the text mode, the one before it (WAS, FF: none) and the
+ * STOPS so far.
  *
  * Numbers are 16 hexadecimal digits, on the screen without leading zeros; small ones two. LINES of
  * HV:LOOK:END counts the lines before it, LOST the characters that did not reach the serial port
@@ -199,11 +200,10 @@ static void console_back(void)
 /** The watchdog that the boot manager armed for 5 minutes (UEFI 2.11 p. 289), armed
  * again from here; the codes up to FFFFh are the firmware's own. */
 static void watchdog(void) { (void)bs->SetWatchdogTimer(300, 0x10000, 0, 0); }
-/** Stop until the screen has been read, unless the card takes the log: 3F8h may answer with
- * nobody on its wire. The question has no LF, which would take one row more. */
+/** Stop until the screen has been read, whatever takes the log: a port sends with nobody on its
+ * wire. The question has no LF, which would take one row more. */
 static void pause(const char *question)
 {
-    if (!port_stop && choice.on_card) return;
     screen(question);
     watchdog();
     wait_for_key(system_table);
@@ -222,8 +222,7 @@ static void show(const char *t, uint32_t length)
         ip_look_text(&head, "HV:LOOK:PART=");
         ip_look_bytes(&head, &part, 1);
         ip_look_page_line(&page, head.used);
-        const char *said_part = ip_look_end(&head);
-        if (port_stop || !choice.on_card) screen(said_part);
+        screen(ip_look_end(&head));
     }
     ip_look_page_line(&page, length);
     screen(shorter);
