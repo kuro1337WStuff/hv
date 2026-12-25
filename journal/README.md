@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[561 · The benchmark without the hypervisor and above it in place](trials/561.md) — `main` at `babfb7ec`.** Ten boots, 32 rows: 16 slower, none faster, 16 unresolved. Seven rows that enter the Windows kernel take 4 to 14 times as long on this bench; reading the clock, CPUID, computing and access to mapped memory lie between 0.98 and 1.04. As declared.
+
 **[556 · Does an interrupted event arrive once, with the answer on the screen](trials/556.md) — `feature/real-pc-steps` at `6f078afe`.** Ten kinds of events, up to eight processors, three negatives, and one machine without a serial port. As declared.
 
 **[559 · Code that a device writes into a page that has run](trials/559.md) — `feature/track-device` at `241f47ef`.** Found by comparing, on one and four processors; each page in a copy of a process is read twice. Thirteen boots as declared.

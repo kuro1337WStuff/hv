@@ -96,6 +96,8 @@
 
 **[Trial 454 · Windows on four processors writes the interrupt page itself](trials/454.md).** With several processors nearly all exits were writes to one page. It is now open while every processor is in the guest: about 1,100 exits on three of the processors from the start to a minute behind the logon, and some 19,900 on the one that starts the machine. Ten starts ([456](trials/456.md)), and half an hour of load with 5,825 exits where it was 5.9 million ([457](trials/457.md)). The first try, [438](trials/438.md), had faults of the fixture.
 
+**[Trial 561 · The benchmark without the hypervisor and above it in place](trials/561.md).** Five boots per arm on four processors. Reading the clock, CPUID, computing and access to mapped memory take 0.98 to 1.04 times as long as without a hypervisor. Seven rows that enter the kernel take 4 to 14 times as long, as in [458](trials/458.md). VMware is below both arms, so whether that cost is real is for the measuring image on the owner's PC to say.
+
 **[Trial 458 · What the open interrupt page changes, a cohort on four processors](trials/458.md).** The times change little on this bench. Entries into the Windows kernel take 13.6 times as long as without the hypervisor, although it has no exit there; earlier trials point to VMware. Only a real processor can tell.
 
 **[Trial 441 · An exit in the middle of a software interrupt](trials/441.md).** A program could have stopped the machine with a loop over INT3. The instruction now runs again. Final state: [442](trials/442.md), Windows [443](trials/443.md).
@@ -120,7 +122,7 @@
 
 **[Trial 382 · Three looks before a running machine is taken in place](trials/382.md).** The first boots of the next form: interrupts go straight to the guest without a loss, and an INIT to a processor that runs a guest can be caught. No operating system yet.
 
-**[Trial 381 · The benchmark on four virtual processors before the change of form](trials/381.md).** The starting value: 8,291,407 exits of a whole run. The next form of the hypervisor starts beneath the machine's own Windows, and the clock, the ports and CPUID no longer leave the guest there. It is in work and has not been booted.
+**[Trial 381 · The benchmark on four virtual processors before the change of form](trials/381.md).** The starting value: 8,291,407 exits of a whole run. The next form of the hypervisor starts beneath the machine's own Windows, and the clock and CPUID no longer leave the guest there. Its benchmark is trial [561](trials/561.md).
 
 **[Trial 380 · A guest may change the mode of a running APIC timer](trials/380.md).** The repair of the stop in [trial 378](trials/378.md).
 
