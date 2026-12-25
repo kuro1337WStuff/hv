@@ -39,9 +39,11 @@ static void ip_track_line(const IpCpu *c, uint32_t over, const IpTrackSeen *seen
     ip_field(":PAGES=", pages); ip_out("\r\n");
 }
 
-/** Read a page of the guest into `stage`, with every processor outside the guest. The type that the guest's
- * PAT gives the page hides no write from this one: memory that is WB for the host is CD or WC+ where the guest
- * does not cache it, accesses to both snoop the caches, and #VMEXIT flushes the write combiners (p. 1040).
+/** Read a page of the guest into `stage`: with every processor outside the guest, or, if the page is in state Run,
+ * with the lock alone. No processor of the guest can write that one, and every one was outside when it came into
+ * that state. The type that the guest's PAT gives the page hides no write from this one: memory that is WB for the
+ * host is CD or WC+ where the guest does not cache it, accesses to both snoop the caches, and #VMEXIT flushes the
+ * write combiners (p. 1040).
  * @return 0: it cannot be read (ip_guest_word()). */
 static int ip_track_stage(IpCpu *c, uint64_t frame, uint8_t hash[32])
 {
@@ -117,7 +119,8 @@ static int ip_track_check(IpCpu *c, IpTrackFrame *p)
         ip_guest_done(c);
         same = i == 512;
     } else same = ip_track_stage(c, p->frame, hash) && ip_track_same(p->hash, hash);
-#if HV_IP_TRACK == 5 /* track-no-compare: a difference is not acted on */
+#if HV_IP_TRACK == 5 || HV_IP_TRACK == 2 /* track-no-compare: a difference is not acted on. track-one-root: nor
+                                          * there, or a look that comes in time finds the write that made no exit */
     same = 1;
 #endif
     ip_track_compared(t, p, !copy, same, now);

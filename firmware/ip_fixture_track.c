@@ -416,11 +416,14 @@ static void check_device(void)
     bring(&n);
     all(TrGoBack, TrGoBack);
     bring(&n);
+    why = nv_stop(&n); /* before anything is judged, as a stop there would leave it enabled */
+    if (why) fail(0, why, place, 0);
     why = tr_on(over());
     if (why) fail(0, why, 0, 0);
     ip_call(IpCallTrack, 0, 0, 0, 0);
 
     const uint64_t records = SEEN(records), left = SEEN(left);
+    if (left) fail(0, "TRACK LEFT", left, records); /* the end had no time for them: no write was missed */
     uint64_t sum = 0;
     for (uint32_t cpu = 0; cpu < cpus; ++cpu) {
         const uint64_t frame = frame_of(TrWatched, cpu, TrBrought);
@@ -445,10 +448,10 @@ static void check_device(void)
             ++got;
         }
     }
+    why = tr_count(SEEN(device), (uint64_t)TrDevicesFound * cpus);
+    if (why) fail(0, why, SEEN(device), records);
     ip_say("IP:TRACK:DEVICE"); field(":RECORDS=", sum); field(":FOUND=", SEEN(device)); field(":COMPARED=", SEEN(compared));
     field(":LEFT=", left); field(":GAP=", units(SEEN(gap))); field(":VERSION=", NV_READ32(&n, NvVersion)); ip_say("\r\n");
-    why = nv_stop(&n);
-    if (why) fail(0, why, place, 0);
 }
 static void check_full(IpTrackKeep keep)
 {

@@ -37,9 +37,11 @@ standard input, one in a line, and the session is kept until its end.
                                (DMA) into a page that has run is found by comparing these pages again and
                                again, and copied as `by a device`: tsc= is when it was found, and since= when
                                the page was last known as it was. It may have run in between, and what was
-                               replaced once more by then is gone. For this each processor leaves the program
-                               at its interrupts while tracking is on: the program can notice that in its own
-                               timing
+                               replaced once more by then is gone. `by a device` says that no processor of that
+                               machine's system wrote it, so it can be the firmware (SMM) too. Nothing is
+                               promised for a device that writes past the caches (NoSnoop). To compare, each
+                               processor leaves the program at its interrupts while tracking is on: the
+                               program can notice that in its own timing
     tracking                   its state and its counts. A page that writes into itself is open for a time:
                                what it has written, run and wiped within one opening is not copied. A
                                `may have missed` line names each such page, each with a record that the
@@ -1124,8 +1126,8 @@ class Analyst:
         if seen['kernel']:
             self.out(f'saved kernel={seen["kernel"]}: runs at CPL 0, which are counted and not copied')
         if seen['device']:
-            self.out(f'saved device={seen["device"]}: a device wrote into pages that had run, and what it brought can have run before it was '
-                     'found')
+            self.out(f'saved device={seen["device"]}: a device, or the firmware (SMM), wrote into pages that had run, and what it brought '
+                     'can have run before it was found')
         for line in between_looks(seen, self.s.hz):
             self.out(line)
         told = [f'{count} records {why}' for why, count in missing.items() if count]
@@ -1341,8 +1343,8 @@ class Analyst:
         for n in unknown:
             self.out(same_process(n))
         if total['changing']:
-            self.out(f'copied changing={total["changing"]}: pages that a device has written while they were copied. They can be half old, and '
-                     'one that the list has as zero was not zero any more at the end')
+            self.out(f'copied changing={total["changing"]}: pages that a device, or the firmware (SMM), has written while they were '
+                     'copied. They can be half old, and one that the list has as zero was not zero any more at the end')
         for n, compared, there in once:
             self.out(f'part {n}: only {compared} of {there} pages were read twice, as the time of the hold was over. Of the others nobody '
                      'can say whether a device has written them meanwhile')

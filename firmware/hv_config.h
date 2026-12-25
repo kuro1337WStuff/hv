@@ -680,7 +680,8 @@
 /** The in-place hypervisor that copies the pages which a watched process has written and then runs
  * (ip_track.h), beneath the guest of ip_fixture_track.h, a packer with three layers. 1: as it is. The
  * negatives, each with the stop that it has to end in:
- *   2  track-one-root  a page that has run stays writable for all others: WRITE MISSED
+ *   2  track-one-root  a page that has run stays writable for all others, and what comparing finds is
+ *                      not acted on: WRITE MISSED
  *   3  track-no-open   a page never has both rights, so code that writes into its own page gets nowhere:
  *                      FRAME FLIP LIMIT
  *   4  track-no-flush  no flush when a right is taken away: TRACK STALE

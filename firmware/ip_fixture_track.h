@@ -61,9 +61,9 @@
  * tracking makes while it is off); "TRACK NOT OPENED"; "TRACK OPEN LONG" (ip_track_due() says how long at
  * most); "TRACK FULL" (the store does not keep or count what it should); "TRACK TOO BUSY";
  * "TRACK PROGRAM" (the wrong layer ran); "TRACK TRAP"; "TRACK STUCK"; "TRACK NOT STARTED"; "TRACK MEMORY";
- * "TRACK NO CONTROLLER" (this machine has none for DEVICE); "TRACK DEVICE" (it has not written what it should, or
- * the page is not in state Run behind that); or a name of ip_fixture_nvme.h, ip_watch(), ip_track_order() or
- * ip_start_build().
+ * "TRACK NO CONTROLLER" (this machine has none for DEVICE); "TRACK LEFT" (the end had no time for all pages);
+ * "TRACK DEVICE" (it has not written what it should, or the page is not in state Run behind that); or a name of
+ * ip_fixture_nvme.h, ip_watch(), ip_track_order() or ip_start_build().
  * @param send one message: the APIC ID and the low half of the ICR. */
 void ip_fixture_track(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_t low));
 
@@ -302,7 +302,10 @@ static const TrCaught tr_devices[] = {
     {TrBrought, IpTrackDevice, IpTrackKnown, 1}, /* found at the write of a processor, which brings the other one */
     {TrBrought, IpTrackAgain, IpTrackKnown, 0},
     {TrBrought, IpTrackDevice, IpTrackKnown, 1}}; /* found at the end */
-enum { TrDevicesEnd = sizeof tr_devices / sizeof tr_devices[0] };
+enum {
+    TrDevicesEnd = sizeof tr_devices / sizeof tr_devices[0],
+    TrDevicesFound = 3 /**< of them by comparing, and nothing else in the whole tracking */
+};
 /** Compare one of them, but for its content. Nothing is known to have run what a device has written: no RIP and no
  * mode, but since when the page may have been another one.
  * @param copies the numbers of the copies of both contents so far, as for tr_record(). */
