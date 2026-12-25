@@ -1,5 +1,5 @@
-/** @file Host test of firmware/ip_look_link.h: the IOMMU's capability block, C001_0058h, and
- * what the FADT and the FACS say about sleep, with damaged lists and tables.
+/** @file Host test of firmware/ip_look_link.h: the IOMMU's capability block, C001_0058h, what the
+ * FADT and the FACS say about sleep, and the list of ACPI tables, with damaged lists and tables.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_look_link_test.c, run without arguments. */
 #include <stdio.h>
@@ -128,8 +128,88 @@ static void check_sleep(void)
     CHECK(!ip_link_sleep(fadt, 116, map, 0, &s));
 }
 
+/* ---- the list of tables ---- */
+static uint8_t memory[0x3000];
+static const uint8_t *map_all(void *ctx, uint64_t pa, uint32_t length)
+{
+    (void)ctx;
+    return pa < 0x1000 || pa >= 0x1000 + sizeof memory || length > 0x1000 + sizeof memory - pa ? 0 : memory + pa - 0x1000;
+}
+static void sum(uint8_t *p, uint32_t length, unsigned where)
+{
+    uint8_t s = 0;
+    p[where] = 0;
+    for (uint32_t i = 0; i < length; ++i) s = (uint8_t)(s + p[i]);
+    p[where] = (uint8_t)(0 - s);
+}
+static uint8_t *table_at(uint64_t pa, const char *name, uint32_t length)
+{
+    uint8_t *t = memory + pa - 0x1000;
+    memcpy(t, name, 4);
+    put32(t + 4, length);
+    return t;
+}
+static IpLinkTableList list;
+static int has(uint32_t i, uint64_t pa, const char *from) { return i < list.count && list.t[i].pa == pa && is(list.t[i].from, from); }
+static void walk(void) { memset(&list, 0, sizeof list); ip_link_tables(0x1000, map_all, 0, &list); }
+/** XSDT: HEST, FADT, a table nobody can read, HEST again. RSDT: HEST, another FADT with the same DSDT, BOOT, 0. */
+static void tables(void)
+{
+    memset(memory, 0, sizeof memory);
+    uint8_t *x = table_at(0x1100, "XSDT", 36 + 32), *r = table_at(0x1200, "RSDT", 36 + 16), *f = table_at(0x1400, "FACP", 148);
+    put32(x + 36, 0x1300); put32(x + 44, 0x1400); put32(x + 52, 0x9000000); put32(x + 60, 0x1300);
+    put32(r + 36, 0x1300); put32(r + 40, 0x1600); put32(r + 44, 0x1700);
+    table_at(0x1300, "HEST", 40);
+    put32(f + 36, 0x1900); put32(f + 40, 0x1901); put32(f + 132, 0x1a00); put32(f + 140, 0x1b00);
+    f = table_at(0x1600, "FACP", 116);
+    put32(f + 36, 0x1a00); put32(f + 40, 0x1b00);
+    table_at(0x1700, "BOOT", 40);
+    sum(x, 36 + 32, 9);
+    sum(r, 36 + 16, 9);
+    memcpy(memory, "RSD PTR ", 8);
+    memory[15] = 2;
+    put32(memory + 16, 0x1200); put32(memory + 20, 36); put32(memory + 24, 0x1100);
+    sum(memory, 20, 8);
+    sum(memory, 36, 32);
+}
+static void check_tables(void)
+{
+    tables(); walk();
+    CHECK(list.count == 7 && !list.lost && !list.xsdt_stop && !list.rsdt_stop);
+    CHECK(has(0, 0x1300, "XSDT") && has(1, 0x1400, "XSDT") && has(2, 0x1b00, "FADT") && has(3, 0x1a00, "FADT"));
+    CHECK(has(4, 0x9000000, "XSDT") && has(5, 0x1600, "RSDT") && has(6, 0x1700, "RSDT"));
+    put32(memory + 0x404, 0x20000); walk(); /* a FADT that is too long leads nowhere */
+    CHECK(has(1, 0x1400, "XSDT") && has(2, 0x9000000, "XSDT") && has(4, 0x1b00, "FADT"));
+    tables(); memory[0x209] ^= 1; walk(); /* the sum of the RSDT */
+    CHECK(list.count == 5 && !list.xsdt_stop && is(list.rsdt_stop, "NO RSDT"));
+    tables(); memory[0x109] ^= 1; walk(); /* the sum of the XSDT: the RSDT still has its names */
+    CHECK(is(list.xsdt_stop, "NO XSDT") && !list.rsdt_stop && list.count == 5 && has(0, 0x1300, "RSDT") && has(1, 0x1600, "RSDT"));
+    tables(); put32(memory + 0x204, 36 + 15); walk();
+    CHECK(is(list.rsdt_stop, "NO RSDT"));
+    tables(); memory[0] = 'X'; walk();
+    CHECK(!list.count && is(list.xsdt_stop, "NO RSDP") && is(list.rsdt_stop, "NO RSDP"));
+    /* More names than there is room for are counted. */
+    tables();
+    uint8_t *r = table_at(0x2000, "RSDT", 36 + 4 * (IpLinkTables + 3));
+    for (uint32_t i = 0; i < IpLinkTables + 3; ++i) put32(r + 36 + 4 * i, 0x100000 + i);
+    sum(r, 36 + 4 * (IpLinkTables + 3), 9);
+    put32(memory + 16, 0x2000); sum(memory, 20, 8); sum(memory, 36, 32);
+    walk();
+    CHECK(list.count == IpLinkTables && list.lost == 5 + 3);
+
+    CHECK(is(ip_link_written((const uint8_t *)"FACS"), "RUN TIME") && is(ip_link_written((const uint8_t *)"FPDT"), "EACH START"));
+    CHECK(is(ip_link_written((const uint8_t *)"PHAT"), "EACH START") && is(ip_link_written((const uint8_t *)"BGRT"), "EACH START"));
+    CHECK(is(ip_link_written((const uint8_t *)"HEST"), "NOT SAID") && is(ip_link_written((const uint8_t *)"FACP"), "NOT SAID"));
+    uint8_t head[36] = {'F', 'A', 'C', 'S'};
+    head[8] = 7; head[32] = 2;
+    CHECK(ip_link_revision(head) == 2);
+    head[3] = 'P';
+    CHECK(ip_link_revision(head) == 7);
+}
+
 int main(void)
 {
+    check_tables();
     check_iommu();
     check_base();
     check_sleep();

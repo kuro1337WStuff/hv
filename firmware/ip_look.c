@@ -20,6 +20,9 @@
  * lines before it, LOST the characters that did not reach the serial port or found no room in a
  * line. Of a volume with a boot manager the label, the sizes and the place are printed (ip_ask.h).
  *
+ * ACPI ends with a SHA-256 of every table that the XSDT or the RSDT names, of the DSDT and of the
+ * FACS, so that two starts can be compared, and names those that may differ on one machine.
+ *
  * NET to BOOT are the facts that decide whether a network port could belong to the hypervisor;
  * LINK says them again for one picture. No serial number, UUID, asset tag or MAC address is
  * printed, nor the name of a boot entry: ip_look_smbios.h and ip_look_boot.h do not hand them out.
@@ -303,29 +306,50 @@ static uint64_t published(const EFI_GUID *guid)
     }
     return 0;
 }
-/** The DSDT and each SSDT hold AML, which is not interpreted. Their hash tells whether another
- * start of this machine, or another setting, has other ones. */
-static void look_hash(uint64_t pa, const uint8_t *header, uint32_t length)
+/** One line for each table, to hold two starts of this machine against each other: another
+ * setting may add, take away or change one. WRITTEN says which may differ without that
+ * (ip_link_written()). AML is hashed like the rest and not interpreted. */
+static void look_hashes(void)
 {
-    uint8_t hash[32];
-    if ((header[0] != 'D' && header[0] != 'S') || header[1] != 'S' || header[2] != 'D' || header[3] != 'T') return;
-    const uint8_t *whole = length >= 36 && length <= IpLinkHashMost ? acpi_at(&memory_map, pa, length) : 0;
-    field("HV:LOOK:ACPI:HASH:AT=", pa); text(":SIG="); ip_look_ascii(&line, header, 4); text(":SHA256=");
-    if (whole) {
-        hv_sha256(whole, length, hash);
-        ip_look_bytes(&line, hash, sizeof hash);
-    } else text("NOT READ");
+    static IpLinkTableList list;
+    ip_link_tables(rsdp, acpi_at, &memory_map, &list);
+    for (uint32_t i = 0; i < list.count; ++i) {
+        uint8_t hash[32];
+        const uint64_t pa = list.t[i].pa;
+        const uint8_t *header = acpi_at(&memory_map, pa, 36);
+        field("HV:LOOK:ACPI:HASH:AT=", pa); text(":FROM="); text(list.t[i].from);
+        if (!header) { text(":STOP=NOT READ"); end(); continue; }
+        const uint32_t length = stock_smp_le32(header + 4);
+        const uint8_t *whole = length >= 36 && length <= IpLinkHashMost ? acpi_at(&memory_map, pa, length) : 0;
+        text(":SIG="); ip_look_ascii(&line, header, 4); field(":LENGTH=", length); small(":REVISION=", ip_link_revision(header));
+        text(":WRITTEN="); text(ip_link_written(header)); text(":SHA256=");
+        if (whole) {
+            hv_sha256(whole, length, hash);
+            ip_look_bytes(&line, hash, sizeof hash);
+        } else text("NOT READ");
+        end();
+    }
+    field("HV:LOOK:ACPI:TABLES=", list.count); text(":XSDT="); text(list.xsdt_stop ? list.xsdt_stop : "OK");
+    text(":RSDT="); text(list.rsdt_stop ? list.rsdt_stop : "OK");
+    if (list.lost) field(":CUT=", list.lost);
     end();
 }
+/** What see_table() has printed, and what it left out: an XSDT has room for thousands of names,
+ * and all of them may lead to one long table. */
+enum { LookDataLines = 2048 /**< of 32 bytes: one table of the greatest length */ };
+typedef struct { uint32_t tables, data, lost; } TableLines;
 static void see_table(void *ctx, uint64_t pa, const uint8_t *header, const uint8_t *table, uint32_t length)
 {
-    (void)ctx;
+    TableLines *n = ctx;
+    if (n->tables == IpLinkTables) { ++n->lost; return; }
+    ++n->tables;
     field("HV:LOOK:ACPI:TABLE:AT=", pa); text(":SIG="); ip_look_ascii(&line, header, 4);
     field(":LENGTH=", length); text(":OEMTABLE="); ip_look_ascii(&line, header + 16, 8);
     text(":SUM="); text(!table ? "NOT READ" : stock_smp_sum_ok(table, length) ? "OK" : "BAD"); small(":REVISION=", header[8]); end();
-    look_hash(pa, header, length);
     if (!table || !ip_look_in_full(header)) return;
     for (uint32_t at = 0; at < length; at += 32) {
+        if (n->data == LookDataLines) { ++n->lost; return; }
+        ++n->data;
         text("HV:LOOK:ACPI:DATA:SIG="); ip_look_ascii(&line, header, 4); field(":AT=", at); text(":");
         ip_look_bytes(&line, table + at, length - at < 32 ? length - at : 32);
         end();
@@ -336,8 +360,11 @@ static void look_tables(void)
     static const EFI_GUID acpi20 = EFI_ACPI_20_TABLE_GUID;
     rsdp = published(&acpi20);
     field("HV:LOOK:ACPI:RSDP=", rsdp); end();
-    const char *why = ip_look_acpi(rsdp, acpi_at, &memory_map, see_table, 0);
+    TableLines printed = {0};
+    const char *why = ip_look_acpi(rsdp, acpi_at, &memory_map, see_table, &printed);
     if (why) said("HV:LOOK:ACPI:STOP=", why);
+    if (printed.lost) { field("HV:LOOK:ACPI:CUT=", printed.lost); end(); }
+    look_hashes();
 }
 
 /* ---- PCI ---- */
