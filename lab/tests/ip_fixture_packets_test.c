@@ -86,6 +86,9 @@ static int check_packets(void)
     --pc.asked;
     bytes_of[bytes - 1] ^= 1;
     CHECK(sfp_take(&pc, bytes_of, bytes, &heard) == SfpWrong);
+    /* Also with the sums of IP and UDP right, which anybody on the cable can make. */
+    CHECK(ip_udp_send(&port.cable, &port.link.peer, bytes_of, bytes - IpUdpText) == bytes);
+    CHECK(sfp_take(&pc, bytes_of, bytes, &heard) == SfpWrong);
     /* A gap in the text is counted. */
     CHECK(ip_link_port_log(&port, ring, sizeof ring, 12 + 2 * sizeof ring, 1) == 1);
     CHECK(sfp_take(&pc, bytes_of, takes(), &heard) == SfpText && pc.gaps == 1 && pc.text == sizeof ring + 12 + IpLinkPiece);
