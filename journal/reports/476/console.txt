@@ -1,0 +1,7 @@
+01:33:45 without: start 0
+01:33:56 without: logon after 11 s
+01:34:21 without-2: start 0
+01:34:32 without-2: logon after 11 s
+01:34:56 with: start 0
+01:45:06 settings back True
+01:45:06 REHEARSAL good=False wrong=['with: no logon']
