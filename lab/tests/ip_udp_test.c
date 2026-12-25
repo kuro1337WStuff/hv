@@ -14,6 +14,9 @@ static int failed;
 
 static const IpUdpCable cable = {{2, 0, 0, 0, 0, 1}, {192, 168, 77, 1}, {192, 168, 77, 2}, 51000};
 static const IpUdpPeer pc = {{2, 0, 0, 0, 0, 2}, 50000};
+/* The same cable from the PC's end. */
+static const IpUdpCable other = {{2, 0, 0, 0, 0, 2}, {192, 168, 77, 2}, {192, 168, 77, 1}, 50000};
+static const IpUdpPeer hv = {{2, 0, 0, 0, 0, 1}, 51000};
 static uint8_t *page_end;
 
 static uint32_t bytes_of(const char *hex, uint8_t *to)
@@ -146,6 +149,11 @@ static void test_drop(void)
     memcpy(frame, good, sizeof frame);
     frame[40] = frame[41] = 0; /* no sum */
     CHECK(says(take(frame, bytes, &text, &count, &from), "UDP SUM"));
+    memcpy(frame + IpUdpText, "\x59\xfc", 2); /* and where all adds up without one: the text of no_sum */
+    const uint32_t zero = ip_udp_send(&other, &hv, frame, 2);
+    CHECK(frame[40] == 0xff && frame[41] == 0xff && !take(frame, zero, &text, &count, &from));
+    frame[40] = frame[41] = 0;
+    CHECK(says(take(frame, zero, &text, &count, &from), "UDP SUM"));
     memcpy(frame, good, sizeof frame);
     frame[34] = frame[35] = 0; /* no port to answer to */
     mend(frame, 13);
@@ -175,8 +183,6 @@ static void test_send(void)
     CHECK(!ip_udp_send(&cable, &pc, frame, IpUdpMost + 1) && !memcmp(frame, before, sizeof frame));
 
     /* What one end sends the other end takes, for every length. */
-    const IpUdpCable other = {{2, 0, 0, 0, 0, 2}, {192, 168, 77, 2}, {192, 168, 77, 1}, 50000};
-    const IpUdpPeer hv = {{2, 0, 0, 0, 0, 1}, 51000};
     for (uint32_t count = 0; count <= IpUdpMost; ++count) {
         const uint8_t *text = 0;
         uint32_t got = 0;
