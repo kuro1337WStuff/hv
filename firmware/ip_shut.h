@@ -19,10 +19,10 @@
  *  - the board's model is known to have the device, and its lamps show a link;
  *  - the bus and the ranges look free, so the guest may give them to another device, which then
  *    reads as ones.
- * Not closed yet: the gap above the device, a bus number and a window that nothing seems to use; ACPI
- * tables that name it; Windows started by itself. The refusals LINK GAP, LINK TABLES and LINK
- * WINDOWS ALONE belong to that. Until the loader has them, an image with this is not ready for a
- * machine that has to keep the device unseen.
+ * Whether Windows can be started by itself is asked by the loader: LINK WINDOWS ALONE, ip_shut_alone.h.
+ * Not closed yet: the gap above the device, a bus number and a window that nothing seems to use, and ACPI
+ * tables that name it. The refusals LINK GAP and LINK TABLES belong to that. Until the loader has them, an
+ * image with this is not ready for a machine that has to keep the device unseen.
  *
  * "APM p." is a physical page of the AMD APM volumes 1-5 PDF (24593 Rev. 3.46). The PCI
  * specifications are not at hand: what rests on them says so.
@@ -91,7 +91,7 @@ static inline const char *ip_shut_way(const IpNetList *l, uint32_t at, int visib
 
 /** Choose a device for a test: the first of this class that ip_shut_way() takes.
  * @param class_code class << 8 | subclass.
- * @return NULL; "HIDE CLASS NOT FOUND": there is none; else why the first of them does not fit. */
+ * @return NULL; "LINK NO DEVICE": there is none; else why the first of them does not fit. */
 static inline const char *ip_shut_class(const IpNetList *l, uint32_t class_code, int visible, IpShut *s)
 {
     const char *first = 0;
@@ -101,8 +101,26 @@ static inline const char *ip_shut_class(const IpNetList *l, uint32_t class_code,
         if (!why) return 0;
         if (!first) first = why;
     }
-    return first ? first : "HIDE CLASS NOT FOUND";
+    return first ? first : "LINK NO DEVICE";
 }
+
+#if !HV_IP_LOOK /* unused there, but its names change the order in which cl lays out that image's constants */
+/** Choose the port of a real machine: the one network controller with this vendor and device ID. A class
+ * alone fits every port, and the wrong one closed leaves the right one open.
+ * @param id as in register 0, device ID << 16 | vendor ID.
+ * @return NULL; "LINK NO DEVICE"; "LINK TWO DEVICES": more than one has it, and nothing here tells which is
+ *         meant; or a name of ip_shut_way(), which never leaves the bridge above visible here. */
+static inline const char *ip_shut_device(const IpNetList *l, uint32_t id, IpShut *s)
+{
+    uint32_t at = 0, found = 0;
+    for (uint32_t i = 0; i < l->count; ++i) {
+        if (!ip_net_is(&l->f[i]) || l->f[i].id != id) continue;
+        at = l->f[i].at;
+        ++found;
+    }
+    return !found ? "LINK NO DEVICE" : found > 1 ? "LINK TWO DEVICES" : ip_shut_way(l, at, 0, s);
+}
+#endif
 
 /** Is the function at this place closed? */
 static inline int ip_shut_place(const IpShut *s, uint32_t at)

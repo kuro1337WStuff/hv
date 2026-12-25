@@ -64,6 +64,7 @@ ip_acpi ip_admit ip_alike ip_apic_store ip_clock ip_cost ip_cost_run ip_event ip
 ip_debug ip_fixture_breakpoint ip_fixture_serial ip_fixture_track ip_fixture_track_run ip_fixture_view ip_listen ip_order ip_orders ip_state ip_tables ip_uart
  ip_copy ip_copying ip_fixture_copy_run ip_serial ip_track ip_tracking ip_view ip_volume ip_walk ip_watch
  ip_fixture_aml ip_shut ip_shut_moves ip_shut_port ip_shut_record
+ ip_shut_alone
 linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_discovery optical_read10
 ip_hmac ip_link ip_udp
 ip_net_82574 ip_net_above
@@ -86,7 +87,7 @@ PY_SCRIPTS = ['smp_fixture_replay', 'smp_stress_replay', 'stock_forced_exit_entr
               'stock_smp_entry_test', 'stock_status_records_test', 'w01_host_gdt_test', 'w01_media_test']
 PY_MODULES = """guest_tx_evidence_test hv_plan_test hvorder_test inspect_exec_layout_test install_content_witness_test
 install_udf_extent_test inventory_compare_test paired_boot_evidence_test plan_cards_test plant_marker_test userprobe_log_test
-hvlink_test
+hvlink_test make_cd_test
 net_echo_test
 verify_initramfs_test win_core_inventory_test winpe_optical_test winpe_storage_test""".split()
 POWERSHELL = ['lane_preflight_test', 'stage_identity_test']
@@ -131,6 +132,9 @@ STAGED = {
                                        # A board without the diagnostic wire, as a product image is.
                                        '/DHV_WIRE=0 /DHV_FORCED_EXIT=1', f'/DHV_WIRE=0 {RELEASE}')),
     'stock_smp_join_test.c': ((EDK2,), ('', '/DHV_STOCK_SMP=1')),
+    'ip_shut_start_test.c': ((EDK2,), ('', '/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=1 /DHV_IP_LINK_START=2')),
+    'ip_loader_test.c': ((EDK2,), ('/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403 /DHV_IP_LINK=1 '
+                                   '/DHV_IP_LINK_SHARED=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1',)),
     'ip_net_echo_test.c': ((EDK2,), ('/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1 /DHV_IP_NET=1',
                                      '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1 /DHV_IP_NET=2')),
     'stock_vcpu_cold_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
