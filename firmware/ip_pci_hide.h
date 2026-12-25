@@ -10,8 +10,9 @@
  *  - by the ports CF8h and CFCh. Both exit, for every device: ip_pci_port().
  *
  * CF8h is kept by the machine. PPR 57896 gives the register no instance of its own for a
- * thread or a core (p. 42), so it is one for all of them (p. 43). A second copy here would
- * have to imitate that. Instead the hypervisor reads the machine's own register at each
+ * thread or a core (p. 42), so on its one model it is one for all of them (p. 43). What another
+ * machine or a virtual one does is not known from there. A second copy here would have to
+ * imitate the machine. Instead the hypervisor reads the machine's own register at each
  * access to CFCh, on the processor that asks, and carries that access out before anybody can
  * write another address: every access to the pair holds `lock`. That is right as well on a
  * machine where each processor has its own.
@@ -203,10 +204,12 @@ static inline int ip_pci_by_memory(const IpPciHide *h, uint64_t where)
     return h->devices && place < 0x10000 && ip_pci_hidden(h, (uint32_t)place);
 }
 
-/** The guest wrote to such a page: the write is lost, as where no function answers ("Writes are
- * dropped", PPR p. 41). It has not reached the page of ones, which is read-only in the map. A
- * store that runs out of the page is lost as a whole; one that crosses a doubleword has no
- * defined result (PPR p. 41). Its width is not judged, for nothing of it arrives: a field of
+/** The guest wrote to such a page: the write is lost, as where no function answers. The PPR says
+ * "Writes are dropped" of the functions that the processor itself could have, on its one model
+ * (section 2.1.6.3, p. 41); that an empty place on any other bus or machine does the same is an
+ * assumption. The write has not reached the page of ones, which is read-only in the map. A store
+ * that runs out of the page is lost as a whole; one that crosses a doubleword has no defined
+ * result on that model (p. 41). Its width is not judged, for nothing of it arrives: a field of
  * AML in SystemMemory may have accesses of 8 bytes (QWordAcc, ACPI 6.6 p. 1051).
  * @param next RIP behind the instruction, for ip_exit_done().
  * @return NULL; "PCI FAULT KIND", "PCI STORE BYTES", "PCI STORE FORM" for the answers of
@@ -290,8 +293,10 @@ static inline int ip_pci_port_mine(const IpPciHide *h, uint64_t info1)
  *
  * @param rax   the guest's RAX; changed as IN changes it (vol. 1, p. 69).
  * @param fault 1: nothing was done, and the guest gets #GP(0), because HWCR[20], IoCfgGpFault, is
- *              set, with which any access to CF8h to CFFh faults (PPR p. 203). The guest may set
- *              the bit, and the hypervisor's own access would fault then.
+ *              set. On the model of the PPR a single IN or OUT that touches CF8h to CFFh faults
+ *              then, a string or REP one does not (p. 203); those never get here. That the bit
+ *              means the same on another machine is an assumption. The guest may set it, and the
+ *              hypervisor's own access would fault then.
  * @return NULL: go on at EXITINFO2; a name of stock_ioio_decode(); "PORT STRING": INS or OUTS. */
 static inline const char *ip_pci_port(IpPciHide *h, uint64_t info1, uint64_t *rax, int *fault)
 {

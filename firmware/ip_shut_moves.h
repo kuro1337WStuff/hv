@@ -71,9 +71,9 @@ static inline const char *ip_shut_bus_write(uint32_t offset, uint32_t bytes, uin
 }
 /** The same for a write that touches CFCh to CFFh. It may begin below them.
  *
- * Bits 27:24 of CF8h are more of the register number (PPR p. 42), and a machine that does not know
- * them writes the register without them. So they are left out here: a write that would change a bus
- * number on either machine is judged as one.
+ * On the model of the PPR bits 27:24 of CF8h are more of the register number (p. 42). Another machine
+ * may not know them and write the register without them. So they are left out here: a write that would
+ * change a bus number on either machine is judged as one.
  * @param address what CF8h holds, with bit 31 set and the place of a visible bridge.
  * @param buses   the register at 18h as it is now. @param first the same at the start.
  * @return NULL, or "LINK BUSES MOVED". */
