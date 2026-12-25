@@ -63,7 +63,7 @@ static struct {
     int drivers, stays; /* on the card; those that DisconnectController() leaves */
     UINT32 as;          /* how they hold it */
     int sticky, cleans; /* bits of the command register that nobody can switch off; a driver that is told to go
-                         * switches the card off itself */
+                         * switches the card off itself, 2: all but its memory ranges */
     int fixed;          /* bits that nobody can switch on behind the driver */
     int portless;       /* it refuses each request that names I/O ports */
 } firmware;
@@ -103,7 +103,7 @@ static EFI_STATUS EFIAPI disconnect(EFI_HANDLE handle, EFI_HANDLE driver, EFI_HA
 {
     MUST(handle == &port[2] && !driver && !child); /* all drivers, and what is on top of them */
     event('D');
-    if (firmware.cleans) function[Card].reg[1] = 0;
+    if (firmware.cleans) function[Card].reg[1] = firmware.cleans == 2 ? 2 : 0;
     firmware.drivers = firmware.stays;
     return firmware.gone;
 }
@@ -262,18 +262,18 @@ static int check_refused(void)
 {
     static const UINT32 holds[] = {EFI_OPEN_PROTOCOL_BY_DRIVER, EFI_OPEN_PROTOCOL_EXCLUSIVE,
                                    EFI_OPEN_PROTOCOL_BY_DRIVER | EFI_OPEN_PROTOCOL_EXCLUSIVE};
-    for (int cleans = 0; cleans < 2; ++cleans) {
+    for (int cleans = 0; cleans < 3; ++cleans) { /* 2: the command register is as it should be, and still it is no good */
         for (unsigned i = 0; i < sizeof holds / sizeof *holds; ++i) { /* a driver, or a program */
             anew(); firmware.stays = 1; firmware.cleans = cleans; firmware.as = holds[i];
             CHECK(!gives_back("LINK IN USE") && !strchr(events, 'M')); /* it is still theirs */
         }
         anew(); firmware.told = EFI_OUT_OF_RESOURCES; firmware.cleans = cleans;
         CHECK(!gives_back("LINK IN USE") && !strchr(events, 'M'));
+        for (int stays = 0; stays < 2; ++stays) {
+            anew(); firmware.gone = EFI_DEVICE_ERROR; firmware.stays = stays; firmware.cleans = cleans;
+            CHECK(!gives_back("LINK IN USE") && !strchr(events, 'M'));
+        }
     }
-    anew(); firmware.gone = EFI_DEVICE_ERROR; firmware.stays = 1;
-    CHECK(!gives_back("LINK IN USE"));
-    anew(); firmware.gone = EFI_DEVICE_ERROR;
-    CHECK(!gives_back("LINK IN USE"));
     /* The command register decides, not what the firmware said. */
     anew(); firmware.sticky = 4;
     CHECK(!gives_back("LINK IN USE") && command() == 6);

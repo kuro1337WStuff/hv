@@ -4,7 +4,8 @@
  *   the drivers are connected once, in front of every question, and never behind the take of the device, which
  *   would give it back to its driver;
  *   the take is the first change, behind every question about the device;
- *   behind the drivers the log port is ours again, and the guest finds what they have left there.
+ *   behind the drivers the log port is ours again, and the guest finds what they have left there;
+ *   boot() asks once more who holds the device, before it looks for the boot manager.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x0403
  *    /DHV_IP_LINK=1 /DHV_IP_LINK_SHARED=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1 /Ibuild\tools\edk2\MdePkg\Include
@@ -176,7 +177,8 @@ static const char *port_take(EFI_BOOT_SERVICES *services, uint32_t at, int l0s_o
     if (!why) { driver = 0; away = 1; }
     return why;
 }
-static const char *port_still(EFI_BOOT_SERVICES *services) { return 0; }
+static int held_again; /* a driver has the device in front of the boot manager */
+static const char *port_still(EFI_BOOT_SERVICES *services) { return held_again ? "LINK IN USE" : 0; }
 static void port_back(EFI_BOOT_SERVICES *services) { CHECK(!"such an image does not return"); }
 
 #if HV_IP_PACKETS
@@ -312,6 +314,17 @@ int main(void)
     CHECK(connects == 1 && away && !driver);
     for (int i = 0; i < Steps; ++i) CHECK(asked[i] == 1);
     CHECK(ours() && guest_has(&left) && !ip_log.lost); /* no driver has touched the port */
+
+    /* in front of the boot manager: no driver is started again, and one that has the device is the end */
+    for (held_again = 1; held_again >= 0; --held_again) {
+        static EFI_LOADED_IMAGE_PROTOCOL loaded;
+        CHECK(is(run(Steps), "NO MEMORY BELOW 4 GIB"));
+        asked[Volumes1] = 0;
+        refuses = Volumes1;
+        CHECK(is(boot(0, &loaded), held_again ? "LINK IN USE" : refusal));
+        CHECK(asked[Volumes1] == (held_again ? 0u : 1u) && connects == 1);
+    }
+    held_again = 0;
 
     /* one of them refuses: nothing was changed, and nothing is asked behind it */
     for (int i = 0; i < Steps; ++i) {
