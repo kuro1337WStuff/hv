@@ -30,7 +30,15 @@ static const uint64_t *unit_page(uint64_t at)
     if (at >= demand.devices && at - demand.devices < IpIommuDeviceBytes) return devices + (at - demand.devices) / 8;
     return stock_npt_pool_at(&pool, at);
 }
-static const uint64_t *page(void *ctx, uint64_t at) { (void)ctx; return unit_page(at); }
+/** For the walk. Every other address has memory too, an empty table: that one lies where a device could write it
+ * has to be said by the walk and not by this. */
+static const uint64_t *page(void *ctx, uint64_t at)
+{
+    static const uint64_t elsewhere[512] = {0};
+    const uint64_t *p = unit_page(at);
+    (void)ctx;
+    return p ? p : elsewhere;
+}
 
 typedef struct {
     const char *name;

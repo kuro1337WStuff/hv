@@ -62,7 +62,8 @@ typedef struct {
     uint32_t keeps;     /* EventLogRun does not go away */
     uint32_t storm;     /* events in the moment it is switched on */
     uint32_t late;      /* ticks from the tail to its record; Never */
-    uint64_t hold;      /* once, ticks that the processor is away behind the next tail */
+    uint64_t hold;      /* once, ticks that the processor is away while it waits for the next commands */
+    uint32_t held;      /* readings of the clock until then: the first one behind the tail makes the deadline */
     uint32_t late_slot;
     uint64_t late_due, late_record[2];
 } Unit;
@@ -128,7 +129,13 @@ static void unit_moves(void)
         unit.head = (unit.head + 16) % 4096;
     }
 }
-static uint64_t tsc(void) { unit.now += 1000; unit_moves(); return unit.now; } /* 1 us */
+static uint64_t tsc(void)
+{
+    unit.now += 1000; /* 1 us */
+    if (unit.held && !--unit.held) { unit.now += unit.hold; unit.hold = 0; }
+    unit_moves();
+    return unit.now;
+}
 static uint64_t *unit_register(uint32_t at)
 {
     switch (at) {
@@ -173,6 +180,7 @@ static void unit_write(uint32_t at, uint64_t value)
         if (value & 0x1000 && value & 1 && !(was & 0x1000 && was & 1)) unit.status |= 0x10 & ~unit.still;
         if (!(value & 0x1000)) unit.status &= ~UINT64_C(0x10);
         if ((value & 5) == 5 && !(was & 4)) {
+            if (was & 1 && unit.status & 1) breaks("log started again with its overflow"); /* a step of p. 141 */
             if (was & 1) unit.status &= ~UINT64_C(1); /* p. 222; with IommuEn = 0 it is not said, so an old one stays */
             unit.status |= 8 & ~unit.still;
         }
@@ -191,8 +199,7 @@ static void unit_write(uint32_t at, uint64_t value)
         for (uint32_t i = 0; i < 256; ++i) { unit.queue[i][0] = buffers.command[i][0]; unit.queue[i][1] = buffers.command[i][1]; }
         unit.due = unit.now + unit.delay;
         unit.tail = value;
-        unit.now += unit.hold; /* the processor is held up, the unit is not */
-        unit.hold = 0;
+        unit.held = unit.hold ? 2 : 0;
         return;
     }
     if (at == 0x2010 && (value - unit.event_head) % 4096 > (unit.event_tail - unit.event_head) % 4096) breaks("head beyond the tail");
