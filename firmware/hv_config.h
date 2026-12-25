@@ -698,10 +698,31 @@
 #if HV_IP_TRACK && !HV_WIRE
 #error hv_config.h: HV_IP_TRACK needs HV_WIRE = 1, as every image with a watch has HV_SITES
 #endif
+/** The in-place hypervisor that copies the memory of a process as it is at one moment (ip_copy.h), beneath the
+ * guest of ip_fixture_copy.h, whose processors keep pages of a process equal. 1: as it is. The negatives, each
+ * with the stop that it has to end in:
+ *   2  copy-open  the other processors run on during a copy: COPY TORN
+ *   3  copy-held  a hold does not end by itself: HOLD TOO LONG */
+#ifndef HV_IP_COPY
+#define HV_IP_COPY 0
+#endif
+#if HV_IP_COPY < 0 || HV_IP_COPY > 3
+#error hv_config.h: HV_IP_COPY is 0 to 3
+#endif
+#if HV_IP_COPY && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
+                   HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
+                   HV_IP_ORDERS || HV_IP_VIEW || HV_IP_TRACK)
+#error hv_config.h: HV_IP_COPY is built with HV_INPLACE = 1 and no other variant
+#endif
+#if HV_IP_COPY && !HV_WIRE
+#error hv_config.h: HV_IP_COPY needs HV_WIRE = 1, as every image with a copy has HV_SITES
+#endif
 /** The second root is in the image: somebody can begin a watch. Each such image has HV_SITES. */
-#define HV_VIEWS (HV_IP_VIEW || HV_IP_TRACK || HV_IP_ORDERS)
+#define HV_VIEWS (HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_ORDERS)
 /** So is the tracking of written pages (ip_tracking.h). Each such image has HV_VIEWS. */
-#define HV_TRACKS (HV_IP_TRACK || HV_IP_ORDERS)
+#define HV_TRACKS (HV_IP_TRACK || HV_IP_COPY || HV_IP_ORDERS)
+/** And the copy of a process (ip_copying.h). Each such image has HV_TRACKS. */
+#define HV_COPIES (HV_IP_COPY || HV_IP_ORDERS)
 
 /** 1 in the image of `build.cmd inplace cost`: its loader starts nothing, times instructions and
  * pieces of a kernel's entry before and behind its own entry, and stops (ip_cost_run.h). */
@@ -713,7 +734,7 @@
 #endif
 #if HV_IP_COST && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                    HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
-                   HV_IP_ORDERS || HV_IP_VIEW || HV_IP_TRACK)
+                   HV_IP_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY)
 #error hv_config.h: HV_IP_COST is built with HV_INPLACE = 1 and no other variant
 #endif
 
@@ -876,7 +897,8 @@ enum {
  * to C7h its negatives (HV_IP_BREAKPOINT 1 to 5); C8h the one that takes orders by the serial port,
  * C9h the same beneath its fixture, CAh and CBh the negatives (HV_IP_ORDERS 1 to 4); CCh the one
  * with a second nested root, CDh to CFh and C2h its negatives (HV_IP_VIEW 1 to 5); B9h the one that
- * copies written pages, BAh to BCh its negatives (HV_IP_TRACK 1 to 4);
+ * copies written pages, BAh to BCh its negatives (HV_IP_TRACK 1 to 4); B6h the one that copies a
+ * process, B7h and B8h its negatives (HV_IP_COPY 1 to 3);
  * A3h the in-place hypervisor that closes everything around its device, A4h the same beneath its
  * fixture, A5h to A9h the negatives and AAh to ADh the guests that do what is forbidden
  * (HV_IP_LINK 1 to 11); AEh and AFh A3h and ADh with HV_FAULT_IP 19. */
@@ -951,6 +973,8 @@ enum {
 #define HV_CFG_FIXTURE (0xcb + HV_IP_VIEW)
 #elif HV_IP_TRACK
 #define HV_CFG_FIXTURE (0xb8 + HV_IP_TRACK)
+#elif HV_IP_COPY
+#define HV_CFG_FIXTURE (0xb5 + HV_IP_COPY)
 #elif HV_IP_COST
 #define HV_CFG_FIXTURE 0xef
 #elif HV_INPLACE

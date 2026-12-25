@@ -47,6 +47,10 @@
  * The HMAC of Key is made with the key inside it. It shows damage, not who has sent it: whoever can
  * capture the cable, or take the PC's port first, has the key.
  *
+ * How often. This line is fast enough to hold the machine all the time with orders that close the gate of
+ * the nested map. So the caller takes no packet while ip_serial_rests() says so, and calls ip_serial_rest()
+ * behind each order that it has carried out (ip_order.h). The PC repeats what is lost for it.
+ *
  * Bounded: a packet that is too long is dropped before its HMAC is computed, so one that comes costs at
  * most IpLinkOrderMost bytes of hash, and one call makes at most one packet. Nothing waits. Not
  * reentrant: one processor at a time. Pure. Host tests: lab/tests/ip_link_test.c, hvlink_test.py. */

@@ -49,7 +49,7 @@ static inline const char *ip_look_refused(const char *found, const IpLookPort *c
  * has none of those types. Never less than the block: ip_loader.c asserts all but the image. */
 enum {
     IpLookImage = 0x30000, IpLookShared = 0x14000, IpLookEach = 0x14000, IpLookTables = 0x40000,
-    IpLookTrack = 0x300000,        /**< the copies of ip_track.h, which only images with HV_TRACKS have, */
+    IpLookTrack = 0x1400000,       /**< the stores of ip_track.h and ip_copy.h, which only images with HV_TRACKS have, */
     IpLookTrackTables = 0x1000000  /**< and the nested tables for them */
 };
 static inline uint64_t ip_look_block(uint32_t cpus)
