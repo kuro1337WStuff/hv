@@ -5,6 +5,10 @@
  * The device is one function, alone in its device. Closed are
  *  - its pages of configuration space, all eight functions, for some devices answer at each of them;
  *  - its memory ranges. A guest's read finds ones and has no exit, a write is lost;
+ *  - its I/O ports, by its own command register: port_take() (ip_port_take.h) refuses unless bit 0 is off
+ *    there, I/O Access Enable (82574 data sheet 317694 Rev. 3.4, physical p. 264). The guest does not reach
+ *    that register, so no access to a port needs an exit. That chip has 32 ports, and all of its registers
+ *    can be reached by them (p. 266, 267);
  *  - the bridge directly above, if nothing else is behind it: its registers show a link that is up.
  *    As one function of several it goes alone, and never as function 0, without which the others
  *    would not be found (ip_pci_functions()).
@@ -12,6 +16,10 @@
  *
  * Not closed, and no check can tell whether somebody uses it:
  *  - a system that starts without the hypervisor sees the device;
+ *  - the way to the device's I/O ports: the device does not answer there, but a guest's IN or OUT has no exit,
+ *    so it leaves the processor, unlike an access to the pages above. That it goes as far as the closed bridge
+ *    rests on the PCI specifications. What such an IN reads, and whether the board notes an error, is in none
+ *    of the manuals at hand;
  *  - the processor's internal register network, by registers 60h and 64h of the root device;
  *  - DMA: the nested map binds processors only (APM p. 1026). A disk controller can be told to read
  *    the device's registers;
@@ -19,10 +27,10 @@
  *  - the board's model is known to have the device, and its lamps show a link;
  *  - the bus and the ranges look free, so the guest may give them to another device, which then
  *    reads as ones.
- * Not closed yet: the gap above the device, a bus number and a window that nothing seems to use; ACPI
- * tables that name it; Windows started by itself. The refusals LINK GAP, LINK TABLES and LINK
- * WINDOWS ALONE belong to that. Until the loader has them, an image with this is not ready for a
- * machine that has to keep the device unseen.
+ * Whether Windows can be started by itself is asked by the loader: LINK WINDOWS ALONE, ip_shut_alone.h.
+ * Not closed yet: the gap above the device, a bus number and a window that nothing seems to use, and ACPI
+ * tables that name it. The refusals LINK GAP and LINK TABLES belong to that. Until the loader has them, an
+ * image with this is not ready for a machine that has to keep the device unseen.
  *
  * "APM p." is a physical page of the AMD APM volumes 1-5 PDF (24593 Rev. 3.46). The PCI
  * specifications are not at hand: what rests on them says so.
@@ -91,7 +99,7 @@ static inline const char *ip_shut_way(const IpNetList *l, uint32_t at, int visib
 
 /** Choose a device for a test: the first of this class that ip_shut_way() takes.
  * @param class_code class << 8 | subclass.
- * @return NULL; "HIDE CLASS NOT FOUND": there is none; else why the first of them does not fit. */
+ * @return NULL; "LINK NO DEVICE": there is none; else why the first of them does not fit. */
 static inline const char *ip_shut_class(const IpNetList *l, uint32_t class_code, int visible, IpShut *s)
 {
     const char *first = 0;
@@ -101,8 +109,26 @@ static inline const char *ip_shut_class(const IpNetList *l, uint32_t class_code,
         if (!why) return 0;
         if (!first) first = why;
     }
-    return first ? first : "HIDE CLASS NOT FOUND";
+    return first ? first : "LINK NO DEVICE";
 }
+
+#if !HV_IP_LOOK /* unused there, but its names change the order in which cl lays out that image's constants */
+/** Choose the port of a real machine: the one network controller with this vendor and device ID. A class
+ * alone fits every port, and the wrong one closed leaves the right one open.
+ * @param id as in register 0, device ID << 16 | vendor ID.
+ * @return NULL; "LINK NO DEVICE"; "LINK TWO DEVICES": more than one has it, and nothing here tells which is
+ *         meant; or a name of ip_shut_way(), which never leaves the bridge above visible here. */
+static inline const char *ip_shut_device(const IpNetList *l, uint32_t id, IpShut *s)
+{
+    uint32_t at = 0, found = 0;
+    for (uint32_t i = 0; i < l->count; ++i) {
+        if (!ip_net_is(&l->f[i]) || l->f[i].id != id) continue;
+        at = l->f[i].at;
+        ++found;
+    }
+    return !found ? "LINK NO DEVICE" : found > 1 ? "LINK TWO DEVICES" : ip_shut_way(l, at, 0, s);
+}
+#endif
 
 /** Is the function at this place closed? */
 static inline int ip_shut_place(const IpShut *s, uint32_t at)
@@ -130,11 +156,12 @@ static inline int ip_shut_touches(const IpShut *s, uint64_t base, uint64_t bytes
 }
 /** Close one range of a closed function, as ip_net_ranges() gives it.
  * @param reach first physical address behind the nested map.
- * @return NULL; "LINK RANGE": I/O ports, for which the guest would need an exit at each access; not
- *         whole pages, so that a neighbour could share one; no address; not inside the map; twice;
- *         or more than the record holds. `s` is unchanged then. */
+ * @return NULL, for I/O ports with `s` unchanged: they are closed by the command register; "LINK RANGE":
+ *         buses; not whole pages, so that a neighbour could share one; no address; not inside the map;
+ *         twice; or more than the record holds. `s` is unchanged then. */
 static inline const char *ip_shut_range(IpShut *s, const IpNetRange *r, uint64_t reach)
 {
+    if (r->kind == 1) return 0;
     if (r->kind || !r->base || !r->bytes || ((r->base | r->bytes) & 0xfff)) return "LINK RANGE";
     if (r->base >= reach || r->bytes > reach - r->base) return "LINK RANGE";
     if (s->ranges == IpShutRanges || ip_shut_touches(s, r->base, r->bytes)) return "LINK RANGE";
@@ -163,6 +190,9 @@ static inline const char *ip_shut_rom(uint32_t rom) { return rom != 0xffffffffu 
  * data sheet SCPS212J p. 49, for the one register that this bridge has). From memory of the PCI
  * specification: 2 in bits 2:1 is an address of 64 bits, whose upper half is the next register.
  * A register that is 0 is taken for one that the function does not have.
+ *
+ * Bit 0 is 1 for I/O ports (82574 data sheet, physical p. 266). Those of the device are closed by its command
+ * register. Nobody asks the bridge's, so ports of its own refuse.
  * @param bar   the registers from 10h on. @param count 6 of a device, 2 of a bridge.
  * @return NULL, or "LINK RANGE". */
 static inline const char *ip_shut_bars(const IpShut *s, const uint32_t *bar, uint32_t count)
@@ -171,6 +201,7 @@ static inline const char *ip_shut_bars(const IpShut *s, const uint32_t *bar, uin
         const uint32_t low = bar[i], wide = (low >> 1 & 3) == 2;
         uint32_t n = 0;
         if (!low) continue;
+        if ((low & 3) == 1 && count == 6) continue;
         if (low & 1 || (wide && i + 1 == count)) return "LINK RANGE";
         const uint64_t base = (low & ~15u) | (wide ? (uint64_t)bar[++i] << 32 : 0);
         while (n < s->ranges && s->range[n].base != base) ++n;

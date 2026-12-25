@@ -876,7 +876,7 @@ What a device writes (DMA) into a page that has run causes no exit, and a progra
 
 What it does not see: a content that a device brings and that is replaced before the next look, for which `tracking` says the longest time between two looks at a page (a breakpoint, or `copy`, does not compare all pages first); and a content that is written, run and wiped while the page is open for an instruction that writes into its own page. Code at CPL 0, that of a driver for example, is counted (`kernel=`) and not copied. A page that ran at CPL 0 first and then in the process has no copy either, if it was not written between, or only while it was open for that code at CPL 0. The store has 512 pages, and what came into a page while that was open gets half of them at most. When the store is full the first ones stay, with `track --last` the last ones. `tracking` and `save` name each page that was open, that a device wrote, that has a record which the store does not have, that could not be read when it was compared, that the end of the tracking had no time to compare, or that cannot be copied. The tables behind it are bounded for all trackings together: when `tracking` says `no more tables`, only a new start of that machine helps. `firmware\ip_track.h` has the rules and the bounds.
 
-`copy PROCESS FOLDER` fetches the memory of a process as it was at one moment, and `frames ADDRESS PAGES FOLDER` physical pages. All processors stand still while the hypervisor copies the pages into a store of its own, at most 50 ms and the time until the last one has stopped; the pages come over the line afterwards, while Windows runs. Each part says how long it was (`closing=`, `hold=`). Before the next hold Windows runs at least as long as it stood still, and at least 10 ms, however many copies are ordered. Behind any other order it runs at least as long as that has taken, before the next one is read. A page takes half a second at best, so `copy` says first how long all of it takes. It can be broken off, and the same command goes on. If this PC or the line stands still for 20 s, the hypervisor ends the session, and with it the sites and the watch: `copy` and `frames` say so, begin another one and go on with the same part, and any other command is refused for that reason.
+`copy PROCESS FOLDER` fetches the memory of a process as it was at one moment, and `frames ADDRESS PAGES FOLDER` physical pages. All processors stand still while the hypervisor copies the pages into a store of its own, at most 50 ms and the time until the last one has stopped; the pages come over the line afterwards, while Windows runs. Each part says how long it was (`closing=`, `hold=`). Before the next hold Windows runs at least as long as it stood still, and at least 10 ms, however many copies are ordered. Behind any other order it runs at least as long as that has taken, before the next one is read. On a serial line a page takes half a second at best, so `copy` says behind the first pages how long the others take. It can be broken off, and the same command goes on. If this PC or the line stands still for 20 s, the hypervisor ends the session, and with it the sites and the watch: `copy` and `frames` say so, begin another one and go on with the same part, and any other command is refused for that reason.
 
 ```
 python lab\hvorder.py COM3 --log hv.log "find sample.exe" "copy sample.exe 0x7ff600000000..0x7ff600100000 image"
@@ -890,11 +890,25 @@ The hypervisor listens from the start, so `hvorder.py` can come and go. The pric
 
 The port has to be one that carries bytes both ways: a serial cable, `tcp:host:port`, or the named pipe of a virtual machine. A virtual port that writes to a file only shows the log.
 
+`link:FILE --state FOLDER` in the place of the port takes a network cable between the two machines, for an image that takes its orders in packets. FILE is the text file with the addresses that also stands on the medium of that machine as `hvlink.txt` (`firmware\ip_link_file.h`). That machine sends its key once, at its start and before Windows runs, so `hvorder.py` has to wait for it then; FOLDER keeps the key for the next time. Its last line, `log gaps=N missing=N`, says how often text of the log is missing. The image of `inplace port-<ID> link packets` takes its orders this way while Windows runs. If nobody answers for a minute at its start, it starts nothing, and that machine resets itself and tries again.
+
 `lab\guest\build_hvcalls.cmd` builds `build\hvcalls.exe` for a test in Windows. It gives no order and knows of no hypervisor: it calls one exported function with consecutive numbers and prints how many calls it has made. The hits of a site at `target`, less the interrupted ones, have to be the calls since it was armed, and RCX in the records has to count up.
 
 `lab\guest\build_hvpairs.cmd` builds `build\hvpairs.exe` for a test of `copy` in Windows. Its threads change all of its pages again and again, so that neighbours are equal where they meet at every moment. Copy the range that its first line names, then `hvpairs.exe --seed N --check part-1.bin` says whether the pages are of one moment and of the program with that seed.
 
 `lab\guest\build_hvlayers.cmd` builds `build\hvlayers.exe` for a test of `track` in Windows. It unpacks two layers of code again and again, runs them and wipes them. With `--read device` it also reads two more layers in turn from a file into a page that has run, without the file cache, so that the disk is meant to write that page itself; with `--read copy` it reads them through the cache, for a comparison. `hvlayers.exe --seed N --write PREFIX` writes the same four layers into files on any PC, and the files of `save` have to be equal to them byte for byte.
+
+### The start medium of an image with its own network port (`make_cd.py`)
+
+`firmware\build.cmd inplace port-<ID> link` builds `build\IPLINK-<ID>.EFI`, the loader for a PC on which one network port belongs to the hypervisor. Windows' start files are on a medium of ours then, and nowhere on the PC's disks. `lab\make_cd.py` makes that medium, one ISO file, from the files that `bcdboot` has written and the loader:
+
+```
+build\tools\packenv\Scripts\python.exe -B lab\make_cd.py hvmedium build\IPLINK-10d38086.EFI hv-medium.iso
+```
+
+With the word `packets` behind `link` the loader is `build\IPLINKN-<ID>.EFI`, and the hypervisor takes its orders over that port. Then `hvlink.txt` with the addresses of both ends has to be in the root of the folder (`hvmedium\hvlink.txt`) before the medium is made: it is copied with the other files, and without it the loader refuses with `LINK NO ADDRESSES`.
+
+It prints the SHA-256 of the ISO and never writes over one that is there. What is on the CD, and why the loader is in one of its file systems only, is at the top of `make_cd.py`.
 
 ### Windows program that uses the debug facilities (`userprobe.exe`)
 

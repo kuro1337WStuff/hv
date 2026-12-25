@@ -1,0 +1,7 @@
+# The addresses for the fixtures of HV_IP_PACKETS: \hvlink.txt on their medium (ip_link_file.h).
+# The cable is the guest itself, so no machine has to have them.
+hypervisor 192.168.77.1
+port       51000
+pc         192.168.77.2
+pc-port    50000
+pc-mac     02:00:00:00:00:02

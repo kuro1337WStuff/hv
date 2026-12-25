@@ -549,7 +549,7 @@ static int ip_enter(IpCpu *c)
 #if HV_SITES
     IpListen listens = IpListenNo;
 #if HV_TRACKS
-#if HV_IP_ORDERS
+#if HV_ORDERS
     why = ip_track_enter(c, !c->index && hv->hears);
 #else
     why = ip_track_enter(c, 0);

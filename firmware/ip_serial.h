@@ -1,10 +1,13 @@
 /** @file The hypervisor's end of the serial line: it looks at the port, carries the orders of ip_order.h
- * out, and ends the session. Included by ip_host.h only, and only with HV_IP_ORDERS.
+ * out, and ends the session. Included by ip_host.h only, and only with HV_ORDERS.
  *
  * Processor 0 does all of it, as it never leaves for an INIT of the guest, so nothing here but the port
  * has a second user. It looks behind the work of an exit, those of the listening (ip_listen.h) and those
  * that come anyway: at each in a session, without one at most once in IP_SERIAL_LOOK. The listening
  * begins at the first exit of all and ends only by order (IpSerialSilence).
+ *
+ * With HV_IP_PACKETS the same orders come as packets over the hypervisor's own network port, by ip_link_port.h:
+ * at most one order for each look, and the text of the log goes out there as well.
  *
  * A look is left out while another processor has the port for its line, and it does not wait for the
  * port, but for one case: a port that has come back is set up again, and the line about it, some 40
@@ -133,9 +136,15 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
         ip_answer_word(a, hv->heard.listened);
         ip_answer_word(a, hv->heard.looks);
         ip_answer_word(a, hv->heard.busy);
+#if HV_IP_PACKETS /* as many words, so the version stays: the packets that were dropped */
+        ip_answer_word(a, hv->packets.link.shape);
+        ip_answer_word(a, hv->packets.link.forged);
+        ip_answer_word(a, hv->packets.link.old);
+#else
         ip_answer_word(a, hv->heard.gone);
         ip_answer_word(a, hv->heard.bytes);
         ip_answer_word(a, hv->heard.begun);
+#endif
         break;
     case IpSerialProcessors:
         for (uint32_t i = 0; i < hv->cpus; ++i) {
@@ -339,6 +348,87 @@ static void ip_serial_end(IpCpu *c, const char *why)
     ip_serial_close(&hv->line.session);
 }
 
+#if HV_IP_PACKETS
+enum {
+    IpPacketsLook = 4, /**< packets of one kind that go out for each look: the guest waits for them */
+    /** Frames that one look takes. Only the last one can be an order: what is dropped, and a repeat, must not use
+     * the look up. With one frame for each look 128 frames a second that somebody else sent kept every order out
+     * while processor 0 made 64 exits a second: they filled the port, and behind 20 s without an order the session
+     * ended. 16 are what the port of ip_net_82574.h can hold, so one look empties it. The guest pays with at most
+     * 16 HMACs of IpLinkOrderMost bytes. More frames than that for each exit still keep orders out. */
+    IpPacketsIn = 16
+};
+
+/** Take the network port for processor 0. Only a stop on another processor can have it, and that one keeps
+ * it: ip_packets_last(). @return 1: ip_packets_give() has to follow. */
+static int ip_packets_take(void) { return !_InterlockedCompareExchange(&ip_hv->packets_lock, 1, 0); }
+static void ip_packets_give(void) { _InterlockedExchange(&ip_hv->packets_lock, 0); }
+
+/** The last text for the PC, behind ip_others_stop(): nobody looks any more. The port stays with this
+ * processor.
+ *
+ * Processor 0 may be in the middle of a look. The INIT of the stop is held pending there until GIF is 1
+ * (p. 1015), so it comes to the end of its packets and gives the port back; behind that it finds the port
+ * taken. If this processor has it itself, a fault has ended its look: it goes on, and IpFault() counts. */
+static void ip_packets_last(const IpCpu *c)
+{
+    IpHv *hv = ip_hv;
+    const long me = (long)c->index + 1;
+    const uint64_t end = ip_clock_deadline(&hv->clock, IP_CLOCK_UNITS_PER_SECOND);
+    for (long owner; (owner = _InterlockedCompareExchange(&hv->packets_lock, me, 0)) != 0 && owner != me;) {
+        if (ip_clock_due(end)) return;
+        _mm_pause();
+    }
+    const int taken = ip_log_take_lock();
+    ip_link_port_drain(&hv->packets, ip_log.ring, IpLogRing, ip_log.written, &hv->clock, IP_CLOCK_UNITS_PER_SECOND);
+    ip_log_give(taken);
+}
+
+/** Frames of the PC, up to the first order. One that is refused has its answer behind this.
+ * @return 1: `order` has to be carried out. */
+static int ip_packets_in(IpSerialOrder *order, uint64_t now, uint64_t quiet)
+{
+    IpHv *hv = ip_hv;
+    IpSerialAnswer *a = &hv->line.answer;
+    IpSerialSession *s = &hv->line.session;
+    const char *why = 0;
+    if (!ip_packets_take()) return 0;
+    IpLinkTook took;
+    uint32_t left = IpPacketsIn;
+    do took = ip_link_port_take(&hv->packets, order, &why);
+    while ((took == IpLinkDrop || took == IpLinkAgain) && --left);
+    if (took == IpLinkRefuse) ++s->damaged;
+    if (took == IpLinkDo && ip_link_turn(s, order, now, quiet) == IpSerialAlone) why = "ORDER ALONE";
+    if (why) {
+        ip_answer_refuse(a, order, why);
+        ip_link_answer(&hv->packets.link, a->bytes - 4); /* without the CRC, which is the serial line's */
+    }
+    ip_packets_give();
+    return took == IpLinkDo && !why;
+}
+/** What has to go out: pieces of the answer, and text of the log when none of them waits.
+ * @param made an order was carried out just now.
+ * @return pieces are left. */
+static int ip_packets_out(int made, uint64_t now, uint64_t quiet)
+{
+    IpHv *hv = ip_hv;
+    IpLinkPort *p = &hv->packets;
+    const IpSerialAnswer *a = &hv->line.answer;
+    if (!ip_packets_take()) return 1; /* the machine stops, and nothing goes out from here any more */
+    /* No line: ip_serial_order() has given up for an INIT, and nobody gets an answer. */
+    if (made && a->line) ip_link_answer(&p->link, a->bytes - 4);
+    if (ip_link_port_answer(p, a->byte, IpPacketsLook) && !p->repeats) ip_serial_sent(&hv->line.session, now, quiet);
+    const int waits = ip_link_waits(&p->link);
+    if (!waits && ip_log.written != (uint32_t)p->link.log) {
+        if (!_InterlockedCompareExchange(&hv->log_lock, 1, 0)) {
+            (void)ip_link_port_log(p, ip_log.ring, IpLogRing, ip_log.written, IpPacketsLook);
+            ip_log_give(1);
+        } else ++hv->heard.busy;
+    }
+    ip_packets_give();
+    return waits;
+}
+#else
 /** Take the log for bytes, if nobody has it. @return 1: ip_log_give() has to follow. */
 static int ip_serial_port(void)
 {
@@ -363,6 +453,7 @@ static unsigned ip_serial_places(void) { return ip_log_places(&ip_log); }
 static unsigned ip_serial_room(void) { return ip_log_room(&ip_log); }
 static void ip_serial_out(uint8_t byte) { ip_log_put(&ip_log, byte); }
 #endif
+#endif
 /** Processor 0, behind the work of each exit. */
 static void ip_serial_look(IpCpu *c)
 {
@@ -374,7 +465,7 @@ static void ip_serial_look(IpCpu *c)
      * fixture sends in pieces: an order can have a line of its own. */
     if (c->sx || c->used || code == 0x41) return;
     if (!s->open && (int64_t)(now - hv->look) < 0) return;
-#if HV_IP_ORDERS >= 2 /* the calls of the fixture must not do the work of the listening */
+#if HV_IP_ORDERS >= 2 || HV_IP_PACKETS >= 2 /* the calls of the fixture must not do the work of the listening */
     if (hv->hears && code == 0x81) return;
 #endif
     hv->look = now + ip_clock_ticks(&hv->clock, IP_SERIAL_LOOK);
@@ -384,6 +475,9 @@ static void ip_serial_look(IpCpu *c)
     int carry = 0;
     if (on) ip_serial_met(c);
     else hv->heard.looks += !rests;
+#if HV_IP_PACKETS
+    if (!rests) carry = ip_packets_in(&order, now, quiet);
+#else
     if (!rests && ip_serial_port()) {
         const uint64_t knock = ip_clock_ticks(&hv->clock, IP_SERIAL_KNOCK);
         uint8_t in[16];
@@ -397,12 +491,16 @@ static void ip_serial_look(IpCpu *c)
         if (carry && ip_serial_begins(order.kind)) hv->window = ip_serial_places() > 1 ? IpSerialWindow : 1;
         ip_log_give(1);
     } else hv->heard.busy += !rests;
+#endif
     hv->knocks += s->open && !open;
     if (s->on && !on && ip_gets_line(hv->knocks)) {
         ip_field("HV:IP:SESSION:ON=", hv->knocks); ip_field(":WINDOW=", hv->window); ip_field(":EXITS=", c->exits); ip_out("\r\n");
     }
     const uint64_t began = __rdtsc();
     if (carry) ip_serial_order(c, &order);
+#if HV_IP_PACKETS
+    const int waits = ip_packets_out(carry, now, quiet);
+#else
     if (ip_serial_waits(l) && ip_serial_port()) {
         int answers = 0;
         for (unsigned room = ip_serial_room(); room && ip_serial_waits(l); --room) {
@@ -412,7 +510,9 @@ static void ip_serial_look(IpCpu *c)
         if (answers) ip_serial_sent(s, now, quiet);
         ip_log_give(1);
     }
-    const char *why = ip_serial_over(s, __rdtsc(), ip_serial_waits(l));
+    const int waits = ip_serial_waits(l);
+#endif
+    const char *why = ip_serial_over(s, __rdtsc(), waits);
     if (why) ip_serial_end(c, why);
     if (carry || why) ip_serial_rest(l, began, __rdtsc());
     hv->hears = (uint8_t)ip_serial_listens(s); /* ip_enter() is next, and sets the VMCB */
