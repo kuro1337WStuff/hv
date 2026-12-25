@@ -346,8 +346,9 @@ static int check_gate(void)
 /* An exit that shows the watched process in O at CPL 3. Codes: Appendix C. */
 static int check_stray(void)
 {
-    static const struct { uint64_t code, cr3, at; uint8_t cpl, in; uint64_t want; } row[] = {
-        {0x81, TOP, 0, 3, 0, 1}, {0x81, TOP | 5, 0, 3, 0, 1}, {0x41, TOP, 0, 3, 0, 1}, {0x5d, TOP, 0, 3, 0, 1},
+    static const struct { uint64_t code, cr3, at; uint8_t cpl, in; uint64_t want, early; } row[] = {
+        {0x81, TOP, 0, 3, 0, 1}, {0x81, TOP | 5, 0, 3, 0, 1}, {0x5d, TOP, 0, 3, 0, 1},
+        {0x41, TOP, 0, 3, 0, 0, 1}, {0x41, TOP, 0, 0, 0, 0}, {0x41, TOP, 0, 3, 1, 0}, {0x41, TOP + 0x1000, 0, 3, 0, 0},
         {0x81, TOP, 0, 0, 0, 0}, {0x81, TOP, 0, 3, 1, 0}, {0x81, TOP + 0x1000, 0, 3, 0, 0}, {0x81, 0, 0, 3, 0, 0},
         {0x5e, TOP, 0, 3, 0, 0}, {0x60, TOP, 0, 3, 0, 0}, {0x61, TOP, 0, 3, 0, 0}, {0x64, TOP, 0, 3, 0, 0},
         {0x65, TOP, 0, 3, 0, 1}, {0x400, TOP, TOP + 0x7f8, 3, 0, 0}, {0x400, TOP, 0xfee00300, 3, 0, 1}};
@@ -360,7 +361,10 @@ static int check_stray(void)
         put(0x070, row[i].code); put(0x080, row[i].at); put(0x550, row[i].cr3);
         vmcb[0x4cb] = row[i].cpl;
         ip_view_exit(vmcb, &c);
-        if (c.seen.stray != row[i].want) { printf("line %d: failed: stray row %u\n", __LINE__, i); return 1; }
+        if (c.seen.stray != row[i].want || c.seen.early != row[i].early) {
+            printf("line %d: failed: stray row %u\n", __LINE__, i);
+            return 1;
+        }
     }
     return 0;
 }

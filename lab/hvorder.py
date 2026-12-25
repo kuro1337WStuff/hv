@@ -19,7 +19,9 @@ standard input, one in a line, and the session is kept until its end.
                                its other top page table, if that system has two for a process
     unwatch | watching         ends that; its state: how often a processor went in and out, writes by
                                others to the table (outside=), and stray=, exits that show the process
-                               running unwatched, which a page that is global in two processes can cause
+                               running unwatched, which a page that is global in two processes can cause.
+                               early= counts hits of a site without --view that show nothing: they may have
+                               come before the first instruction
     arm [--view] ADDRESS [PROCESS [CPL]] | disarm SITE | again SITE | site SITE
                                with --view it hits only in the process that is watched, and the same
                                address costs nothing in any other. It goes down with the watch
@@ -400,7 +402,7 @@ class Session:
 # Bytes of a body: so many, and then any number of pieces of the second size.
 FORMS = {HELLO: (48, 0), RESUME: (48, 0), BYE: (0, 0), STATE: (72, 0), PROCESSORS: (0, 24), PROCESSES: (8, 32),
          REGISTERS: (392, 0), ARM: (16, 0), DISARM: (16, 0), AGAIN: (16, 0), SITE: (40, 48), RECORD: (16, 208),
-         WATCH: (8, 0), UNWATCH: (8, 0), WATCHING: (40, 64)}
+         WATCH: (8, 0), UNWATCH: (8, 0), WATCHING: (40, 72)}
 
 
 def checked(kind, body):
@@ -495,11 +497,11 @@ def show(kind, body, address=0, since=None, hz=None):
     elif kind == WATCHING and not w[0]:
         yield 'watching nothing so far'
     elif kind == WATCHING:
-        yield (f'watching {down_name(w[1], OVER)} id={w[0]} process={w[2]:#x} second={w[3]:#x} pages={w[4]} in={sum(w[6::8])} '
-               f'out={sum(w[10::8])} outside={sum(w[9::8])} stray={sum(w[12::8])}')
-        for i in range(5, len(w), 8):
-            yield (f'  processor {i // 8} inside={w[i]} in={w[i + 1]} user={w[i + 2]} delivery={w[i + 3]} outside={w[i + 4]} '
-                   f'out={w[i + 5]} same={w[i + 6]} stray={w[i + 7]}')
+        yield (f'watching {down_name(w[1], OVER)} id={w[0]} process={w[2]:#x} second={w[3]:#x} pages={w[4]} in={sum(w[6::9])} '
+               f'out={sum(w[10::9])} outside={sum(w[9::9])} stray={sum(w[12::9])} early={sum(w[13::9])}')
+        for i in range(5, len(w), 9):
+            yield (f'  processor {i // 9} inside={w[i]} in={w[i + 1]} user={w[i + 2]} delivery={w[i + 3]} outside={w[i + 4]} '
+                   f'out={w[i + 5]} same={w[i + 6]} stray={w[i + 7]} early={w[i + 8]}')
     else:
         yield NAMES.get(kind, str(kind))
 

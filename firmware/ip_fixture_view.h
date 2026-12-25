@@ -29,8 +29,8 @@
  * leaves the machine as that does, with CR4.PGE = 0. One line for each phase, the sums of all
  * processors, and behind EXITS what the first one has:
  *
- *   IP:VIEW:<phase>:OWN=:OTHER=:MISSED=:KEPT=:IN=:USER=:DELIVERY=:OUTSIDE=:OUT=:SAME=:STRAY=:TICKS=:HITS=
- *                  :FOREIGN=:EXITS=:TIME=:INFO=:EVENT=:RIP=
+ *   IP:VIEW:<phase>:OWN=:OTHER=:MISSED=:KEPT=:IN=:USER=:DELIVERY=:OUTSIDE=:OUT=:SAME=:STRAY=:EARLY=:TICKS=
+ *                  :HITS=:FOREIGN=:EXITS=:TIME=:INFO=:EVENT=:RIP=
  *
  * TICKS are interrupts, HITS and FOREIGN those of the phase's site, TIME is in units of 100 ns; the
  * others are those of IpViewSeen. BEFORE and AFTER have no watch, and an exit for each VMMCALL of the
@@ -51,7 +51,8 @@
  * A failure is a line IP:VIEW:FAIL and a stop: "VIEW MISSED"; "VIEW NOT LEFT" (the other process ran in
  * the root of the watched one); "VIEW PROGRAM" (the program of the wrong process ran); "VIEW PASSES"
  * (the program's count and the hypervisor's differ); "VIEW COUNT" (another number of changes than
- * there were switches, or STRAY is not MISSED); "VIEW TICKS" (an interrupt was lost or came twice);
+ * there were switches, or STRAY is not MISSED, or EARLY is not 0: the site is behind the first
+ * instruction, which has walked); "VIEW TICKS" (an interrupt was lost or came twice);
  * "VIEW NO DELIVERY" (the case of DELIVERY never came up); "VIEW SITE" (another number of hits than
  * passes, foreign ones where none may be, or the site has not gone down with the watch); "VIEW EXITS"
  * (one too many without a watch); "VIEW DIFFERS" (the second root has not followed the first one);
@@ -222,7 +223,8 @@ static inline const char *vw_verdict(const VwPhase *p, const IpViewSeen *s, cons
     if (c->passes != 2 * each || s->own != own || s->other != 2 * each - own) return "VIEW PASSES";
     if (s->missed && !p->shared) return "VIEW MISSED";
     if (s->kept) return "VIEW NOT LEFT";
-    if (s->outside != outside || s->same != same || s->out != s->in + s->outside || s->stray != s->missed) return "VIEW COUNT";
+    if (s->outside != outside || s->same != same || s->out != s->in + s->outside || s->stray != s->missed || s->early)
+        return "VIEW COUNT";
     if (p->shared ? s->in > changes : s->in + s->outside != changes) return "VIEW COUNT";
     if (c->ticks != (p->timer ? 2 * runs : p->soft ? 2 * each : 0)) return "VIEW TICKS";
     if (c->hits != (p->site ? each : 0) || c->foreign != (p->site == VwOldSite ? each : 0)) return "VIEW SITE";

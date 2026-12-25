@@ -48,7 +48,7 @@ class Board:
         self.on, self.last, self.done, self.room = False, None, [], 1
         self.down = 0  # why its site is not up
         self.level = 3  # and its privilege level, as Arm takes it
-        self.watch = (0,) * 21
+        self.watch = (0,) * 23
         self.records = []
 
     def write(self, data):
@@ -118,7 +118,7 @@ class Board:
         if kind in (h.WATCH, h.UNWATCH):
             return struct.pack('<Q', 5)
         if kind == h.WATCHING:
-            return struct.pack('<21Q', *self.watch)
+            return struct.pack('<23Q', *self.watch)
         if kind == h.RECORD:
             return struct.pack('<2Q', 6, self.down) + (self.records.pop(0) if self.records else b'')
         return 'ORDER UNKNOWN'
@@ -240,12 +240,12 @@ class HvOrderTest(unittest.TestCase):
                 analyst.do(wrong)
             self.assertEqual(len(board.done), count, wrong)
         del self.lines[:]
-        board.watch = (5, 0, PROCESS, 0x6000, 9, 1, 11, 12, 13, 14, 15, 16, 17, 0, 21, 22, 23, 24, 25, 26, 27)
+        board.watch = (5, 0, PROCESS, 0x6000, 9, 1, 11, 12, 13, 14, 15, 16, 17, 18, 0, 21, 22, 23, 24, 25, 26, 27, 28)
         analyst.do('watching')
-        self.assertEqual(self.lines, [f'watching on id=5 process={PROCESS:#x} second=0x6000 pages=9 in=32 out=40 outside=38 stray=44',
-                                      '  processor 0 inside=1 in=11 user=12 delivery=13 outside=14 out=15 same=16 stray=17',
-                                      '  processor 1 inside=0 in=21 user=22 delivery=23 outside=24 out=25 same=26 stray=27'])
-        board.watch = (5, 2) + (0,) * 19
+        self.assertEqual(self.lines, [f'watching on id=5 process={PROCESS:#x} second=0x6000 pages=9 in=32 out=40 outside=38 stray=44 early=46',
+                                      '  processor 0 inside=1 in=11 user=12 delivery=13 outside=14 out=15 same=16 stray=17 early=18',
+                                      '  processor 1 inside=0 in=21 user=22 delivery=23 outside=24 out=25 same=26 stray=27 early=28'])
+        board.watch = (5, 2) + (0,) * 21
         analyst.do('watching')
         self.assertTrue(self.lines[3].startswith('watching too many writes from outside id=5 process=0x0 '), self.lines[3])
         board.level, board.down = 0x103, 5

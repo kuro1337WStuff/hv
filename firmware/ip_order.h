@@ -126,7 +126,8 @@ typedef enum {
     IpSerialUnwatch,    /**< -: the ID of the watch that ends. Its sites go down */
     IpSerialWatching    /**< -: ID of the last watch, 0 for none; IpViewOver; its two top tables, 0 behind
                          *   its end; pages that all watches have taken; then for each processor: 1 if it
-                         *   is in the root of the process now, and the first seven of IpViewSeen */
+                         *   is in the root of the process now, and the first IpViewTold of IpViewSeen. Read
+                         *   without the lock: while a watch begins or ends, the words can be of both */
 } IpSerialKind;
 
 /** @return the words of an order; -1: there is no such order. */

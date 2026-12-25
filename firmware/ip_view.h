@@ -23,7 +23,11 @@
  *   the bit is in the page table.
  *   IpViewSeen.stray counts exits at which that shows. One is proof, none proves nothing, as code at
  *   CPL 3 hardly ever exits by itself. A site that is not for W only hits in O as well, and compares
- *   the process: that is the second line.
+ *   the process: that is the second line. Its hits there are no proof and are counted apart, in `early`:
+ *   the instruction breakpoint and the page fault of the fetch are in one priority group, and the order
+ *   within a group is the processor's own affair (pp. 728-729). So a site at the first instruction behind
+ *   the way to CPL 3 may hit before the first walk. That this holds for a nested page fault as well is
+ *   an inference: no page names one beside a breakpoint.
  * - The end of the process. If its frame becomes ordinary memory, whoever writes to it is in W until
  *   its next write of CR3, and is counted; at IpViewOutsideMost the watch is lifted. If it becomes the
  *   top table of another process, that one is watched from then on: nobody here can tell the two apart.
@@ -87,7 +91,7 @@ typedef struct {
 } IpView;
 
 /** What one processor has counted since the last watch began; it stays behind its end. Quadwords only:
- * IpCallSeen. The first seven go to the PC as they are: IpSerialWatching in ip_order.h. */
+ * IpCallSeen. The first IpViewTold go to the PC as they are: IpSerialWatching in ip_order.h. */
 typedef struct {
     uint64_t in;       /**< changes to W while CR3 names a watched table */
     uint64_t user;     /**< of these, at CPL 3 */
@@ -96,6 +100,7 @@ typedef struct {
     uint64_t out;      /**< changes to O, each at a write of CR3 */
     uint64_t same;     /**< writes of CR3 in W that name a watched table again */
     uint64_t stray;    /**< exits of the watched process at CPL 3, in O: ip_view_exit() */
+    uint64_t early;    /**< hits of a hidden breakpoint there, which may have come before the first walk */
     uint64_t info;     /**< EXITINFO1 of the last change to W, which is no count, */
     uint64_t event;    /**< its EXITINTINFO */
     uint64_t rip;      /**< and its RIP */
@@ -104,6 +109,8 @@ typedef struct {
     uint64_t other;    /**< and in any other process */
     uint64_t kept;     /**< of these, in W */
 } IpViewSeen;
+enum { IpViewTold = 8 };
+_Static_assert(offsetof(IpViewSeen, info) == 8 * IpViewTold, "the PC gets the counts of the changes and none of the last one");
 
 /** What each processor has loaded. It judges an exit by this and not by the watch, which may have
  * changed since its last entry. */
@@ -262,12 +269,14 @@ static inline int ip_view_watched(const uint8_t *vmcb, const IpViewCpu *c)
 
 /** After every #VMEXIT, before the exit is dealt with: does the watched process run in O? Its first
  * walk is no sign of that. Nor is an exit for an interrupt, an NMI (60h to 64h) or an INIT (5Eh): it can
- * come behind the IRETQ to CPL 3 and before the first instruction there. */
+ * come behind the IRETQ to CPL 3 and before the first instruction there. A breakpoint (41h) may, so it has
+ * a count of its own. */
 static inline void ip_view_exit(const uint8_t *vmcb, IpViewCpu *c)
 {
     const uint64_t code = ip_vmcb64(vmcb, 0x070);
     if (c->in || vmcb[0x4cb] != 3 || !ip_view_watched(vmcb, c) || code == 0x5e || (code >= 0x60 && code <= 0x64)) return;
-    if (code != 0x400 || !ip_view_top(c, ip_vmcb64(vmcb, 0x080) & ~UINT64_C(0xfff))) ++c->seen.stray;
+    if (code == 0x41) ++c->seen.early;
+    else if (code != 0x400 || !ip_view_top(c, ip_vmcb64(vmcb, 0x080) & ~UINT64_C(0xfff))) ++c->seen.stray;
 }
 
 typedef enum {

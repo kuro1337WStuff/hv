@@ -143,6 +143,7 @@ static int check_verdict(void)
         {"SHARED", 1200, 0,   {.own = Whole, .other = Whole, .missed = 600, .stray = 600}, 0},
         {"SHARED", 1200, 0,   {.own = Whole, .other = Whole, .missed = 600, .stray = 599}, "VIEW COUNT"},
         {"SET",    1200, 0,   {.own = Whole, .other = Whole, .in = 200, .out = 200, .stray = 1}, "VIEW COUNT"},
+        {"OLD",    1200, 0,   {.own = Whole, .other = Whole, .in = 200, .out = 200, .early = 1}, "VIEW COUNT", 2800, 600, 600},
         {"TWO",    2400, 0,   SEEN(1200, 1200, 0, 0, 200, 0, 200, 200), 0},
         {"TWO",    2400, 0,   SEEN(1200, 1200, 0, 0, 400, 0, 400, 0), "VIEW COUNT"}, /* the second is a stranger */
         {"DELIVERY", 1200, 1200, SEEN(Whole, Whole, 0, 0, 200, 0, 200, 0), 0},

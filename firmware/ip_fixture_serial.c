@@ -400,12 +400,12 @@ static uint64_t begin_watch(uint64_t *site, uint64_t *id)
  * @param in,out its changes of the root since the watch began. */
 static void watch_state(uint64_t watch, IpViewOver over, uint64_t now, uint64_t in, uint64_t out)
 {
-    order(IpSerialWatching, 0, 0, 0, (int)(8 * (5 + 8 * cpus)));
+    order(IpSerialWatching, 0, 0, 0, (int)(8 * (5 + (1 + IpViewTold) * cpus)));
     if (sf_word(&heard, 0) != watch || sf_word(&heard, 1) != (uint64_t)over || sf_word(&heard, 3) || !sf_word(&heard, 4) ||
         sf_word(&heard, 2) != (over == IpViewOn ? second : 0)) fail("ORDERS WATCH");
-    for (uint32_t i = 0; i < cpus; ++i) for (unsigned n = 0; n < 8; ++n) {
+    for (uint32_t i = 0; i < cpus; ++i) for (unsigned n = 0; n <= IpViewTold; ++n) {
         const uint64_t want = i ? 0 : n == 0 ? now : n == 1 ? in : n == 5 ? out : 0;
-        if (sf_word(&heard, 5 + 8 * i + n) != want) fail("ORDERS WATCH");
+        if (sf_word(&heard, 5 + (1 + IpViewTold) * i + n) != want) fail("ORDERS WATCH");
     }
 }
 /** Ask for the site of begin_watch(). A processor has a register for it only while it is in that root. */

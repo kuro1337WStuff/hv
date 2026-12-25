@@ -234,7 +234,7 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
             const IpViewCpu *n = &ip_cpu_at(hv, i)->view;
             const int has = n->id == hv->view.id; /* else it has not entered since */
             ip_answer_word(a, has && n->in);
-            for (unsigned k = 0; k < 7; ++k) ip_answer_word(a, has ? ((const uint64_t *)&n->seen)[k] : 0);
+            for (unsigned k = 0; k < IpViewTold; ++k) ip_answer_word(a, has ? ((const uint64_t *)&n->seen)[k] : 0);
         }
         break;
     }

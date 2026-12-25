@@ -41,7 +41,7 @@ __declspec(noreturn) static void fail(const VwCpu *me, const char *name, uint64_
     field(":A=", a); field(":B=", b);
     field(":OWN=", s->own); field(":OTHER=", s->other); field(":MISSED=", s->missed); field(":KEPT=", s->kept);
     field(":IN=", s->in); field(":OUTSIDE=", s->outside); field(":OUT=", s->out); field(":SAME=", s->same);
-    field(":STRAY=", s->stray);
+    field(":STRAY=", s->stray); field(":EARLY=", s->early);
     ip_say("\r\n");
     stop(name);
 }
@@ -216,7 +216,8 @@ static void run_phase(const VwPhase *p)
     ip_say("IP:VIEW:"); ip_say(p->name);
     field(":OWN=", all.own); field(":OTHER=", all.other); field(":MISSED=", all.missed); field(":KEPT=", all.kept);
     field(":IN=", all.in); field(":USER=", all.user); field(":DELIVERY=", all.delivery); field(":OUTSIDE=", all.outside);
-    field(":OUT=", all.out); field(":SAME=", all.same); field(":STRAY=", all.stray); field(":TICKS=", ticks);
+    field(":OUT=", all.out); field(":SAME=", all.same); field(":STRAY=", all.stray); field(":EARLY=", all.early);
+    field(":TICKS=", ticks);
     field(":HITS=", hits); field(":FOREIGN=", foreign); field(":EXITS=", exits); field(":TIME=", cpu_of(0)->time);
     field(":INFO=", cpu_of(0)->seen.info); field(":EVENT=", cpu_of(0)->seen.event); field(":RIP=", cpu_of(0)->seen.rip);
     ip_say("\r\n");
