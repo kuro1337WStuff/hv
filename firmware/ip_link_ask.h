@@ -13,13 +13,15 @@
 /** What the screen says in front of the entry of an image whose key goes to a real PC (HV_IP_PACKETS = 1). Behind the
  * entry nothing reaches the screen, so what to do about LINK NO PC stands there before it can happen:
  * ip_link_port_key() waits for a minute, and the stop behind it resets the machine after another one.
+ * A chip that does not start (ip_net_start()), LINK NO RANDOM and LINK KEY HELD look the same there, some
+ * of them without the first minute. Only the log has the name.
  * Lines as long as those of link_advice(). */
 static const char link_wait_text[] =
     "Waiting up to a minute for the second PC, which gets its key over the network\r\n"
-    "cable now. If nothing goes on here, the second PC has not answered, and\r\n"
-    "nothing is started.\r\n"
+    "cable now. If nothing goes on here, the second PC has not answered, or this\r\n"
+    "PC's own network port has not started. Windows is not started then.\r\n"
     "What to do: start hvorder.py on the second PC, and look at the cable and at\r\n"
-    "the addresses in hvlink.txt. This PC resets itself about two minutes from now\r\n"
+    "the addresses in hvlink.txt. This PC resets itself within about two minutes\r\n"
     "and then tries again.\r\n";
 
 /** @param own        the volume this program came from.
