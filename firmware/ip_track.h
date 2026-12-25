@@ -570,7 +570,8 @@ static inline int ip_track_spent(IpTrack *t, uint64_t now, uint64_t ticks)
     return t->busy >= t->ticks.busy;
 }
 /** The last check before VMRUN: has a right been taken away since the last entry of this processor, and
- * its translations stay? TLB_CONTROL is byte 05Ch of the VMCB (24593 Rev. 3.46, physical p. 1014).
+ * its translations stay? TLB_CONTROL is byte 05Ch of the VMCB (24593 Rev. 3.46, physical p. 1244), and 1
+ * and 3 are the commands for a right that was taken away (p. 1014).
  * @return NULL, or "TRACK STALE". */
 static inline const char *ip_track_gate(const IpTrack *t, IpTrackCpu *c, const uint8_t *vmcb)
 {
