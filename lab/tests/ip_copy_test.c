@@ -244,6 +244,31 @@ static int check_others(void)
     CHECK(!copy(0x1000, 0xc0000000, 0xc0802000, ALL) && store.told.moved == 1);
     return 0;
 }
+/** Which neighbours without a copy share a record. */
+static int check_neighbours(void)
+{
+    IpCopyRecord r = {.linear = 0x1000, .frame = 0x9000, .entry = 0x9007, .pages = 1, .what = IpCopyRefused, .rights = 7, .shift = 12};
+    fresh();
+    ip_copy_begin(&store, vmcb, 0x1000, 0, LOWER);
+    CHECK(ip_copy_note(&store, &r) && store.told.records == 1);
+    r.linear += 0x1000;
+    r.frame += 0x1000; /* as in a large page, or in a run of frames */
+    CHECK(ip_copy_note(&store, &r) && store.told.records == 1 && ip_copy_record(&store, 1)->pages == 2 && store.told.refused == 2);
+    r.linear += 0x1000; /* the same frame once more */
+    CHECK(ip_copy_note(&store, &r) && store.told.records == 2);
+    r.linear += 0x2000; /* not the next address */
+    r.frame += 0x1000;
+    CHECK(ip_copy_note(&store, &r) && store.told.records == 3);
+    r.linear += 0x1000;
+    r.frame += 0x1000;
+    r.rights = 5;
+    CHECK(ip_copy_note(&store, &r) && store.told.records == 4);
+    r.linear += 0x1000;
+    r.frame += 0x1000;
+    r.shift = 21;
+    CHECK(ip_copy_note(&store, &r) && store.told.records == 5 && store.told.refused == 6);
+    return 0;
+}
 static int check_full(void)
 {
     IpCopyRecord r = {.what = IpCopyAbsent, .pages = 1, .shift = 12};
@@ -288,7 +313,7 @@ static int check_full(void)
 
 int main(void)
 {
-    if (check_long() || check_large() || check_shut() || check_range() || check_parts() || check_moved() || check_others() || check_full()) return 1;
+    if (check_long() || check_large() || check_shut() || check_range() || check_parts() || check_moved() || check_others() || check_neighbours() || check_full()) return 1;
     puts("ip_copy_test: ok");
     return 0;
 }
