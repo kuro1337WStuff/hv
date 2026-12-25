@@ -93,7 +93,10 @@ static inline IpIommuAnswer ip_iommu_idle(uint64_t control, uint64_t status)
 typedef struct {
     const IpIommuDemand *d;
     const IpIommuShape *shape;
+    const uint8_t *table;
+    uint32_t where;       /**< that of ip_ivrs_walk(): the offset of the block that it shows */
     uint32_t type, flags; /**< of the newest block for the unit: 11h and 40h supersede 10h (p. 290) */
+    IpIommuAnswer old;    /**< about a block of type 10h: it counts only where no newer one comes */
     IpIommuAnswer answer;
 } IpIommuReading;
 /** IpIvrsSee of ip_iommu_ask(): what ip_ivrs_judge() does not know, for that needs the map. */
@@ -107,8 +110,17 @@ static inline void ip_iommu_read(void *ctx, const IpIvrsItem *i)
         r->flags = i->flags;
         /* The bits that are used here: IASup 6, PCSup 9, HATS 11:10, HTRangeIgnore 11. The table has copies
          * and counts more than the register (pp. 288, 298, 299), so a difference has no safe answer. */
-        if (i->type != 0x10 && ((i->features ^ d->features) & 0xe40 || (i->features2 ^ d->features2) & 0x800))
+        r->old = ip_iommu_no(0, 0, 0);
+        if (i->type == 0x10) {
+            /* It has a field with an order of its own at 20: IASup 5, HATS 31:30, and PCSup is said by the
+             * numbers of counters 16:13 and of their banks 22:17, which are both 0 without it (pp. 295-297).
+             * Of HTRangeIgnore it says nothing. */
+            const uint32_t f = stock_smp_le32(r->table + r->where + 20);
+            const uint32_t has = (f >> 5 & 1) << 6 | (uint32_t)((f >> 13 & 0x3ff) != 0) << 9 | (f >> 30) << 10;
+            if ((has ^ d->features) & 0xe40) r->old = ip_iommu_no("IVRS OTHER FEATURES", "FEATURES", f);
+        } else if ((i->features ^ d->features) & 0xe40 || (i->features2 ^ d->features2) & 0x800) {
             r->answer = ip_iommu_no("IVRS OTHER FEATURES", "EFR", i->features);
+        }
     } else if (i->kind == IpIvrsMemory && i->bytes) {
         /* IR 1 and IW 2: the map gives both, so a range with one of them would get more than the table allows
          * (pp. 288, 309). Neither is refused before; with ExclusionRange 3 both are ignored (p. 309). */
@@ -133,15 +145,16 @@ static inline void ip_iommu_read(void *ctx, const IpIvrsItem *i)
  * @return no `why`; those of ip_iommu_would(), asked for each hidden range; "IOMMU NOT ENABLED": the firmware
  *         gave the registers no place, and choosing one is not done here (p. 120); "IOMMU BASE": it is 0, or not
  *         aligned to the size (p. 207); those of ip_iommu_idle(); "IOMMU WIDTH", "IOMMU RANGE": see
- *         ip_iommu_shape(); "IVRS OTHER FEATURES": it and the registers do not agree; "IVRS MEMORY ONE RIGHT":
- *         devices may only read a range of it, or only write; "IVRS MEMORY IN HOLE": one has no way in the map. */
+ *         ip_iommu_shape(); "IVRS OTHER WIDTH", "IVRS OTHER FEATURES": the table and the unit do not agree, or
+ *         the table says that the unit has no such features at all; "IVRS MEMORY ONE RIGHT": devices may only
+ *         read a range of it, or only write; "IVRS MEMORY IN HOLE": one has no way in the map. */
 static inline IpIommuAnswer ip_iommu_ask(const IpIommuAsked *asked, const IpIommuBlock *block, IpIommuDemand *d)
 {
     const IpIommuRegisters *r = asked->registers;
     IpIommuAsked q = *asked;
     IpIommuAnswer a;
     IpIommuShape shape;
-    uint32_t i = 0, where;
+    uint32_t i = 0;
     if (d->hiddens > IpMapHiddenMost) return ip_iommu_no("IOMMU RANGE", "RANGES", d->hiddens);
     do {
         q.own = i < d->hiddens ? d->hidden[i].start : 0;
@@ -157,8 +170,16 @@ static inline IpIommuAnswer ip_iommu_ask(const IpIommuAsked *asked, const IpIomm
     d->features2 = r->features2;
     d->registers = q.block.base;
     d->port = q.port;
-    /* IVinfo at 36 has the widths at the same bits (p. 292), and where there is a table, it counts (p. 288). */
-    d->misc = q.ivrs ? block->misc : stock_smp_le32(q.table + 36);
+    d->misc = block->misc;
+    if (!q.ivrs) {
+        /* IVinfo has both widths at the same bits (p. 292), and it overrides the unit's own (p. 288). A map of
+         * 48 bits for a unit that puts out 40 would have a second way to each address, and the manual does not
+         * say what becomes of the upper bits. With EFRSup 0 the feature fields of its blocks are reserved (pp.
+         * 295, 298), so there is nothing to hold the unit's against. */
+        const uint32_t info = stock_smp_le32(q.table + 36);
+        if ((info ^ d->misc) & 0x3fff00) return ip_iommu_no("IVRS OTHER WIDTH", "IVINFO", info);
+        if (!(info & 1)) return ip_iommu_no("IVRS OTHER FEATURES", "IVINFO", info);
+    }
     d->links = r->control & IP_IOMMU_KNOWN & ~(UINT64_C(0xf) << 18);
     const char *why = ip_iommu_shape(d, &shape);
     if (why) return ip_iommu_no(why, "MISC", d->misc);
@@ -166,10 +187,12 @@ static inline IpIommuAnswer ip_iommu_ask(const IpIommuAsked *asked, const IpIomm
         IpIommuReading reading;
         reading.d = d;
         reading.shape = &shape;
+        reading.table = q.table;
         reading.type = reading.flags = 0;
-        reading.answer = a;
-        ip_ivrs_walk(q.table, q.len, ip_iommu_read, &reading, &where); /* would() has walked it to its end */
+        reading.old = reading.answer = a;
+        ip_ivrs_walk(q.table, q.len, ip_iommu_read, &reading, &reading.where); /* would() has walked it to its end */
         if (reading.answer.why) return reading.answer;
+        if (reading.old.why) return reading.old;
         /* The settings that it recommends: HtTunEn 0, PassPW 1, ResPassPW 2, Isoc 3 (p. 296 Table 92, p. 299
          * Table 97). */
         const uint64_t f = reading.flags;

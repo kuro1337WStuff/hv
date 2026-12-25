@@ -37,7 +37,7 @@ typedef struct {
     uint64_t features, features2; /**< 0030h and 01A0h (pp. 225-228, 250) */
     uint64_t registers;           /**< base of the unit's own; ip_iommu_bytes(features) of them */
     uint64_t links;               /**< bits of 0018h that the unit gets beside those that switch it on */
-    uint32_t misc;                /**< PAsize 14:8 and VAsize 21:15, of IVinfo or of IpIommuBlock.misc */
+    uint32_t misc;                /**< IpIommuBlock.misc: PAsize 14:8 and VAsize 21:15 (p. 210) */
     uint32_t port;                /**< DeviceID of the hypervisor's own port, or IP_IOMMU_NO_PORT */
 
     IpIommuRange rings;           /**< all that the port may reach, inside a hidden range; not read without a port */

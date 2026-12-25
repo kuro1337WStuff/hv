@@ -361,6 +361,15 @@ static void ivmd(uint8_t flags, uint64_t base, uint64_t bytes)
     put64(b + 24, bytes);
     asked.len += 32;
 }
+/** The bench's table with a block of type 10h in place of that of type 11h (pp. 295, 298): 16 bytes shorter. */
+static void old_block(uint32_t features)
+{
+    table[48] = 0x10;
+    put16(table + 48 + 2, 0x150 - 16);
+    for (uint32_t i = 0; i < 4; ++i) table[48 + 20 + i] = (uint8_t)(features >> 8 * i);
+    memmove(table + 48 + 24, table + 48 + 40, 0x150 - 40);
+    asked.len -= 16;
+}
 static void check_ask(void)
 {
     uint32_t sum = 0;
@@ -368,7 +377,7 @@ static void check_ask(void)
     for (uint32_t i = 0; i < 0x180; ++i) sum += table[i];
     CHECK(!(sum & 0xff) && !memcmp(table, "IVRS", 4)); /* copied as it was */
     CHECK(!ask().why && !unit.writes && !unit.broken);
-    CHECK(demand.registers == 0xfec10000 && demand.port == 0x300 && demand.misc == 0x142803 && demand.links == 0x400);
+    CHECK(demand.registers == 0xfec10000 && demand.port == 0x300 && demand.misc == 0x142800 && demand.links == 0x400);
     CHECK(demand.features == unit.features && !demand.features2);
 
     bench(); asked.units = 0; NO("NO IOMMU"); /* trial 529 */
@@ -385,8 +394,12 @@ static void check_ask(void)
     asked.block.enabled = 0; NO("IOMMU NOT ENABLED");
     asked.block.base = 0; put64(table + 56, 0); NO("IOMMU BASE");
     unit.features |= 0x200; NO("IOMMU BASE"); /* 512 KiB have to lie on 512 KiB */
-    put16(table + 37, 48 | 48 << 7); CHECK(!ask().why && ip_iommu_width(demand.misc) == 48); bench(); /* the table counts */
-    put16(table + 37, 52 | 64 << 7); NO("IOMMU WIDTH");
+    put16(table + 37, 48 | 48 << 7); NO("IVRS OTHER WIDTH"); /* 48 bits for a unit that has 40, and the other way */
+    block.misc = 48u << 8 | 48u << 15; NO("IVRS OTHER WIDTH");
+    put16(table + 37, 40 | 48 << 7); NO("IVRS OTHER WIDTH"); /* what goes in alone */
+    put16(table + 37, 48 | 48 << 7); block.misc = 48u << 8 | 48u << 15; CHECK(!ask().why && ip_iommu_width(demand.misc) == 48); bench();
+    put16(table + 37, 52 | 64 << 7); block.misc = 52u << 8 | 64u << 15; NO("IOMMU WIDTH");
+    table[36] &= ~1; NO("IVRS OTHER FEATURES"); /* the table says that the unit has none */
     asked.ivrs = "NO ACPI TABLE"; block.misc = 52u << 8 | 64u << 15; NO("IOMMU WIDTH");
     asked.ivrs = "NO ACPI TABLE"; CHECK(!ask().why && demand.misc == 0x142800); bench();
     demand.hiddens = 0; CHECK(!ask().why); bench(); /* before there is a block */
@@ -399,6 +412,25 @@ static void check_ask(void)
     put64(table + 72, unit.features | 0x200); NO("IVRS OTHER FEATURES"); /* the table names 512 KiB, the register 16 */
     unit.features2 = 0x800; NO("IVRS OTHER FEATURES");
     unit.features ^= 4; CHECK(!ask().why); bench();
+
+    /* A table that knows type 10h only. IASup 5, counters 16:13 and 22:17, HATS 31:30. */
+    old_block(0x20); CHECK(!ask().why && demand.links == 0x400); bench();
+    old_block(0xff | 0x1f00 | 0x1fu << 23 | 3u << 28); CHECK(!ask().why); bench(); /* and all that is not used here */
+    old_block(0); NO("IVRS OTHER FEATURES");
+    static const uint32_t wrong_bit[] = {13, 16, 17, 22, 30, 31};
+    for (uint32_t i = 0; i < sizeof wrong_bit / sizeof *wrong_bit; ++i) { old_block(0x20 | 1u << wrong_bit[i]); NO("IVRS OTHER FEATURES"); }
+    unit.features |= 0x400; old_block(0x20 | 1u << 30); CHECK(!ask().why); bench(); /* five levels in both */
+    asked.block.base = 0xfec00000; put64(table + 56, 0xfec00000); /* 512 KiB of registers in both, or in one */
+    unit.features |= 0x200; old_block(0x20 | 1u << 13); CHECK(!ask().why); bench();
+    asked.block.base = 0xfec00000; put64(table + 56, 0xfec00000);
+    unit.features |= 0x200; old_block(0x20); NO("IVRS OTHER FEATURES");
+    uint8_t newer[40]; /* behind it one of type 11h: what the old one says is of no matter then */
+    memcpy(newer, table + 48, sizeof newer);
+    put16(newer + 2, sizeof newer);
+    old_block(0);
+    memcpy(table + asked.len, newer, sizeof newer);
+    asked.len += sizeof newer;
+    CHECK(!ask().why); bench();
 
     /* Memory of the firmware: where a device needs it, and where it finds its way or not. */
     ivmd(1 | 2 | 4, 0x7f000000, 0x100000); CHECK(!ask().why); bench();
