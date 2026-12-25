@@ -12,6 +12,8 @@
 #include <string.h>
 
 #define CHECK(what) do { if (!(what)) { printf("line %d: failed: %s\n", __LINE__, #what); return 1; } } while (0)
+/** The same inside the firmware's functions, which cannot say it to their caller. */
+#define MUST(what) do { if (!(what)) { printf("line %d: failed: %s\n", __LINE__, #what); exit(1); } } while (0)
 
 /* ---- what ip_loader.c has in front of the header ---- */
 static char said[4096];
@@ -40,14 +42,15 @@ static uint32_t ip_card_read(void *ctx, uint32_t address)
     return ~0u;
 }
 uint32_t ip_mmcfg_read(uint64_t at) { return at - CONFIG < 256 ? function[Card].reg[(at - CONFIG) / 4] : ~0u; }
-void ip_mmcfg_write16(uint64_t at, uint32_t value) { (void)at; (void)value; abort(); } /* the chip is not touched here */
+void ip_mmcfg_write16(uint64_t at, uint32_t value) { (void)at; (void)value; MUST(!"the chip is not touched here"); }
 
 /* ---- the firmware ---- */
 typedef struct { EFI_PCI_IO_PROTOCOL io; UINTN segment, bus, device, function; } Port;
 static Port port[3]; /* another segment, another card, ours */
 static struct {
     EFI_STATUS locate, enable, gone, told;
-    int drivers, stays, sticky; /* on the card; those that DisconnectController() leaves; bus mastering cannot go off */
+    int drivers, stays; /* on the card; those that DisconnectController() leaves */
+    int sticky, cleans; /* bus mastering cannot go off; a driver that is told to go switches the card off itself */
 } firmware;
 static char events[16]; /* E enabled, D driver sent away, M bus mastering off, C drivers may come back */
 static int pool;        /* allocations that nobody has freed */
@@ -55,10 +58,10 @@ static void event(char c) { const size_t n = strlen(events); if (n + 1 < sizeof 
 
 static EFI_STATUS EFIAPI locate(EFI_LOCATE_SEARCH_TYPE type, EFI_GUID *guid, VOID *key, UINTN *count, EFI_HANDLE **handles)
 {
-    if (type != ByProtocol || guid != &link_pci_io || key) abort();
+    MUST(type == ByProtocol && guid == &link_pci_io && !key);
     if (firmware.locate != EFI_SUCCESS) return firmware.locate;
     *handles = malloc(sizeof port / sizeof *port * sizeof **handles);
-    if (!*handles) abort();
+    MUST(*handles);
     ++pool;
     *count = sizeof port / sizeof *port;
     for (UINTN i = 0; i < *count; ++i) (*handles)[i] = &port[i];
@@ -66,18 +69,18 @@ static EFI_STATUS EFIAPI locate(EFI_LOCATE_SEARCH_TYPE type, EFI_GUID *guid, VOI
 }
 static EFI_STATUS EFIAPI protocol(EFI_HANDLE handle, EFI_GUID *guid, VOID **interface)
 {
-    if (guid != &link_pci_io) abort();
+    MUST(guid == &link_pci_io);
     *interface = handle; /* the protocol is the first member */
     return EFI_SUCCESS;
 }
 static EFI_STATUS EFIAPI free_pool(VOID *at) { free(at); --pool; return EFI_SUCCESS; }
 static EFI_STATUS EFIAPI information(EFI_HANDLE handle, EFI_GUID *guid, EFI_OPEN_PROTOCOL_INFORMATION_ENTRY **entry, UINTN *count)
 {
-    if (handle != &port[2] || guid != &link_pci_io) abort();
+    MUST(handle == &port[2] && guid == &link_pci_io);
     if (firmware.told != EFI_SUCCESS) return firmware.told;
     *count = (UINTN)firmware.drivers + 1; /* the last one only looks */
     *entry = calloc(*count, sizeof **entry);
-    if (!*entry) abort();
+    MUST(*entry);
     ++pool;
     for (UINTN i = 0; i < *count; ++i)
         (*entry)[i].Attributes = i + 1 < *count ? EFI_OPEN_PROTOCOL_BY_DRIVER : EFI_OPEN_PROTOCOL_GET_PROTOCOL;
@@ -85,14 +88,15 @@ static EFI_STATUS EFIAPI information(EFI_HANDLE handle, EFI_GUID *guid, EFI_OPEN
 }
 static EFI_STATUS EFIAPI disconnect(EFI_HANDLE handle, EFI_HANDLE driver, EFI_HANDLE child)
 {
-    if (handle != &port[2] || driver || child) abort(); /* all drivers, and what is on top of them */
+    MUST(handle == &port[2] && !driver && !child); /* all drivers, and what is on top of them */
     event('D');
+    if (firmware.cleans) function[Card].reg[1] = 0;
     firmware.drivers = firmware.stays;
     return firmware.gone;
 }
 static EFI_STATUS EFIAPI connect(EFI_HANDLE handle, EFI_HANDLE *driver, EFI_DEVICE_PATH_PROTOCOL *rest, BOOLEAN recursive)
 {
-    if (handle != &port[2] || driver || rest || !recursive) abort();
+    MUST(handle == &port[2] && !driver && !rest && recursive);
     event('C');
     return EFI_SUCCESS;
 }
@@ -105,13 +109,13 @@ static EFI_STATUS EFIAPI location(EFI_PCI_IO_PROTOCOL *io, UINTN *segment, UINTN
 static EFI_STATUS EFIAPI attributes(EFI_PCI_IO_PROTOCOL *io, EFI_PCI_IO_PROTOCOL_ATTRIBUTE_OPERATION what, UINT64 bits, UINT64 *result)
 {
     uint32_t *command = &function[Card].reg[1];
-    if (io != &port[2].io || result) abort();
+    MUST(io == &port[2].io && !result);
     if (what == EfiPciIoAttributeOperationEnable && bits == (EFI_PCI_IO_ATTRIBUTE_MEMORY | EFI_PCI_IO_ATTRIBUTE_BUS_MASTER)) {
         event('E');
         if (firmware.enable == EFI_SUCCESS) *command |= 6;
         return firmware.enable;
     }
-    if (what != EfiPciIoAttributeOperationDisable || bits != EFI_PCI_IO_ATTRIBUTE_BUS_MASTER) abort();
+    MUST(what == EfiPciIoAttributeOperationDisable && bits == EFI_PCI_IO_ATTRIBUTE_BUS_MASTER);
     event('M');
     if (!firmware.sticky) *command &= ~4u;
     return EFI_SUCCESS;
@@ -194,13 +198,15 @@ static int gives_back(const char *want)
 }
 static int check_refused(void)
 {
-    anew(); firmware.stays = 1;
-    CHECK(!gives_back("LINK IN USE") && !strchr(events, 'M')); /* it is still the driver's */
+    for (int cleans = 0; cleans < 2; ++cleans) {
+        anew(); firmware.stays = 1; firmware.cleans = cleans;
+        CHECK(!gives_back("LINK IN USE") && !strchr(events, 'M')); /* it is still the driver's */
+        anew(); firmware.told = EFI_OUT_OF_RESOURCES; firmware.cleans = cleans;
+        CHECK(!gives_back("LINK IN USE"));
+    }
     anew(); firmware.gone = EFI_DEVICE_ERROR; firmware.stays = 1;
     CHECK(!gives_back("LINK IN USE"));
     anew(); firmware.gone = EFI_DEVICE_ERROR;
-    CHECK(!gives_back("LINK IN USE"));
-    anew(); firmware.told = EFI_OUT_OF_RESOURCES;
     CHECK(!gives_back("LINK IN USE"));
     anew(); firmware.sticky = 1;
     CHECK(!gives_back("LINK IN USE"));
