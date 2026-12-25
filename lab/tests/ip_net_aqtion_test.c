@@ -607,6 +607,7 @@ static void test_send(void)
             ip_net_send(&n, 300);
         }
         CHECK(put == IpNetPlaces - 1);
+        if (put >= Wires) return; /* the model keeps no more frames */
         chip_sends(1);
         CHECK(!ip_net_idle(&n) && ip_net_room(&n));
         memcpy(ip_net_room(&n), made(frame, other, 300, put), 300);
