@@ -12,10 +12,14 @@
 #include <stdint.h>
 #include <string.h>
 #define HV_NPT_HOST_TYPES 1
+#define HV_INPLACE 1 /* the image `track`: hv_config.h makes HV_TRACKS of these */
+#define HV_WIRE 1
+#define HV_IP_TRACK 1
 #include "../../firmware/hv_sha256.h"
 #include "../../firmware/ip_debug.h"
 #include "../../firmware/ip_gate.h"
 #include "../../firmware/ip_listen.h"
+#include "../../firmware/ip_mov_store.h"
 #include "../../firmware/ip_pci_hide.h"
 #include "../../firmware/ip_track_map.h"
 
@@ -27,7 +31,7 @@ static int is(const char *got, const char *want) { return got && !strcmp(got, wa
 typedef struct {
     uint8_t vmcb[0x1000];
     uint32_t index;
-    struct { uint64_t rcx; } bank;
+    IpBank bank;
     uint8_t sx;
     IpDebugCpu debug;
     IpViewCpu view;
@@ -39,6 +43,10 @@ typedef struct {
     uint64_t apic;
     struct { long closed; } board;
     struct { uint64_t hz; } clock;
+    struct { uint32_t svm_edx; } admit;
+    struct { uint64_t phys_limit; } cpu;
+    IpDebugList sites;
+    volatile long watch_lines;
     IpPciHide hide;
     IpMap map;
     IpView view;
@@ -56,7 +64,7 @@ enum { Ram = 0x200000, Code = 4, RamPages = 12, Block = 0x40000000, BlockBytes =
 #define APIC UINT64_C(0xfee00000)
 #define LINEAR UINT64_C(0x400000) /* of the first page of code */
 static uint64_t ram[RamPages][512];
-static uint64_t *tables;
+static uint64_t *block;
 
 static uint64_t clock_now, slow; /* slow: ticks that each closing of the gate takes */
 #define __rdtsc() (clock_now)
@@ -110,6 +118,13 @@ static IpWalkStep ip_guest_walk(IpCpu *c, IpWalkStep next, IpWalk *w)
 }
 static const char *ip_breakpoint_enter(IpCpu *c) { (void)ip_debug_entry(c->vmcb, &c->debug); return 0; }
 #include "../../firmware/ip_tracking.h"
+static void ip_map_give(int changed) { ip_track_roots(&board.map, &board.view, board.track); ip_map_done(changed); }
+static void ip_site_line(const IpCpu *c, const char *what, unsigned site, const IpDebugSite *was, const char *why)
+{
+    (void)c; (void)what; (void)site; (void)was; (void)why;
+}
+static const char *ip_done(IpCpu *c, uint64_t next) { return ip_exit_done(c->vmcb, next, 0); }
+#include "../../firmware/ip_watch.h"
 
 /* ---- a machine ---- */
 static void put(IpCpu *c, unsigned at, uint64_t value) { memcpy(c->vmcb + at, &value, 8); }
@@ -154,14 +169,16 @@ static int fresh(uint32_t cpus)
     ip_map_cpu_init(&kinds, 0x2fd3fbff, 0x3028, 0, 0x0007040600070406ull);
     for (unsigned i = 0; (msr = ip_map_cpu_msr(&kinds, i)) != 0; ++i)
         ip_map_cpu_set(&kinds, msr, msr == 0xfe ? 0x508 : msr == 0x2ff ? 0xc06 : msr >= 0x250 && msr <= 0x26f ? 0x0606060606060606ull : 0);
-    if (!tables) tables = _aligned_malloc(BlockBytes, 4096);
-    CHECK(tables);
-    memset(tables, 0, BlockBytes);
-    StockNptPool pool = {.virt = tables, .phys = Block, .pages = BlockBytes >> 12};
+    if (!block) block = _aligned_malloc(BlockBytes, 4096);
+    CHECK(block);
+    memset(block, 0, BlockBytes);
+    StockNptPool pool = {.virt = block, .phys = Block, .pages = BlockBytes >> 12};
     CHECK(!ip_map_build(&board.map, &kinds, &hidden, 1, pool));
     board.cpus = cpus;
     board.apic = cpus > 1 ? APIC : 0;
     board.clock.hz = Hz;
+    board.admit.svm_edx = 1 << 7; /* decode assists */
+    board.cpu.phys_limit = UINT64_C(1) << 40;
     board.track = &store;
     memset(ram, 0, sizeof ram);
     ram[0][0] = (Ram + 0x1000) | 7;
@@ -339,8 +356,12 @@ static int check_openings(void)
     ip_track_look(&two);
     CHECK(!strcmp(steps, "tcGf") && !store.opens && !store.seen.records && !wrong);
 
-    /* The tracking ends while a page is open, by an order or by itself: what came into it has its record. */
-    for (unsigned busy = 0; busy < 2; ++busy) {
+    /* The tracking ends while a page is open, by an order, by itself or with the watch: what came into the page
+     * has its record. */
+    static const uint32_t ends[] = {IpTrackOverOrder, IpTrackOverBusy, IpTrackOverWatch};
+    (void)ip_exit_cr3; /* ip_watch_test.c */
+    for (unsigned how = 0; how < 3; ++how) {
+        const unsigned busy = ends[how] == IpTrackOverBusy;
         OK(fresh(2));
         OK(begin(IpTrackKeepFirst));
         OK(open_page(3));
@@ -349,8 +370,11 @@ static int check_openings(void)
         if (busy) {
             slow = 5 * Hz;
             CHECK(fault(&two, frame_of(1), LINEAR + 0x1000, Fetch) == 1);
-        } else CHECK(!ip_track_order(&one, 0) && !strcmp(steps, "tcrGf"));
-        CHECK(!store.on && store.over == (uint32_t)(busy ? IpTrackOverBusy : IpTrackOverOrder) && !store.opens && !wrong);
+        } else {
+            CHECK(!(how ? ip_watch(&one, 0, IpViewOverOrder) : ip_track_order(&one, 0)));
+            CHECK(!strcmp(steps, "tcrGf"));
+        }
+        CHECK(!store.on && store.over == ends[how] && !store.opens && !wrong);
         r = ip_track_next(&store, 2 + busy);
         CHECK(r && r->why == IpTrackClosed && r->frame == frame_of(0) && store.seen.changed == 1);
         CHECK(((const uint64_t *)ip_track_copy(&store, r->copy))[1] == 77);
