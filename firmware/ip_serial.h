@@ -11,7 +11,7 @@
  * characters, goes out as any text does (ip_log_in()). An order may have to wait for the other
  * processors: ip_map_take() and ip_map_close(), whose waits have their bounds and their names there.
  *
- * Reasons why an order is refused, beside those of ip_order.h and ip_debug.h:
+ * Reasons why an order is refused, beside those of ip_order.h, ip_debug.h, ip_view.h and ip_watch():
  *   ORDER PROCESSOR         there is no processor with this number
  *   PROCESSOR NOT IN GUEST  it has not started, or it is about to start anew
  *   SITE NUMBER, SITE NOT ARMED, SITE NO DECODE
@@ -81,6 +81,16 @@ static const char *ip_serial_memory(IpCpu *c, IpSerialAnswer *a, uint64_t at, ui
     return why;
 }
 
+/** Nothing of a session stays: every site goes down, and the watch ends.
+ * @return 0: the processor leaves for an INIT, and something may have stayed. */
+static int ip_serial_clear(IpCpu *c)
+{
+    if (!ip_sites_end(c)) return 0;
+    /* Another processor may have lifted it by now: "VIEW NONE" is as good. */
+    if (ip_hv->view.top[0]) (void)ip_watch(c, 0, IpViewOverSession);
+    return !c->sx;
+}
+
 /** Carry an order out, and make its answer. No lock is held. An INIT that is taken in a wait here is
  * one for processor 0, which resets the machine: nobody gets an answer then. */
 static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
@@ -97,7 +107,7 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
          * or this is the middle of it. A processor that was at a hit just now can still add one record,
          * with the ID of the old site. A paused site can still be set again. */
         IpDebugRecord old;
-        if (!ip_sites_end(c)) return;
+        if (!ip_serial_clear(c)) return;
         for (unsigned i = 0; i < IpDebugRecords && ip_debug_take(&hv->hits, &old); ++i) {}
     } /* fall through */
     case IpSerialResume:
@@ -165,7 +175,9 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
     case IpSerialDisarm:
     case IpSerialAgain: {
         const int arms = o->kind == IpSerialArm;
-        const IpDebugSite want = {.process = first, .address = o->word[1], .cpl = (uint8_t)(o->word[2] > 3 ? 4 : o->word[2])};
+        const uint64_t level = o->word[2] & ~(uint64_t)IpSerialView;
+        const IpDebugSite want = {.process = first, .address = o->word[1], .cpl = (uint8_t)(level > 3 ? 4 : level),
+                                  .view = (o->word[2] & IpSerialView) != 0};
         uint64_t site[2] = {first, 0};
         if (!arms && first >= IpDebugSites) { why = "SITE NUMBER"; break; }
         why = ip_site_change(c, arms ? &want : 0, o->kind == IpSerialAgain, site);
@@ -180,7 +192,7 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
         ip_answer_word(a, (uint64_t)site->id);
         ip_answer_word(a, site->process);
         ip_answer_word(a, site->address);
-        ip_answer_word(a, site->cpl);
+        ip_answer_word(a, site->cpl | (site->view ? IpSerialView : 0u));
         for (uint32_t i = 0; i < hv->cpus; ++i) {
             const IpDebugCpu *d = &ip_cpu_at(hv, i)->debug;
             const IpDebugCount *n = &d->counts[first];
@@ -205,18 +217,38 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
         if (to) __movsb(to, (const unsigned char *)&record, sizeof record);
         break;
     }
+    case IpSerialWatch:
+    case IpSerialUnwatch: {
+        const uint64_t top[IpViewTops] = {first, o->word[1]};
+        why = ip_watch(c, o->kind == IpSerialWatch ? top : 0, IpViewOverOrder);
+        ip_answer_word(a, hv->view.id);
+        break;
+    }
+    case IpSerialWatching:
+        ip_answer_word(a, hv->view.id);
+        ip_answer_word(a, hv->view.over);
+        ip_answer_word(a, hv->view.top[0]);
+        ip_answer_word(a, hv->view.top[1]);
+        ip_answer_word(a, hv->view.pages);
+        for (uint32_t i = 0; i < hv->cpus; ++i) {
+            const IpViewCpu *n = &ip_cpu_at(hv, i)->view;
+            const int has = n->id == hv->view.id; /* else it has not entered since */
+            ip_answer_word(a, has && n->in);
+            for (unsigned k = 0; k < IpViewTold; ++k) ip_answer_word(a, has ? ((const uint64_t *)&n->seen)[k] : 0);
+        }
+        break;
     }
     if (why) ip_answer_refuse(a, o, why);
     else ip_answer_close(a);
 }
 
-/** The session ends, or the wait for Hello, and with it every site that is not kept. Tried again at the
- * next exit if an INIT comes first. */
+/** The session ends, or the wait for Hello, and with it every site and the watch, unless they are kept.
+ * Tried again at the next exit if an INIT comes first. */
 static void ip_serial_end(IpCpu *c, const char *why)
 {
     IpHv *hv = ip_hv;
     const IpSerialSession *s = &hv->line.session;
-    if (!s->keeps && !ip_sites_end(c)) return;
+    if (!s->keeps && !ip_serial_clear(c)) return;
     if (ip_gets_line(hv->knocks)) {
         ip_out("HV:IP:SESSION:OFF="); ip_out(why); ip_field(":N=", hv->knocks);
         ip_field(":ORDERS=", s->on ? s->orders : 0); ip_field(":DAMAGED=", s->damaged);

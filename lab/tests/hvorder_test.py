@@ -47,6 +47,8 @@ class Board:
         self.out, self.six, self.taken, self.count, self.frames = bytearray(), None, 0, 0, 0
         self.on, self.last, self.done, self.room = False, None, [], 1
         self.down = 0  # why its site is not up
+        self.level = 3  # and its privilege level, as Arm takes it
+        self.watch = (0,) * 23
         self.records = []
 
     def write(self, data):
@@ -96,7 +98,7 @@ class Board:
     def _answer(self, kind, words):
         if kind in (h.HELLO, h.RESUME):
             self.on, self.room = True, self.window
-            return struct.pack('<6Q', 2, self.window, 2, 1000, 5000, 77)
+            return struct.pack('<6Q', 3, self.window, 2, 1000, 5000, 77)
         if kind == h.BYE:
             self.on = False
             return b''
@@ -112,7 +114,11 @@ class Board:
         if kind in (h.ARM, h.DISARM):
             return struct.pack('<2Q', 0, 4)
         if kind == h.SITE:
-            return struct.pack('<11Q', self.down, 4, PROCESS, BASE + 0x1080, 3, not self.down, 70000, 0, 0, 0, 0)
+            return struct.pack('<11Q', self.down, 4, PROCESS, BASE + 0x1080, self.level, not self.down, 70000, 0, 0, 0, 0)
+        if kind in (h.WATCH, h.UNWATCH):
+            return struct.pack('<Q', 5)
+        if kind == h.WATCHING:
+            return struct.pack('<23Q', *self.watch)
         if kind == h.RECORD:
             return struct.pack('<2Q', 6, self.down) + (self.records.pop(0) if self.records else b'')
         return 'ORDER UNKNOWN'
@@ -216,6 +222,81 @@ class HvOrderTest(unittest.TestCase):
             with self.assertRaises(h.Refused, msg=wrong):
                 analyst.do(wrong)
 
+    def test_watch(self):
+        """The numbers of the orders are those of ip_order.h, written out."""
+        board = Board()
+        analyst = h.Analyst(self.session(board), self.lines.append)
+        analyst.programs['calls.exe'] = h.Program(program()), PROCESS, BASE
+        for command, order in (('watch calls.exe', (21, PROCESS, 0)), ('watch 0x5000 0x6000', (21, 0x5000, 0x6000)),
+                               ('arm --view calls.exe!target', (16, PROCESS, BASE + 0x1080, 0x103)),
+                               ('arm --view 0x1000 0x5000', (16, 0x5000, 0x1000, 0x103)), ('arm --view 0x1000 0x5000 0', (16, 0x5000, 0x1000, 0x100)),
+                               ('arm 0x1000 0x5000 0', (16, 0x5000, 0x1000, 0)), ('unwatch', (22,)), ('watching', (23,))):
+            analyst.do(command)
+            self.assertEqual(board.done[-1], order, command)
+        self.assertEqual((self.lines[0], self.lines[-2:]), ('watch id=5', ['unwatch id=5', 'watching nothing so far']))
+        for wrong in ('watch', 'watch 1 2 3', 'watch nothing.exe', 'unwatch 1', 'arm --view', 'arm --view 0x1000', 'arm 1 2 3 4', 'arm --view 1 2 3 4'):
+            count = len(board.done)
+            with self.assertRaises(h.Refused, msg=wrong):
+                analyst.do(wrong)
+            self.assertEqual(len(board.done), count, wrong)
+        del self.lines[:]
+        board.watch = (5, 0, PROCESS, 0x6000, 9, 1, 11, 12, 13, 14, 15, 16, 17, 18, 0, 21, 22, 23, 24, 25, 26, 27, 28)
+        analyst.do('watching')
+        self.assertEqual(self.lines, [f'watching on id=5 process={PROCESS:#x} second=0x6000 pages=9 in=32 out=40 outside=38 stray=44 early=46',
+                                      '  processor 0 inside=1 in=11 user=12 delivery=13 outside=14 out=15 same=16 stray=17 early=18',
+                                      '  processor 1 inside=0 in=21 user=22 delivery=23 outside=24 out=25 same=26 stray=27 early=28'])
+        board.watch = (5, 2) + (0,) * 21
+        analyst.do('watching')
+        self.assertTrue(self.lines[3].startswith('watching too many writes from outside id=5 process=0x0 '), self.lines[3])
+        board.level, board.down = 0x103, 5
+        analyst.do('site 0')
+        self.assertEqual(self.lines[-2], f'site watch ended id=4 process={PROCESS:#x} address={BASE + 0x1080:#x} cpl=3 hits=70000 view')
+
+    def test_sites_of_a_watch(self):
+        """`unwatch` takes the sites with --view down, as ordered, so `records` does not complain of them. If the
+        watch was over already, somebody else has ended it, and `records` has to say so. An ordinary site stays."""
+        class Sites(Board):
+            """Why each site is not up, by its number; the watch takes down those that Arm has marked for it."""
+            def __init__(self, over=False):
+                super().__init__()
+                self.why, self.marked, self.ident, self.over = [], [], 0, over
+
+            def _answer(self, kind, words):
+                if kind == h.ARM:  # in the first place that is not up
+                    site = next((n for n, why in enumerate(self.why) if why), len(self.why))
+                    self.why[site:site + 1], self.marked[site:site + 1] = [0], [words[2] >> 8]
+                    self.ident += 1
+                    return struct.pack('<2Q', site, self.ident)
+                if kind == h.UNWATCH:
+                    self.why = [5 if marked else why for marked, why in zip(self.marked, self.why)]
+                    if self.over:
+                        return 'VIEW NONE'
+                if kind == h.RECORD:
+                    return struct.pack('<Q', 0) + bytes(self.why).ljust(8, b'\0')
+                return super()._answer(kind, words)
+
+        arm = ('watch 0x5000', 'arm --view 0x1000 0x5000', 'arm 0x2000 0x5000', 'arm --view 0x3000 0x5000')
+        for over, kept in ((False, {1: 2}), (True, {0: 1, 1: 2, 2: 3})):
+            board = Sites(over)
+            analyst = h.Analyst(self.session(board), self.lines.append)
+            for command in arm:
+                analyst.do(command)
+            if over:
+                with self.assertRaisesRegex(h.Refused, 'VIEW NONE'):
+                    analyst.do('unwatch')
+                with self.assertRaisesRegex(h.Refused, 'site 0 is not up: watch ended; site 2 is not up: watch ended'):
+                    analyst.do('records')
+            else:
+                analyst.do('unwatch')
+            self.assertEqual(analyst.sites, kept)
+            if not over:
+                analyst.do('records')
+        # Site 0 is armed again, now without --view. So the end of the next watch does not take it along.
+        board.over = False
+        for command in ('arm 0x4000 0x5000', 'watch 0x5000', 'unwatch', 'records'):
+            analyst.do(command)
+        self.assertEqual(analyst.sites, {0: 4, 1: 2})
+
     def test_fifo_is_switched_off(self):
         """Behind Hello the port keeps one byte of those that come together, whatever Hello has said."""
         class Shut(Board):
@@ -279,6 +360,29 @@ class HvOrderTest(unittest.TestCase):
             board = Board()
             board.down = down
             self.assertEqual(self.main(board, 'arm 0x1000 0x2000', 'leave --keep 0')[0], code)
+
+    def test_kept_watch_is_gone(self):
+        """Also without a site: lifted by writes from outside, or lost with a new start of that machine."""
+        class Meanwhile(Board):
+            def __init__(self, after):
+                super().__init__()
+                self.after = after
+
+            def _answer(self, kind, words):
+                if kind == h.RESUME:
+                    self.watch = self.after + (0,) * (23 - len(self.after))
+                return super()._answer(kind, words)
+
+        for after, want in (((5, 0, 0x5000), None), ((5, 2), 'refused leave: gone: the watch, too many writes from outside'),
+                            ((5, 3), 'refused leave: gone: the watch, session. That machine has started anew, or somebody else had a session'),
+                            ((), 'refused leave: gone: the watch. That machine has started anew, or somebody else had a session'),
+                            ((7, 0, 0x5000), 'refused leave: gone: the watch. That machine has started anew, or somebody else had a session')):
+            code, lines = self.main(Meanwhile(after), 'watch 0x5000', 'leave --keep 0')
+            self.assertEqual((code, lines[-1]), (1, want) if want else (0, 'session again exits=77'), after)
+        for before in ('unwatch', 'leave 0'):  # nothing is kept, and nothing is asked
+            board = Meanwhile(())
+            self.assertEqual(self.main(board, 'watch 0x5000', before, 'leave --keep 0')[0], 0, before)
+            self.assertNotIn((h.WATCHING,), board.done, before)
 
     def test_interrupted_before_the_answer_to_keep(self):
         """The hypervisor has kept the sites already, so a Bye alone would leave them armed."""
@@ -352,7 +456,7 @@ class HvOrderTest(unittest.TestCase):
     def test_replay(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, 'raw')
-            hello = h.frame(h.HELLO | 0x80, 1, struct.pack('<6Q', 2, 15, 2, 1000, 5000, 77))
+            hello = h.frame(h.HELLO | 0x80, 1, struct.pack('<6Q', 3, 15, 2, 1000, 5000, 77))
             hit = h.frame(h.RECORD | 0x80, 2, struct.pack('<2Q', 0, 0) + record())
             for damage, code in ((0, 0), (4, 1)):
                 with open(path, 'wb') as file:
@@ -474,12 +578,14 @@ class HvOrderTest(unittest.TestCase):
         """A frame with a good sum whose body is no answer to the order."""
         class Short(Board):
             def _answer(self, kind, words):
-                return b'' if kind == self.short else super()._answer(kind, words)
+                return self.body if kind == self.short else super()._answer(kind, words)
 
-        for short, command in ((h.HELLO, 'state'), (h.STATE, 'state'), (h.ARM, 'arm 1 2'), (h.SITE, 'site 0'), (h.RECORD, 'records')):
+        for short, command, length in ((h.HELLO, 'state', 0), (h.STATE, 'state', 0), (h.ARM, 'arm 1 2', 0), (h.SITE, 'site 0', 0),
+                                       (h.RECORD, 'records', 0), (h.WATCH, 'watch 1', 0), (h.WATCHING, 'watching', 0),
+                                       (h.WATCHING, 'watching', 48)):  # cut in the middle of a processor
             board = Short()
-            board.short = short
-            self.assertEqual(self.main(board, command)[0], 1)
+            board.short, board.body = short, bytes(length)
+            self.assertEqual(self.main(board, command)[0], 1, (command, length))
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, 'raw')
             with open(path, 'wb') as file:
