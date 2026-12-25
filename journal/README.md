@@ -8,6 +8,12 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[505 · The check of the network port in front of Windows](trials/505.md) — `feature/look-admit` at `40a26856`.** Windows starts behind the program with the same settings. As declared.
+
+**[504 · Would the loader take this machine's network port?](trials/504.md) — `feature/look-admit` at `40a26856`.** The look program runs the loader's own check. Two boots as declared.
+
+**[500 · A process as it was at one moment](trials/500.md) — `feature/inplace-copy` at `e21fcc76`.** None of 400 copies on two and four processors is torn while others keep changing the pages. Ten boots as declared.
+
 **[496 · Windows and the closed device, with the power-off seen](trials/496.md) — `feature/link-hide` at `40fd2b6a`.** One PCI function of 47 is missing, the closed one. A machine that Windows wants to switch off is held. As declared.
 
 **[495 · The closed device, at the commit that is merged](trials/495.md) — `feature/link-hide` at `40fd2b6a`.** Eleven boots as declared.
