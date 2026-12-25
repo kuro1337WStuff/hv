@@ -207,6 +207,28 @@ static int check_bye(void)
     CHECK(answered() && !board.line.session.open && lines == 2);
     return 0;
 }
+/** Behind Bye with IpSerialSilence nobody looks. The PC says one Hello again and again until the chip has no place left,
+ * and the first exit that comes anyway, however late, takes it and begins the session. */
+static int check_silence(void)
+{
+    static const uint8_t comes[] = {0x7b, 0x7c, 0x81}; /* a port, an MSR, VMMCALL */
+    for (unsigned i = 0; i < sizeof comes; ++i) {
+        if (fresh(0, 1)) return 1;
+        send(IpSerialBye, IpSerialSilence, 0, 0);
+        CHECK(answered() && !board.line.session.open && !board.hears);
+        const uint64_t knocks = board.knocks;
+        send(IpSerialHello, 0, 0, 0);
+        for (unsigned n = 0; n < 4 * IpNetPlaces; ++n) again();
+        CHECK(port_waits() > 1 && port_waits() <= IpNetPlaces && !board.line.session.open);
+        ticks += UINT64_C(300) * Hz;
+        one.vmcb[0x070] = comes[i];
+        step();
+        one.vmcb[0x070] = 0x60;
+        CHECK(heard.whole && sf_word(&heard, 0) == IpSerialVersion);
+        CHECK(board.line.session.on && board.hears && board.knocks == knocks + 1);
+    }
+    return 0;
+}
 /** Another processor stops the machine and keeps the port. */
 static int check_stop(void)
 {
@@ -363,8 +385,8 @@ static int check_half(void)
 
 int main(void)
 {
-    if (check_session() || check_quiet() || check_text() || check_bye() || check_stop() || check_last() || check_crowd() || check_given_up() ||
-        check_counts() || check_half())
+    if (check_session() || check_quiet() || check_text() || check_bye() || check_silence() || check_stop() || check_last() ||
+        check_crowd() || check_given_up() || check_counts() || check_half())
         return 1;
     puts("ip_packets: one order for each look, and no packet from before or from somebody else does anything");
     return 0;
