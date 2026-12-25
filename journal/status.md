@@ -54,6 +54,8 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 470 · A memory map for one process, and a plan that forbade what it asked for](trials/470.md).** Nine of ten boots are as declared; the first is not, by a mistake in its plan. A breakpoint for the watched process alone had no foreign hit, on one, two and four processors. The series comes again behind the review, and then Windows.
+
 **[Trial 469 · A probe: does a program ever run where it must not?](trials/469.md).** The next step gives a watched process memory rules of its own by a second nested map. The way into it rested on an inference, which this probe has tested before anything is built on it. It holds, but for pages that the kernel marks global.
 
 **[Trial 468 · Watched from outside, left alone, and found again](trials/468.md).** A program on the host finds a program in Windows by its code, sets a breakpoint in it over the serial line and reads the records. The watched program gives no order. The analyst leaves and comes back, and the breakpoint goes on meanwhile. The image for this listens from the start, at the price of up to two exits for each interrupt of processor 0; the plain image does not. The first try, [466](trials/466.md), had no sure way back. The fixture is [467](trials/467.md).
