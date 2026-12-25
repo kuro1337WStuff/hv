@@ -100,6 +100,9 @@
 #include "ip_walk.h"
 #include "ip_apic_store.h"
 #include "stock_hypercall.h"
+#if HV_IP_SCREEN
+#include "ip_screen.h"
+#endif
 #if HV_VIEWS
 #include "ip_view.h"
 #endif
@@ -223,6 +226,9 @@ typedef struct {
     uint8_t page_shut;             /**< the guest never writes the xAPIC page itself: ip_acpi_later() */
     IpPciHide hide;                /**< PCI devices that the guest does not find */
     IpPciWay way;                  /**< to the log card, if that is one of them */
+#if HV_IP_SCREEN
+    IpScreen screen;               /**< with log_lock */
+#endif
 #if HV_IP_LINK
     IpShutSleep sleep;             /**< ip_shut_host.h */
     uint64_t link_base;            /**< C001_0058h, the same on every processor */
@@ -381,7 +387,17 @@ static void ip_line_out(IpCpu *c)
         piece[n] = 0;
         if (taken) ip_pci_log_way(&ip_hv->way, &ip_log);
         ip_log_text(&ip_log, cut ? ":CUT\r\n" : piece);
+#if HV_IP_SCREEN
+        ip_screen_text(&ip_hv->screen, cut ? ":CUT\r\n" : piece);
+#endif
     }
+#if HV_IP_SCREEN
+    while (ip_screen_pad(&ip_hv->screen)) {
+        if (!windows || cut) continue;
+        ip_let_in(c);
+        cut = ip_in_haste(c);
+    }
+#endif
     ip_log_give(taken);
 }
 
@@ -515,6 +531,14 @@ __declspec(noreturn) static void ip_stop_end(const IpCpu *c)
     ip_halt(c);
 }
 
+#if HV_IP_SCREEN
+/** The page of a stop, behind its lines. It stays until the reset. */
+static void ip_stop_page(const char *name)
+{
+    if (ip_hv) ip_screen_page(&ip_hv->screen, ip_log.ring, IpLogRing, ip_log.written, name, "FIXTURE DONE");
+}
+#endif
+
 /** Stop the machine, and reset it after a minute. In the loader as a guest the hypervisor
  * prints and stops. */
 __declspec(noreturn) static void ip_stop(const char *name)
@@ -523,6 +547,9 @@ __declspec(noreturn) static void ip_stop(const char *name)
     IpCpu *c = ip_cpu();
     if (c) ip_others_stop(c);
     ip_stop_lines(name);
+#if HV_IP_SCREEN
+    ip_stop_page(name);
+#endif
     ip_stop_end(c);
 }
 
@@ -714,6 +741,9 @@ void IpFault(const IpTrap *trap)
     if (before) {
         ip_others_stop(c);
         ip_out("HV:STOCK:STOP:HOST FAULT\r\n");
+#if HV_IP_SCREEN
+        ip_stop_page("HOST FAULT");
+#endif
         ip_stop_end(c);
     }
     ip_stop("HOST FAULT");

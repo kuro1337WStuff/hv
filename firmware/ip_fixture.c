@@ -411,6 +411,10 @@ static void check_firmware_timer(void)
  * the guest's port. LCR, MCR and the scratch register are put back. */
 static void check_log_port(void)
 {
+#if HV_IP_SCREEN
+    /* The log is on a card or nowhere, and this machine has no UART here: nothing is hidden. */
+    if (__inbyte(0x3fd) == 0xff) { ip_say("IP:FIXTURE:LOGPORT:NONE\r\n"); return; }
+#endif
     const uint8_t lcr = __inbyte(0x3fb), mcr = __inbyte(0x3fc), scratch = __inbyte(0x3ff);
     for (unsigned i = 0; i < 2; ++i) {
         const uint8_t value = i ? 0x55 : 0xaa;

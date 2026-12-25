@@ -35,7 +35,12 @@
  * and the stop COST DONE, with the answer on the screen as well. So it also runs without a port
  * for the log, where the other images refuse with NO LOG PORT, and does not ask for the boot
  * manager's volume. The hypervisor does not leave the machine again, so what follows is the
- * reset of every stop, a minute later. */
+ * reset of every stop, a minute later.
+ *
+ * With HV_IP_SCREEN the fixture runs as without it, but the log and the end are drawn on the screen
+ * (ip_screen.h), so it also runs without a port for the log. HV:IP:SCREEN, one line for each frame
+ * buffer, comes in front of MEM, and HV:IP:CONNECT is missing: a driver that starts now could change
+ * the mode. "NO SCREEN": the firmware has no frame buffer that can be drawn on. */
 #include <Uefi.h>
 #include <Guid/Acpi.h>
 #include <Pi/PiMultiPhase.h> /* EFI_AP_PROCEDURE, which MpService.h does not include */
@@ -45,6 +50,9 @@
 #include <Protocol/SimpleFileSystem.h>
 #include <intrin.h>
 #include "hv_config.h"
+#if HV_IP_SCREEN
+#include <Protocol/GraphicsOutput.h>
+#endif
 #include "ip_firmware.h"
 #include "ip_host.h"
 #include "ip_image.h"
@@ -163,6 +171,35 @@ static const char *memory_checked(uint64_t at, uint64_t bytes, uint32_t *type)
     }
     return 0;
 }
+
+#if HV_IP_SCREEN
+/** Write down every frame buffer of 32 bits per pixel that the firmware shows.
+ * @param s zeroed.
+ * @return NULL; "NO SCREEN"; "HOST PAT": the pages would not be UC (ip_host_map()). */
+static const char *screens_find(uint64_t pat, IpScreen *s)
+{
+    static EFI_GUID guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
+    EFI_HANDLE *handles = 0;
+    UINTN count = 0;
+    if (pat >> 24 & 7) return "HOST PAT";
+    if (bs->LocateHandleBuffer(ByProtocol, &guid, 0, &count, &handles) != EFI_SUCCESS) count = 0;
+    for (UINTN i = 0; i < count; ++i) {
+        EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = 0;
+        IpDisplay display;
+        if (bs->HandleProtocol(handles[i], &guid, (void **)&gop) != EFI_SUCCESS || !gop || !gop->Mode || !gop->Mode->Info) continue;
+        const EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *mode = gop->Mode;
+        const EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info = mode->Info;
+        if (mode->SizeOfInfo < sizeof *info || info->Version || (info->PixelFormat != PixelBlueGreenRedReserved8BitPerColor &&
+            info->PixelFormat != PixelRedGreenBlueReserved8BitPerColor)) continue;
+        if (!ip_display_set(&display, mode->FrameBufferBase, mode->FrameBufferSize, info->HorizontalResolution,
+                            info->VerticalResolution, info->PixelsPerScanLine) || !ip_screen_add(s, &display)) continue;
+        ip_field("HV:IP:SCREEN:AT=", display.at); ip_field(":WIDE=", info->HorizontalResolution);
+        ip_field(":HIGH=", info->VerticalResolution); ip_field(":PITCH=", display.pitch); ip_out("\r\n");
+    }
+    if (count) bs->FreePool(handles);
+    return s->count ? 0 : "NO SCREEN";
+}
+#endif
 
 static uint64_t table_entry(void *ctx, uint64_t table_pa, unsigned index)
 {
@@ -321,6 +358,13 @@ static const char *host_build(IpHv *hv, const uint8_t *image, const IpImage *im,
 #endif
     if (!why) why = ip_host_map(&hv->pool, root, pool_at, IpHostPool * 0x1000, IpMapWrite);
     if (!why) why = ip_host_map(&hv->pool, root, nested_at, nested_bytes, IpMapWrite);
+#if HV_IP_SCREEN
+    for (uint32_t i = 0; i < hv->screen.count && !why; ++i) {
+        uint64_t from;
+        const uint64_t bytes = ip_display_pages(&hv->screen.display[i], &from);
+        why = ip_host_map(&hv->pool, root, from, bytes, IpMapWrite | IpMapUncached);
+    }
+#endif
     hv->bridge = (uint64_t)IpTakeOver & ~UINT64_C(0xfff);
     hv->bridge_bytes = (((uint64_t)IpArrive - 1) & ~UINT64_C(0xfff)) + 0x1000 - hv->bridge;
     if (!why) why = ip_host_map(&hv->pool, root, hv->bridge, hv->bridge_bytes, IpMapExec);
@@ -493,6 +537,10 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #endif
     if (!why) why = ask_state(&live);
     if (!why) why = look_steady();
+#if HV_IP_SCREEN
+    static IpScreen screens;
+    if (!why) why = screens_find(memory.pat, &screens);
+#endif
     if (why) return why;
 
     /* Nothing was allocated so far but pool, and from here on a refusal may cost a reset more. */
@@ -555,6 +603,9 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #endif
     copy_bytes(&hv->hide, &hide, sizeof hide);
     copy_bytes(&hv->way, &way, sizeof way);
+#if HV_IP_SCREEN
+    copy_bytes(&hv->screen, &screens, sizeof screens);
+#endif
     hv->reset_port = reset_port;
     hv->reset_value = reset_value;
     hv->cpus = cpus;
@@ -682,7 +733,9 @@ static const char *boot(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL *loaded)
     static Volumes volumes;
     EFI_HANDLE child = 0;
     EFI_EVENT event = 0;
-#if !HV_IP_LINK
+#if HV_IP_SCREEN
+    (void)connect_all; /* a driver that starts now could change the mode of the screen */
+#elif !HV_IP_LINK
     (void)connect_all();
 #endif
     const char *why = volumes_ask(bs, loaded->DeviceHandle, 0, 0, &volumes);
@@ -757,7 +810,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     bs = st->BootServices;
     const char *found = 0;
     const char *why = log_open(&found);
-#if HV_IP_COST
+#if HV_IP_COST || HV_IP_SCREEN
     /* The text goes to the ring only (ip_log.h), no port is hidden, and the screen has the answer. */
     if (why && ip_look_same(why, "NO LOG PORT")) why = 0;
 #endif

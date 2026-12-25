@@ -75,7 +75,10 @@ static void run(DlCpu *me)
     __writedr(6, 0xffff0ff0u);
     for (unsigned i = 0; i < IpBackCount; ++i) before[i] = ask(IpAskBack + i);
     const uint64_t exits = ask(IpAskExits), block = (uint64_t)me;
-    for (uint32_t kind = 0; kind < DlKinds; ++kind)
+    for (uint32_t kind = 0; kind < DlKinds; ++kind) {
+#if HV_IP_SCREEN /* the screen would stand still for the whole run */
+        if (!me->head.index) { field("IP:DELIVERY:STEP=", kind + 1); field(":OF=", DlKinds); ip_say("\r\n"); }
+#endif
         for (uint32_t place = 0; place < DlPlaces; ++place) {
             if (!(dl_kind[kind].places >> place & 1)) continue;
             dl_enter_frame(me->frame, &dl_kind[kind], (DlPlace)place, dl_block(base, 0) + kind * DlChainAt, block + DlCpuBytes);
@@ -95,6 +98,7 @@ static void run(DlCpu *me)
                 me->armed[dl_kind[kind].inject] += target != DlNothing;
             }
         }
+    }
     __writedr(7, 0x400);
     for (unsigned i = 0; i < IpBackCount; ++i) me->got[i] = ask(IpAskBack + i) - before[i];
     me->exits = ask(IpAskExits) - exits;
@@ -115,6 +119,24 @@ static void print(const DlCpu *c)
     field(":EXITS=", c->exits);
     ip_say("\r\n");
 }
+
+#if HV_IP_SCREEN
+/** The lines of all processors in one, for a picture has no room for 32 of them. */
+static void print_all(void)
+{
+    uint64_t chains = 0, armed = 0, got[IpBackCount] = {0};
+    for (uint32_t i = 0; i < cpus; ++i) {
+        const DlCpu *c = cpu_of(i);
+        chains += c->chains;
+        armed += (uint64_t)c->armed[0] + c->armed[1];
+        for (unsigned k = 0; k < IpBackCount; ++k) got[k] += c->got[k];
+    }
+    field("IP:DELIVERY:ALL:CPUS=", cpus); field(":CHAINS=", chains); field(":ARMED=", armed);
+    field(":PAGE:RERUN=", got[IpBackPageRerun]); field(":PAGE:INJECT=", got[IpBackPageInject]);
+    field(":KICK:RERUN=", got[IpBackKickRerun]); field(":KICK:INJECT=", got[IpBackKickInject]);
+    ip_say("\r\n");
+}
+#endif
 
 void dl_main(DlHead *me)
 {
@@ -141,6 +163,9 @@ void ip_fixture_delivery(const IpFixtureSmp *with, void (*send)(uint32_t id, uin
     run(cpu_of(0));
     sg_load(gdtr, idtr, 0);
     for (uint32_t i = 0; i < cpus; ++i) print(cpu_of(i));
+#if HV_IP_SCREEN
+    print_all();
+#endif
     /* Each page taken away has interrupted one delivery, and went the way of the table. */
     for (uint32_t i = 0; i < cpus; ++i) {
         const DlCpu *c = cpu_of(i);
