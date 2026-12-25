@@ -1,6 +1,7 @@
-/** @file How one processor listens to the serial port while its guest runs: it exits at the guest's
- * interrupts, looks, and lets them in: from its first exit on, until the PC orders silence (ip_order.h).
- * Then nothing of this is in the VMCB, and no exit comes from here.
+/** @file How one processor listens while its guest runs: it exits at the guest's interrupts, looks, and
+ * lets them in. The first one does so for the serial port, from its first exit on until the PC orders
+ * silence (ip_order.h). Any does for a page that is open (ip_track_listens()), until it is closed. Else
+ * nothing of this is in the VMCB, and no exit comes from here.
  *
  * Two steps take turns:
  *
@@ -28,7 +29,8 @@
 #define HV_IP_LISTEN_H
 #include "ip_exit.h"
 
-/** Take the listening out of the VMCB, or begin it with IpListenIntr. */
+/** Take the listening out of the VMCB, or begin it with IpListenIntr. Not between ip_debug_entry() and the
+ * VMRUN: it takes the intercept of INTR away whoever has set it. */
 static inline void ip_listen_set(uint8_t *vmcb, IpListen *now, IpListen step)
 {
     const uint32_t vector3 = ip_vmcb32(vmcb, IpVmcbVector3) & ~(uint32_t)(IpV3Intr | IpV3Vintr);

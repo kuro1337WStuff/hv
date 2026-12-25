@@ -252,16 +252,23 @@ static void ip_map_close(IpCpu *c)
         ip_round(c);
     }
 }
-/** Open the gate if it is closed, and give the lock back.
+/** Open the gate if it is closed, and give the lock back. The second root is as it has to be.
  * @param changed every processor has to flush before its next VMRUN (p. 1014). */
-static void ip_map_give(int changed)
+static void ip_map_done(int changed)
 {
     IpSmpBoard *b = &ip_hv->board;
-#if HV_VIEWS && HV_IP_VIEW != 5 /* view-old: ip_watch() does it, and nobody else */
-    ip_view_sync(&ip_hv->map, &ip_hv->view);
-#endif
     if (b->closed || changed) ip_smp_open(b, changed);
     ip_smp_unlock(b);
+}
+/** The same behind any work on the map: the second root follows the first one. */
+static void ip_map_give(int changed)
+{
+#if HV_TRACKS
+    ip_track_roots(&ip_hv->map, &ip_hv->view, ip_hv->track);
+#elif HV_VIEWS && HV_IP_VIEW != 5 /* view-old: ip_watch() does it, and nobody else */
+    ip_view_sync(&ip_hv->map, &ip_hv->view);
+#endif
+    ip_map_done(changed);
 }
 
 /** Before the map is made to suit *m with `value` in `msr` (0: as it is): close the gate if a
@@ -502,6 +509,9 @@ static int ip_leave(IpCpu *c)
     }
     return 1;
 }
+#if HV_TRACKS
+static const char *ip_track_enter(IpCpu *c, int port); /* ip_tracking.h */
+#endif
 /** The last thing before VMRUN, on every way to it.
  * @return 0: enter. 1: the processor waits for a real INIT. */
 static int ip_enter(IpCpu *c)
@@ -538,12 +548,15 @@ static int ip_enter(IpCpu *c)
 #endif
 #if HV_SITES
     IpListen listens = IpListenNo;
-    why = ip_breakpoint_enter(c);
+#if HV_TRACKS
 #if HV_IP_ORDERS
-    if (!c->index) {
-        ip_listen_entry(c->vmcb, &hv->listen);
-        listens = hv->listen;
-    }
+    why = ip_track_enter(c, !c->index && hv->hears);
+#else
+    why = ip_track_enter(c, 0);
+#endif
+    listens = c->listen;
+#else
+    why = ip_breakpoint_enter(c);
 #endif
     if (!why) why = ip_entry_gate(c->vmcb, c->start.efer, several, c->debug.resume, listens);
 #else
@@ -552,6 +565,9 @@ static int ip_enter(IpCpu *c)
     if (!why && several) why = ip_smp_entry_gate(s, c->vmcb, epoch);
 #if HV_VIEWS
     if (!why) why = ip_view_gate(c->vmcb, &c->view);
+#endif
+#if HV_TRACKS
+    if (!why) why = ip_track_gate(hv->track, &c->track, c->vmcb);
 #endif
     if (why) ip_stop(why);
     if (several) ip_dark_end(c);

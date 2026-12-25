@@ -30,9 +30,13 @@ typedef enum {
                      *   processor 0 only */
     IpCallWatch,    /**< a: the frame of the top page table of the process that gets a nested root of
                      *   its own (ip_view.h), 0: none any more; b: that of its second one, or 0.
-                     *   HV_IP_VIEW only */
-    IpCallSeen      /**< a: number of a quadword of IpViewSeen, of the processor that asks; the answer
-                     *   is its value. HV_IP_VIEW only */
+                     *   HV_IP_VIEW and HV_IP_TRACK only */
+    IpCallSeen,     /**< a: number of a quadword of IpViewSeen, of the processor that asks; the answer
+                     *   is its value. HV_IP_VIEW and HV_IP_TRACK only */
+    IpCallTrack,    /**< a: IpTrackKeep, to copy what the watched process writes and runs (ip_track.h);
+                     *   0: no longer. HV_IP_TRACK only */
+    IpCallTold      /**< a: an IpTrackTell; b, c: which one, and the quadword in it; the answer is its
+                     *   value, all ones if there is none. HV_IP_TRACK only */
 } IpCall;
 
 /** Events whose delivery an exit has interrupted (ip_event.h), on the processor that asks. */

@@ -56,7 +56,8 @@
 #include "ip_ask.h"
 #include "ip_same.h"
 _Static_assert(IP_HV_BYTES + 0x1000 <= IpLookShared && IP_CPU_BYTES + sizeof(IpSmpCpu) <= IpLookEach &&
-               IpHostPool * 0x1000 <= IpLookTables, "the look program judges no less memory than is taken here");
+               IpHostPool * 0x1000 <= IpLookTables && IP_TRACK_BYTES <= IpLookTrack &&
+               IP_TRACK_TABLES * 0x1000 <= IpLookTrackTables, "the look program judges no less memory than is taken here");
 #if HV_IP_COST
 #include "ip_cost_run.h"
 #endif
@@ -248,6 +249,9 @@ static const char *host_build(IpHv *hv, const uint8_t *image, const IpImage *im,
         why = ip_host_map(&hv->pool, root, hv->block + rva, 0x1000, ip_image_rights(image, im, rva));
     if (!why) why = ip_host_map(&hv->pool, root, (uint64_t)hv, IP_HV_BYTES, IpMapWrite);
     if (!why) why = ip_host_map(&hv->pool, root, (uint64_t)hv->smp, IP_SMP_BYTES(hv->cpus), IpMapWrite);
+#if HV_TRACKS
+    if (!why) why = ip_host_map(&hv->pool, root, (uint64_t)hv->track, IP_TRACK_BYTES, IpMapWrite);
+#endif
     if (!why) why = ip_host_map(&hv->pool, root, pool_at, IpHostPool * 0x1000, IpMapWrite);
     if (!why) why = ip_host_map(&hv->pool, root, nested_at, nested_bytes, IpMapWrite);
     hv->bridge = (uint64_t)IpTakeOver & ~UINT64_C(0xfff);
@@ -365,10 +369,12 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     ip_field(":PM=", timer.address); ip_field(":MEMORY=", timer.memory); ip_field(":BITS=", timer.bits);
     ip_field(":RESET=", reset_port); ip_out("\r\n");
 
-    /* [block: image, IpHv, IpCpu of each processor, IpSmpCpu of each, own tables, nested
+    /* [block: image, IpHv, IpCpu of each processor, IpSmpCpu of each, IpTrack, own tables, nested
      * tables][shown for it][shown for the low page] */
-    const uint64_t fixed = im.bytes + IP_HV_BYTES + cpus * IP_CPU_BYTES + IP_SMP_BYTES(cpus) + IpHostPool * 0x1000;
-    why = ip_map_pages(&memory, fixed + 0x1000, 2, IpMapLaterPlaces, &nested);
+    const uint64_t fixed = im.bytes + IP_HV_BYTES + cpus * IP_CPU_BYTES + IP_SMP_BYTES(cpus) + IP_TRACK_BYTES + IpHostPool * 0x1000;
+    /* The tables of the tracking are hidden as well, and are no part of the answer. */
+    why = ip_map_pages(&memory, fixed + 0x1000 + IP_TRACK_TABLES * UINT64_C(0x1000), 2, IpMapLaterPlaces, &nested);
+    nested += IP_TRACK_TABLES;
     const StockMemoryView view = {table_entry, 0, &memory.mtrr, memory.pat, __readcr3(), __readcr4(),
                                   stock_smp_host_table_limit(memory.mtrr.phys_bits, UINT64_C(1) << 47)};
     if (!why) why = ask_hide(ip_log.found == IpLogCard ? &card : 0, admit.svm_edx, memory.pat, guest.hwcr, &view, rsdp,
@@ -408,7 +414,11 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     IpHv *hv = (IpHv *)(block + im.bytes);
     hv->first = (uint64_t)hv + IP_HV_BYTES;
     hv->smp = (IpSmpCpu *)(hv->first + cpus * IP_CPU_BYTES);
-    const uint64_t pool_at = (uint64_t)hv->smp + IP_SMP_BYTES(cpus), nested_at = pool_at + IpHostPool * 0x1000;
+    const uint64_t track_at = (uint64_t)hv->smp + IP_SMP_BYTES(cpus), pool_at = track_at + IP_TRACK_BYTES;
+    const uint64_t nested_at = pool_at + IpHostPool * 0x1000;
+#if HV_TRACKS
+    hv->track = (IpTrack *)track_at;
+#endif
     hv->block = block;
     hv->bytes = bytes;
     hv->low = low;

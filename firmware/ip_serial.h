@@ -11,7 +11,8 @@
  * characters, goes out as any text does (ip_log_in()). An order may have to wait for the other
  * processors: ip_map_take() and ip_map_close(), whose waits have their bounds and their names there.
  *
- * Reasons why an order is refused, beside those of ip_order.h, ip_debug.h, ip_view.h and ip_watch():
+ * Reasons why an order is refused, beside those of ip_order.h, ip_debug.h, ip_view.h, ip_watch() and
+ * ip_track_order():
  *   ORDER PROCESSOR         there is no processor with this number
  *   PROCESSOR NOT IN GUEST  it has not started, or it is about to start anew
  *   SITE NUMBER, SITE NOT ARMED, SITE NO DECODE
@@ -20,6 +21,7 @@
  *   MEMORY NOT PLAIN        no address of this paging mode; or not memory that the guest sees where it
  *                           is and as WB: a device, the hypervisor's own, or the first page of all
  *                           (ip_guest_word())
+ *   TRACK NO COPY           the store does not have this one: never made, or overwritten since
  *
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46. */
 #ifndef HV_IP_SERIAL_H
@@ -98,6 +100,7 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
     IpHv *hv = ip_hv;
     IpSerialAnswer *a = &hv->line.answer;
     const IpSerialSession *s = &hv->line.session;
+    const IpTrack *t = hv->track;
     const uint64_t first = o->word[0];
     const char *why = 0;
     ip_answer_open(a, o->kind | 0x80u, o->number);
@@ -237,6 +240,55 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
             for (unsigned k = 0; k < IpViewTold; ++k) ip_answer_word(a, has ? ((const uint64_t *)&n->seen)[k] : 0);
         }
         break;
+    case IpSerialTrack:
+    case IpSerialUntrack:
+        /* 0 is no value of an order here, but the end in ip_track_order(). */
+        why = o->kind == IpSerialTrack && !first ? "TRACK KEEP" : ip_track_order(c, o->kind == IpSerialTrack ? first : 0);
+        ip_answer_word(a, t->number);
+        break;
+    case IpSerialTracking:
+        /* With the lock of the map held here and below: with it a record changes, and is overwritten. */
+        if (!ip_map_take(c, 1)) return;
+        ip_answer_word(a, t->number);
+        ip_answer_word(a, t->on);
+        ip_answer_word(a, t->over);
+        ip_answer_word(a, t->keep);
+        ip_answer_word(a, t->pages);
+        ip_answer_word(a, (uint64_t)t->opens);
+        for (unsigned i = 0; i < IpTrackCounts; ++i) ip_answer_word(a, ((const uint64_t *)&t->seen)[i]);
+        ip_map_done(0);
+        break;
+    case IpSerialCaught:
+        if (!ip_map_take(c, 1)) return;
+        ip_answer_word(a, t->number);
+        for (const IpTrackRecord *r = ip_track_next(t, first); r; r = ip_track_next(t, r->number + 1)) {
+            uint8_t *to = ip_answer_room(a, sizeof *r);
+            if (!to) break;
+            __movsb(to, (const unsigned char *)r, sizeof *r);
+        }
+        ip_map_done(0);
+        break;
+    case IpSerialCopy: {
+        if (!ip_map_take(c, 1)) return;
+        const uint8_t *page = ip_track_copy(t, first);
+        if (!page) why = "TRACK NO COPY";
+        else __movsb(ip_answer_room(a, IpSerialPage), page, IpSerialPage);
+        ip_map_done(0);
+        break;
+    }
+    case IpSerialOpened: {
+        if (!ip_map_take(c, 1)) return;
+        uint8_t *next = ip_answer_room(a, 8), *to;
+        uint64_t at = first;
+        const IpTrackFrame *p;
+        while ((p = ip_track_missed(t, &at)) != 0 && (to = ip_answer_room(a, sizeof *p)) != 0) {
+            __movsb(to, (const unsigned char *)p, sizeof *p);
+            ++at;
+        }
+        ip_serial_put(next, p ? at : 0, 8);
+        ip_map_done(0);
+        break;
+    }
     }
     if (why) ip_answer_refuse(a, o, why);
     else ip_answer_close(a);
@@ -294,7 +346,7 @@ static void ip_serial_look(IpCpu *c)
     if (c->sx || c->used || code == 0x41) return;
     if (!s->open && (int64_t)(now - hv->look) < 0) return;
 #if HV_IP_ORDERS >= 2 /* the calls of the fixture must not do the work of the listening */
-    if (hv->listen != IpListenNo && code == 0x81) return;
+    if (hv->hears && code == 0x81) return;
 #endif
     hv->look = now + ip_clock_ticks(&hv->clock, IP_SERIAL_LOOK);
     const uint64_t quiet = ip_clock_ticks(&hv->clock, IP_SERIAL_QUIET);
@@ -332,7 +384,6 @@ static void ip_serial_look(IpCpu *c)
     }
     const char *why = ip_serial_over(s, __rdtsc(), ip_serial_waits(l));
     if (why) ip_serial_end(c, why);
-    const int listens = ip_serial_listens(s);
-    if (listens != (hv->listen != IpListenNo)) ip_listen_set(c->vmcb, &hv->listen, listens ? IpListenIntr : IpListenNo);
+    hv->hears = (uint8_t)ip_serial_listens(s); /* ip_enter() is next, and sets the VMCB */
 }
 #endif
