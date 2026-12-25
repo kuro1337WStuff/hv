@@ -8,6 +8,10 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[489 · What a program unpacks in Windows, on the analyst's PC](trials/489.md) — `feature/inplace-track` at `b06d933b`.** Both layers of the watched copy arrive byte for byte, none of the other copy. Two boots as declared.
+
+**[486 · No layer is hidden by writing often](trials/486.md) — `feature/inplace-track` at `68510707`.** The packer again, behind two rounds of review. Seven boots as declared.
+
 **[483 · A device that the guest neither reaches nor finds](trials/483.md) — `feature/link-hide` at `631b4293`.** Closed on every way that is known, with nine images that try the ways. Seventeen boots as declared.
 
 **[479 · Each layer of a packer, copied before it runs](trials/479.md) — `feature/inplace-track` at `e2521936`.** Not as declared: the plan of five boots wanted lines that the image does not print. The review found a way to hide a layer.
