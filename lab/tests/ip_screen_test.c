@@ -5,7 +5,7 @@
 #include <string.h>
 #include "../../firmware/ip_screen.h"
 
-#define CHECK(x) do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); return 1; } } while (0)
+#define CHECK(x) do { if (!(x)) { printf("line %d: failed: %s\n", __LINE__, #x); return 1; } } while (0)
 enum { Wide = 1024, High = 768, Pitch = 1040, Ring = 16384, Guard = 0x5a5a5a5a };
 
 static uint32_t *pixels;       /* one row more than the screen has */
