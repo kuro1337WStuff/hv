@@ -325,6 +325,17 @@ class LinkTest(Made):
         session._hear()
         self.assertEqual((session.state.key, session.dropped['forged'], session.dropped['shape']), (NEXT, 1, 2))
 
+    def test_new_key_ends_the_order(self):
+        """That machine knows nothing of an order from before: it ends at once and is not sent again."""
+        line = Paper(reply=lambda data: [packet(NEXT, l.KEY, 0, NEXT)] if data[33] == l.ORDER else ())
+        session = self.session(line)
+        before = self.clock.now
+        for _ in range(2):  # the open one, and the next one without begin()
+            with self.assertRaisesRegex(h.Nobody, 'started anew'):
+                session.ask(h.ARM, 1, 2, 3)
+        self.assertLess(self.clock.now - before, l.REPEAT)
+        self.assertEqual([data[33] for data in line.sent], [l.ORDER, l.READY])
+
     def test_nothing_goes_out_that_is_not_stored(self):
         line = Paper()
         session = self.session(line)
@@ -440,8 +451,10 @@ class LinkTest(Made):
                 self.assertEqual(come(), b'')
                 hv.sendto(bytes(1472), here)
                 self.assertEqual(come(), bytes(1472))
-                with self.assertRaises(OSError):  # the port is ours alone
-                    l.Udp(hv.getsockname(), here)
+                with contextlib.closing(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) as thief:
+                    thief.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    with self.assertRaises(OSError):  # the port is ours alone
+                        thief.bind(here)
                 hv.close()
                 link.send(b'nobody')  # Windows tells it at the next receive
                 time.sleep(0.05)

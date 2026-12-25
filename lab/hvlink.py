@@ -216,8 +216,6 @@ class Session:
     def _order(self, kind, words, seconds):
         """Send one order, and the same packet again until its answer is whole: kind and body of it.
         None: nobody has answered in that time, or that machine has started anew."""
-        if self.anew:
-            return None
         packet = seal(self.state.key, ORDER, self.state.count(), struct.pack(f'<{1 + len(words)}Q', kind, *words))
         self.open, self.parts, self.whole = self.state.counter, {}, None
         now = time.monotonic()
