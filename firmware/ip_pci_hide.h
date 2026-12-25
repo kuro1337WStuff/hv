@@ -40,6 +40,10 @@
 #include "ip_msr.h"          /* IP_MSR_READ */
 #include "stock_exit_ioio.h"
 #include "stock_smp_roster.h" /* stock_smp_le32, stock_smp_le64 */
+#if HV_IP_LINK
+#include "ip_shut.h"
+#include "ip_shut_moves.h"
+#endif
 
 uint32_t ip_mmcfg_read(uint64_t at); /* ip_pci_access.asm; the contract is beside the label */
 
@@ -70,6 +74,9 @@ typedef struct {
     uint16_t device[IpPciDevices]; /**< places with function 0; the one that was chosen first */
     uint16_t port, ports;          /**< the card's I/O ports; ports 0: none */
     uint64_t memory;               /**< address of the page of place 0; whole MiB */
+#if HV_IP_LINK
+    IpShut shut;                   /**< what else is closed, and the bridges that are watched */
+#endif
 } IpPciHide;
 
 /* ---- what is hidden ---- */
@@ -181,7 +188,11 @@ static inline uint64_t ip_pci_page(const IpPciHide *h, uint32_t at) { return h->
 static inline int ip_pci_hidden(const IpPciHide *h, uint32_t at)
 {
     for (uint32_t i = 0; i < h->devices; ++i) if ((at & 0xfff8) == h->device[i]) return 1;
+#if HV_IP_LINK
+    return ip_shut_place(&h->shut, at);
+#else
     return 0;
+#endif
 }
 /** Is this physical address in a page of a hidden function? */
 static inline int ip_pci_by_memory(const IpPciHide *h, uint64_t where)
@@ -208,6 +219,24 @@ static inline const char *ip_pci_store(const uint8_t *vmcb, const IpBank *bank, 
     default: return "PCI STORE FORM";
     }
 }
+
+#if HV_IP_LINK
+/** The guest wrote to the page of a bridge that stays visible: may the caller make this write?
+ * @param buses the bridge's register at 18h as it is now.
+ * @param store what to write, and `next`.
+ * @return NULL; a name of ip_pci_store(), "PCI STORE FORM" also for one that crosses a doubleword;
+ *         "LINK BUSES MOVED". */
+static inline const char *ip_pci_bridge_store(const uint8_t *vmcb, const IpBank *bank, uint32_t buses, IpMovStore *store)
+{
+    static const char *const name[] = {0, "PCI FAULT KIND", "PCI STORE BYTES", "PCI STORE FORM"};
+    _Static_assert(IpMovKind == 1 && IpMovBytes == 2 && IpMovForm == 3, "the order of the names");
+    const char *why = name[ip_mov_store(vmcb, bank, store)];
+    if (why) return why; /* and `store` was not written */
+    const uint32_t offset = (uint32_t)store->where & 0xfff;
+    why = ip_shut_store_fits(offset, store->bytes);
+    return why ? why : ip_shut_bus_write(offset, store->bytes, (uint32_t)store->value, buses);
+}
+#endif
 
 /** Do these I/O traps raise an SMI for an access to CF8h to CFFh? C001_0050h to 53h name an
  * address each, C001_0054h has bit 15 for all and bits 1, 3, 5 and 7 for one of them (PPR
@@ -280,6 +309,15 @@ static inline const char *ip_pci_port(IpPciHide *h, uint64_t info1, uint64_t *ra
         if (end > IpPciData) {
             const uint32_t address = IP_PCI_IN(IpPciAddress, 4);
             function = address >> 31 && ip_pci_hidden(h, address >> 8 & 0xffff);
+#if HV_IP_LINK /* "LINK BUSES MOVED". With the lock held, so that CF8h still says what was judged */
+            if (address >> 31 && !io.in && ip_shut_bridge(&h->shut, address >> 8 & 0xffff))
+                stop = ip_shut_port_write(address, port, io.bytes, value,
+                                          ip_mmcfg_read(ip_pci_page(h, address >> 8 & 0xffff) + IpShutBuses));
+            if (stop) {
+                _InterlockedExchange(&h->lock, 0);
+                return stop;
+            }
+#endif
         }
     }
     for (unsigned i = 0; i < io.bytes; ++i)
