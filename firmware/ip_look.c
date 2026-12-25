@@ -42,10 +42,10 @@
  * OK or the first refusal, with the function and the value it was found at. If something shares the
  * bridge, HV:LOOK:WOULD:LINK:SHARED is the answer for a bridge that stays visible, as with the word
  * `shared`, so that the rest is asked as well. Neither changes GO, which is about a loader without
- * these words, and an OK counts only where GO is OK too. The loader does not ask yet, so neither does
- * this: LINK IOMMU, LINK NAMED, LINK TABLES, LINK GAP, LINK WINDOWS ALONE and LINK IN USE. Right below
- * the answers HV:LOOK:WOULD:LINK:NOT ASKED says so, for an OK is no more than that nothing asked today
- * stands in the way; its TABLES is both LINK NAMED and LINK TABLES. For these there are facts: the
+ * these words, and an OK counts only where GO is OK too. Two refusals are the loader's alone: LINK
+ * WINDOWS ALONE and LINK IN USE. LINK IOMMU, LINK NAMED, LINK TABLES and LINK GAP nobody asks yet. Right
+ * below the answers HV:LOOK:WOULD:LINK:NOT ASKED names them all, for an OK is no more than that nothing
+ * asked here stands in the way; its TABLES is both LINK NAMED and LINK TABLES. There are facts: the
  * IOMMU's registers, HEST, the load options that name a file (FILES, how many of how many), who
  * has opened the port's PCI I/O protocol. Each HV:LOOK:PCI:ROM line has the expansion ROM's register
  * and the others that a later step has to change (ip_look_shut.h).
