@@ -1336,7 +1336,7 @@ static void look_link(void)
     }
     if (options_cut) text(":LIST CUT");
     end();
-    /* RDSEED is bit 18 of EBX of leaf 7 (APM volumes 1-5 PDF, 24593, p. 1961). */
+    /* RDSEED is bit 18 of EBX of leaf 7 (APM volumes 1-5 PDF, 24594 Rev. 3.39, pp. 1960, 1961). */
     uint32_t r[4];
     op_cpuid(0, 0, 0, r);
     if (r[0] >= 7) op_cpuid(0, 7, 0, r);
