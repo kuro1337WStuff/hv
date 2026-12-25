@@ -15,8 +15,11 @@ typedef struct {
     volatile uint64_t ticks;
     uint64_t exits, time;
     IpViewSeen seen;                      /**< of its last run */
-    volatile uint32_t go;                 /**< 1: run `phase`; 0 again when it is done */
+    volatile uint32_t go;                 /**< VwGo; 0 again when it is done */
 } VwCpu;
+/** What another processor does next: run `phase`; take the watched table and wait there; or only count. The
+ * last two leave in `seen` all that the hypervisor has counted since the watch began. */
+typedef enum { VwGoRun = 1, VwGoIn, VwGoSeen } VwGo;
 _Static_assert(sizeof(VwCpu) <= DlIdtAt, "the IDT has a page of its own");
 _Static_assert(offsetof(VwCpu, head) == 0, "ip_fixture_delivery.asm finds the head at the start of the block");
 
@@ -128,7 +131,11 @@ void dl_main(DlHead *head)
     head->here = 1;
     for (;;) {
         while (!me->go) _mm_pause();
-        run(me, phase);
+        if (me->go == VwGoRun) run(me, phase);
+        else {
+            if (me->go == VwGoIn) __writecr3(top_of(VwWatched)); /* CR4.PGE is 0: the next instruction is fetched by a walk */
+            seen_since(&me->seen, 0);
+        }
         me->go = 0;
     }
 }
@@ -175,6 +182,12 @@ static int others_run(void)
     for (uint32_t i = 1; i < cpus; ++i) if (cpu_of(i)->go) return 1;
     return 0;
 }
+static void others_go(VwGo what) { for (uint32_t i = 1; i < cpus; ++i) cpu_of(i)->go = (uint32_t)what; }
+static void others_end(void)
+{
+    for (const uint64_t begin = ask(IpAskClock); others_run(); wait_us(50))
+        if (ask(IpAskClock) - begin > ms(60000)) stop("VIEW STUCK");
+}
 
 static void run_phase(const VwPhase *p)
 {
@@ -189,10 +202,9 @@ static void run_phase(const VwPhase *p)
     for (uint32_t i = 0; i < cpus; ++i) cpu_of(i)->passes = cpu_of(i)->ticks = 0;
     if (!p->none) ip_call(IpCallWatch, top_of(VwWatched), p->two ? page_at(VwSecond) : 0, 0, 0);
     if (p->site) site = arm(p->site == VwViewSite);
-    for (uint32_t i = 1; i < cpus; ++i) cpu_of(i)->go = 1;
+    others_go(VwGoRun);
     run(cpu_of(0), p);
-    for (const uint64_t begin = ask(IpAskClock); others_run(); wait_us(50))
-        if (ask(IpAskClock) - begin > ms(60000)) stop("VIEW STUCK");
+    others_end();
     if (!p->none) ip_call(IpCallWatch, 0, 0, 0, 0);
     /* The hypervisor's numbers of the processors are not the fixture's, but each has to have the same
      * counts of the site. */
@@ -275,6 +287,33 @@ static void check_lifted(void)
     site_ends(site, 1);
 }
 
+/** Start all other processors anew while each is in the second root. INIT gives them another CR3 without a
+ * write of it. If one went on in the second root, the write of CR3 in the start page would exit, and the
+ * hypervisor would count it as the way out. */
+static void check_start(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_t low))
+{
+    uint64_t in = 0, out = 0;
+    if (cpus == 1) { ip_say("IP:VIEW:START:LEFT OUT\r\n"); return; }
+    ip_call(IpCallWatch, top_of(VwWatched), 0, 0, 0);
+    for (unsigned again = 0; again < 2; ++again) {
+        if (again) dl_start(with, send, "VIEW NOT STARTED"); /* this clears `seen` as well */
+        others_go(again ? VwGoSeen : VwGoIn);
+        others_end();
+        in = out = 0;
+        for (uint32_t i = 1; i < cpus; ++i) {
+            const IpViewSeen *s = &cpu_of(i)->seen;
+            in += s->in;
+            out += s->out;
+            if (vw_stayed(s)) continue;
+            field("IP:VIEW:FAIL:START=", again); field(":CPU=", i); field(":IN=", s->in); field(":OUT=", s->out);
+            field(":OUTSIDE=", s->outside); field(":SAME=", s->same); field(":STRAY=", s->stray); ip_say("\r\n");
+            stop("VIEW START");
+        }
+    }
+    ip_call(IpCallWatch, 0, 0, 0, 0);
+    field("IP:VIEW:START:IN=", in); field(":OUT=", out); ip_say("\r\n");
+}
+
 void ip_fixture_view(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_t low))
 {
     uint8_t gdtr[16], idtr[16];
@@ -311,6 +350,7 @@ void ip_fixture_view(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_
         if (i == VwPhases - 1) {
             check_change();
             check_lifted();
+            check_start(with, send);
         }
         if (!vw_phase[i].pcid || (r[2] >> 17 & 1)) run_phase(&vw_phase[i]);
         else { ip_say("IP:VIEW:"); ip_say(vw_phase[i].name); ip_say(":LEFT OUT\r\n"); }

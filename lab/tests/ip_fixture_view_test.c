@@ -181,6 +181,11 @@ static int check_verdict(void)
     static const IpViewSeen more = SEEN(0, 0, 0, 0, 0, 0x10001, 0xffff, 0), left = SEEN(0, 0, 0, 0, 0, 0x10000, 0x10000, 0);
     CHECK(vw_lifted(&later, 0x2001f) && !strcmp(vw_lifted(&later, 0x2001f), "VIEW NOT LIFTED"));
     CHECK(vw_lifted(&more, 0x1ffff) && vw_lifted(&left, 0x1ffff)); /* each number counts by itself */
+    /* A start in the second root shows as a way out, and one that never was there as none in. */
+    static const IpViewSeen stayed = {.in = 1}, went = {.in = 1, .out = 1}, never = {0}, twice = {.in = 2},
+        wrote = {.in = 1, .outside = 1}, same = {.in = 1, .same = 1}, stray = {.in = 1, .stray = 1};
+    CHECK(vw_stayed(&stayed) && !vw_stayed(&went) && !vw_stayed(&never) && !vw_stayed(&twice));
+    CHECK(!vw_stayed(&wrote) && !vw_stayed(&same) && !vw_stayed(&stray));
     return 0;
 }
 

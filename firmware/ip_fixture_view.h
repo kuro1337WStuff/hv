@@ -44,6 +44,11 @@
  *                                       and touches it: an exit each time, and none behind it
  *   IP:VIEW:LIFTED:OUTSIDE=:OUT=:EXITS= it writes to the watched table until the watch is lifted
  *
+ * And on all others, left out with a line that says so where there are none:
+ *
+ *   IP:VIEW:START:IN=:OUT=              each goes into the second root and is started anew there: IN is one
+ *                                       for each, and OUT is 0, for the start begins in the first root
+ *
  * MISSED refutes the design in every phase but SHARED. There the page of the program is global, in
  * both processes: the translation that one has left serves the other without a walk, and MISSED says
  * whether this processor does that.
@@ -56,7 +61,8 @@
  * "VIEW NO DELIVERY" (the case of DELIVERY never came up); "VIEW SITE" (another number of hits than
  * passes, foreign ones where none may be, or the site has not gone down with the watch); "VIEW EXITS"
  * (one too many without a watch); "VIEW DIFFERS" (the second root has not followed the first one);
- * "VIEW NOT LIFTED"; "VIEW REJECTED" (an order); "VIEW TRAP"; "VIEW NO TIMER"; "VIEW STUCK"; "VIEW NOT
+ * "VIEW NOT LIFTED"; "VIEW START" (a processor was not in the second root before its start, or still was
+ * behind it); "VIEW REJECTED" (an order); "VIEW TRAP"; "VIEW NO TIMER"; "VIEW STUCK"; "VIEW NOT
  * STARTED"; "VIEW MEMORY"; or a name of ip_watch(), ip_view_arm() or ip_start_build().
  * @param send one message: the APIC ID and the low half of the ICR. */
 void ip_fixture_view(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_t low));
@@ -186,7 +192,7 @@ static const VwPhase vw_phase[] = {
     {.name = "SHARED", .global = 1, .shared = 1},
     {.name = "SITE",   .global = 1, .site = VwViewSite},
     {.name = "OLD",    .global = 1, .site = VwOldSite},
-    /* Behind CHANGE and LIFTED. */
+    /* Behind CHANGE, LIFTED and START. */
     {.name = "AFTER",  .none = 1, .global = 1}};
 enum { VwPhases = sizeof vw_phase / sizeof vw_phase[0] };
 
@@ -237,5 +243,11 @@ static inline const char *vw_lifted(const IpViewSeen *s, uint64_t exits)
 {
     const uint64_t most = IpViewOutsideMost;
     return s->outside != most || s->out != most - 1 || exits != 2 * most - 1 ? "VIEW NOT LIFTED" : 0;
+}
+/** One processor in START, before its start and behind it: it has gone into the second root once, and no
+ * write of CR3 has taken it out. */
+static inline int vw_stayed(const IpViewSeen *s)
+{
+    return s->in == 1 && !s->out && !s->outside && !s->same && !s->stray;
 }
 #endif
