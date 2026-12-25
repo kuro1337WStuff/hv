@@ -54,6 +54,7 @@
 #include "ip_debug.h" /* IP_CR3_BASE */
 #include "ip_exit.h"  /* ip_vmcb64 */
 #include "ip_map.h"
+#include "ip_walk.h"  /* ip_walk_plain() */
 
 enum {
     IpViewTables = 4, /**< from the root to the page table */
@@ -149,12 +150,15 @@ static inline void ip_view_sync(const IpMap *map, const IpView *view)
 }
 
 /** Begin a watch. W is there behind the next ip_view_sync().
+ * @param types what this processor says about memory types.
  * @param top   CR3 of the process without bits 11:0, and that of its second table or 0.
  * @param flush set: every processor has to flush before its next VMRUN.
- * @return NULL; "VIEW TWICE": there is a watch; "VIEW ADDRESS"; "VIEW PAGE": it is not ordinary
- *         memory of the guest; "VIEW PAGES OUT": all of IpViewPages or of the pool is in use. A refusal
- *         has changed nothing. */
-static inline const char *ip_view_begin(IpMap *map, IpView *view, const uint64_t top[IpViewTops], BOOLEAN *flush)
+ * @return NULL; "VIEW TWICE": there is a watch; "VIEW ADDRESS"; "VIEW PAGE": the guest does not have the
+ *         frame at its own address with all rights, or it is no WB memory (ip_walk_plain()), so it is one
+ *         of the hypervisor or of a device; "VIEW PAGES OUT": all of IpViewPages or of the pool is in
+ *         use. A refusal has changed nothing. */
+static inline const char *ip_view_begin(IpMap *map, const IpMapCpu *types, IpView *view, const uint64_t top[IpViewTops],
+                                        BOOLEAN *flush)
 {
     const unsigned tops = top[1] ? 2 : 1, own = 1 + (IpViewTables - 1) * tops;
     const UINT32 used = map->pool.used;
@@ -164,7 +168,8 @@ static inline const char *ip_view_begin(IpMap *map, IpView *view, const uint64_t
     for (unsigned n = 0; n < tops; ++n) {
         if (!top[n] || (top[n] & 0xfff) || top[n] >= map->reach) return "VIEW ADDRESS";
         const StockNptLookup now = stock_npt_lookup(&map->pool, map->root, top[n], 52);
-        if (!now.rights.present || !now.rights.write || !now.rights.exec || now.frame != top[n]) return "VIEW PAGE";
+        if (!now.rights.present || !now.rights.write || !now.rights.exec || now.frame != top[n] ||
+            !ip_walk_plain(map, types, top[n])) return "VIEW PAGE";
         pages += (now.shift - 12u) / 9;
     }
     for (unsigned i = 0; i < own; ++i) pages += !view->table[i];

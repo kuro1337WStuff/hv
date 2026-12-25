@@ -17,25 +17,25 @@ static int is(const char *got, const char *want) { return got && !strcmp(got, wa
 enum { Block = 0x40000000, BlockBytes = 0x800000, Pages = BlockBytes >> 12 }; /* 1024 tables without 1 GiB leaves */
 #define TOP UINT64_C(0x123456000) /* the frame that is watched, in memory that one large leaf maps */
 static IpMap map;
+static IpMapCpu types;
 static IpView view;
 static uint64_t *tables;
 
 static int build(int page1g)
 {
     static const uint64_t wb = 0x0606060606060606ull;
-    IpMapCpu c;
     IpMapHidden hidden = {Block, BlockBytes, Block + BlockBytes};
     uint32_t msr;
-    memset(&c, 0, sizeof c);
-    ip_map_cpu_init(&c, 0x2bd3fbff | (page1g ? 1u << 26 : 0), 0x3028, 0, 0x0007040600070406ull);
-    for (unsigned i = 0; (msr = ip_map_cpu_msr(&c, i)) != 0; ++i)
-        ip_map_cpu_set(&c, msr, msr == 0xfe ? 0x508 : msr == 0x2ff ? 0xc06 : msr >= 0x250 && msr <= 0x26f ? wb : 0);
+    memset(&types, 0, sizeof types);
+    ip_map_cpu_init(&types, 0x2bd3fbff | (page1g ? 1u << 26 : 0), 0x3028, 0, 0x0007040600070406ull);
+    for (unsigned i = 0; (msr = ip_map_cpu_msr(&types, i)) != 0; ++i)
+        ip_map_cpu_set(&types, msr, msr == 0xfe ? 0x508 : msr == 0x2ff ? 0xc06 : msr >= 0x250 && msr <= 0x26f ? wb : 0);
     if (!tables) tables = _aligned_malloc(BlockBytes, 4096);
     CHECK(tables);
     memset(tables, 0xcc, BlockBytes);
     memset(&view, 0, sizeof view);
     StockNptPool pool = {.virt = tables, .phys = Block, .pages = Pages};
-    const char *why = ip_map_build(&map, &c, &hidden, 1, pool);
+    const char *why = ip_map_build(&map, &types, &hidden, 1, pool);
     if (why) { printf("build: %s\n", why); return 1; }
     return 0;
 }
@@ -43,7 +43,7 @@ static int build(int page1g)
 static const char *begin(uint64_t top, BOOLEAN *flush)
 {
     const uint64_t both[2] = {top, 0};
-    return ip_view_begin(&map, &view, both, flush);
+    return ip_view_begin(&map, &types, &view, both, flush);
 }
 static const char *end(BOOLEAN *flush) { return ip_view_end(&map, &view, IpViewOverOrder, flush); }
 
@@ -170,7 +170,7 @@ static int check_two(void)
         const uint64_t top[2] = {TOP, TOP ^ apart[i]};
         BOOLEAN flush = FALSE;
         OK(build(page1g));
-        CHECK(!ip_view_begin(&map, &view, top, &flush) && flush);
+        CHECK(!ip_view_begin(&map, &types, &view, top, &flush) && flush);
         for (int again = 0; again < 2; ++again) {
             ip_view_sync(&map, &view);
             unsigned tables_own = 0;
@@ -207,13 +207,13 @@ static int check_two(void)
     for (unsigned i = 0; i < sizeof row / sizeof row[0]; ++i) {
         const uint64_t top[2] = {TOP, row[i].second};
         BOOLEAN flush = FALSE;
-        CHECK(is(ip_view_begin(&map, &view, top, &flush), row[i].want));
+        CHECK(is(ip_view_begin(&map, &types, &view, top, &flush), row[i].want));
         CHECK(!flush && !view.top[0] && !view.top[1] && !view.number && map.pool.used == used && walk(map.root, TOP).rights == 7);
     }
     /* Nor is there a second one without a first: [0] says whether there is a watch. */
     static const uint64_t second[2] = {0, TOP};
     BOOLEAN flush = FALSE;
-    CHECK(is(ip_view_begin(&map, &view, second, &flush), "VIEW ADDRESS") && !flush && !view.number && map.pool.used == used);
+    CHECK(is(ip_view_begin(&map, &types, &view, second, &flush), "VIEW ADDRESS") && !flush && !view.number && map.pool.used == used);
     return 0;
 }
 
@@ -254,6 +254,15 @@ static int check_refusals(void)
     CHECK(is(begin(TOP, &flush), "VIEW PAGE"));
     CHECK(!ip_map_rights(&map, TOP, 0, &flush));
     CHECK(is(begin(TOP, &flush), "VIEW PAGE"));
+    /* Nor is one of a device, which has every right in the map: 1 GiB of UC by the MTRRs (pp. 685-687). */
+    static const uint64_t device[2] = {TOP, TOP ^ 0x40000000};
+    OK(build(1));
+    ip_map_cpu_set(&types, 0x200, TOP & ~0x3fffffffull);
+    ip_map_cpu_set(&types, 0x201, 0xffc0000800);
+    flush = FALSE;
+    CHECK(is(begin(TOP, &flush), "VIEW PAGE") && !flush && !view.number && map.pool.used == used);
+    CHECK(is(ip_view_begin(&map, &types, &view, (const uint64_t[2]){device[1], device[0]}, &flush), "VIEW PAGE") && !view.number);
+    CHECK(walk(map.root, device[1]).rights == 7 && !begin(device[1], &flush));
     /* The pool: two for the split of 1 GiB and four for W. */
     OK(build(1));
     const uint32_t pages = map.pool.pages, now = map.pool.used;
@@ -278,7 +287,7 @@ static int check_sites(void)
     OK(build(1));
     CHECK(is(ip_view_arm(&view, &list, TOP, 3, 0x1000, &at), "SITE NOT WATCHED"));
     CHECK(is(ip_view_arm(&view, &list, 0, 3, 0x1000, &at), "SITE NOT WATCHED") && !list.number);
-    CHECK(!ip_view_begin(&map, &view, top, &flush));
+    CHECK(!ip_view_begin(&map, &types, &view, top, &flush));
     CHECK(is(ip_view_arm(&view, &list, TOP + 0x2000, 3, 0x1000, &at), "SITE NOT WATCHED") && !list.number && at == 9);
     CHECK(is(ip_view_arm(&view, &list, 0, 3, 0x1000, &at), "SITE NOT WATCHED"));
     CHECK(!ip_view_arm(&view, &list, TOP, 3, 0x1000, &at) && at == 0 && list.site[0].view == 1 && list.site[0].armed);
@@ -365,7 +374,7 @@ static int check_both(void)
     memset(&c, 0, sizeof c);
     memset(vmcb, 0, sizeof vmcb);
     put(0, 0x00010011);
-    CHECK(!ip_view_begin(&map, &view, top, &flush) && ip_view_enter(vmcb, &map, &view, &c) == 1);
+    CHECK(!ip_view_begin(&map, &types, &view, top, &flush) && ip_view_enter(vmcb, &map, &view, &c) == 1);
     for (unsigned n = 0; n < 2; ++n) {
         fault(top[n], top[n] + 8, 0x200000007ull, 3, 0);
         CHECK(ip_view_fault(vmcb, &map, &view, &c) == IpViewGoes && c.seen.in == n + 1 && !c.seen.outside);

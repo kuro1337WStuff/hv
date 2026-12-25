@@ -430,6 +430,7 @@ static void check_watch(void)
     refused(IpSerialWatch, second + 1, 0, 0, "VIEW ADDRESS", "ORDERS WATCH");
     refused(IpSerialWatch, second, second, 0, "VIEW ADDRESS", "ORDERS WATCH");
     refused(IpSerialWatch, ask(IpAskBlock), 0, 0, "VIEW PAGE", "ORDERS WATCH");
+    refused(IpSerialWatch, __readmsr(0x1b) & UINT64_C(0x000ffffffffff000), 0, 0, "VIEW PAGE", "ORDERS WATCH"); /* the APIC's */
 
     watch = begin_watch(&site, &id);
     refused(IpSerialWatch, process, 0, 0, "VIEW TWICE", "ORDERS WATCH");

@@ -24,7 +24,7 @@ static const char *ip_watch(IpCpu *c, const uint64_t top[IpViewTops], IpViewOver
     if (hv->cpus > 1) ip_map_close(c);
     uint64_t process = hv->view.top[0], second = hv->view.top[1];
     if (top) {
-        why = ip_view_begin(&hv->map, &hv->view, top, &flush);
+        why = ip_view_begin(&hv->map, ip_types(c), &hv->view, top, &flush);
         process = top[0];
         second = top[1];
     } else if (over == IpViewOverOutside && hv->view.id != c->view.id) why = "VIEW NONE";
