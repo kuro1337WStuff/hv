@@ -449,7 +449,7 @@ rem A second C file of the image; its object is beside that of an ASM file of th
 cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fo"%EXTRA_OBJ_PREFIX%c_%1.obj" "firmware\%1.c" || exit /b 1
 set "EXTRA_OBJS=%EXTRA_OBJS% %EXTRA_OBJ_PREFIX%c_%1.obj"
 exit /b 0
-rem ---- inplace [fixture | x2apic | <negative> | look | cost] [hide-<class>] (firmware\ip_loader.c, HV_INPLACE=1) ----
+rem ---- inplace [fixture | x2apic | <negative> | look | cost] [hide-<class> | port-<ID>] (firmware\ip_loader.c, HV_INPLACE=1) ----
 rem With the word look it is another program, ip_look.c, which only reads the
 rem machine, prints and returns: build\hv-inplace-look.iso (HV_IP_LOOK=1).
 rem With guest-alone it is the guest for all processors (ip_fixture_smp.c) without
@@ -505,6 +505,15 @@ rem above it with others: the bridge stays visible (HV_IP_LINK_SHARED).
 rem off-stop in the place of link is that image, behind fixture the one of
 rem power-off, but the machine is not switched off where the guest asks for it:
 rem it stops with LINK OFF SEEN (HV_FAULT_IP=19). For the bench only.
+rem hide-<class> with any of these words is for the bench only: it takes the first
+rem device of a class, whatever that is on another machine. The class is in the
+rem name of each file, build\IPLOADM1-0403.EFI, and in the line HV:IP:LINK:FOR.
+rem For a real machine port-<ID> names the network port, eight hexadecimal digits:
+rem the device ID and then the vendor ID, as the look program prints them behind
+rem ID= (HV_IP_PORT_ID). inplace port-10d38086 link is build\IPLINK-10d38086.EFI
+rem and build\hv-inplace-port-10d38086-link.iso. It takes no other word, so none
+rem of the bench's, and the loader refuses if no network port has this ID or more
+rem than one.
 rem An image with one of these words starts the boot manager of its own medium
 rem under the name hvbootmg.efi, refuses if anything else here can start a
 rem system, and does not return from a refusal (ip_shut_start.h). For the bench:
@@ -527,6 +536,7 @@ rem The dash in front keeps the variable defined: a substring of none is no synt
 set "HIDE_WORD=-%~2"
 if /i "%~2"=="fixture" set "HIDE_WORD=-%~3"
 if /i "%HIDE_WORD:~0,6%"=="-hide-" goto :inplace_hide
+if /i "%HIDE_WORD:~0,6%"=="-port-" goto :inplace_port
 if not "%~3"=="" (echo Unexpected inplace firmware build argument: %3 & exit /b 1)
 if /i "%~2"=="look" (
   set "IP_LOOK=1"
@@ -753,12 +763,27 @@ if /i "%HIDE_NEXT%"=="refuse-returns" set "IP_TAG=R"
 if /i "%HIDE_NEXT%"=="driver-kept" set "IP_TAG=K"
 set "BOOT_NAME=hvbootmg.efi"
 if "%LINK_SHARED%"=="0" (set "IP_TAG=L%IP_TAG%") else set "IP_TAG=M%IP_TAG%"
+set "IP_TAG=%IP_TAG%-%HIDE_CLASS%"
 set "EFI=IPLOAD%IP_TAG%"
 set "ISO=hv-inplace-hide-%HIDE_CLASS%-%HIDE_NEXT%"
 if /i "%~2"=="fixture" set "ISO=hv-inplace-fixture-hide-%HIDE_CLASS%-%HIDE_NEXT%" & set "BOOT_MANAGER=build\IPFIX%IP_TAG%.EFI"
 if "%LINK_SHARED%"=="1" set "ISO=%ISO%-shared"
 set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=%IP_FAULT% /DHV_WIRE=0 /DHV_IP_HIDE_CLASS=0x%HIDE_CLASS% /DHV_IP_LINK=%IP_LINK% /DHV_IP_LINK_SHARED=%LINK_SHARED% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
 if defined LINK_START if not "%LINK_START%"=="0" set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_LINK_START=%LINK_START%"
+exit /b 0
+:inplace_port
+set "PORT_ID=%HIDE_WORD:~6%"
+echo(%PORT_ID%|findstr /r /x "[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]" >nul || (echo Eight hexadecimal digits belong behind port-: %PORT_ID% & exit /b 1)
+if /i "%~2"=="fixture" (echo port-%PORT_ID% is for a real machine and has no fixture & exit /b 1)
+if /i not "%~3"=="link" (echo port-%PORT_ID% needs the word link behind it & exit /b 1)
+if not "%~4"=="" (echo port-%PORT_ID% link takes no other word: %4 & exit /b 1)
+set "IP_LINK=1"
+set "HIDE_OPEN=0"
+set "IP_FAULT=0"
+set "BOOT_NAME=hvbootmg.efi"
+set "EFI=IPLINK-%PORT_ID%"
+set "ISO=hv-inplace-port-%PORT_ID%-link"
+set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_PORT_ID=0x%PORT_ID% /DHV_IP_LINK=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
 exit /b 0
 :inplace_cost
 set "IP_FAULT=0"

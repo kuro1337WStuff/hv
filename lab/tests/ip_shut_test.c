@@ -112,6 +112,32 @@ static void check_way(void)
     CHECK(is(ip_shut_class(&l, 0x0200, 0, &s), "LINK WAY"));
 }
 
+/** By vendor and device ID, as on a real machine. */
+static void check_device(void)
+{
+    const uint32_t id = 0x10d38086;
+    IpShut s;
+    memset(&s, 0x5a, sizeof s);
+    const IpShut before = s;
+    deep(); /* a network port is there, but not this one */
+    CHECK(is(ip_shut_device(&l, id, &s), "LINK NO DEVICE") && !memcmp(&s, &before, sizeof s));
+    l.f[4].id = id; /* the ID of something that is no network port */
+    CHECK(is(ip_shut_device(&l, id, &s), "LINK NO DEVICE") && !memcmp(&s, &before, sizeof s));
+    deep(); l.f[5].id = id;
+    CHECK(!ip_shut_device(&l, id, &s) && s.places == 2 && s.place[0].at == PLACE(6, 0, 0) && s.place[1].at == PLACE(4, 5, 0));
+    CHECK(is(ip_shut_device(&l, 0x808610d3, &s), "LINK NO DEVICE")); /* the two halves the other way round */
+    /* a port with another ID in front of it is not taken, though its class fits */
+    memset(&l, 0, sizeof l);
+    add(PLACE(0, 3, 0), 0x0200);
+    add(PLACE(0, 4, 0), 0x0200)->id = id;
+    CHECK(!ip_shut_device(&l, id, &s) && s.places == 1 && s.place[0].at == PLACE(0, 4, 0));
+    s = before;
+    add(PLACE(0, 5, 0), 0x0200)->id = id; /* and a second one of the same kind */
+    CHECK(is(ip_shut_device(&l, id, &s), "LINK TWO DEVICES") && !memcmp(&s, &before, sizeof s));
+    deep(); l.f[5].id = id; add(PLACE(6, 1, 0), 0x0108); /* it shares the bridge above it */
+    CHECK(is(ip_shut_device(&l, id, &s), "LINK NOT ALONE") && !memcmp(&s, &before, sizeof s));
+}
+
 static void check_ranges(void)
 {
     const uint64_t reach = UINT64_C(1) << 40;
@@ -183,6 +209,7 @@ int main(void)
 {
     check_choice();
     check_way();
+    check_device();
     check_ranges();
     check_bars();
     if (failures) return 1;

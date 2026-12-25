@@ -738,9 +738,15 @@
 #error hv_config.h: HV_IP_COST is built with HV_INPLACE = 1 and no other variant
 #endif
 
+/** The network port of a real machine that belongs to the hypervisor (`build.cmd inplace port-<ID> link`):
+ * device ID << 16 | vendor ID, as in register 0 and as the look program prints it. In place of
+ * HV_IP_HIDE_CLASS, which takes the first device of a class and is for the bench. */
+#ifndef HV_IP_PORT_ID
+#define HV_IP_PORT_ID 0
+#endif
 /** The in-place hypervisor that closes everything around a PCI device of its own, not only its pages
  * of configuration space: ip_shut.h and ip_shut_moves.h, which also say what stays open. The device
- * is the one of HV_IP_HIDE_CLASS. 1: for the system on the disk. 2: beneath the fixture, which tries
+ * is the one of HV_IP_PORT_ID or HV_IP_HIDE_CLASS. 1: for the system on the disk. 2: beneath the fixture, which tries
  * each way to the device. The negatives, each without one rule, and the stop of the fixture that it
  * has to end in:
  *   3  open-range   the device's memory ranges answer: FIXTURE LINK RANGE
@@ -759,8 +765,8 @@
 #if HV_IP_LINK < 0 || HV_IP_LINK > 11
 #error hv_config.h: HV_IP_LINK is 0 to 11
 #endif
-#if HV_IP_LINK && (!HV_INPLACE || !HV_IP_HIDE_CLASS || HV_IP_HIDE_OPEN || HV_IP_LOOK || HV_GUEST_ALONE)
-#error hv_config.h: HV_IP_LINK is built with HV_INPLACE = 1 and HV_IP_HIDE_CLASS and no other variant
+#if HV_IP_LINK && (!HV_INPLACE || (!HV_IP_HIDE_CLASS && !HV_IP_PORT_ID) || HV_IP_HIDE_OPEN || HV_IP_LOOK || HV_GUEST_ALONE)
+#error hv_config.h: HV_IP_LINK is built with HV_INPLACE = 1 and HV_IP_HIDE_CLASS or HV_IP_PORT_ID and no other variant
 #endif
 #if HV_FAULT_IP == 19 && HV_IP_LINK != 1 && HV_IP_LINK != 11
 #error hv_config.h: HV_FAULT_IP = 19 is built with HV_IP_LINK = 1 or 11 only
@@ -790,6 +796,11 @@
 #endif
 #if HV_IP_LINK_START && (HV_IP_LINK != 1 || HV_FAULT_IP)
 #error hv_config.h: HV_IP_LINK_START is built with HV_IP_LINK = 1 and no fault
+#endif
+#if HV_IP_PORT_ID && (HV_IP_LINK != 1 || HV_IP_HIDE_CLASS || HV_IP_LINK_SHARED || HV_IP_LINK_START || HV_FAULT_IP || \
+                      HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_STARVE || \
+                      HV_IP_BREAKPOINT || HV_IP_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_COST)
+#error hv_config.h: HV_IP_PORT_ID is built with HV_IP_LINK = 1 and nothing that is for the bench
 #endif
 
 /** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the

@@ -28,7 +28,8 @@
  * NPT comes HV:IP:HIDE if a device is hidden, and before it HV:IP:TRAPS if the firmware has I/O
  * accesses raise an SMI. A refusal can have a line of its own before its name: HV:IP:CPUS:REFUSED,
  * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:VOLUME, HV:IP:DIFFERS. With HV_IP_LINK HV:IP:CONNECT
- * comes behind START, and in front of MEM the lines of ip_shut_ask.h and ip_shut_start.h.
+ * comes behind START, and in front of MEM the lines of ip_shut_ask.h and ip_shut_start.h. Behind CFG
+ * HV:IP:LINK:FOR then says what device the image was built for: ID= on a real machine, CLASS= on the bench.
  *
  * With HV_IP_COST nothing is started: behind HV:IP:SAME come the lines of ip_cost_run.h
  * and the stop COST DONE, with the answer on the screen as well. So it also runs without a port
@@ -58,7 +59,11 @@
 #include "ip_ask.h"
 #include "ip_same.h"
 #if HV_IP_LINK
+#if HV_IP_PORT_ID
+#define SHUT_PICK(list, shut) ip_shut_device(list, HV_IP_PORT_ID, shut)
+#else
 #define SHUT_PICK(list, shut) ip_shut_class(list, HV_IP_HIDE_CLASS, HV_IP_LINK_SHARED, shut)
+#endif
 #define SHUT_FRESH(record)
 #define SHUT_AT(place)
 #define SHUT_NOTE(name, value)
@@ -441,7 +446,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     ip_field(":VMCR=", __readmsr(0xc0010114u)); ip_field(":APICBASE=", apic_base);
     ip_field(":HWCR=", guest.hwcr); ip_field(":SMMOPEN=", ip_msr_smm_open(&guest) != 0);
     ip_field(":CPUS=", (uint64_t)census.count + census.unaddressable); ip_field(":OFF=", census.disabled); ip_out("\r\n");
-    if (!why) why = ask_processors(bs, &memory, ids, cpus, HV_IP_HIDE_CLASS || ip_log.found == IpLogCard);
+    if (!why) why = ask_processors(bs, &memory, ids, cpus, HV_IP_HIDE_CLASS || HV_IP_LINK || ip_log.found == IpLogCard);
 #if HV_IP_COST
     (void)volumes; /* nothing is started: two boot managers that nobody chooses between do not matter */
 #else
@@ -759,6 +764,11 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     ip_field("HV:CFG:V=", HV_CFG_LINE_VERSION); ip_field(":DEBUG=", HV_BUILD_DEBUG); ip_field(":MASK=", HV_CFG_MASK);
     ip_field(":DEF=", HV_CFG_DEFAULT_MASK); ip_field(":OPT=", HV_CFG_OPT); ip_field(":FIX=", HV_CFG_FIXTURE);
     ip_field(":SMP=", 0); ip_out("\r\n");
+#if HV_IP_PORT_ID
+    ip_field("HV:IP:LINK:FOR:ID=", HV_IP_PORT_ID); ip_out("\r\n");
+#elif HV_IP_LINK
+    ip_field("HV:IP:LINK:FOR:CLASS=", HV_IP_HIDE_CLASS); ip_out("\r\n");
+#endif
     if (!why && (bs->HandleProtocol(image, &loaded_image, (void **)&loaded) != EFI_SUCCESS || !loaded)) why = "NO LOADED IMAGE";
     if (!why) {
         ip_field("HV:IP:START:IMAGE=", (uint64_t)loaded->ImageBase); ip_field(":BYTES=", loaded->ImageSize);
