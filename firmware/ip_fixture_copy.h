@@ -37,8 +37,10 @@
  *                                 copies behind the INIT of a processor, and behind its STARTUP until it runs and
  *                                 CoStarts at least, while another one runs the program. With two processors nobody
  *                                 does, and CHANGED is 1 as in SLEEP
- *   IP:COPY:LIST:RECORDS=:KEPT=:ZERO=:ABSENT=:REFUSED=
- *                                 pages of every kind, compared with what the tables say
+ *   IP:COPY:LIST:RECORDS=:KEPT=:ZERO=:ABSENT=:REFUSED=:COMPARED=:CHANGING=
+ *                                 pages of every kind, compared with what the tables say. COMPARED: how many were
+ *                                 read twice, which has to be all of KEPT and ZERO. CHANGING: of them, with another
+ *                                 content the second time
  *   IP:COPY:FRAMES:KEPT=:REFUSED= physical pages, and those of the hypervisor and the APIC
  *   IP:COPY:PARTS:PARTS=:KEPT=    a process that is larger than the store
  *   IP:COPY:ENDED:BOTH=:FIRST=:NONE=

@@ -86,7 +86,7 @@ static int write_layers(const char *prefix, long seed)
 }
 /** Layers 3 and 4 in a temporary file, which goes away with the handle.
  * @param device 1: for ReadFileScatter.
- * @return INVALID_HANDLE_VALUE: there is none. */
+ * @return INVALID_HANDLE_VALUE: there is none, and GetLastError() says why. */
 static HANDLE open_layers(long seed, int device)
 {
     static unsigned char page[Page];
@@ -100,23 +100,30 @@ static HANDLE open_layers(long seed, int device)
         good = good && WriteFile(file, page, Page, &got, 0) && got == Page;
     }
     good = good && FlushFileBuffers(file);
+    DWORD why = GetLastError(); /* before the cleanup sets another one */
     if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
     const DWORD flags = FILE_FLAG_DELETE_ON_CLOSE | (device ? FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING : 0);
     file = good ? CreateFileA(path, GENERIC_READ, 0, 0, OPEN_EXISTING, flags, 0) : INVALID_HANDLE_VALUE;
-    if (file == INVALID_HANDLE_VALUE) DeleteFileA(path);
+    if (file == INVALID_HANDLE_VALUE) {
+        if (good) why = GetLastError();
+        DeleteFileA(path);
+        SetLastError(why);
+    }
     return file;
 }
-/** Bring layer 3 or 4 into a page. @return 0: it did not come. */
-static int read_layer(HANDLE file, int device, unsigned char *to, int layer)
+/** Bring layer 3 or 4 into a page.
+ * @param got so many bytes came.
+ * @return 0: not all did. */
+static int read_layer(HANDLE file, int device, unsigned char *to, int layer, DWORD *got)
 {
     OVERLAPPED at = {0};
     FILE_SEGMENT_ELEMENT parts[2] = {0}; /* one page, and the end of the list */
-    DWORD got = 0;
+    *got = 0;
     at.Offset = (DWORD)(layer - 2) * Page;
-    if (!device) return ReadFile(file, to, Page, &got, &at) && got == Page;
+    if (!device) return ReadFile(file, to, Page, got, &at) && *got == Page;
     parts[0].Buffer = PtrToPtr64(to);
     if (!ReadFileScatter(file, parts, Page, 0, &at) && GetLastError() != ERROR_IO_PENDING) return 0;
-    return GetOverlappedResult(file, &at, &got, TRUE) && got == Page;
+    return GetOverlappedResult(file, &at, got, TRUE) && *got == Page;
 }
 static LONG64 now_ms(LONG64 each)
 {
@@ -173,8 +180,10 @@ int main(int argc, char **argv)
             ((void (*)(Layers *))pages)(&layers);
             SecureZeroMemory(pages + Page, Page);
             if (how) {
-                if (!read_layer(file, device, pages + 2 * Page, 2 + (int)(rounds & 1))) {
-                    fprintf(stderr, "hvlayers: the file cannot be read: %lu\n", GetLastError());
+                DWORD got;
+                if (!read_layer(file, device, pages + 2 * Page, 2 + (int)(rounds & 1), &got)) {
+                    const DWORD why = GetLastError();
+                    fprintf(stderr, "hvlayers: the file cannot be read: %lu, %lu bytes came\n", why, got);
                     return 1;
                 }
                 FlushInstructionCache(GetCurrentProcess(), pages + 2 * Page, Page);

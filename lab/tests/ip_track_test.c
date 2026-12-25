@@ -418,22 +418,22 @@ static int check_devices(void)
     p[1]->state = IpTrackRun;
 
     /* the same content: known up to now, and the longest time between two looks is counted for each kind */
-    ip_track_compared(&t, p[0], 0, 1, 600);
-    ip_track_compared(&t, p[3], 1, 1, 1103);
+    ip_track_compared(&t, p[0], 0, IpTrackSame, 600);
+    ip_track_compared(&t, p[3], 1, IpTrackSame, 1103);
     CHECK(p[0]->checked == 600 && p[0]->state == IpTrackRun && t.seen.gap == 500 && t.seen.gap_hashed == 1000);
     CHECK(t.seen.compared == 2 && t.seen.hashed == 1 && !t.seen.device && !ip_track_missed(&t, &at));
     /* the last look was that of a processor whose TSC is ahead */
-    ip_track_compared(&t, p[2], 0, 1, 50);
+    ip_track_compared(&t, p[2], 0, IpTrackSame, 50);
     CHECK(p[2]->checked == 50 && t.seen.gap == 500);
     /* another one: the page cannot run, has its name, and `checked` is that of the last look with the old content */
-    ip_track_compared(&t, p[0], 0, 0, 900);
+    ip_track_compared(&t, p[0], 0, IpTrackOther, 900);
     CHECK(p[0]->checked == 600 && p[0]->state == IpTrackWritten && p[0]->device == 1 && t.seen.device == 1 && t.seen.gap == 500);
     at = 0;
     CHECK(ip_track_missed(&t, &at) == p[0]);
     CHECK(stored(PAGE, IpTrackDevice, 20) == IpTrackKept && t.seen.records == 4);
     /* and if the device brings the old one back: that is a record too, and needs no second copy */
     CHECK(fault(0, PAGE, IpTrackFetch, 0x100, 1000) == IpTrackRuns && why == IpTrackAgain && stored(PAGE, why, 20) == IpTrackKnown);
-    ip_track_compared(&t, p[0], 0, 0, 1100);
+    ip_track_compared(&t, p[0], 0, IpTrackOther, 1100);
     CHECK(stored(PAGE, IpTrackDevice, 10) == IpTrackKnown && t.seen.device == 2 && t.seen.copies == 4);
     CHECK(p[0]->copy == 1); /* the next look compares with the copy of this content, not with the one before */
     /* What has run below CPL 3 only has no record: a closing makes one, though the content is the same. The next does not. */
@@ -442,6 +442,12 @@ static int check_devices(void)
     ip_track_below(p[3], kernel);
     CHECK(stored(PAGE + 0x3000, IpTrackClosed, 30) == IpTrackKept && p[3]->copy == 5);
     CHECK(stored(PAGE + 0x3000, IpTrackClosed, 30) == -1 && t.seen.copies == 5);
+    /* The end had no time for a page: the time that nobody looked at it counts, and it stays as it is. */
+    ip_track_leave(&t, p[1], 0, 1101);
+    CHECK(t.seen.left == 1 && t.seen.gap == 1000 && p[1]->state == IpTrackRun && p[1]->checked == 101);
+    /* One that cannot be read any more is lost, and nobody says that a device wrote it. */
+    ip_track_compared(&t, p[1], 0, IpTrackGone, 1201);
+    CHECK(t.seen.gone == 1 && t.seen.device == 2 && !p[1]->device && p[1]->lost == 1 && p[1]->state == IpTrackWritten && t.seen.gap == 1100);
 
     /* All together rest for fifteen times what it took. */
     start(IpTrackKeepFirst);

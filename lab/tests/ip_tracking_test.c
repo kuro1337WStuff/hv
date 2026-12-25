@@ -59,14 +59,14 @@ static IpCpu one, two;
 static IpMapCpu kinds;
 
 /* The guest's memory: its page tables, and code behind them. */
-enum { Ram = 0x200000, Code = 4, RamPages = 12, Block = 0x40000000, BlockBytes = 0x1800000, Hz = 1000000 };
+enum { Ram = 0x200000, Code = 4, RamPages = Code + IpTrackLooks + 16, Block = 0x40000000, BlockBytes = 0x1800000, Hz = 1000000 };
 #define TOP ((uint64_t)Ram)
 #define APIC UINT64_C(0xfee00000)
 #define LINEAR UINT64_C(0x400000) /* of the first page of code */
 static uint64_t ram[RamPages][512];
 static uint64_t *block;
 
-static uint64_t clock_now, slow; /* slow: ticks that each closing of the gate takes */
+static uint64_t clock_now, slow, each; /* slow: ticks that each closing of the gate takes; each: of a word that is read */
 #define __rdtsc() (clock_now)
 static char steps[64];     /* t: lock taken, l: taken without a wait, c: gate closed, r: a page of code read, k: read while the guest runs,
                             * g: given back, G: with a flush for all, f: own flush */
@@ -120,6 +120,7 @@ static int ip_guest_word(IpCpu *c, uint64_t at, uint64_t *value)
     const IpTrackFrame *p = open ? ip_track_find(&store, at & ~UINT64_C(0xfff), 0) : 0;
     wrong += !held || (open && (!p || p->state != IpTrackRun));
     if (at >= Ram + Code * 0x1000) step(open ? 'k' : 'r');
+    clock_now += each;
     *value = ram[(at - Ram) >> 12][at >> 3 & 511];
     return 1;
 }
@@ -180,7 +181,7 @@ static int fresh(uint32_t cpus)
     memset(steps, 0, sizeof steps);
     told[0] = 0;
     held = wrong = leaves = taken = 0;
-    clock_now = slow = 0;
+    clock_now = slow = each = 0;
     ip_map_cpu_init(&kinds, 0x2fd3fbff, 0x3028, 0, 0x0007040600070406ull);
     for (unsigned i = 0; (msr = ip_map_cpu_msr(&kinds, i)) != 0; ++i)
         ip_map_cpu_set(&kinds, msr, msr == 0xfe ? 0x508 : msr == 0x2ff ? 0xc06 : msr >= 0x250 && msr <= 0x26f ? 0x0606060606060606ull : 0);
@@ -448,6 +449,7 @@ static int check_devices(void)
     ip_track_look(&one);
     CHECK(!strcmp(steps, "lkcrGf") && state(frame_of(0)) == IpTrackWritten);
     OK(by_device(2, 2000));
+    CHECK(!ip_track_next(&store, 2)->marks);
     CHECK(ip_track_next(&store, 2)->linear == LINEAR + 0x10 && is(enter(&two, 1), "TRACK STALE"));
     /* When it runs, that is a run like any other. */
     CHECK(fault(&one, frame_of(0), LINEAR, Fetch) == 1 && store.seen.records == 3);
@@ -459,14 +461,46 @@ static int check_devices(void)
     clock_now = 3000;
     ip_track_look(&one);
     CHECK(!strcmp(steps, "lkcrGf") && store.seen.device == 1 && store.seen.records == 2 && !wrong);
-    /* A page that cannot be read any more is not one with the old content: it loses the right to run, and has its name. */
+    /* A page that cannot be read any more is not one with the old content: it loses the right to run, and is counted for
+     * itself. Nobody says that a device wrote it. */
     OK(has_run(3));
     unreadable = frame_of(0);
     clock_now = 3000;
     ip_track_look(&one);
     unreadable = 0;
-    CHECK(!strcmp(steps, "lcGf") && state(frame_of(0)) == IpTrackWritten && store.seen.device == 1 && store.seen.records == 1 && !wrong);
-    CHECK(ip_track_find(&store, frame_of(0), 0)->lost == 1);
+    CHECK(!strcmp(steps, "lcGf") && state(frame_of(0)) == IpTrackWritten && store.seen.gone == 1 && !store.seen.device && !wrong);
+    CHECK(store.seen.records == 1 && ip_track_find(&store, frame_of(0), 0)->lost == 1 && !ip_track_find(&store, frame_of(0), 0)->device);
+
+    /* The address leads to another frame by now, or to none: the content need not be of this process. */
+    for (unsigned gone = 0; gone < 2; ++gone) {
+        OK(has_run(3));
+        ram[3][0] = gone ? 0 : frame_of(1) | 7;
+        ram[Code][3] = 5555;
+        clock_now = 3000;
+        ip_track_look(&one);
+        OK(by_device(2, 1000));
+        CHECK(ip_track_next(&store, 2)->marks == IpTrackPassed && state(frame_of(0)) == IpTrackWritten);
+    }
+    /* It leads elsewhere by the first top table only. By the second one of the same process it is still this frame. */
+    OK(has_run(3));
+    ram[3][0] = frame_of(1) | 7;
+    ram[Code + 76][0] = frame_of(77) | 7;
+    ram[Code + 77][0] = frame_of(78) | 7;
+    ram[Code + 78][LINEAR >> 21] = frame_of(79) | 7;
+    ram[Code + 79][0] = frame_of(0) | 7;
+    board.view.top[1] = frame_of(76);
+    ram[Code][3] = 5555;
+    clock_now = 3000;
+    ip_track_look(&one);
+    OK(by_device(2, 1000));
+    CHECK(!ip_track_next(&store, 2)->marks);
+    /* The last look was that of a processor whose TSC is ahead: `since` is not behind `tsc`. */
+    OK(has_run(3));
+    ip_track_find(&store, frame_of(0), 0)->checked = 9000;
+    ram[Code][3] = 5555;
+    clock_now = 3000;
+    ip_track_look(&one);
+    CHECK(store.seen.records == 2 && ip_track_next(&store, 2)->tsc == 3500 && ip_track_next(&store, 2)->since == 3500);
 
     /* A processor writes to the page before anybody has compared it: the last look comes first. */
     OK(has_run(3));
@@ -487,7 +521,9 @@ static int check_devices(void)
     OK(has_run(3));
     ram[Code][3] = 5555;
     store.ticks.end = 0;
+    clock_now = 5000;
     CHECK(!ip_track_order(&one, 0) && store.seen.left == 1 && !store.seen.device && !store.seen.compared && !wrong);
+    CHECK(store.seen.gap == 4000 && !store.seen.gap_hashed); /* so long nobody has looked at it */
 
     /* The page has run below CPL 3 only, so the store has no copy: its hash tells. */
     OK(has_run(0));
@@ -500,6 +536,46 @@ static int check_devices(void)
     ip_track_look(&one);
     CHECK(!strcmp(steps, "lkcrGf") && state(frame_of(0)) == IpTrackWritten);
     OK(by_device(1, 2000));
+    CHECK(ip_track_next(&store, 1)->marks == IpTrackKernel);
+    return 0;
+}
+/* How much one exit compares, and when the next one does. */
+static int check_limits(void)
+{
+    enum { Copied = IpTrackLooks + 6, Hashed = IpTrackHashes + 2, Words = (IpTrackLooks + IpTrackHashes) * 512 };
+    OK(fresh(2));
+    OK(begin(IpTrackKeepFirst));
+    for (unsigned i = 0; i < Copied + Hashed; ++i) {
+        one.vmcb[0x4cb] = i < Copied ? 3 : 0;
+        CHECK(fault(&one, frame_of(i), LINEAR + 0x1000 * (uint64_t)i, Fetch) == 1 && state(frame_of(i)) == IpTrackRun);
+    }
+    CHECK(store.seen.records == Copied && store.seen.frames == Copied + Hashed && !enter(&one, 1));
+    clock_now = 1000;
+    each = 1;
+    ip_track_look(&one);
+    CHECK(store.seen.compared == IpTrackLooks + IpTrackHashes && store.seen.hashed == IpTrackHashes);
+    CHECK(clock_now == 1000 + Words && store.seen.comparing == Words && !wrong);
+    /* All rest for fifteen times as long. */
+    clock_now += (IpTrackShare - 1) * (uint64_t)Words - 1;
+    ip_track_look(&one);
+    CHECK(store.seen.compared == IpTrackLooks + IpTrackHashes);
+    ++clock_now;
+    ip_track_look(&one);
+    CHECK(store.seen.compared == 2 * (IpTrackLooks + IpTrackHashes) && store.seen.hashed == 2 * IpTrackHashes);
+    /* The second one has gone on where the first one ended, so each page had its turn. */
+    for (unsigned i = 0; i < Copied + Hashed; ++i) CHECK(ip_track_find(&store, frame_of(i), 0)->checked >= 1000);
+    CHECK(!store.seen.device && !store.seen.gone && store.on && !wrong);
+
+    /* One exit does not go through more than so many frames to find a page that can run. */
+    OK(fresh(2));
+    OK(begin(IpTrackKeepFirst));
+    for (unsigned i = 0; i < IpTrackSearch; ++i) CHECK(ip_track_find(&store, 0x10000000 + 0x1000 * (uint64_t)i, 1));
+    CHECK(fault(&one, frame_of(0), LINEAR, Fetch) == 1 && store.seen.frames == IpTrackSearch + 1 && !enter(&one, 1));
+    clock_now = 1000;
+    ip_track_look(&one);
+    CHECK(!store.seen.compared);
+    ip_track_look(&one);
+    CHECK(store.seen.compared == 1 && !store.seen.hashed && !wrong);
     return 0;
 }
 
@@ -540,7 +616,8 @@ static int check_ends(void)
 
 int main(void)
 {
-    if (check_orders() || check_faults() || check_stale() || check_openings() || check_devices() || check_hit() || check_ends()) return 1;
+    if (check_orders() || check_faults() || check_stale() || check_openings() || check_devices() || check_limits() || check_hit() ||
+        check_ends()) return 1;
     puts("ip_tracking: all checks passed");
     return 0;
 }

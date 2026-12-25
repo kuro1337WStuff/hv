@@ -92,9 +92,10 @@ static int nv_ready(const NvController *n, uint32_t want)
  * @return NULL or the name of a stop. */
 static const char *nv_start(NvController *n, uint32_t place, uint64_t registers, uint64_t queues)
 {
-    /* Its registers answer, it may write to memory, and it has no INTx (1.0e, p. 17). The upper half is the status,
-     * where a 0 changes nothing. */
-    const uint32_t command = (nv_pci(place, 4) & 0xffff) | 0x406;
+    /* Its registers answer, and it has no INTx (1.0e, p. 17). The upper half is the status, where a 0 changes
+     * nothing. If it may not write to memory now, it may only behind the reset: until then its queues are those of
+     * the firmware. */
+    const uint32_t command = (nv_pci(place, 4) & 0xffff) | 0x402;
     __outdword(0xcfc, command);
     n->place = place;
     n->registers = registers;
@@ -116,6 +117,7 @@ static const char *nv_start(NvController *n, uint32_t place, uint64_t registers,
         NV_WRITE32(n, NvConfiguration, was & ~1u);
     }
     if (!nv_ready(n, 0)) return "NVME NOT READY";
+    __outdword(0xcfc, (nv_pci(place, 4) & 0xffff) | 4);
     __stosq((unsigned long long *)queues, 0, 0x2000 / 8);
     NV_WRITE32(n, NvSizes, (NvEntries - 1) | (NvEntries - 1) << 16);
     NV_WRITE64(n, NvSubmission, n->submission);

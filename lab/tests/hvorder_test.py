@@ -52,7 +52,7 @@ class Board:
         self.level = 3  # and its privilege level, as Arm takes it
         self.watch = (0,) * 23
         self.records = []
-        self.track = [1, 1, 0, 1, 7, 2] + [0] * 27  # the answer to Tracking
+        self.track = [1, 1, 0, 1, 7, 2] + [0] * 28  # the answer to Tracking
         self.runs, self.pages, self.opened = [], {}, []  # caught records; copies by their number; frames
         self.part, self.parts = ((0,) * 20, [], {}), []  # the last copy of a process, as part() makes them; those to come
         self.soon = 0  # so many orders for a copy come before that machine has run long enough
@@ -130,7 +130,7 @@ class Board:
         if kind in (h.TRACK, h.UNTRACK):
             return struct.pack('<Q', 1)
         if kind == h.TRACKING:
-            return struct.pack('<33Q', *self.track)
+            return struct.pack('<34Q', *self.track)
         if kind == h.CAUGHT:  # two in one answer
             return struct.pack('<Q', 1) + b''.join([run for run in self.runs if struct.unpack_from('<Q', run)[0] >= words[0]][:2])
         if kind == h.COPY:
@@ -173,10 +173,10 @@ def record():
             struct.pack('<4Q', 0xAA, 0xBB, 0xCC, 0xDD) + struct.pack('<IiBBBxi', 1, 5, 0, 3, 2, 4))
 
 
-def run(number, page, copy, why=2, stored=1, linear=0x401000, opens=0, efer=0x500, cs=0x29B, since=0):
+def run(number, page, copy, why=2, stored=1, linear=0x401000, opens=0, efer=0x500, cs=0x29B, since=0, marks=0):
     """An IpTrackRecord of ip_track.h, field by field."""
     return (struct.pack('<9Q', number, 5000 + 1000 * number, PROCESS, linear, 0x7000, linear + 0x10, 0, 0x80050033, efer) +
-            struct.pack('<3I', cs, copy, 1) + bytes([why, stored, 3, 0]) + hashlib.sha256(page).digest() + struct.pack('<2Q', opens, since))
+            struct.pack('<3I', cs, copy, 1) + bytes([why, stored, 3, marks]) + hashlib.sha256(page).digest() + struct.pack('<2Q', opens, since))
 
 
 ABSENT, REFUSED = 3, 4
@@ -337,7 +337,7 @@ class HvOrderTest(unittest.TestCase):
                 analyst.do(wrong)
             self.assertEqual(len(board.done), count, wrong)
         del self.lines[:]
-        board.track[2], board.track[6:] = 5, list(range(100, 127))
+        board.track[2], board.track[6:] = 5, list(range(100, 128))
         board.opened = [struct.pack('<4Q3I4BQ32xQ2I', 0x7000, 0x401234, 0x401000, 2500, 3, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0),
                         struct.pack('<4Q3I4BQ32xQ2I', 0x8000, 0x402234, 0x402000, 1, 17, 0, 2, 1, 0, 0, 0, 0, 77, 88, 4),
                         struct.pack('<4Q3I4BQ32xQ2I', 0x9000, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0)]
@@ -347,13 +347,13 @@ class HvOrderTest(unittest.TestCase):
             'tracking too much time id=1 keeps=first pages=7 open=2 records=100 copies=101 full=102 full_first=103 skipped=104 first=105 '
             'again=106 kernel=107 written=108 walked=109 outside=110 opened=111 closed=112 changed=113 same=114 longest=115.000ms stale=116 '
             'blind=117 frames=118 spent=119.000ms compared=120 hashed=121 device=122 gap=123.000ms gap_hashed=124.000ms '
-            'comparing=125.000ms left=126',
-            'compared: longest time between two looks at a page 123.000ms with a copy, 124.000ms without one. What a device has written and '
+            'comparing=125.000ms left=126 gone=127',
+            'compared so far: longest time between two looks at a page 123.000ms with a copy, 124.000ms without one. What a device has written and '
             'replaced within that time can have run unseen',
             'may have missed address=0x401000 frame=0x7000 rip=0x401234 opens=3 changed=1 longest=2500.000ms device=0 lost=0',
             'may have missed address=0x402000 frame=0x8000 rip=0x402234 opens=17 changed=0 longest=1.000ms device=4 lost=2',
             'may have missed address=? frame=0x9000 rip=0x0 opens=0 changed=0 longest=0.000ms device=0 lost=0 cannot be copied'])
-        board.track = [0] * 33
+        board.track = [0] * 34
         analyst.do('tracking')
         self.assertEqual(self.lines[5], 'tracking nothing so far')
         board.track[0] = 1
@@ -376,6 +376,12 @@ class HvOrderTest(unittest.TestCase):
         analyst.do('caught 4')
         self.assertEqual(self.lines, ['run 4 by a device address=0x401000 frame=0x7000 process=0x1ab000 cpu=1 tsc=9000 at=4.000000 since=8000 '
                                       f'opens=0 copy=2 new sha256={hashlib.sha256(page).hexdigest()}', 'caught records=1'])
+        # Its address leads elsewhere by now, or nothing but the kernel had run there: each has its words, in this order.
+        for marks, words in ((1, ' frame passed on'), (2, ' ran at CPL 0 before'), (3, ' frame passed on ran at CPL 0 before')):
+            del self.lines[:]
+            board.runs = [run(4, page, 2, 5, since=8000, marks=marks)]
+            analyst.do('caught 4')
+            self.assertTrue(self.lines[0].endswith(f'sha256={hashlib.sha256(page).hexdigest()}{words}'), self.lines)
 
     def test_save(self):
         """Each content becomes one file, whose name is its hash, and all that is missing is named."""
@@ -461,7 +467,15 @@ class HvOrderTest(unittest.TestCase):
         board.track[24], board.track[26], board.track[28:31], board.track[32] = 2, 9, [1, 2, 3], 4
         self.assertEqual(fails(board, '4 pages that were not compared at the end, as the time for it was over'), sorted((name[a], name[b])))
         self.assertTrue(self.lines[1].startswith('saved device=1: '), self.lines)
-        self.assertTrue(self.lines[2].startswith('compared: longest time between two looks at a page 2.000ms with a copy, 3.000ms without'))
+        self.assertTrue(self.lines[2].startswith('compared so far: longest time between two looks at a page 2.000ms with a copy, 3.000ms without'))
+        # One that could not be read any more is missing, and that is not called a device. No page without a copy was compared.
+        board = Board()
+        board.runs, board.pages = [run(1, a, 1, 1)], {1: a}
+        board.track[1], board.track[24], board.track[26], board.track[29], board.track[33] = 0, 1, 9, 2, 1
+        fails(board, '1 pages that had run and could not be read any more')
+        self.assertFalse([line for line in self.lines if line.startswith('saved device=')], self.lines)
+        self.assertTrue(self.lines[1].startswith('compared: longest time between two looks at a page 2.000ms with a copy, none compared without'),
+                        self.lines)
         # No page was compared so far: that is said, and nothing is missing because of it.
         board = Board()
         board.runs, board.pages, board.track[24] = [run(1, a, 1, 1)], {1: a}, 1
@@ -526,7 +540,7 @@ class HvOrderTest(unittest.TestCase):
             save(board, folder, '0x401000..0x402000')
             self.assertEqual(sorted(os.listdir(folder)), sorted([name[a], 'caught-1.txt']))
         board = Board()
-        board.track, board.runs = [0] * 33, [run(1, a, 1)]
+        board.track, board.runs = [0] * 34, [run(1, a, 1)]
         with self.assertRaisesRegex(h.Refused, 'nothing was tracked so far'):
             save(board, 'nowhere')
         self.assertFalse(os.path.exists('nowhere'))

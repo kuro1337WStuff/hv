@@ -39,9 +39,12 @@ standard input, one in a line, and the session is kept until its end.
                                the page was last known as it was. It may have run in between, and what was
                                replaced once more by then is gone. `by a device` says that no processor of that
                                machine's system wrote it, so it can be the firmware (SMM) too. Nothing is
-                               promised for a device that writes past the caches (NoSnoop). To compare, each
-                               processor leaves the program at its interrupts while tracking is on: the
-                               program can notice that in its own timing
+                               promised for a device that writes past the caches (NoSnoop). With `frame passed
+                               on` the address leads to another frame by now, or to none that can be read: that
+                               system can have given the frame away, and the content can be of another process.
+                               With `ran at CPL 0 before` only code at CPL 0 had run there. To compare,
+                               each processor leaves the program at its interrupts while tracking is on:
+                               the program can notice that in its own timing
     tracking                   its state and its counts. A page that writes into itself is open for a time:
                                what it has written, run and wiped within one opening is not copied. A
                                `may have missed` line names each such page, each with a record that the
@@ -165,7 +168,7 @@ ENDED = ('on', 'order', 'watch ended', 'no more tables', 'too many frames', 'too
 WHY = ('?', 'first', 'again', 'opened', 'closed', 'by a device')                             # IpTrackWhy
 STORED = ('?', 'new', 'known', 'no room')                                                    # IpTrackStored
 SEEN = ('records copies full full_first skipped first again kernel written walked outside opened closed changed same '
-        'longest stale blind frames spent compared hashed device gap gap_hashed comparing left').split()  # IpTrackSeen
+        'longest stale blind frames spent compared hashed device gap gap_hashed comparing left gone').split()  # IpTrackSeen
 TICKS = ('longest', 'spent', 'gap', 'gap_hashed', 'comparing')                               # of SEEN
 TOLD = ('number end process from to next records kept zero absent refused moved tsc closing hold '
         'cr0 cr4 efer compared changing').split()                                            # IpCopyTold
@@ -548,20 +551,22 @@ def hit(body):
     return Hit(*head[:4], head[4:20], head[20:20 + count], cpu, state, site, cpl, ident)
 
 
-Run = collections.namedtuple('Run', 'number tsc process linear frame rip cs_base cr0 efer cs copy cpu why stored cpl hash opens since')
+Run = collections.namedtuple('Run', 'number tsc process linear frame rip cs_base cr0 efer cs copy cpu why stored cpl marks hash opens since')
 DEVICE = 5  # IpTrackWhy
+MARKS = (1, 'frame passed on'), (2, 'ran at CPL 0 before')  # IpTrackMark
 
 
 def runs(body):
     """The IpTrackRecords, 136 bytes each, in an answer to CAUGHT."""
-    return [Run(*struct.unpack_from('<9Q3I3Bx32s2Q', body, at)) for at in range(8, len(body), 136)]
+    return [Run(*struct.unpack_from('<9Q3I4B32s2Q', body, at)) for at in range(8, len(body), 136)]
 
 
 def run_line(r, since=None, hz=None):
     if r.why == DEVICE:  # nothing is known to have run there since, so there is no RIP and no mode
         return (f'run {r.number} {WHY[DEVICE]} address={f"{r.linear:#x}" if r.linear else "?"} frame={r.frame:#x} process={r.process:#x} '
                 f'cpu={r.cpu} tsc={r.tsc}' + (f' at={(r.tsc - since) / hz:.6f}' if hz else '') + f' since={r.since} opens={r.opens} '
-                f'copy={r.copy} {down_name(r.stored, STORED)} sha256={r.hash.hex()}')
+                f'copy={r.copy} {down_name(r.stored, STORED)} sha256={r.hash.hex()}' +
+                ''.join(f' {name}' for bit, name in MARKS if r.marks & bit))
     bits = 64 if r.efer >> 10 & 1 and r.cs >> 9 & 1 else 32 if r.cs >> 10 & 1 else 16
     return (f'run {r.number} {down_name(r.why, WHY)} address={f"{r.linear:#x}" if r.linear else "?"} frame={r.frame:#x} rip={r.rip:#x} '
             f'process={r.process:#x} bits={bits} cpu={r.cpu} tsc={r.tsc}' + (f' at={(r.tsc - since) / hz:.6f}' if hz else '') +
@@ -584,11 +589,14 @@ def frame_line(f, hz=None):
             (' cannot be copied' if f.state == BLIND else ''))
 
 
-def between_looks(seen, hz=None):
-    """The limit of what is found of a device's writes, from the counts by their names."""
-    if seen['compared']:
-        yield (f'compared: longest time between two looks at a page {time_text(seen["gap"], hz)} with a copy, '
-               f'{time_text(seen["gap_hashed"], hz)} without one. What a device has written and replaced within that time can have run unseen')
+def between_looks(seen, hz=None, on=False):
+    """The limit of what is found of a device's writes, from the counts by their names. While tracking is on, a
+    time that has not ended is not in them."""
+    if seen['compared'] or seen['left']:
+        copied, hashed = (time_text(seen[name], hz) if count or seen[name] else 'none compared'
+                          for name, count in (('gap', seen['compared'] - seen['hashed']), ('gap_hashed', seen['hashed'])))
+        yield (f'compared{" so far" if on else ""}: longest time between two looks at a page {copied} with a copy, {hashed} without one. '
+               'What a device has written and replaced within that time can have run unseen')
     elif seen['frames']:
         yield 'compared: no page so far, so nobody knows whether a device has written into one that has run'
 
@@ -748,7 +756,7 @@ def show(kind, body, address=0, since=None, hz=None):
     elif kind == TRACKING:
         yield (f'tracking {down_name(w[2], ENDED)} id={w[0]} keeps={"last" if w[3] == KEEP_LAST else "first"} pages={w[4]} open={w[5]} ' +
                ' '.join(f'{name}={time_text(value, hz) if name in TICKS else value}' for name, value in zip(SEEN, w[6:])))
-        yield from between_looks(dict(zip(SEEN, w[6:])), hz)
+        yield from between_looks(dict(zip(SEEN, w[6:])), hz, w[1])
     elif kind == CAUGHT:
         for r in runs(body):
             yield run_line(r, since, hz)
@@ -1128,13 +1136,15 @@ class Analyst:
         if seen['device']:
             self.out(f'saved device={seen["device"]}: a device, or the firmware (SMM), wrote into pages that had run, and what it brought '
                      'can have run before it was found')
-        for line in between_looks(seen, self.s.hz):
+        for line in between_looks(seen, self.s.hz, state[1]):
             self.out(line)
         told = [f'{count} records {why}' for why, count in missing.items() if count]
         if seen['blind']:
             told.append(f'{seen["blind"]} pages that cannot be copied')
         if seen['left']:
             told.append(f'{seen["left"]} pages that were not compared at the end, as the time for it was over')
+        if seen['gone']:
+            told.append(f'{seen["gone"]} pages that had run and could not be read any more')
         if state[2] not in (0, ENDED.index('order'), ENDED.index('watch ended')):
             told.append(f'all behind its end: {down_name(state[2], ENDED)}')
         if told:

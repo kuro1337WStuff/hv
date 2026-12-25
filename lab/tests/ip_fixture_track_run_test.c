@@ -149,7 +149,7 @@ static int compare(IpTrackFrame *p)
     uint8_t hash[32];
     if (!copy) hv_sha256((const void *)p->frame, 0x1000, hash);
     const int same = mc.blind || (copy ? !memcmp(copy, (const void *)p->frame, 0x1000) : ip_track_same(p->hash, hash));
-    ip_track_compared(t, p, !copy, same, mc.tsc);
+    ip_track_compared(t, p, !copy, same ? IpTrackSame : IpTrackOther, mc.tsc);
     mc.tsc += LookTicks;
     if (same) return 1;
     IpTrackRecord r = {.tsc = mc.tsc, .since = p->checked, .process = mc.watched, .linear = p->linear, .frame = p->frame,
@@ -299,8 +299,10 @@ static uint32_t port_in(uint16_t port)
 static void port_out(uint16_t port, uint32_t value)
 {
     if (port == 0xcf8) mc.nv.address = value;
-    else if (port == 0xcfc && mc.nv.address == (0x80000000u | NvPlace << 8 | 4) && !(value >> 16)) mc.nv.command = value;
-    else lost("a store into a configuration register");
+    else if (port == 0xcfc && mc.nv.address == (0x80000000u | NvPlace << 8 | 4) && !(value >> 16)) {
+        if ((value & ~mc.nv.command & 4) && (mc.nv.config & 1 || mc.nv.ready)) lost("NVMe: a bus master with the queues of the firmware");
+        mc.nv.command = value;
+    } else lost("a store into a configuration register");
 }
 static uint32_t nv_read(uint64_t at)
 {
@@ -434,7 +436,7 @@ static void anew(uint32_t processors, void *fiber)
     mc.cpu[0].fiber = fiber;
     mc.cpu[0].cr3 = (uint64_t)root;
     root[TrRegisters] = 0;
-    mc.nv.command = 7;
+    mc.nv.command = processors == 1 ? 3 : 7; /* the firmware can have left it without bus mastering, and enabled */
     mc.nv.config = mc.nv.ready = 1;
 }
 int main(void)

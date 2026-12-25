@@ -50,7 +50,12 @@
  * - a content that a device has brought into a page in state Run, if another one replaces it before the next
  *   look. The page is named by IpTrackDevice all the same, with the time since its last look, unless the last
  *   content is the old one: that leaves no trace. `gap` and `gap_hashed` are the longest times between two
- *   looks at a page;
+ *   looks at a page.
+ *   There is no look at all pages at a breakpoint or before a copy of the process (ip_copy.h): a hit is an
+ *   exit like any other, at which some are compared in turn if the rest is over;
+ * - whose content a device has brought, if the system has given the frame to somebody else since the page ran.
+ *   The record has IpTrackPassed if the address of the last run does not lead to the frame any more, or by no
+ *   way that can be read. Without that mark it still does, or no address is known;
  * - a frame that code at CPL 0 has run first and CPL 3 runs behind it with no write between, or with one
  *   while the page is open for that code. Both must have it mapped for that;
  * - an older content on a processor that did not write the page (24593 Rev. 3.46, physical pages). If the
@@ -133,6 +138,14 @@ typedef enum {
     IpTrackFull      /**< there was no room, and the first ones stay. The hash is all that is left */
 } IpTrackStored;
 
+/** What else is known of a page that a device has written. */
+typedef enum {
+    IpTrackPassed = 1, /**< `linear` does not lead to this frame any more in the watched process, or by no way that
+                        *   can be read: the system can have given it to somebody else, and then the content is not
+                        *   of this process */
+    IpTrackKernel = 2  /**< the content before had run below CPL 3 only, and has no record */
+} IpTrackMark;
+
 /** One run of a page, 136 bytes. The PC reads it as it is. */
 typedef struct {
     uint64_t number;    /**< from 1. 0: free */
@@ -145,7 +158,7 @@ typedef struct {
     uint32_t cs;        /**< attributes in the format of the VMCB, bits 11:0 */
     uint32_t copy;      /**< number of the content, from 1. 0: IpTrackFull */
     uint32_t cpu;
-    uint8_t why, stored, cpl, zero;
+    uint8_t why, stored, cpl, marks; /**< `marks`: IpTrackMark, with IpTrackDevice only */
     uint8_t hash[32];   /**< SHA-256 of the 4 KiB */
     uint64_t opens;     /**< openings of this frame so far */
     uint64_t since;     /**< with IpTrackDevice: when the page last had the content before, as `tsc`. What came
@@ -168,7 +181,7 @@ typedef struct {
     uint64_t longest;   /**< opening, in ticks */
     uint32_t opens, changed; /**< openings; those behind which the page was another one */
     uint32_t lost;      /**< records of it that the store does not have: left out by IpTrackHalf, without a
-                         *   place, or overwritten */
+                         *   place, or overwritten; and looks at which it could not be read */
     uint8_t state;      /**< IpTrackState */
     uint8_t cycles;     /**< from Run to Written, without a quiet second */
     uint8_t step;       /**< length of the next opening */
@@ -222,6 +235,8 @@ typedef struct {
     uint64_t gap_hashed;  /**< the same for pages without one: far more time passes there */
     uint64_t comparing;   /**< ticks of `spent` that the looks in turn have taken */
     uint64_t left;        /**< pages in state Run that the end had no time to compare */
+    uint64_t gone;        /**< of `compared`: pages that are no plain memory any more, so nobody can say what
+                           *   they have. They are not in `device` */
 } IpTrackSeen;
 enum { IpTrackCounts = sizeof(IpTrackSeen) / 8 };
 
@@ -660,19 +675,41 @@ static inline IpTrackFrame *ip_track_turn(IpTrack *t, int hashed, uint64_t *fram
     }
     return 0;
 }
-/** A page in state Run was compared. With another content it loses the right to run, which is the caller's
- * work, as is the record; `checked` stays for that.
- * @param now the TSC before its first byte was read: what was written behind that may be missed. */
-static inline void ip_track_compared(IpTrack *t, IpTrackFrame *p, int hashed, int same, uint64_t now)
+/** What a look at a page in state Run has found. */
+typedef enum {
+    IpTrackOther, /**< another content */
+    IpTrackSame,  /**< the old one */
+    IpTrackGone   /**< it cannot be read: it is no plain memory any more */
+} IpTrackLook;
+/** So long nobody has looked at this page. */
+static inline void ip_track_waited(IpTrack *t, const IpTrackFrame *p, int hashed, uint64_t now)
 {
     uint64_t *const longest = hashed ? &t->seen.gap_hashed : &t->seen.gap;
     const uint64_t ticks = ip_track_since(now, p->checked);
     if (ticks > *longest) *longest = ticks;
+}
+/** The end has no time for this page. */
+static inline void ip_track_leave(IpTrack *t, const IpTrackFrame *p, int hashed, uint64_t now)
+{
+    ip_track_waited(t, p, hashed, now);
+    ++t->seen.left;
+}
+/** A page in state Run was compared. If it has not the old content it loses the right to run, which is the
+ * caller's work, as is the record; `checked` stays for that.
+ * @param now the TSC before its first byte was read: what was written behind that may be missed. */
+static inline void ip_track_compared(IpTrack *t, IpTrackFrame *p, int hashed, IpTrackLook found, uint64_t now)
+{
+    ip_track_waited(t, p, hashed, now);
     ++t->seen.compared;
     t->seen.hashed += hashed != 0;
-    if (same) { p->checked = now; return; }
-    ++t->seen.device;
-    ++p->device;
+    if (found == IpTrackSame) { p->checked = now; return; }
+    if (found == IpTrackOther) {
+        ++t->seen.device;
+        ++p->device;
+    } else {
+        ++t->seen.gone;
+        ++p->lost;
+    }
     p->state = IpTrackWritten;
     p->flags &= (uint8_t)~IpTrackShut;
     p->busy = now;

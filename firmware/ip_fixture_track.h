@@ -299,7 +299,9 @@ static const TrCaught tr_devices[] = {
     {TrBrought, IpTrackDevice, IpTrackKept, 1},  /* found in turn, */
     {TrBrought, IpTrackAgain, IpTrackKnown, 1},  /* and then it runs */
     {TrBrought, IpTrackAgain, IpTrackKnown, 0},
-    {TrBrought, IpTrackDevice, IpTrackKnown, 1}, /* found at the write of a processor, which brings the other one */
+    {TrBrought, IpTrackDevice, IpTrackKnown, 1}, /* found at the write of a processor, which brings the other one. That
+                                                  * is certain for the first one that goes back: for the others a look
+                                                  * in turn can come before their write */
     {TrBrought, IpTrackAgain, IpTrackKnown, 0},
     {TrBrought, IpTrackDevice, IpTrackKnown, 1}}; /* found at the end */
 enum {
@@ -314,7 +316,8 @@ static inline const char *tr_device(const IpTrackRecord *r, const TrCaught *want
 {
     const int device = want->why == IpTrackDevice;
     if (r->frame != frame || r->linear != tr_linear(cpu, TrBrought) || r->process != process || r->why != want->why ||
-        r->stored != want->stored || r->cpl != 3 || r->opens || r->cs_base || r->rip != (device ? 0 : tr_linear(cpu, TrLead) + 0xfff) ||
+        r->stored != want->stored || r->cpl != 3 || r->marks || r->opens || r->cs_base ||
+        r->rip != (device ? 0 : tr_linear(cpu, TrLead) + 0xfff) ||
         (r->cs >> 9 & 1) == (unsigned)device || (r->efer >> 10 & 1) == (unsigned)device ||
         (device ? !r->since || r->since > r->tsc : r->since != 0))
         return "TRACK RECORD";

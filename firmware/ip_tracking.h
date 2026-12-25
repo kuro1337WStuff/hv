@@ -103,48 +103,66 @@ static void ip_track_note(IpCpu *c, IpTrackFrame *p, IpTrackRecord *r)
 }
 
 /** Compare a page in state Run with its copy, or by the hash if the store has none. With the lock held.
- * @return 0: it is another one, or no plain memory any more, and is in state Written now. ip_track_found() has
- *         to follow. */
-static int ip_track_check(IpCpu *c, IpTrackFrame *p)
+ * @return if it is not IpTrackSame, the page is in state Written now, and ip_track_found() has to follow. */
+static IpTrackLook ip_track_check(IpCpu *c, IpTrackFrame *p)
 {
     IpTrack *t = ip_hv->track;
     const uint64_t *copy = (const uint64_t *)ip_track_copy(t, p->copy);
     const uint64_t now = __rdtsc();
+    IpTrackLook found = IpTrackSame;
     uint8_t hash[32];
-    int same;
     if (copy) {
         uint64_t word;
-        unsigned i = 0;
-        while (i < 512 && ip_guest_word(c, p->frame + 8ull * i, &word) && word == copy[i]) ++i;
+        for (unsigned i = 0; i < 512 && found == IpTrackSame; ++i)
+            found = !ip_guest_word(c, p->frame + 8ull * i, &word) ? IpTrackGone : word == copy[i] ? IpTrackSame : IpTrackOther;
         ip_guest_done(c);
-        same = i == 512;
-    } else same = ip_track_stage(c, p->frame, hash) && ip_track_same(p->hash, hash);
+    } else found = !ip_track_stage(c, p->frame, hash) ? IpTrackGone : ip_track_same(p->hash, hash) ? IpTrackSame : IpTrackOther;
 #if HV_IP_TRACK == 5 || HV_IP_TRACK == 2 /* track-no-compare: a difference is not acted on. track-one-root: nor
                                           * there, or a look that comes in time finds the write that made no exit */
-    same = 1;
+    if (found == IpTrackOther) found = IpTrackSame;
 #endif
-    ip_track_compared(t, p, !copy, same, now);
-    return same;
+    ip_track_compared(t, p, !copy, found, now);
+    return found;
 }
-/** Behind ip_track_check(): copy the page, and take the right to run away. No instruction is known that has run
- * there since, so the record has no RIP and no mode; `linear` is that of the last run.
+/** Does the address of the last run lead to another frame than this one now, or to none that can be read, by each
+ * top table of the watched process? A system that takes a page from a process gives the frame to somebody else, and
+ * may have a disk fill it without a write of a processor. With every processor outside the guest.
+ * @return 0 also if no address is known. */
+static int ip_track_passed(IpCpu *c, const IpTrackFrame *p)
+{
+    const uint64_t *top = ip_hv->view.top;
+    int leads = !p->linear;
+    for (unsigned n = 0; n < IpViewTops && top[n] && !leads; ++n) {
+        IpWalk w;
+        leads = ip_guest_walk(c, ip_walk_from(c->vmcb, top[n], 0, p->linear, &w), &w) == IpWalkDone &&
+                (w.at & ~UINT64_C(0xfff)) == p->frame;
+    }
+    ip_guest_done(c);
+    return !leads;
+}
+/** Behind ip_track_check(): copy the page if it can be read, and take the right to run away. No instruction is
+ * known that has run there since, so the record has no RIP and no mode; `linear` is that of the last run.
+ * @param found what ip_track_check() has returned.
  * @return as ip_track_put(). */
-static const char *ip_track_found(IpCpu *c, IpTrackFrame *p, BOOLEAN *flush)
+static const char *ip_track_found(IpCpu *c, IpTrackFrame *p, IpTrackLook found, BOOLEAN *flush)
 {
     IpHv *hv = ip_hv;
-    const uint64_t offset = ip_vmcb64(c->vmcb, 0x050); /* TSC_OFFSET, as in ip_track_record() */
-    IpTrackRecord r;
     if (hv->cpus > 1 && !hv->board.closed) ip_map_close(c);
-    __stosb((unsigned char *)&r, 0, sizeof r);
-    r.tsc = __rdtsc() + offset;
-    r.since = p->checked + offset;
-    r.process = hv->view.top[0];
-    r.linear = p->linear;
-    r.frame = p->frame;
-    r.cpu = c->index;
-    r.cpl = 3;
-    r.why = IpTrackDevice;
-    ip_track_note(c, p, &r);
+    if (found == IpTrackOther) {
+        const uint64_t now = __rdtsc();
+        IpTrackRecord r;
+        __stosb((unsigned char *)&r, 0, sizeof r);
+        r.tsc = now + ip_vmcb64(c->vmcb, 0x050); /* TSC_OFFSET, as in ip_track_record() */
+        r.since = r.tsc - ip_track_since(now, p->checked); /* not behind `tsc`, whose processor looked last */
+        r.process = hv->view.top[0];
+        r.linear = p->linear;
+        r.frame = p->frame;
+        r.cpu = c->index;
+        r.cpl = 3;
+        r.why = IpTrackDevice;
+        r.marks = (uint8_t)((ip_track_passed(c, p) ? IpTrackPassed : 0) | (p->flags & IpTrackBelow ? IpTrackKernel : 0));
+        ip_track_note(c, p, &r);
+    }
     return ip_track_put(&hv->map, &hv->view, hv->track, p->frame, IpTrackWritten, flush);
 }
 /** Compare some of the pages in state Run, in turn.
@@ -157,8 +175,10 @@ static const char *ip_track_some(IpCpu *c, BOOLEAN *flush)
     for (int hashed = 0; hashed < 2; ++hashed) {
         uint64_t frames = t->seen.frames < IpTrackSearch ? t->seen.frames : IpTrackSearch;
         IpTrackFrame *p;
-        for (unsigned n = hashed ? IpTrackHashes : IpTrackLooks; n && !out && (p = ip_track_turn(t, hashed, &frames)) != 0; --n)
-            if (!ip_track_check(c, p)) out = ip_track_found(c, p, flush);
+        for (unsigned n = hashed ? IpTrackHashes : IpTrackLooks; n && !out && (p = ip_track_turn(t, hashed, &frames)) != 0; --n) {
+            const IpTrackLook found = ip_track_check(c, p);
+            if (found != IpTrackSame) out = ip_track_found(c, p, found, flush);
+        }
     }
     const uint64_t now = __rdtsc();
     ip_track_rest(t, now, now - begin);
@@ -198,8 +218,10 @@ static void ip_track_stop(IpCpu *c, IpTrackOver over, BOOLEAN *flush)
     for (int hashed = 0; hashed < 2; ++hashed) {
         uint64_t frames = t->seen.frames;
         for (IpTrackFrame *p; (p = ip_track_turn(t, hashed, &frames)) != 0;) {
-            if (__rdtsc() - begin >= t->ticks.end) ++t->seen.left;
-            else if (!ip_track_check(c, p)) (void)ip_track_found(c, p, flush); /* it has its tables since it ran */
+            const uint64_t now = __rdtsc();
+            if (now - begin >= t->ticks.end) { ip_track_leave(t, p, hashed, now); continue; }
+            const IpTrackLook found = ip_track_check(c, p);
+            if (found != IpTrackSame) (void)ip_track_found(c, p, found, flush); /* it has its tables since it ran */
         }
     }
     ip_track_end(&hv->map, &hv->view, t, over, flush);
@@ -276,15 +298,15 @@ static int ip_track_exit(IpCpu *c, const char **why)
     } else {
         /* The last look at what has run in this page: behind the write nobody could tell who has changed it. With
          * the gate closed, or a device could write between this look and the end of the right to run. */
-        int device = 0;
+        IpTrackLook found = IpTrackSame;
         p = f.kind == IpTrackWrite ? ip_track_find(t, f.frame, 0) : 0;
         if (p && p->state == IpTrackRun) {
             if (hv->cpus > 1) ip_map_close(c);
-            device = !ip_track_check(c, p);
-            if (device) out = ip_track_found(c, p, &flush);
+            found = ip_track_check(c, p);
+            if (found != IpTrackSame) out = ip_track_found(c, p, found, &flush);
         }
-        /* Then the page has the right to be written by now. */
-        const IpTrackStep step = device ? IpTrackStale : ip_track_fault(t, &c->track, &f, begin, &p, &reason, &over);
+        /* If that was another one, the page has the right to be written by now. */
+        const IpTrackStep step = found != IpTrackSame ? IpTrackStale : ip_track_fault(t, &c->track, &f, begin, &p, &reason, &over);
         if (step == IpTrackRuns || step == IpTrackMoves || step == IpTrackOpens) {
             IpTrackOpening *o;
             IpTrackRecord r;
