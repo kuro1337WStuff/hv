@@ -130,11 +130,12 @@ static void check_walk(void)
     ADD("LAN\0", 41, 0x0b, 0, 7, 9, 0x85, 1, 0, 0, 3, 1);
     ADD("LAN\0", 41, 0x0a, 0, 7, 1, 0x85, 1, 0, 0, 3);
     CHECK(!walk(&n) && n == 2 && count == 1 && !seen[0].label[0]);
-    used = 0; /* unprintable, too long, and eight hexadecimal digits in a row */
+    used = 0; /* unprintable, too long, and eight hexadecimal digits, in a row or as a MAC with blanks */
     ADD("L\x01N\x80 and a name that is too long\0", 41, 0x0b, 0, 7, 1, 0x85, 1, 0, 0, 3, 1);
     ADD("LAN S/N 0123abcd\0", 41, 0x0b, 0, 7, 1, 0x85, 1, 0, 0, 3, 1);
-    CHECK(!walk(&n) && count == 2 && strlen(seen[0].label) == IpSmbiosLabel && !strncmp(seen[0].label, "L.N. and", 8) &&
-          is(seen[1].label, "HIDDEN"));
+    ADD("LAN 02 1a 2B 3c 4D 5e\0", 41, 0x0b, 0, 7, 1, 0x85, 1, 0, 0, 3, 1);
+    CHECK(!walk(&n) && count == 3 && strlen(seen[0].label) == IpSmbiosLabel && !strncmp(seen[0].label, "L.N. and", 8) &&
+          is(seen[1].label, "HIDDEN") && is(seen[2].label, "HIDDEN"));
     used = 0; /* segment 1 is no place that the port configuration reads reach */
     ADD("LAN\0", 41, 0x0b, 0, 7, 1, 0x85, 1, 1, 0, 3, 1);
     CHECK(!walk(&n) && count == 1 && seen[0].place == IpSmbiosNoPlace);

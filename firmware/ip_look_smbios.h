@@ -53,8 +53,8 @@ typedef struct {
 typedef void (*IpSmbiosSee)(void *ctx, const IpSmbiosEntry *e);
 
 /** String `number` of a structure, whose strings lie from `at` to `end`. One that holds eight or
- * more hexadecimal digits, with nothing but '-', ':' and '.' between them, may be a MAC address or
- * a serial number and is not handed out. */
+ * more hexadecimal digits, with nothing but '-', ':', '.' and blanks between them, may be a MAC
+ * address or a serial number and is not handed out. */
 static inline void ip_smbios_label(const uint8_t *at, const uint8_t *end, unsigned number, char label[IpSmbiosLabel + 1])
 {
     static const char hidden[] = "HIDDEN";
@@ -65,7 +65,7 @@ static inline void ip_smbios_label(const uint8_t *at, const uint8_t *end, unsign
     for (; at < end && *at; ++at) {
         const uint8_t c = *at;
         if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')) ++digits;
-        else if (c != ':' && c != '-' && c != '.') digits = 0;
+        else if (c != ':' && c != '-' && c != '.' && c != ' ') digits = 0;
         if (digits == 8) {
             for (n = 0; n < sizeof hidden; ++n) label[n] = hidden[n];
             return;
