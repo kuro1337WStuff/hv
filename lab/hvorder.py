@@ -878,8 +878,8 @@ class Analyst:
         state = words(self.s.ask(TRACKING))
         if not state[0]:
             raise Refused('save: nothing was tracked so far')
-        made = state[6]
         every = list(self.runs(state))
+        made = max([state[6], *(r.number for r in every)])  # the process goes on while the list is read
 
         def asked(linear):  # 0: not known, so it can be one of them
             return not ranges or not linear or any(low <= linear < high for low, high in ranges)
@@ -901,7 +901,7 @@ class Analyst:
             if not files[r.hash.hex()].endswith('.bin'):
                 missing[files[r.hash.hex()]] += 1
                 self.out(f'missing {files[r.hash.hex()]}: {run_line(r, self.s.tsc, self.s.hz)}')
-        missing['no longer or never in the store'] = made - sum(r.number <= made for r in every)
+        missing['no longer or never in the store'] = made - len(every)
         self.out(f'saved records={len(wanted)} of={made} files={sum(name.endswith(".bin") for name in files.values())} '
                  f'list={os.path.basename(path)} folder={folder}')
         state = self.still(state)  # it can have gone on, or ended, since

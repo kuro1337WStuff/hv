@@ -406,6 +406,18 @@ class HvOrderTest(unittest.TestCase):
         board.runs, board.pages = [run(1, a, 1)], {1: a}
         fails(board, 'all behind its end: too much time')
         self.assertIn('saved without the 3 records made meanwhile: they are for the next `save`', self.lines)
+        # The process makes one while the list is read, which is in the list, and two behind that.
+        class Grows(Board):
+            def _answer(self, kind, words):
+                if kind == h.CAUGHT:
+                    self.runs, self.track[6] = [run(1, a, 1), run(2, b, 2)], 4
+                return super()._answer(kind, words)
+        board = Grows()
+        board.runs, board.pages = [run(1, a, 1)], {1: a, 2: b}
+        with tempfile.TemporaryDirectory() as folder:
+            save(board, folder)
+            self.assertEqual(self.lines, [f'saved records=2 of=2 files=2 list=caught-1.txt folder={folder}',
+                                          'saved without the 2 records made meanwhile: they are for the next `save`'])
         # Another tracking has begun, before the records or behind them.
         for kind, why in ((h.TRACKING, 'the records of the one before are gone'), (h.COPY, 'What the list of tracking 1 does not have is gone')):
             class Another(Board):
