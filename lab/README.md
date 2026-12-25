@@ -856,7 +856,7 @@ Host control, from a `vcvars64` prompt: `python -B lab\tests\smp_stress_replay.p
 
 A `PASS` says that every call was hit exactly once and that the same calls cost next to no exits before the site was armed and after it was disarmed. It does not say that a program in the guest cannot find the breakpoint: this one looks for no trace of it.
 
-### Orders by the serial port (`hvorder.py`, `hvcalls.exe`)
+### Orders by the serial port (`hvorder.py`, `hvcalls.exe`, `hvlayers.exe`)
 
 `firmware\build.cmd inplace serial` builds `build\hv-inplace-serial.iso`, an in-place image that takes its orders from a second machine by the serial port and none from the guest. `lab\hvorder.py` is the other end and needs nothing but Python: it finds the process of a program, sets and removes breakpoints, prints their records, and reads registers and memory. `python lab\hvorder.py --help` has the commands, `firmware\ip_order.h` the bytes on the line and how long an answer takes.
 
@@ -866,11 +866,21 @@ python lab\hvorder.py COM3 --log hv.log "find hvcalls.exe" "arm hvcalls.exe!targ
 
 `watch PROCESS` gives one process nested page tables of its own. A breakpoint that is then set with `arm --view` exists in that process only: other processes that run the same code cause no exit there. `watching` says how often processors have changed to those tables and back, `unwatch` ends the watch and takes the breakpoints set with `--view` down. End it when the program has ended, because its page table can become that of another process.
 
+`track` copies each page of the watched process before its first instruction runs, and again each time the page was written and runs once more, so the layers of a packed program can be read one by one. `caught` lists what was copied, `save FOLDER` writes the copies into files and says what is missing, `untrack` ends it.
+
+```
+python lab\hvorder.py COM3 --log hv.log "find sample.exe" "watch sample.exe" track "sleep 60" tracking "save layers"
+```
+
+What it does not see: what a device writes (DMA) into a page that has run, and a content that is written, run and wiped while the page is open for an instruction that writes into its own page. A program can ask its system for such a write of a device on purpose, and neither `tracking` nor `save` names a page because of it. Code at CPL 0, that of a driver for example, is counted (`kernel=`) and not copied. A page that ran at CPL 0 first and then in the process has no copy either, if it was not written between, or only while it was open for that code at CPL 0. The store has 512 pages, and what came into a page while that was open gets half of them at most. When the store is full the first ones stay, with `track --last` the last ones. `tracking` and `save` name each page that was open, that has a record which the store does not have, or that cannot be copied. The tables behind it are bounded for all trackings together: when `tracking` says `no more tables`, only a new start of that machine helps. `firmware\ip_track.h` has the rules and the bounds.
+
 The hypervisor listens from the start, so `hvorder.py` can come and go. The price is at most two exits for each interrupt of processor 0, all the time; what that costs Windows has not been measured. With the end of `hvorder.py`, or 20 s after its last order, the sites and the watch are gone; `leave --keep` leaves them for a while without a session. `quiet` ends the listening and with it these exits. After that a knock is heard only at an exit that comes anyway, and a Windows with nothing to do makes next to none: only a new start of that machine brings the listening back for certain.
 
 The port has to be one that carries bytes both ways: a serial cable, `tcp:host:port`, or the named pipe of a virtual machine. A virtual port that writes to a file only shows the log.
 
 `lab\guest\build_hvcalls.cmd` builds `build\hvcalls.exe` for a test in Windows. It gives no order and knows of no hypervisor: it calls one exported function with consecutive numbers and prints how many calls it has made. The hits of a site at `target`, less the interrupted ones, have to be the calls since it was armed, and RCX in the records has to count up.
+
+`lab\guest\build_hvlayers.cmd` builds `build\hvlayers.exe` for a test of `track` in Windows. It unpacks two layers of code again and again, runs them and wipes them. `hvlayers.exe --seed N --write PREFIX` writes the same two layers into files on any PC, and the files of `save` have to be equal to them byte for byte.
 
 ### Windows program that uses the debug facilities (`userprobe.exe`)
 

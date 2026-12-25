@@ -56,6 +56,8 @@
  *                PROCESS and SECOND are its top tables, PAGES the tables that all watches have taken.
  *                The first 32, then each whose number N is a power of two, and every end that is not
  *                by ORDER
+ *   HV:IP:TRACK:ON, HV:IP:TRACK:OFF=<why>
+ *                pages that are written and then run are copied from here on, or no longer: ip_tracking.h
  *   HV:IP:SESSION:ON, HV:IP:SESSION:OFF=<why>
  *                the PC has begun a session by the serial port (ip_order.h), and it is over. The
  *                number is that of the knock; the first 32, then each power of two. OFF alone:
@@ -101,11 +103,15 @@
 #if HV_VIEWS
 #include "ip_view.h"
 #endif
+#if HV_TRACKS
+#include "hv_sha256.h"
+#include "ip_listen.h"
+#include "ip_track_map.h"
+#endif
 #if HV_WIRE
 #include "ip_orders.h"
 #endif
 #if HV_IP_ORDERS
-#include "ip_listen.h"
 #include "ip_order.h"
 #endif
 #include "stock_smp_ipi.h" /* stock_smp_vmcb_init_state, stock_smp_vmcb_sipi_state */
@@ -168,6 +174,10 @@ typedef struct {
 #if HV_VIEWS
     IpViewCpu view;
 #endif
+#if HV_TRACKS
+    IpListen listen;       /**< what its VMCB waits for: ip_track_enter() */
+    IpTrackCpu track;
+#endif
     char line[IpLineMost]; /**< goes to the log as a whole, so that no two lines mix */
 } IpCpu;
 _Static_assert(offsetof(IpCpu, gdt) % 0x1000 == 0 && offsetof(IpCpu, bank) % 16 == 0 && offsetof(IpCpu, stack) % 0x1000 == 0,
@@ -225,10 +235,14 @@ typedef struct {
     IpView view;                   /**< changed with the gate of the map closed */
     volatile long watch_lines;     /**< of ip_watch(), with those that were not printed */
 #endif
+#if HV_TRACKS
+    IpTrack *track;                /**< in the block; changed with the lock of the map held */
+    volatile long track_lines;     /**< of ip_track_line(), with those that were not printed */
+#endif
 #if HV_IP_ORDERS /* ip_serial.h; processor 0 only */
     IpSerialLine line;
     IpSerialList met;
-    IpListen listen;               /**< what its VMCB waits for */
+    uint8_t hears;                 /**< processor 0 exits at its interrupts for the port */
     uint32_t window;               /**< of the answer to Hello */
     uint32_t knocks;
     uint64_t look;                 /**< TSC: not before this, while nobody has knocked */
@@ -252,6 +266,14 @@ typedef struct {
 } IpHv;
 _Static_assert(offsetof(IpHv, block) % 0x1000 == 0, "pages are whole");
 #define IP_HV_BYTES ((sizeof(IpHv) + 0xfff) & ~(size_t)0xfff)
+/** What the tracking needs in the block: its record, and nested tables beside those of ip_map_pages(). */
+#if HV_TRACKS
+#define IP_TRACK_BYTES ((sizeof(IpTrack) + 0xfff) & ~(size_t)0xfff)
+#define IP_TRACK_TABLES ((uint32_t)IpTrackTables)
+#else
+#define IP_TRACK_BYTES ((size_t)0)
+#define IP_TRACK_TABLES 0u
+#endif
 
 static IpHv *ip_hv;       /* in the block; set before the copy is made */
 static IpLog ip_log;      /* numbers only, so the copy starts with the text so far */
@@ -541,6 +563,9 @@ static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }
 #include "ip_breakpoint.h"
 #endif
 #include "ip_processors.h"
+#if HV_TRACKS
+#include "ip_tracking.h"
+#endif
 #if HV_VIEWS
 #include "ip_watch.h"
 #endif
@@ -614,6 +639,9 @@ static int ip_start_other(IpCpu *c)
 #if HV_VIEWS
     /* CR3 is another one now, and nobody has written it. The flush is below. */
     if (c->view.in) ip_view_set(c->vmcb, &ip_hv->map, &ip_hv->view, &c->view, 0);
+#endif
+#if HV_TRACKS
+    ip_listen_set(c->vmcb, &c->listen, IpListenNo); /* ip_enter() begins it anew if it is needed */
 #endif
     /* An INIT inside the guest's NMI handler leaves it set, and ip_smp_fresh() has forgotten
      * the handler: the exit at the next IRET would come again and again. */
@@ -788,7 +816,7 @@ static int ip_exit_call(IpCpu *c)
         return 1;
     }
 #endif
-#if HV_IP_VIEW
+#if HV_IP_VIEW || HV_IP_TRACK
     case IpCallWatch: {
         const uint64_t top[IpViewTops] = {part[0], part[1]};
         const char *why = ip_watch(c, part[0] ? top : 0, IpViewOverOrder);
@@ -799,6 +827,19 @@ static int ip_exit_call(IpCpu *c)
         if (part[0] >= sizeof c->view.seen / 8) return 0;
         ip_vmcb_put64(c->vmcb, 0x5f8, ((const uint64_t *)&c->view.seen)[part[0]]);
         return 1;
+#endif
+#if HV_IP_TRACK
+    case IpCallTrack: {
+        const char *why = ip_track_order(c, part[0]);
+        if (why) ip_stop(why);
+        return 1;
+    }
+    case IpCallTold: {
+        uint64_t value;
+        if (!ip_track_word(hv->track, (IpTrackTell)part[0], part[1], part[2], &value)) value = ~UINT64_C(0);
+        ip_vmcb_put64(c->vmcb, 0x5f8, value);
+        return 1;
+    }
 #endif
 #if HV_IP_ORDERS >= 2
     case IpCallPort: {
@@ -1064,7 +1105,8 @@ static const char *ip_resume(IpCpu *c)
  * store came by a translation from before the opening, and is carried out in the same way; the
  * flush ends that translation.
  * With HV_VIEWS the page of a watched top table comes first: the processor goes on in the other
- * root, and an event whose delivery has walked that table is delivered again.
+ * root, and an event whose delivery has walked that table is delivered again. Before that, with
+ * HV_TRACKS, the pages of ip_tracking.h: also there an event is delivered again.
  * @return also "VIEW FAULT IN W": the root that has just been loaded lets the access through, and the
  *         processor still has the translation of the one before, though ip_view_gate() saw the flush;
  *         "NESTED FAULT": at any other page; and before all of these "EXIT DURING DELIVERY":
@@ -1081,6 +1123,10 @@ static const char *ip_exit_store(IpCpu *c)
         const char *gone = ip_arm(c, 0, 0);
         return gone ? gone : ip_resume(c);
     }
+#endif
+#if HV_TRACKS
+    const char *tracked;
+    if (ip_track_exit(c, &tracked)) return tracked;
 #endif
 #if HV_VIEWS
     switch (ip_view_fault(c->vmcb, &hv->map, &hv->view, &c->view)) {
@@ -1203,11 +1249,13 @@ static const char *ip_exit_one(IpCpu *c, uint32_t nmis)
     uint8_t *v = c->vmcb;
     const uint64_t code = ip_vmcb64(v, 0x070), info1 = ip_vmcb64(v, 0x078), next = ip_vmcb64(v, 0x0c8);
     const char *why;
-#if HV_IP_ORDERS
+#if HV_TRACKS
     /* Before the exits of a hit, which has the same 60h: ip_listen_entry() has seen to it that one
      * exit does for both. */
-    if (!c->index && ip_listen_exit(v, &ip_hv->listen, code)) {
-        ++ip_hv->heard.listened;
+    if (ip_listen_exit(v, &c->listen, code)) {
+#if HV_IP_ORDERS
+        if (!c->index && hv->hears) ++ip_hv->heard.listened;
+#endif
         return ip_resume(c);
     }
 #endif
@@ -1320,6 +1368,9 @@ int IpExit(IpStart *start)
      * made the exit. */
     const char *why = c->sx ? 0 : ip_exit_one(c, nmis);
     if (why) ip_stop(why);
+#if HV_TRACKS
+    ip_track_look(c);
+#endif
 #if HV_IP_ORDERS
     if (!c->index) ip_serial_look(c);
 #endif
