@@ -560,6 +560,9 @@ class LinkTest(Made):
         path.write_text(good % free, encoding='ascii', newline='')
         with contextlib.closing(h.open_link(f'link:{path}')) as link:
             self.assertEqual((link.hypervisor, link.socket.getsockname()), (('127.0.0.1', 51000), ('127.0.0.1', free)))
+            with contextlib.redirect_stderr(io.StringIO()):  # the port is another program's, and so is the folder
+                self.assertEqual(h.main([f'link:{path}', '--state', self.place, '--wait', '0', '--log', os.devnull, 'state']), 2)
+            self.assertFalse(os.path.exists(self.place))
         for old, new, why in (('port 51000', 'port 0', 'port 0'), ('port 51000', 'port 70000', 'port 70000'), ('pc 127.0.0.1', '', 'pc is missing'),
                               ('port 51000', '', 'port is missing'), ('hypervisor 127.0.0.1', 'hypervisor test-pc', 'test-pc'),
                               ('port 51000', 'port', 'not a port'), ('# a cable', '# für', 'ascii')):
@@ -589,9 +592,16 @@ class LinkTest(Made):
         session = self.session(line)
         session.begin(5)
         line.guest.parts = [part(1, 0x10000, 0xD9000)]  # 201 pages
-        h.Analyst(session, lines.append).do(f'copy {PROCESS:#x} 0x10000..0xd9000 "{os.path.join(self.folder, "copy")}"')
+        folder = os.path.join(self.folder, 'copy')
+        analyst, copy = h.Analyst(session, lines.append), f'copy {PROCESS:#x} 0x10000..0xd9000 "{folder}"'
+        analyst.do(copy)
         self.assertEqual([x for x in lines if 'to fetch' in x], ['part 1: 200 pages to fetch, about 2.0 minutes'])
+        self.assertEqual([x for x in lines if ' of 201 pages' in x], ['part 1: 101 of 201 pages', 'part 1: 201 of 201 pages'])  # one a minute
         self.assertTrue(any('copied parts=1 pages=201' in x for x in lines))
+        os.truncate(os.path.join(folder, 'part-1.bin'), 101 * h.PAGE)  # the pages that are there took no time now
+        lines.clear()
+        analyst.do(copy)
+        self.assertEqual([x for x in lines if 'to fetch' in x], ['part 1: 99 pages to fetch, about 1.0 minutes'])
 
     # ---- answers ----
     def test_answer_in_pieces(self):
