@@ -182,6 +182,7 @@ static void unit_write(uint32_t at, uint64_t value)
         const uint64_t was = unit.control;
         unit.control = value;
         unit.ons += value & 1;
+        if (was & 1 && !(value & 1)) breaks("switched off"); /* everything passes until it is on again (p. 49) */
         if (value & 0x1000 && value & 1 && !(was & 0x1000 && was & 1)) unit.status |= 0x10 & ~unit.still;
         if (!(value & 0x1000)) unit.status &= ~UINT64_C(0x10);
         if ((value & 5) == 5 && !(was & 4)) {
