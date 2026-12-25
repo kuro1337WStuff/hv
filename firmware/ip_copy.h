@@ -219,7 +219,7 @@ static inline void ip_copy_shut(const IpCopyWalk *w, IpCopyRecord *r)
     r->linear = w->linear;
     r->frame = l->at.at;
     r->entry = l->entry;
-    r->pages = w->deep ? ip_copy_rest(w, span) : w->left;
+    r->pages = ip_copy_rest(w, span);
     r->copy = 0;
     r->what = IpCopyRefused;
     r->rights = l->rights;

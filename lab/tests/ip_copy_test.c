@@ -127,6 +127,9 @@ static int check_large(void)
     memory[3][I2 + 1] = 0x400000e6; /* not present: one record for its 2 MiB, or for what was asked for of them */
     CHECK(!copy(0x1000, LARGE + 0x5000, LARGE + 0x8000, ALL) && same(1, LARGE + 0x5000, 0, 0x400000e6, 3, 0, IpCopyAbsent, 0, 21));
     CHECK(!copy(0x1000, LARGE, LOWER, ALL) && same(1, LARGE, 0, 0x400000e6, 512, 0, IpCopyAbsent, 0, 21));
+    memory[3][I2 + 2] = 0x406000e7; /* from the middle of it into the next one, which is there */
+    CHECK(!copy(0x1000, LARGE + 0x1fe000, LARGE + 0x201000, ALL) && store.told.records == 2);
+    CHECK(same(1, LARGE + 0x1fe000, 0, 0x400000e6, 2, 0, IpCopyAbsent, 0, 21) && same(2, LARGE + 0x200000, 0x40600000, 0x406000e7, 1, 1, IpCopyKept, 7, 21));
     return 0;
 }
 /** A table that cannot be read. */
