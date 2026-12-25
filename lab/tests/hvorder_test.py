@@ -407,7 +407,7 @@ class HvOrderTest(unittest.TestCase):
         fails(board, 'all behind its end: too much time')
         self.assertIn('saved without the 3 records made meanwhile: they are for the next `save`', self.lines)
         # Another tracking has begun, before the records or behind them.
-        for kind in (h.TRACKING, h.COPY):
+        for kind, why in ((h.TRACKING, 'the records of the one before are gone'), (h.COPY, 'What the list of tracking 1 does not have is gone')):
             class Another(Board):
                 def _answer(self, asked, words):
                     got = super()._answer(asked, words)
@@ -418,8 +418,10 @@ class HvOrderTest(unittest.TestCase):
                     return got
             board = Another()
             board.runs, board.pages = [run(1, a, 1)], {1: a}
-            with tempfile.TemporaryDirectory() as folder, self.assertRaisesRegex(h.Refused, 'another tracking has begun'):
-                save(board, folder)
+            with tempfile.TemporaryDirectory() as folder:
+                with self.assertRaisesRegex(h.Refused, why):
+                    save(board, folder)
+                self.assertEqual(os.path.exists(os.path.join(folder, 'caught-1.txt')), kind == h.COPY)
         # A copy that is not what its record says is not written.
         board = Board()
         board.runs, board.pages = [run(1, a, 1)], {1: d}
