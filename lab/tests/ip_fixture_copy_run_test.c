@@ -152,43 +152,49 @@ static uint64_t load(uint64_t top, uint64_t at, unsigned bytes)
     return v;
 }
 static void save(uint64_t top, uint64_t at, uint64_t v, unsigned bytes) { for (unsigned i = 0; i < bytes; ++i) *mem(top, at + i) = (uint8_t)(v >> 8 * i); }
-/** An interrupt, if one waits and may come. */
-static void interrupt(Cpu *me)
+/** An interrupt, if one waits and may come. @return 1: it came. */
+static int interrupt(Cpu *me)
 {
     timer(me);
-    if (!me->lets || !me->waits) return;
+    if (!me->lets || !me->waits) return 0;
     me->waits = 0;
     DlTrap *t = (DlTrap *)((uint8_t *)me->head + DlOtherAt + 0x1000 - sizeof(DlTrap)); /* it finds its processor by it */
     t->vector = DlVector;
     dl_trap(t);
+    return 1;
 }
 static void run(Cpu *me, uint64_t rip)
 {
     const uint64_t top = me->cr3;
-    uint64_t rax = 0, rcx = 0;
+    uint64_t reg[8] = {0}; /* RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI */
     int zero = 0, shadow = 0;
     for (unsigned n = 0; n < 200000000; ++n) {
         ++mc.tsc;
-        if (!shadow) interrupt(me);
+        /* The gates of ip_fixture_delivery.asm save nothing, and a C function may leave anything in these. */
+        if (!shadow && interrupt(me)) reg[0] = reg[1] = reg[2] = 0x5a5a5a5a;
         shadow = 0;
         if (!(++me->turns % Between)) others();
         const uint8_t *p = mem(top, rip);
         uint8_t *const block = (uint8_t *)me->head;
+        const int wide = p[0] == 0x48;
+        const uint8_t op = p[wide], form = p[wide + 1];
+        const unsigned r = form >> 3 & 7, m = form & 7;
+        const int is_near = (form & 0xc7) == 5, direct = form >> 6 == 3; /* [RIP + disp32]; a register */
         int32_t disp;
 #define IS(text) (!memcmp(p, text, sizeof text - 1))
 #define NEAR(at, size) (memcpy(&disp, p + (at), 4), rip += (size), rip + disp)
 #define PLACE(at) (memcpy(&disp, p + (at), 4), block + disp)
         if (IS("\xcd")) { if (p[1] != DlEnd) lost("another interrupt"); return; }
-        else if (IS("\xb8")) { rax = (uint32_t)load(top, rip + 1, 4); rip += 5; }
-        else if (IS("\x87\x05")) { const uint64_t at = NEAR(2, 6), was = load(top, at, 4); save(top, at, rax, 4); rax = was; }
-        else if (IS("\x85\xc0")) { zero = !(uint32_t)rax; rip += 2; }
-        else if (IS("\x8b\x05")) rax = load(top, NEAR(2, 6), 4);
-        else if (IS("\xff\xc0")) { rax = (uint32_t)(rax + 1); rip += 2; }
-        else if (IS("\x89\x05")) save(top, NEAR(2, 6), rax, 4);
-        else if (IS("\x89\xc1")) { rcx = (uint32_t)rax; rip += 2; }
-        else if (IS("\x48\xc1\xe1\x20")) { rcx <<= 32; rip += 4; }
-        else if (IS("\x48\x09\xc1")) { rcx |= rax; rip += 3; }
-        else if (IS("\x48\x89\x0d")) save(top, NEAR(3, 7), rcx, 8);
+        else if (!wide && (op & 0xf8) == 0xb8) { reg[op & 7] = (uint32_t)load(top, rip + 1, 4); rip += 5; }
+        else if (!wide && op == 0x87 && is_near) { const uint64_t at = NEAR(2, 6), was = load(top, at, 4); save(top, at, reg[r], 4); reg[r] = was; }
+        else if (!wide && op == 0x85 && direct && r == m) { zero = !(uint32_t)reg[r]; rip += 2; }
+        else if (!wide && op == 0x8b && is_near) reg[r] = load(top, NEAR(2, 6), 4);
+        else if (!wide && op == 0xff && direct && !r) { reg[m] = (uint32_t)(reg[m] + 1); rip += 2; }
+        else if (!wide && op == 0x89 && is_near) save(top, NEAR(2, 6), reg[r], 4);
+        else if (!wide && op == 0x89 && direct) { reg[m] = (uint32_t)reg[r]; rip += 2; }
+        else if (wide && op == 0xc1 && direct && r == 4) { reg[m] <<= p[3]; rip += 4; }
+        else if (wide && op == 0x09 && direct) { reg[m] |= reg[r]; rip += 3; }
+        else if (wide && op == 0x89 && is_near) save(top, NEAR(3, 7), reg[r], 8);
         else if (IS("\x48\x81\x35")) {
             const uint32_t with = (uint32_t)load(top, rip + 7, 4);
             const uint64_t at = NEAR(3, 11);

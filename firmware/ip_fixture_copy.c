@@ -219,19 +219,22 @@ static void check_equal(const char *name, int sleep)
             c->seen = did;
         }
     }
-    if (!sleep || cpus > 2) judge(co_busy(changed), changed, last); /* else nobody runs the program */
-    for (uint32_t i = 1; i < cpus; ++i) { /* each interrupt has asked for the next one: with one lost there is no other */
-        const uint64_t was = cpu_of(i)->ticks, ran = cpu_of(i)->ran;
-        const char *why = co_busy(ran);
-        if (why) fail(i, why, ran, was);
-        if (ran < least) least = ran;
-        for (const uint64_t start = ask(IpAskClock); cpu_of(i)->ticks - was < CoTicks; wait_us(50))
-            if (ask(IpAskClock) - start > ms(1000)) fail(i, "COPY TICK LOST", was, cpu_of(i)->ticks);
+    for (uint32_t i = 1; i < cpus; ++i) {
         ticks += cpu_of(i)->ticks;
+        if (cpu_of(i)->ran < least) least = cpu_of(i)->ran;
     }
-    finish();
+    /* Before the verdicts: a processor that does not come back and a program that stands still look alike in CHANGED. */
     ip_say("IP:COPY:"); ip_say(name); field(":COPIES=", CoCopies); field(":CHANGED=", changed); field(":RAN=", least);
     field(":TICKS=", ticks); ip_say("\r\n");
+    if (!sleep || cpus > 2) judge(co_busy(changed), changed, last); /* else nobody runs the program */
+    for (uint32_t i = 1; i < cpus; ++i) { /* each interrupt has asked for the next one: with one lost there is no other */
+        const uint64_t was = cpu_of(i)->ticks;
+        const char *why = co_busy(cpu_of(i)->ran);
+        if (why) fail(i, why, cpu_of(i)->ran, was);
+        for (const uint64_t start = ask(IpAskClock); cpu_of(i)->ticks - was < CoTicks; wait_us(50))
+            if (ask(IpAskClock) - start > ms(1000)) fail(i, "COPY TICK LOST", was, cpu_of(i)->ticks);
+    }
+    finish();
 }
 
 /** Start the last processor out of dl_main() once more, as dl_start() does, with a copy behind each message. */

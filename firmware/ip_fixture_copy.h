@@ -139,26 +139,29 @@ static inline volatile uint8_t *co_near(const uint8_t *page, volatile uint8_t *t
 {
     return co_put(to, 0x1000 * (uint64_t)at + in - ((uint64_t)(to - page) + 4 + behind), 4);
 }
-/** again: mov eax, 1; xchg [lock], eax; test eax, eax; jnz look; mov eax, [count]; inc eax; mov [count], eax;
- * mov ecx, eax; shl rcx, 32; or rcx, rax; mov [the last four bytes of CoAtFirst and the first of CoAtNext], rcx;
+/** again: mov esi, 1; xchg [lock], esi; test esi, esi; jnz look; mov esi, [count]; inc esi; mov [count], esi;
+ * mov edi, esi; shl rdi, 32; or rdi, rsi; mov [the last four bytes of CoAtFirst and the first of CoAtNext], rdi;
  * xor qword [the entry of CoAtFlip], turn; mov dword [lock], 0; inc qword [rbx+passes];
  * look: cmp dword [rbx+leave], 0; jz again; int DlEnd.
  * With `leave` set from the start it is one turn, if nobody else has the lock.
+ * An interrupt can come behind each instruction, and its gate saves nothing (ip_fixture_delivery.asm): only
+ * registers that a function call keeps. With another one a lock that was taken could look like one that was
+ * not, and would stay shut for good.
  * @param turn the bits in which the two frames of CoAtFlip differ. */
 static inline void co_program(uint8_t *page, const CoPlaces *in, uint32_t turn)
 {
     volatile uint8_t *to = page, *skip, *again;
-    to = co_put(to, 0x1b8, 5);
-    to = co_near(page, co_put(to, 0x0587, 2), CoAtShared, CoLockAt, 0);
-    to = co_put(to, 0x75c085, 3);
+    to = co_put(to, 0x1be, 5);
+    to = co_near(page, co_put(to, 0x3587, 2), CoAtShared, CoLockAt, 0);
+    to = co_put(to, 0x75f685, 3);
     skip = to++;
-    to = co_near(page, co_put(to, 0x058b, 2), CoAtShared, CoCountAt, 0);
-    to = co_put(to, 0xc0ff, 2);
-    to = co_near(page, co_put(to, 0x0589, 2), CoAtShared, CoCountAt, 0);
-    to = co_put(to, 0xc189, 2);
-    to = co_put(to, 0x20e1c148, 4);
-    to = co_put(to, 0xc10948, 3);
-    to = co_near(page, co_put(to, 0x0d8948, 3), CoAtFirst, 0xffc, 0);
+    to = co_near(page, co_put(to, 0x358b, 2), CoAtShared, CoCountAt, 0);
+    to = co_put(to, 0xc6ff, 2);
+    to = co_near(page, co_put(to, 0x3589, 2), CoAtShared, CoCountAt, 0);
+    to = co_put(to, 0xf789, 2);
+    to = co_put(to, 0x20e7c148, 4);
+    to = co_put(to, 0xf70948, 3);
+    to = co_near(page, co_put(to, 0x3d8948, 3), CoAtFirst, 0xffc, 0);
     to = co_near(page, co_put(to, 0x358148, 3), CoAtLeaf, 8 * CoAtFlip, 4);
     to = co_put(to, turn, 4);
     to = co_near(page, co_put(to, 0x05c7, 2), CoAtShared, CoLockAt, 4);

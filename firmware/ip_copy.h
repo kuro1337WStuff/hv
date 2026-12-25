@@ -15,11 +15,10 @@
  * Before it comes the time until all are out, most often far less; it has the bound of every closing
  * (IP_WAIT_KICK, KICK LOST). Each copy tells both. Nothing here runs, and nothing exits, unless it is ordered.
  *
- * How often. A bound for one hold is none for a stream of them: a processor needs time to come into the guest
- * again, and with the next hold right behind the last one it gets nothing done (observed on VMware nested SVM
- * with four processors). So behind a hold the gate stays open for as long as the hold was, with its closing,
- * and for IP_COPY_PAUSE at least. An order before that is refused (ip_copy_soon) and holds nobody. However many
- * copies are ordered, and by whatever carrier, they take at most half of the machine's time. That is a rule for
+ * How often. A bound for one hold is none for a stream of them: with each hold right behind the last one the
+ * guest would have next to no time. So behind a hold the gate stays open for as long as the hold was, with its
+ * closing, and for IP_COPY_PAUSE at least. An order before that is refused (ip_copy_soon) and holds nobody. However
+ * many copies are ordered, and by whatever carrier, they take at most half of the machine's time. That is a rule for
  * copies only. Other orders close the gate as well, for registers, a site or a watch, each for a short work, and
  * nothing but the speed of the line keeps them apart.
  *
