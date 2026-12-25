@@ -144,6 +144,7 @@ _Static_assert(sizeof(IpNetPlace) == 16 && !(IpNetPlaces % 8) && !(IpNetBuffer %
 
 /* Registers. Those behind 12000h are a window to the chip's firmware: 12xxxh the host writes, 13xxxh it reads. */
 enum {
+    IpNetRevision = 0x001c,   /**< of the chip; o:137, only printed */
     IpNetFpga = 0x00f4,       /**< o:138 */
     IpNetTableOwner = 0x03ac, /**< semaphore 3: a read that gives 1 has taken it, a written 1 gives it back (o:3955) */
     IpNetCommit = 0x0e00, IpNetAck = 0x0e04, /**< o:426, h2:57 */

@@ -204,12 +204,12 @@ static uint32_t chip_read(uint32_t at)
     case oTurn: { /* o:1947: now and then the window changes while somebody reads it */
         const uint32_t turn = ++chip.turns;
         if (chip.turning) return turn;            /* it is never whole */
-        if (turn % 5 == 1) return 0x00070006;     /* the firmware writes */
-        if (turn % 5 == 2) return 0x00060006;     /* the state before, */
+        if (turn % 7 == 1 || turn % 7 == 2) return 0x00070006; /* the firmware writes, for two readings */
+        if (turn % 7 == 3) return 0x00060006;     /* the state before, */
         return 0x00070007;                        /* and this one behind the same reading */
     }
     /* The words of the window as they are while the count moves: only a reading between two equal counts is good. */
-    case oVersion: case oInterface: case oLimits: return chip.turns % 5 == 2 || chip.turns % 5 == 1 ? 0xeeeeeeee : reg(at);
+    case oVersion: case oInterface: case oLimits: return chip.turns % 7 - 1 < 3 ? 0xeeeeeeee : reg(at);
     case oLink: {
         uint32_t best = 0;
         const uint32_t speeds = chip.options >> 8 & chip.partner & 0xff;
@@ -217,7 +217,8 @@ static uint32_t chip_read(uint32_t at)
         static const uint8_t rate[8] = {1, 2, 3, 4, 4, 5, 5, 6};
         for (unsigned i = 0; i < 8; ++i)
             if (speeds >> i & 1) best = rate[i];
-        return chip.cable && chip.options & 1 && best ? best << 4 | 1 << 11 | 1 : 0;
+        /* Without a link the last rate may stay: iPXE asks for the state as well (i:207), the BSDs for the rate alone. */
+        return chip.cable && chip.options & 1 && best ? best << 4 | 1 << 11 | 1 : 3 << 4;
     }
     default: break;
     }
@@ -270,6 +271,11 @@ static void chip_write(uint32_t at, uint32_t value)
             RULE(rings.in[i].at == (uint64_t)(uintptr_t)rings.get[i] && !rings.in[i].rest, "a tail before its descriptor");
             chip.knows = 1;
         }
+        break;
+    case oOut + 0x10: /* the chip may fetch every place in front of the tail at once */
+        if (!(reg(oOut + 8) & On)) break;
+        for (uint32_t i = reg(at); i != value; i = (i + 1) % IpNetPlaces)
+            RULE(rings.out[i].at == (uint64_t)(uintptr_t)rings.put[i] && !(rings.out[i].rest >> 20 & 1), "a tail before its frame");
         break;
     case oIn + 0xc: case oOut + 0xc: RULE(0, "a head belongs to the chip"); return;
     default: break;
@@ -370,7 +376,7 @@ static void left_by_firmware(void)
     chip.reg[oBoot / 4] = On | 1 << 24;
     chip.reg[oStoreIn / 4] = 0x111;
     chip.reg[oStoreOut / 4] = 0x25;
-    for (unsigned i = 0; i < 8; ++i) {
+    for (unsigned i = 0; i < 32; ++i) {
         chip.reg[(oIn + 0x20 * i) / 4] = chip.reg[(oOut + 0x40 * i) / 4] = 0x1000 * (i + 1);
         chip.reg[(oIn + 0x20 * i + 8) / 4] = On | 0x30000200;
         chip.reg[(oOut + 0x40 * i + 8) / 4] = On | 0x200;
@@ -450,6 +456,9 @@ static void test_start(void)
     CHECK(!start(&n) && !ip_net_stop(&n));
     left_by_firmware(); /* nobody had started it */
     chip.config[1] = 0x00100000;
+    CHECK(!start(&n) && !ip_net_stop(&n));
+    left_by_firmware(); /* an old request for firmware, from before this boot */
+    chip.reg[oAsk / 4] = 1;
     CHECK(!start(&n) && !ip_net_stop(&n));
     left_by_firmware(); /* its boot switches something on again */
     chip.boot_leaves = 1;
@@ -535,7 +544,7 @@ static void test_receive(void)
     }
     for (unsigned round = 0; round < 3; ++round) { /* a full ring: one place is the chip's no more, and nothing is lost but that */
         unsigned put = 0, took = 0;
-        while (chip_hears(made(frame, own, 100, put), 100, 0)) ++put;
+        while (put < 1000 && chip_hears(made(frame, own, 100, put), 100, 0)) ++put;
         CHECK(put == IpNetPlaces - 1);
         for (const uint8_t *got; (got = ip_net_take(&n, &bytes)) != 0; ++took) {
             CHECK(bytes == 100 && !memcmp(got, made(frame, own, 100, took), 100));
@@ -558,7 +567,7 @@ static void test_receive(void)
     CHECK(got && bytes == 200 && !memcmp(got, frame, 200));
     CHECK(n.errors == 2 && n.lengths == 3 && n.spans == 1);
     ip_net_taken(&n);
-    while (chip_place(frame, 200, 7, 0)) {} /* nothing but bad ones: it comes back */
+    for (unsigned i = 0; i < 1000 && chip_place(frame, 200, 7, 0); ++i) {} /* nothing but bad ones: it comes back */
     CHECK(!ip_net_take(&n, &bytes) && n.errors == 2 + IpNetPlaces - 1);
     CHECK(!ip_net_stop(&n));
     silent();
@@ -593,7 +602,7 @@ static void test_send(void)
     for (unsigned round = 0; round < 3; ++round) { /* a full ring, emptied in parts */
         unsigned put = 0;
         chip.wires = 0;
-        for (uint8_t *room; (room = ip_net_room(&n)) != 0; ++put) {
+        for (uint8_t *room; put < 1000 && (room = ip_net_room(&n)) != 0; ++put) {
             memcpy(room, made(frame, other, 300, put), 300);
             ip_net_send(&n, 300);
         }
