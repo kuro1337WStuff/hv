@@ -1525,6 +1525,8 @@ class Rules(unittest.TestCase):
         self.assertEqual(bits.pop('DiskCache'), '10')  # nor this one
         self.assertEqual(bits.pop('TripleFaultReset'), '11')  # nor this one
         self.assertEqual(bits.pop('NoWire'), '12')     # the same
+        self.assertEqual(bits.pop('Link'), '13')       # the same
+        self.assertEqual(bits.pop('LinkShared'), '14') # the same
         self.assertEqual([name.lower() for name, bit in sorted(bits.items(), key=lambda item: int(item[1]))],
                          list(COMPONENTS))
         script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')
