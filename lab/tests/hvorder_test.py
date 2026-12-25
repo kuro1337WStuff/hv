@@ -252,6 +252,50 @@ class HvOrderTest(unittest.TestCase):
         analyst.do('site 0')
         self.assertEqual(self.lines[-2], f'site watch ended id=4 process={PROCESS:#x} address={BASE + 0x1080:#x} cpl=3 hits=70000 view')
 
+    def test_sites_of_a_watch(self):
+        """`unwatch` takes the sites with --view down, as ordered, so `records` does not complain of them. If the
+        watch was over already, somebody else has ended it, and `records` has to say so. An ordinary site stays."""
+        class Sites(Board):
+            """Why each site is not up, by its number; the watch takes down those that Arm has marked for it."""
+            def __init__(self, over=False):
+                super().__init__()
+                self.why, self.marked, self.ident, self.over = [], [], 0, over
+
+            def _answer(self, kind, words):
+                if kind == h.ARM:  # in the first place that is not up
+                    site = next((n for n, why in enumerate(self.why) if why), len(self.why))
+                    self.why[site:site + 1], self.marked[site:site + 1] = [0], [words[2] >> 8]
+                    self.ident += 1
+                    return struct.pack('<2Q', site, self.ident)
+                if kind == h.UNWATCH:
+                    self.why = [5 if marked else why for marked, why in zip(self.marked, self.why)]
+                    if self.over:
+                        return 'VIEW NONE'
+                if kind == h.RECORD:
+                    return struct.pack('<Q', 0) + bytes(self.why).ljust(8, b'\0')
+                return super()._answer(kind, words)
+
+        arm = ('watch 0x5000', 'arm --view 0x1000 0x5000', 'arm 0x2000 0x5000', 'arm --view 0x3000 0x5000')
+        for over, kept in ((False, {1: 2}), (True, {0: 1, 1: 2, 2: 3})):
+            board = Sites(over)
+            analyst = h.Analyst(self.session(board), self.lines.append)
+            for command in arm:
+                analyst.do(command)
+            if over:
+                with self.assertRaisesRegex(h.Refused, 'VIEW NONE'):
+                    analyst.do('unwatch')
+                with self.assertRaisesRegex(h.Refused, 'site 0 is not up: watch ended; site 2 is not up: watch ended'):
+                    analyst.do('records')
+            else:
+                analyst.do('unwatch')
+                analyst.do('records')
+            self.assertEqual(analyst.sites, kept)
+        # Site 0 is armed again, now without --view. So the end of the next watch does not take it along.
+        board.over = False
+        for command in ('arm 0x4000 0x5000', 'watch 0x5000', 'unwatch', 'records'):
+            analyst.do(command)
+        self.assertEqual(analyst.sites, {0: 4, 1: 2})
+
     def test_fifo_is_switched_off(self):
         """Behind Hello the port keeps one byte of those that come together, whatever Hello has said."""
         class Shut(Board):
@@ -315,6 +359,29 @@ class HvOrderTest(unittest.TestCase):
             board = Board()
             board.down = down
             self.assertEqual(self.main(board, 'arm 0x1000 0x2000', 'leave --keep 0')[0], code)
+
+    def test_kept_watch_is_gone(self):
+        """Also without a site: lifted by writes from outside, or lost with a new start of that machine."""
+        class Meanwhile(Board):
+            def __init__(self, after):
+                super().__init__()
+                self.after = after
+
+            def _answer(self, kind, words):
+                if kind == h.RESUME:
+                    self.watch = self.after + (0,) * (23 - len(self.after))
+                return super()._answer(kind, words)
+
+        for after, want in (((5, 0, 0x5000), None), ((5, 2), 'refused leave: gone: the watch, too many writes from outside'),
+                            ((5, 3), 'refused leave: gone: the watch, session. That machine has started anew, or somebody else had a session'),
+                            ((), 'refused leave: gone: the watch. That machine has started anew, or somebody else had a session'),
+                            ((7, 0, 0x5000), 'refused leave: gone: the watch. That machine has started anew, or somebody else had a session')):
+            code, lines = self.main(Meanwhile(after), 'watch 0x5000', 'leave --keep 0')
+            self.assertEqual((code, lines[-1]), (1, want) if want else (0, 'session again exits=77'), after)
+        for before in ('unwatch', 'leave 0'):  # nothing is kept, and nothing is asked
+            board = Meanwhile(())
+            self.assertEqual(self.main(board, 'watch 0x5000', before, 'leave --keep 0')[0], 0, before)
+            self.assertNotIn((h.WATCHING,), board.done, before)
 
     def test_interrupted_before_the_answer_to_keep(self):
         """The hypervisor has kept the sites already, so a Bye alone would leave them armed."""

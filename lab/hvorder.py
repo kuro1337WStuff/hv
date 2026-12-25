@@ -16,7 +16,9 @@ standard input, one in a line, and the session is kept until its end.
     find FILE [SECONDS]        the process that executes this program; looks again until it is met.
                                Of several it takes the one met last, and names the others
     watch PROCESS [SECOND]     gives this process nested tables of its own, one process at a time. SECOND is
-                               its other top page table, if that system has two for a process
+                               its other top page table, if that system has two for a process. End it when the
+                               program has ended: its table can become that of another process, and then
+                               that one is watched
     unwatch | watching         ends that; its state: how often a processor went in and out, writes by
                                others to the table (outside=), and stray=, exits that show the process
                                running unwatched, which a page that is global in two processes can cause.
@@ -32,9 +34,10 @@ standard input, one in a line, and the session is kept until its end.
                                lost= counts from the start of that machine
     sleep SECONDS              keeps the session
     leave [--keep] SECONDS     ends it, reads only the log for that time, and knocks again. With --keep the
-                               sites go on hitting; 64 records wait, and the rest is counted as lost. If
-                               this program does not come back, they stay until the next one begins. Fails
-                               if they are gone, because that machine has started anew for example
+                               sites go on hitting; 64 records wait, and the rest is counted as lost. The
+                               watch stays too. If this program does not come back, they stay until the next
+                               one begins. Fails if they or the watch are gone, because that machine has
+                               started anew for example
     quiet                      ends it, and the listening too. The last command
 
 Numbers are hexadecimal with 0x, else decimal; a path with blanks needs double quotes. After `find FILE`
@@ -566,16 +569,30 @@ class Analyst:
         self.s, self.out = session, out
         self.programs = {}  # name: (Program, process, base)
         self.sites = {}  # armed in this session, with their IDs
+        self.viewed = set()  # those of them that are for the watched process only
+        self.watched = None  # the ID of the watch that this session has begun
 
     def show(self, kind, *order, address=0):
         if kind == DISARM:  # also a paused one, for which the hypervisor refuses it
-            self.sites.pop(order[0], None)
+            self.forget(order[0])
         body = self.s.ask(kind, *order)
         if kind in (ARM, AGAIN):
             site, ident = words(body)
             self.sites[site] = ident
+            if kind == ARM:
+                (self.viewed.add if order[2] & VIEW else self.viewed.discard)(site)
+        elif kind == WATCH:
+            self.watched, = words(body)
+        elif kind == UNWATCH:  # its sites went down with it, as ordered. Refused: somebody else has ended it, and
+            self.watched = None  # `records` tells what became of them
+            self.forget(*self.viewed)
         for line in show(kind, body, address, self.s.tsc, self.s.hz):
             self.out(line)
+
+    def forget(self, *sites):
+        for site in sites:
+            self.sites.pop(site, None)
+            self.viewed.discard(site)
 
     def number(self, text):
         for mark in '!+':
@@ -657,13 +674,15 @@ class Analyst:
             self.s.sleep(0.2)
 
     def leave(self, *rest):
-        """Nobody has a session for that time. The programs stay found, and with --keep the sites armed,
-        unless they are not there any more: Refused."""
+        """Nobody has a session for that time. The programs stay found, and with --keep the sites armed and
+        the process watched, unless they are not there any more: Refused."""
         keep = rest[0] == '--keep'
         seconds, = rest[keep:]
         self.s.bye(float(seconds), KEEP if keep else 0)
         if not keep:
             self.sites.clear()
+            self.viewed.clear()
+            self.watched = None
         self.s.begin(self.s.wait, RESUME if keep else HELLO)
         self.out(f'session again exits={self.s.exits}')
         gone = []
@@ -671,10 +690,16 @@ class Analyst:
             down, now = words(self.s.ask(SITE, site))[:2]
             if now != ident or down_name(down) == 'session':  # the Hello of somebody else leaves the ID
                 gone.append(site)
-        for site in gone:
-            del self.sites[site]
-        if gone:
-            raise Refused(f'leave: gone: site {", ".join(map(str, gone))}. That machine has started anew, or somebody else had a session')
+        self.forget(*gone)
+        lost = [f'site {", ".join(map(str, gone))}'] if gone else []
+        if self.watched:
+            now, over = words(self.s.ask(WATCHING))[:2]
+            if now != self.watched or over:
+                lost.append(f'the watch, {down_name(over, OVER)}' if now == self.watched else 'the watch')
+                self.watched = None
+        if lost:
+            why = '' if lost == [f'the watch, {OVER[2]}'] else '. That machine has started anew, or somebody else had a session'
+            raise Refused(f'leave: gone: {" and ".join(lost)}{why}')
 
     def quiet(self):
         self.out('quiet: from now on the hypervisor hears a knock only at an exit that comes anyway, and a quiet Windows makes next to '
