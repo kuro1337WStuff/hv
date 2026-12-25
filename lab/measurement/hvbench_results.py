@@ -426,11 +426,13 @@ SERIAL_END = re.compile('HV:XPROF:END:ROWS=([0-9A-F]{16})')
 SERIAL_NOTE = re.compile('HV:XPROF:NOTE:M=([0-9A-F]{16}):V=([0-9A-F]{16})')
 SERIAL_WIRE = re.compile('HV:WIRE:RCX=([0-9A-F]{16}):R10=([0-9A-F]{16}):RAX=([0-9A-F]{16}):')
 # The end of a run: a stop, or the machine's reset or power-off that the guest asked for (FIRMWARE is the line before it).
-STOP_MARKERS = re.compile('HV:(STOCK:(STOP|FAIL|FIRMWARE|RESET|POWEROFF)|SMP:STOP|NPF|UNH|LIMIT|IOFAIL|REPEXE)')
+STOP_MARKERS = re.compile('HV:(STOCK:(STOP|FAIL|FIRMWARE|RESET|POWEROFF)|SMP:STOP|IP:STOP=|NPF|UNH|LIMIT|IOFAIL|REPEXE)')
 # A disk command the drive failed. No stop, but the guest may have reported a failed flush as done.
 DISK_ERRORS = re.compile('HV:NVME:(ERROR|FLUSHERROR):')
 SERIAL_BOOT = re.compile(r'HV:STOCK:RUN(?![\w:])')  # printed once per boot, when the run loop is entered
 SERIAL_CONFIG = 'HV:CFG:'                           # an image's configuration, its first serial line
+SERIAL_IN_PLACE = 'HV:IP:START:'                    # the loader of the in-place image (firmware/ip_loader.c)
+SERIAL_JOIN = re.compile('HV:IP:JOIN:CPU=([0-9A-F]{16}):')  # a further processor enters the guest, at each of its starts
 CONFIG_LINE = re.compile('HV:CFG(:[A-Z][A-Z0-9_]*=[0-9A-F]{16})+')  # as printed: every value 16 hexadecimal digits
 
 
@@ -455,9 +457,11 @@ def parse_serial(text):
     the log cannot show, and this check cannot refuse: an earlier boot whose start was not
     captured at all. config_lines holds the text of the HV:CFG: line, from HV:CFG: to the
     end of the line: one entry, or none for an older image, or for a capture that began after
-    that line."""
+    that line. in_place: the hypervisor took the running machine over and Windows keeps its
+    devices; otherwise Windows runs on the emulated board. joined: the processors that entered
+    the guest in place, without the first."""
     dumps, notes, note_positions, dump, stops, wire, config, boots = [], [], [], None, [], [], [], 0
-    disk_errors = []
+    disk_errors, in_place, joined = [], False, set()
     for number, line in enumerate(text.splitlines(), start=1):
         if STOP_MARKERS.search(line):
             stops.append(line.strip())
@@ -467,6 +471,10 @@ def parse_serial(text):
             boots += 1
         if (at := line.find(SERIAL_CONFIG)) >= 0:
             config.append(line[at:].strip())
+        if SERIAL_IN_PLACE in line:
+            in_place = True
+        if (m := SERIAL_JOIN.search(line)):
+            joined.add(int(m[1], 16))
         if (m := SERIAL_WIRE.search(line)):
             wire.append(tuple(int(g, 16) for g in m.groups()))
         at = line.find('HV:XPROF:')
@@ -536,7 +544,7 @@ def parse_serial(text):
     require(boots, 'serial log holds no HV:STOCK:RUN line: the start of the boot is missing')
     require(boots == 1, f'serial log holds {boots} HV:STOCK:RUN lines: more than one boot in one file')
     return dict(dumps=dumps, notes=notes, note_positions=note_positions, stop_markers=stops, disk_errors=disk_errors, wire=wire,
-                config_lines=config, boots=boots)
+                config_lines=config, boots=boots, in_place=in_place, joined=joined)
 
 
 def check_window(w):
@@ -586,17 +594,21 @@ def check_counts(hv, serial):
     modes send RETIRE immediately after the final count; a later client's retire cannot stand
     in for it. Between the two lie exactly the requests of the hypercall_ping row, each with
     a larger exit count than the one before; a timing pass sends nothing else, so its counts
-    carry the sequence numbers 1, 2, ... without a gap."""
+    carry the sequence numbers 1, 2, ... without a gap. In place an answer is the count of the
+    processor that was asked, and the program can move to another one: the counts need not rise,
+    and an earlier answer can equal the final one, which is told by the retire behind it."""
     wire = serial['wire']
     start, end = hv['run']['hv_exits_start'], hv['end']['hv_exits_end']
     first = next((i for i, reply in enumerate(wire) if reply == (COUNT_FIRST, WIRE_ACCEPTED, start)), None)
     require(first is not None, 'serial log has no receipt of the hv log\'s first exit count')
+    retired = (RETIRE, WIRE_ACCEPTED, 0x32535348)
     last = next((i for i in range(first + 1, len(wire))
-                 if wire[i][0] >> 58 == 32 and wire[i][1] == WIRE_ACCEPTED and wire[i][2] == end), None)
+                 if wire[i][0] >> 58 == 32 and wire[i][1] == WIRE_ACCEPTED and wire[i][2] == end
+                 and (not serial['in_place'] or wire[i + 1:i + 2] == [retired])), None)
     require(last is not None,
             'serial log has no receipt of the hv log\'s final exit count: benchmark not complete on serial')
     profile = hv['run']['profile'] == 'on'
-    require(end > start, 'exit count did not advance during benchmark')
+    require(serial['in_place'] or end > start, 'exit count did not advance during benchmark')
     indices = [i for i in range(first, last + 1) if wire[i][0] >> 58 == 32 and wire[i][1] == WIRE_ACCEPTED]
     counts = [wire[i] for i in indices]
     require(all(not (c[0] & ((1 << 36) - 1)) for c in counts), 'exit-count request has nonzero data')
@@ -605,7 +617,8 @@ def check_counts(hv, serial):
     require(len(counts) == pings + 2,
             f'serial log has {len(counts) - 2} exit-count receipts between the benchmark\'s first and final count, '
             f'the hv log\'s {PING} row accounts for {pings}')
-    require(all(a[2] < b[2] for a, b in zip(counts, counts[1:])), 'exit-count receipts do not increase')
+    require(serial['in_place'] or all(a[2] < b[2] for a, b in zip(counts, counts[1:])),
+            'exit-count receipts do not increase')
     if not profile:
         # A compiled-out slot rejects MARK without consuming sequence 2. An accepted
         # BAD_VERSION probe consumes it and is not a profile-off timing pass.
@@ -614,8 +627,7 @@ def check_counts(hv, serial):
         require(last - first == pings + 1 + probe and hv['end']['wire_requests'] == 4 + pings + probe and
                 all(wire_sequence(c[0]) == seq for seq, c in enumerate(counts, 1)),
                 'timing pass: no end receipt (unexpected request or count sequence)')
-    require(last + 1 < len(wire)
-            and wire[last + 1] == (RETIRE, WIRE_ACCEPTED, 0x32535348),
+    require(last + 1 < len(wire) and wire[last + 1] == retired,
             ('profile' if profile else 'timing') + ' pass: no end receipt (final count then retire) on the serial log')
     return first, last, indices[1:-1]
 
@@ -901,8 +913,13 @@ def check_pair(hv, nohv, serial):
     """Cross-checks that make the three files one experiment. Returns the facts used downstream."""
     facts = check_hv(hv, serial)
     check_run(nohv, 'nohv')
-    check_same_rows(hv, nohv, (image_config(serial) or {}).get('SMP') == 2)
+    check_same_rows(hv, nohv, several_vcpus(serial))
     return facts
+
+
+def several_vcpus(serial):
+    """The image runs every processor of the machine. In place it always does; its SMP= is about the board."""
+    return serial['in_place'] or (image_config(serial) or {}).get('SMP') == 2
 
 
 def check_same_rows(hv, nohv, several=False):
@@ -954,6 +971,7 @@ PROFILE_BIT = 1 << 7  # HvCfgProfile in firmware/hv_config.h, a bit of the HV:CF
 def check_images(first, other, passes):
     """The images of two boots that are compared or pooled had the same configuration. Those of a profile
     and a timing pass (@passes) may differ in the exit profile, bit 7 of MASK, and in nothing else."""
+    require(first['in_place'] == other['in_place'], 'one image runs in place, the other on the emulated board')
     a, b = image_config(first), image_config(other)
     require((a is None) == (b is None), 'one serial log has an HV:CFG: line, the other has none')
     for field in sorted(a.keys() | b.keys()) if a else ():
@@ -1000,9 +1018,13 @@ def check_hv(hv, serial):
     require(not serial['stop_markers'], f'serial log has stop markers: {serial["stop_markers"][:3]}')
     require(not serial['disk_errors'], f'serial log has disk commands that the drive failed: {serial["disk_errors"][:3]}')
     check_batch_length(hv, serial)
-    built = (image_config(serial) or {}).get('SMP')
-    require(built is None or built == 2 or hv['run']['cpus'] == 1,
-            f'the run header counts {hv["run"]["cpus"]} processors, the image was built for one vCPU (SMP={built})')
+    built, entered = (image_config(serial) or {}).get('SMP'), len(serial['joined']) + 1
+    if serial['in_place']:
+        require(hv['run']['cpus'] == entered,
+                f'the run header counts {hv["run"]["cpus"]} processors, {entered} entered the guest in place')
+    else:
+        require(built is None or built == 2 or hv['run']['cpus'] == 1,
+                f'the run header counts {hv["run"]["cpus"]} processors, the image was built for one vCPU (SMP={built})')
     timed = {w['workload']: w for w in hv['workloads']}
     first_count, last_count, ping_indices = check_counts(hv, serial)
     if hv['run']['profile'] != 'on':
@@ -1271,7 +1293,7 @@ def load_cohort(hv_pairs, nohv_logs, origin, hv_index=None, nohv_index=None):
     hv, nohv = hv_runs[0], nohv_runs[0]
     for run in hv_runs[1:]:
         check_images(hv['serial'], run['serial'], passes=False)
-    check_same_rows(hv['hv'], nohv['nohv'], (image_config(hv['serial']) or {}).get('SMP') == 2)
+    check_same_rows(hv['hv'], nohv['nohv'], several_vcpus(hv['serial']))
     return dict(origin=origin, cohort=cohort, hv_runs=hv_runs, nohv_runs=nohv_runs, hv=hv['hv'], nohv=nohv['nohv'],
                 serial=hv['serial'], sources=dict(hv['sources'], nohv=nohv['sources']['nohv']), profile=hv['profile'],
                 windows=hv['windows'], final_dump=hv['final_dump'], tsc_hz=hv['tsc_hz'], provenance=None)

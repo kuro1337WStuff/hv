@@ -43,6 +43,29 @@ class TestFormatting(unittest.TestCase):
             self.assertLess(step * ticks, largest * 5.01)  # and is not needlessly coarse
 
 
+def in_place_pair(directory):
+    """The invented in-place pair, loaded."""
+    paths = {name: Path(directory) / f'in-place-{name}.txt' for name in ('hv', 'nohv', 'serial')}
+    for name, text in synthetic_hvbench.in_place_texts().items():
+        paths[name].write_text(text, encoding='utf-8', newline='')
+    return results.load(paths['hv'], paths['nohv'], paths['serial'], 'synthetic')
+
+
+class TestForm(unittest.TestCase):
+    """What a figure says of the devices follows the serial log. Needs no template."""
+
+    def test_the_board_and_the_machine_in_place(self):
+        with TemporaryDirectory() as directory:
+            place, board = in_place_pair(directory), results.load(HV, NOHV, SERIAL, 'synthetic')
+        self.assertEqual((figures.devices_text(place), figures.layer_text(place)),
+                         ('vCPUs: hv 4, no-hv 4; same devices but log port',
+                          'The hv arm adds a second virtualization layer and a model of its log port.'))
+        self.assertEqual((figures.devices_text(board), figures.layer_text(board)),
+                         ('vCPUs: hv 1, no-hv 4; devices differ',
+                          'The hv arm adds a second virtualization layer and its own device model.'))
+        self.assertLessEqual(len(figures.devices_text(place)), figures.CARD_CHARS)
+
+
 @unittest.skipUnless(HAVE_TEMPLATES, f'AMD templates not found in {TEMPLATE_DIR}')
 class TestFill(unittest.TestCase):
     def setUp(self):
@@ -139,6 +162,14 @@ class TestFill(unittest.TestCase):
                           figures.fill_all(data, TEMPLATE_DIR, self.tmp.name, 'run-hv-smp', 'run-nohv-smp'))
         self.assertNotIn('ABORTED', nine)
         self.assertIn('>128 exits/s</text>', seven)  # 64 INTR + 64 HLT in 1.0004 s
+
+    def test_figure_7_names_the_devices_of_its_form(self):
+        for data, said, other in ((in_place_pair(self.tmp.name), 'a model of its log port', 'its own device model'),
+                                  (self.data, 'its own device model', 'a model of its log port')):
+            text = figures.fill_all(data, TEMPLATE_DIR, self.tmp.name, 'run-a', 'run-b')[0].read_text(encoding='utf-8')
+            self.assertIn(said, text)
+            self.assertNotIn(other, text)
+            self.assertIn(figures.devices_text(data), text)
 
     def test_late_wake_ups_are_marked_in_the_cell_and_counted_in_the_note(self):
         def texts(**rounds):

@@ -156,6 +156,18 @@ def vcpus(data):
     return f'vCPUs: hv {data["hv"]["run"]["cpus"]}, no-hv {data["nohv"]["run"]["cpus"]}'
 
 
+def layer_text(data):
+    """What the hv arm adds to the control's machine. In place, Windows keeps the machine's devices; only the
+    serial port of the hypervisor's log is a model there (firmware/ip_uart.h)."""
+    return 'The hv arm adds a second virtualization layer and ' + (
+        'a model of its log port.' if data['serial']['in_place'] else 'its own device model.')
+
+
+def devices_text(data):
+    """The card line on the shape of the two arms."""
+    return vcpus(data) + ('; same devices but log port' if data['serial']['in_place'] else '; devices differ')
+
+
 def source_text(data, roles=('hv', 'nohv', 'serial')):
     """The SHA-256 of every input of @roles, for the comment at the top of a filled figure."""
     names = {'hv': 'hv log', 'nohv': 'no-hv log', 'serial': 'serial'}
@@ -380,7 +392,7 @@ def figure7(data, template_dir, out_path, hv_label, nohv_label, profile=None):
     t.line('Machine, LP count, measured and peer LP: none', 'NESTED under VMware Workstation: not bare metal', CARD_CHARS)
     t.line('Quiet qualification: not done', f'Runs: {counts}; not quiet-qualified' if cohort else
            'One run per arm: no spread across boots', CARD_CHARS)
-    t.line('Start-uptime matching, ABBA order: not done', vcpus(data) + '; devices differ', CARD_CHARS)
+    t.line('Start-uptime matching, ABBA order: not done', devices_text(data), CARD_CHARS)
     t.line('Ranges would be process-p50 spread, not CIs', '[min–max] = spread of the per-run p50s, not CIs' if cohort else
            '[min–max] = batch spread in one process', CARD_CHARS)
     # non-ratio rows
@@ -442,8 +454,8 @@ def figure7(data, template_dir, out_path, hv_label, nohv_label, profile=None):
            170)
     t.line('hv is a type-1 hypervisor: both arms run on the same bare-metal machine. Record boots, processes, quiet '
            'qualification, Windows Hyper-V presence and VBS services per arm.',
-           'Both arms ran as VMware Workstation guests on one host: nested-bench numbers, not bare metal. The hv arm adds '
-           'a second virtualization layer and its own device model.', 175)
+           'Both arms ran as VMware Workstation guests on one host: nested-bench numbers, not bare metal. '
+           + layer_text(data), 175)
     t.finish(out_path)
     return done
 
