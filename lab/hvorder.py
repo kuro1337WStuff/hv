@@ -32,7 +32,10 @@ standard input, one in a line, and the session is kept until its end.
                                it at most. It ends with the watch, or by itself: `tracking` says why.
                                After `no more tables` only a new start of that machine helps. Code at CPL 0,
                                of a driver for example, is counted (kernel=) and not copied, and a page that
-                               ran there first and then, not written, in the process has no copy either
+                               ran there first and then in the process has no copy either, if it was not
+                               written between, or only while it was open for that code. What a device writes
+                               (DMA) into a page that has run is not seen, and no line names a page because
+                               of it. A program can ask its system for such a write on purpose
     tracking                   its state and its counts. A page that writes into itself is open for a time:
                                what it has written, run and wiped within one opening is not copied. A
                                `may have missed` line names each such page, each with a record that the
