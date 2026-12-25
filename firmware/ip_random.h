@@ -3,7 +3,7 @@
  * Page numbers are physical pages of the AMD64 Architecture Programmer's Manual, volumes 1 to 5 in one
  * file; here vol. 3, 24594 Rev. 3.39.
  *
- * The instruction is there if CPUID Fn0000_0007_EBX_x0 bit 18 is 1 (section E.3.6, p. 1961), and #UD if not
+ * The instruction is there if CPUID Fn0000_0007_EBX_x0 bit 18 is 1 (section E.3.6, p. 1960, 1961), and #UD if not
  * (p. 1637). Whether there is a function 7 at all says Fn0000_0000_EAX (section E.3.1, p. 1954). With CF = 1
  * the value is valid. With CF = 0 there is none, and the instruction has to be executed again, with a limit
  * (p. 1637). The manual has no number for that limit.
