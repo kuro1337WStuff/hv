@@ -54,6 +54,10 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 504 · Would the loader take this machine's network port?](trials/504.md)** The program that only reads a machine now runs the loader's own check on its network port and prints the answer with the reason. [505](trials/505.md) has Windows behind it. It is what a real machine runs first.
+
+**[Trial 500 · A process as it was at one moment](trials/500.md).** All processors are held for a bounded time, and the pages of a process are copied as they are at that moment. On the fixture no copy is torn. Windows comes next.
+
 **[Trial 496 · Windows and the closed device, with the power-off seen](trials/496.md).** A network port of its own will carry the hypervisor's orders. With a sound card in its place, Windows and a driver of ours find every other device as without the hypervisor, and not this one, and the hypervisor sees when Windows switches the machine off. The fixtures are [483](trials/483.md) and [495](trials/495.md). It is not ready for a real machine: the comparison with the same machine whose port is switched off is missing.
 
 **[Trial 489 · What a program unpacks in Windows, on the analyst's PC](trials/489.md).** Each page that a watched program has written is copied before it runs. In Windows both layers of a small packer arrived whole, and nothing of a second copy that was not watched. The fixture is [486](trials/486.md); its first try, [479](trials/479.md), was not as declared, by a mistake in its plan. A device that writes into a page is still not seen.
