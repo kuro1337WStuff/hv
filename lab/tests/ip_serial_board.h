@@ -31,6 +31,7 @@ enum { IpLogRing = 16384 };
 typedef struct {
     uint8_t vmcb[0x1000];
     IpBank bank;
+    uint32_t index;
     uint64_t exits;
     uint32_t used;
     volatile uint8_t sx;
@@ -109,10 +110,12 @@ static int ip_gets_line(uint32_t n) { return n <= 32; }
 static unsigned lines;
 static void ip_out(const char *text) { lines += *text == '\r'; }
 static void ip_field(const char *name, uint64_t value) { (void)name; (void)value; }
-#if !HV_IP_PACKETS
+#if HV_IP_PACKETS
+static int ip_log_take_lock(void) { return !_InterlockedCompareExchange(&board.log_lock, 1, 0); } /* without its wait */
+#else
 static void ip_pci_log_way(int *way, const void *log) { (void)way; (void)log; }
 #endif
-static void ip_log_give(int taken) { (void)taken; board.log_lock = 0; }
+static void ip_log_give(int taken) { if (taken) board.log_lock = 0; }
 #pragma warning(disable : 4701) /* `order` is set whenever `carry` is, which this build of the look does not see */
 #include "../../firmware/ip_serial.h"
 

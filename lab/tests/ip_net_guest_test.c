@@ -83,7 +83,7 @@ int main(void)
     memcpy(text, work.mac, IpHmacBytes);
     CHECK(guest_sends(ip_udp_send(&back, &hypervisor, bytes_of, IpLinkHead + 8)) == 1);
     CHECK(ip_link_port_take(&port, &order, &why) == IpLinkDo && order.kind == IpSerialState);
-    CHECK(ip_link_port_take(&port, &order, &why) == IpLinkDrop && !port.link.shape);
+    CHECK(ip_link_port_take(&port, &order, &why) == IpLinkNone && !port.link.shape);
     ip_link_answer(&port.link, sizeof answer);
     CHECK(ip_link_port_answer(&port, answer, 8) == 3 && !ip_link_waits(&port.link));
     for (unsigned i = 0, at = 0; i < 3; ++i, at += IpLinkPiece) {

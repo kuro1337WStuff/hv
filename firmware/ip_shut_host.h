@@ -20,7 +20,7 @@
  *   LINK OFF SEEN     the same port, only in the bench's image off-stop (HV_FAULT_IP 19): instead of
  *                     the write that switches the machine off
  * Every wait here has a bound: IP_WAIT_STATE for the other processors, IP_RESET_WAIT for the machine
- * to go off.
+ * to go off, and with HV_IP_PACKETS those of ip_packets_last() for the line in front of that.
  *
  * Lines:
  *   HV:IP:LINK:OFF    once, before the machine is switched off, with what the guest wrote to PM1a and
@@ -112,6 +112,9 @@ __declspec(noreturn) static void ip_link_sleeps(IpCpu *c)
     ip_stop("LINK OFF SEEN");
 #else
     ip_log_drain(&ip_log);
+#if HV_IP_PACKETS
+    ip_packets_last(c);
+#endif
     ip_end_gates();
     end = ip_clock_deadline(&hv->clock, IP_RESET_WAIT);
     IP_RESET_GIF(1);

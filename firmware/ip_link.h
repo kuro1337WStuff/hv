@@ -92,6 +92,7 @@ typedef struct {
 } IpLink;
 
 typedef enum {
+    IpLinkNone,    /**< no packet was there: ip_link_port.h */
     IpLinkDrop,    /**< nothing to do */
     IpLinkHasKey,  /**< the first Ready: the PC has the key */
     IpLinkDo,      /**< carry the order out, then ip_link_answer() */

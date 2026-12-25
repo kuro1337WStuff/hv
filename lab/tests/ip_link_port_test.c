@@ -206,7 +206,7 @@ int main(void)
     fresh(OrdersToo, 0, Ms, 500 * Ms);
     CHECK(!run());
     CHECK(ip_link_port_take(&port, &order, &why) == IpLinkDo && order.kind == IpSerialState && port.link.last == 1);
-    CHECK(ip_link_port_take(&port, &order, &why) == IpLinkDrop && port.net.taken == port.net.come);
+    CHECK(ip_link_port_take(&port, &order, &why) == IpLinkNone && port.net.taken == port.net.come);
 
     /* Nobody, a wrong key, no cable, a chip that never says so. */
     fresh(Silent, 0, Ms, 2 * Ms);

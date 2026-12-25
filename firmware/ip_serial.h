@@ -7,7 +7,7 @@
  * begins at the first exit of all and ends only by order (IpSerialSilence).
  *
  * With HV_IP_PACKETS the same orders come as packets over the hypervisor's own network port, by ip_link_port.h:
- * at most one frame for each look, and the text of the log goes out there as well.
+ * at most one order for each look, and the text of the log goes out there as well.
  *
  * A look is left out while another processor has the port for its line, and it does not wait for the
  * port, but for one case: a port that has come back is set up again, and the line about it, some 40
@@ -349,14 +349,42 @@ static void ip_serial_end(IpCpu *c, const char *why)
 }
 
 #if HV_IP_PACKETS
-enum { IpPacketsLook = 4 }; /**< packets of one kind for each look: the guest waits for them */
+enum {
+    IpPacketsLook = 4, /**< packets of one kind that go out for each look: the guest waits for them */
+    /** Frames that one look takes. Only the last one can be an order: what is dropped, and a repeat, must not use
+     * the look up. With one frame for each look 128 frames a second that somebody else sent kept every order out
+     * while processor 0 made 64 exits a second: they filled the port, and behind 20 s without an order the session
+     * ended. 16 are what the port of ip_net_82574.h can hold, so one look empties it. The guest pays with at most
+     * 16 HMACs of IpLinkOrderMost bytes. More frames than that for each exit still keep orders out. */
+    IpPacketsIn = 16
+};
 
 /** Take the network port for processor 0. Only a stop on another processor can have it, and that one keeps
  * it: ip_packets_last(). @return 1: ip_packets_give() has to follow. */
 static int ip_packets_take(void) { return !_InterlockedCompareExchange(&ip_hv->packets_lock, 1, 0); }
 static void ip_packets_give(void) { _InterlockedExchange(&ip_hv->packets_lock, 0); }
 
-/** At most one frame of the PC. An order that is refused has its answer behind this.
+/** The last text for the PC, behind ip_others_stop(): nobody looks any more. The port stays with this
+ * processor.
+ *
+ * Processor 0 may be in the middle of a look. The INIT of the stop is held pending there until GIF is 1
+ * (p. 1015), so it comes to the end of its packets and gives the port back; behind that it finds the port
+ * taken. If this processor has it itself, a fault has ended its look: it goes on, and IpFault() counts. */
+static void ip_packets_last(const IpCpu *c)
+{
+    IpHv *hv = ip_hv;
+    const long me = (long)c->index + 1;
+    const uint64_t end = ip_clock_deadline(&hv->clock, IP_CLOCK_UNITS_PER_SECOND);
+    for (long owner; (owner = _InterlockedCompareExchange(&hv->packets_lock, me, 0)) != 0 && owner != me;) {
+        if (ip_clock_due(end)) return;
+        _mm_pause();
+    }
+    const int taken = ip_log_take_lock();
+    ip_link_port_drain(&hv->packets, ip_log.ring, IpLogRing, ip_log.written, &hv->clock, IP_CLOCK_UNITS_PER_SECOND);
+    ip_log_give(taken);
+}
+
+/** Frames of the PC, up to the first order. One that is refused has its answer behind this.
  * @return 1: `order` has to be carried out. */
 static int ip_packets_in(IpSerialOrder *order, uint64_t now, uint64_t quiet)
 {
@@ -365,7 +393,10 @@ static int ip_packets_in(IpSerialOrder *order, uint64_t now, uint64_t quiet)
     IpSerialSession *s = &hv->line.session;
     const char *why = 0;
     if (!ip_packets_take()) return 0;
-    const IpLinkTook took = ip_link_port_take(&hv->packets, order, &why);
+    IpLinkTook took;
+    uint32_t left = IpPacketsIn;
+    do took = ip_link_port_take(&hv->packets, order, &why);
+    while ((took == IpLinkDrop || took == IpLinkAgain) && --left);
     if (took == IpLinkRefuse) ++s->damaged;
     if (took == IpLinkDo && ip_link_turn(s, order, now, quiet) == IpSerialAlone) why = "ORDER ALONE";
     if (why) {

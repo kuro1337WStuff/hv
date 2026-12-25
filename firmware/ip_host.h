@@ -498,27 +498,8 @@ __declspec(noreturn) static void ip_halt(const IpCpu *c)
     for (;;) { _disable(); __halt(); }
 }
 static void ip_others_stop(IpCpu *c); /* ip_processors.h */
-
 #if HV_IP_PACKETS
-/** The last text for the PC, behind ip_others_stop(): nobody looks any more. The port stays with this
- * processor.
- *
- * Processor 0 may be in the middle of a look. The INIT of the stop is held pending there until GIF is 1
- * (p. 1015), so it comes to the end of its packets and gives the port back; behind that it finds the port
- * taken. If this processor has it itself, a fault has ended its look: it goes on, and IpFault() counts. */
-static void ip_packets_last(const IpCpu *c)
-{
-    IpHv *hv = ip_hv;
-    const long me = (long)c->index + 1;
-    const uint64_t end = ip_clock_deadline(&hv->clock, IP_CLOCK_UNITS_PER_SECOND);
-    for (long owner; (owner = _InterlockedCompareExchange(&hv->packets_lock, me, 0)) != 0 && owner != me;) {
-        if (ip_clock_due(end)) return;
-        _mm_pause();
-    }
-    const int taken = ip_log_take_lock();
-    ip_link_port_drain(&hv->packets, ip_log.ring, IpLogRing, ip_log.written, &hv->clock, IP_CLOCK_UNITS_PER_SECOND);
-    ip_log_give(taken);
-}
+static void ip_packets_last(const IpCpu *c); /* ip_serial.h */
 #endif
 
 static void ip_reset_say(const char *way, uint16_t port, uint8_t value)

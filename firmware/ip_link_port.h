@@ -32,14 +32,14 @@ typedef struct {
 /** Take the next frame, if one has come. A question for our address (ARP) is answered here; without a free
  * place it is dropped, and whoever asked asks again.
  * @param order,why as for ip_link_take().
- * @return IpLinkDrop also if there was none. */
+ * @return IpLinkNone: there was none. IpLinkDrop also for a frame that is no packet of ip_link.h. */
 static inline IpLinkTook ip_link_port_take(IpLinkPort *p, IpSerialOrder *order, const char **why)
 {
     IpLinkTook took = IpLinkDrop;
     uint32_t bytes, count;
     const uint8_t *text, *frame = ip_net_take(&p->net, &bytes);
     IpUdpPeer from;
-    if (!frame) return IpLinkDrop;
+    if (!frame) return IpLinkNone;
     uint8_t *out = ip_net_room(&p->net);
     const uint32_t answer = out ? ip_udp_arp(&p->cable, frame, bytes, out) : 0;
     if (answer) ip_net_send(&p->net, answer);

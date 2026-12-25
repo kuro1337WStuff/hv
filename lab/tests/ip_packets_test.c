@@ -3,10 +3,16 @@
  * the guest (ip_net_guest.h), the rest of the machine ip_serial_board.h.
  *
  * From the repository root: cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_packets_test.c && ip_packets_test.exe */
+#include <stdint.h>
 #define HV_NPT_HOST_TYPES 1
 #define HV_IP_PACKETS 2
+static uint64_t waited(void); /* a processor that waits reads the clock, and it moves */
+#define IP_CLOCK_TSC() waited()
 #include "../../firmware/ip_fixture_packets.h"
+static void frame_taken(IpNet *n); /* somebody else can fill its place at once */
+#define ip_net_taken(n) frame_taken(n)
 #include "ip_serial_board.h"
+#undef ip_net_taken
 
 static IpNetRings rings;
 static SfpPc pc;
@@ -15,7 +21,21 @@ static uint64_t packet[IpNetWords], frame[IpNetWords]; /* the PC's last order; w
 static uint32_t packet_bytes;
 static unsigned pieces, texts, wrong, texts_before;    /* packets that came; of `texts` those before the whole answer */
 static int deaf;                                       /* the PC takes nothing from the cable */
+static uint64_t given_at;                              /* processor 0 gives the port back then; 0: never */
+static unsigned flood;                                 /* frames of somebody else that are still to come */
 
+static uint64_t waited(void)
+{
+    ticks += 100;
+    if (given_at && (int64_t)(ticks - given_at) >= 0) board.packets_lock = 0, given_at = 0;
+    return ticks;
+}
+static void frame_taken(IpNet *n)
+{
+    static IpNetPlace strange; /* of zeros: it is not for this address */
+    ip_net_taken(n);
+    if (flood && ip_net_arrive(n, &strange, 60)) --flood;
+}
 static uint32_t port_waits(void) { return board.packets.net.come - board.packets.net.read; }
 /** The packet arrives, a new one or once more. */
 static void again(void)
@@ -39,12 +59,9 @@ static uint32_t takes(void)
     if (bytes) (void)ip_net_call(&board.packets.net, IpFrameTaken, 0, 0, 0);
     return bytes;
 }
-/** The guest runs, the processor exits, and the PC takes what has come. */
-static void step(void)
+/** The PC takes what has come. */
+static void hears(void)
 {
-    ticks += Step;
-    ++one.exits;
-    ip_serial_look(&one);
     for (uint32_t bytes; !deaf && (bytes = takes()) != 0;) {
         const SfpTook took = sfp_take(&pc, (const uint8_t *)frame, bytes, &heard);
         wrong += took == SfpWrong;
@@ -52,6 +69,14 @@ static void step(void)
         pieces += took == SfpPiece || took == SfpWhole;
         if (took == SfpWhole) texts_before = texts;
     }
+}
+/** The guest runs, the processor exits, and the PC takes what has come. */
+static void step(void)
+{
+    ticks += Step;
+    ++one.exits;
+    ip_serial_look(&one);
+    hears();
 }
 static int answered(void)
 {
@@ -70,7 +95,8 @@ static int fresh(uint64_t closing, int hello)
     board_new(closing);
     memset(&rings, 0, sizeof rings);
     memset(&pc, 0, sizeof pc);
-    pieces = texts = wrong = texts_before = 0;
+    pieces = texts = wrong = texts_before = flood = 0;
+    given_at = 0;
     deaf = 0;
     (void)ip_net_start(&p->net, &rings);
     ip_udp_copy(p->cable.mac, p->net.mac, 6);
@@ -193,6 +219,75 @@ static int check_stop(void)
     CHECK(answered() && !board.packets_lock);
     return 0;
 }
+/** The last text at a stop: who has the port then, and how long that is waited for. */
+static int check_last(void)
+{
+    static IpCpu two;
+    two.index = 1;
+    /* Nobody has it, and it stays with the processor that stops the machine. Each further line goes the same way. */
+    if (fresh(0, 1)) return 1;
+    for (unsigned n = 1; n <= 2; ++n) {
+        say(20);
+        ip_packets_last(&two);
+        hears();
+        CHECK(pc.text == 20 * n && !pc.gaps && board.packets_lock == 2 && !board.log_lock);
+    }
+    /* Processor 0 is in the middle of a look, and comes to its end. */
+    if (fresh(0, 1)) return 1;
+    say(20);
+    board.packets_lock = 1;
+    given_at = ticks + IP_CLOCK_UNITS_PER_SECOND / 2;
+    ip_packets_last(&two);
+    hears();
+    CHECK(!given_at && pc.text == 20 && board.packets_lock == 2);
+    /* A fault has ended its own look: nobody else would give the port back. */
+    if (fresh(0, 1)) return 1;
+    say(20);
+    board.packets_lock = 1;
+    uint64_t from = ticks;
+    ip_packets_last(&one);
+    hears();
+    CHECK(pc.text == 20 && ticks - from < IP_CLOCK_UNITS_PER_SECOND / 100);
+    /* It is never given back: the machine still stops, and two processors do not write one ring. */
+    if (fresh(0, 1)) return 1;
+    say(20);
+    board.packets_lock = 1;
+    from = ticks;
+    const uint32_t sent = board.packets.net.sent;
+    ip_packets_last(&two);
+    CHECK(ticks - from >= IP_CLOCK_UNITS_PER_SECOND && ticks - from < 2 * IP_CLOCK_UNITS_PER_SECOND);
+    CHECK(board.packets.net.sent == sent && board.packets_lock == 1);
+    /* Somebody else keeps the log: a text that may mix says more than none. */
+    if (fresh(0, 1)) return 1;
+    say(20);
+    board.log_lock = 1;
+    ip_packets_last(&two);
+    hears();
+    CHECK(pc.text == 20 && board.log_lock == 1);
+    return 0;
+}
+/** What is not carried out does not use the look up: the order behind it is answered in the same one. */
+static int check_crowd(void)
+{
+    if (fresh(0, 1)) return 1;
+    for (unsigned forged = 0; forged < 2; ++forged) {
+        send(IpSerialState, 0, 0, 0);
+        CHECK(answered());
+        ((uint8_t *)packet)[IpUdpText] ^= (uint8_t)forged; /* else the last order once more: its answer is kept */
+        for (unsigned i = 0; i < IpNetPlaces - 1; ++i) again();
+        send(IpSerialState, 0, 0, 0);
+        step();
+        CHECK(!port_waits() && heard.whole && sf_body(&heard) == SfStateBytes);
+        CHECK(board.packets.link.forged == forged * (IpNetPlaces - 1) && !board.packets.link.old);
+    }
+    /* Somebody sends faster than a look takes: it ends all the same. */
+    flood = 1000;
+    static IpNetPlace first;
+    CHECK(ip_net_arrive(&board.packets.net, &first, 60));
+    step();
+    CHECK(flood == 1000 - IpPacketsIn && port_waits() == 1);
+    return 0;
+}
 /** An INIT for processor 0 comes while an order waits for the map: nobody gets an answer, also none from before. */
 static int check_given_up(void)
 {
@@ -267,7 +362,8 @@ static int check_half(void)
 
 int main(void)
 {
-    if (check_session() || check_quiet() || check_text() || check_bye() || check_stop() || check_given_up() || check_counts() || check_half())
+    if (check_session() || check_quiet() || check_text() || check_bye() || check_stop() || check_last() || check_crowd() || check_given_up() ||
+        check_counts() || check_half())
         return 1;
     puts("ip_packets: one order for each look, and no packet from before or from somebody else does anything");
     return 0;
