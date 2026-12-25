@@ -60,7 +60,7 @@ from stock_image_strings_test import HOST_CASES, INVALID_CASES, refused_cases  #
 
 # cl /std:c11 /O2 /W4 /WX, one program, run without arguments.
 C_O2 = """amd_vi_dte amd_vi_enable amd_vi_ivrs amd_vi_pt com_pm1_scalar_io exit_budget fexit_fixture fp_cold
-ip_acpi ip_admit ip_alike ip_apic_store ip_clock ip_cost ip_cost_run ip_event ip_exit ip_fixture_delivery ip_fixture_smp ip_gate ip_image ip_log ip_log_pci ip_look ip_look_boot ip_look_link ip_look_net ip_look_page ip_look_shut ip_look_smbios ip_mov_store ip_pci_hide ip_pci_way ip_port ip_reset ip_smp ip_start_page
+ip_acpi ip_admit ip_alike ip_apic_store ip_clock ip_cost ip_cost_run ip_event ip_exit ip_fixture_delivery ip_fixture_smp ip_gate ip_image ip_log ip_log_pci ip_look ip_look_boot ip_look_iommu ip_look_link ip_look_net ip_look_page ip_look_shut ip_look_smbios ip_mov_store ip_pci_hide ip_pci_way ip_port ip_reset ip_smp ip_start_page
 ip_debug ip_fixture_breakpoint ip_fixture_serial ip_fixture_track ip_fixture_track_run ip_fixture_view ip_listen ip_order ip_orders ip_state ip_tables ip_uart
  ip_copy ip_copying ip_fixture_copy_run ip_serial ip_track ip_tracking ip_view ip_volume ip_walk ip_watch
  ip_fixture_aml ip_shut ip_shut_moves ip_shut_port ip_shut_record
