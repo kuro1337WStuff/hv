@@ -183,6 +183,7 @@ static void port_back(EFI_BOOT_SERVICES *services) { CHECK(!"such an image does 
 /* in place of ip_link_ask.h and ip_link_card.h */
 #define HV_IP_LINK_ASK_H
 #define HV_IP_LINK_CARD_H
+static const char link_wait_text[] = ""; /* comes behind the allocations, which fail here */
 static const char *link_addresses(EFI_BOOT_SERVICES *services, EFI_HANDLE own, IpUdpCable *cable, IpUdpPeer *peer)
 {
     memset(cable, 0, sizeof *cable);

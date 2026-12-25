@@ -3,7 +3,9 @@
  * leaves link_stays().
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
- *    /Ibuild\tools\edk2\MdePkg\Include\X64 lab\tests\ip_shut_start_test.c */
+ *    /Ibuild\tools\edk2\MdePkg\Include\X64 lab\tests\ip_shut_start_test.c
+ * With /DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_LINK=1 /DHV_IP_PACKETS=1 also the texts of the
+ * image that takes orders as packets. */
 #include <Uefi.h>
 #include <Protocol/BlockIo.h>
 #include <Protocol/DevicePath.h>
@@ -41,6 +43,21 @@ static void ip_field(const char *name, uint64_t value)
 static void screen(const char *text) { strcat_s(shown, sizeof shown, text); }
 static int same_guid(const EFI_GUID *a, const EFI_GUID *b) { return !memcmp(a, b, sizeof *a); }
 #include "../../firmware/ip_shut_start.h"
+#if HV_IP_PACKETS
+#include "../../firmware/ip_link_ask.h"
+#endif
+
+/** The longest line of a text for the screen. 0 also if its last line has no end: the next text would go on in it. */
+static size_t widest(const char *text)
+{
+    size_t most = 0;
+    for (const char *end; *text; text = end + 2) {
+        if ((end = strstr(text, "\r\n")) == 0) return 0;
+        if ((size_t)(end - text) > most) most = (size_t)(end - text);
+    }
+    return most;
+}
+static int fits(const char *text) { const size_t n = widest(text); return n && n <= 78; }
 
 static unsigned lines(const char *text)
 {
@@ -472,6 +489,11 @@ static void check_shown(void)
     start(); add(L"Boot00AF", &global, v, sizeof v)->status = EFI_DEVICE_ERROR;
     CHECK(refused() && strstr(shown, "Boot00AF \r\n"));
     start(); CHECK(!refused() && !shown[0]);
+    /* the longest name of each kind goes to the end of the line and no further */
+    for (unsigned i = 0; i < IpBootKinds; ++i) {
+        start(); alone_show(ip_boot_kind[i], 0xffff, v, sizeof v);
+        CHECK(widest(shown) == 78 && strstr(shown, "FFFF nnn"));
+    }
 }
 
 /** Refuse and wait until the test's time is over. */
@@ -498,6 +520,21 @@ static void check_stays(void)
     }
 }
 
+/** The screen has 80 columns, and a longer line goes on in the next one in the middle of a word. */
+static void check_width(void)
+{
+    static const char *const names[] = {"LINK WINDOWS ALONE", "LINK IN USE", "LINK NO DEVICE", "LINK NO ADDRESSES",
+                                        "LINK ADDRESSES WRONG", "NET CARD", "NET BAR", "ANY OTHER NAME"};
+    for (unsigned i = 0; i < sizeof names / sizeof names[0]; ++i) {
+        start(); key_at = 5; key_is = 'p'; stay(names[i]); /* with the text for a machine that stays on */
+        CHECK(fits(shown) && strstr(shown, link_advice(names[i])) && strstr(shown, "Use its power button."));
+    }
+#if HV_IP_PACKETS
+    CHECK(fits(link_wait_text));
+    for (unsigned i = 3; i < 7; ++i) CHECK(strcmp(link_advice(names[i]), link_advice("ANY OTHER NAME")));
+#endif
+}
+
 int main(void)
 {
     boot_services.LocateHandleBuffer = locate;
@@ -510,6 +547,7 @@ int main(void)
     check_options();
     check_shown();
     check_stays();
+    check_width();
     CHECK(!touched);
     if (failures) return 1;
     puts("ip_shut_start: all checks passed");

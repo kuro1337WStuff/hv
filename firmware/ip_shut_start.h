@@ -197,19 +197,25 @@ static uint64_t alone_read_only(EFI_HANDLE own)
     return io->Media->ReadOnly ? 1 : 0;
 }
 
+/** Characters in a line of the screen at most. It has 80 columns, and the firmware goes on in the next line in the
+ * middle of a word. */
+enum { LinkColumns = 78 };
 /** Show a load option on the screen, under the name that the firmware's setup has for it, so that a person
- * finds it there. The log has the number only: a name can say whose disk it is.
+ * finds it there. A name that is too long for the line is cut off. The log has the number only: a name can say
+ * whose disk it is.
  * @param size of `v`, 0: it could not be read. */
 static void alone_show(const char *kind, uint32_t number, const uint8_t *v, uint32_t size)
 {
-    char text[64];
-    uint32_t n = 0;
+    static const char head[] = "Entry of the firmware: ";
+    char text[LinkColumns + 1];
+    uint32_t n = 0, room = LinkColumns - (uint32_t)(sizeof head - 1);
+    for (const char *k = kind; *k; ++k) --room;
     for (uint32_t shift = 16; shift; shift -= 4) text[n++] = "0123456789ABCDEF"[number >> (shift - 4) & 15];
     text[n++] = ' ';
-    for (uint32_t at = 6; at + 1 < size && n < sizeof text - 1 && (v[at] || v[at + 1]); at += 2) /* p. 155 */
+    for (uint32_t at = 6; at + 1 < size && n < room && (v[at] || v[at + 1]); at += 2) /* p. 155 */
         text[n++] = v[at + 1] || v[at] < 0x20 || v[at] > 0x7e ? '?' : (char)v[at];
     text[n] = 0;
-    screen("Entry of the firmware: "); screen(kind); screen(text); screen("\r\n");
+    screen(head); screen(kind); screen(text); screen("\r\n");
 }
 /** Judge every load option by ip_shut_alone.h.
  * @param names receives how many variables there are.
@@ -268,18 +274,20 @@ static const char *alone_ask(EFI_SYSTEM_TABLE *st, EFI_LOADED_IMAGE_PROTOCOL *lo
 }
 
 /* ---- behind a refusal ---- */
-/** What a person can do about a refusal, in plain words. */
+/** What a person can do about a refusal, in plain words, in lines of LinkColumns. */
 static const char *link_advice(const char *name)
 {
     if (ip_look_same(name, "LINK WINDOWS ALONE"))
-        return "Something else on this PC could start Windows without the hypervisor: an entry of the\r\n"
-               "firmware, also one for the network or for a device that is not there now, or a partition\r\n"
-               "that the firmware can read or start, even an empty one. A USB drive that is still\r\n"
-               "connected counts as well. Or the firmware did not show the PC's disk. The log names it.\r\n"
-               "What to do with an entry shown above: delete it in the firmware's setup, where the boot\r\n"
-               "options are. To switch it off there is not enough. With one for the network, switch\r\n"
-               "network boot off first, or the firmware may write it again.\r\n"
-               "Everything else: remove it, or restore it to a normal PC, as the guide describes.\r\n";
+        return "Something else on this PC could start Windows without the hypervisor: an entry\r\n"
+               "of the firmware, also one for the network or for a device that is not there\r\n"
+               "now, or a partition that the firmware can read or start, even an empty one. A\r\n"
+               "USB drive that is still connected counts as well. Or the firmware did not show\r\n"
+               "the PC's disk. The log names it.\r\n"
+               "What to do with an entry shown above: delete it in the firmware's setup, where\r\n"
+               "the boot options are. To switch it off there is not enough. With one for the\r\n"
+               "network, switch network boot off first, or the firmware may write it again.\r\n"
+               "Everything else: remove it, or restore it to a normal PC, as the guide\r\n"
+               "describes.\r\n";
     if (ip_look_same(name, "LINK IN USE"))
         return "The PC's firmware still uses the network port that belongs to the hypervisor.\r\n"
                "What to do: switch the firmware's network support off in its setup.\r\n";
@@ -288,11 +296,12 @@ static const char *link_advice(const char *name)
                "What to do: look whether it is switched off in the firmware's setup.\r\n";
 #if HV_IP_PACKETS
     if (ip_look_same(name, "LINK NO ADDRESSES") || ip_look_same(name, "LINK ADDRESSES WRONG"))
-        return "The file hvlink.txt with the addresses of the network cable is missing on the start medium,\r\n"
-               "or a line of it is wrong. The log has the number of that line.\r\n"
+        return "The file hvlink.txt with the addresses of the network cable is missing on the\r\n"
+               "start medium, or a line of it is wrong. The log has the number of that line.\r\n"
                "What to do: correct the file on the second PC, and make the medium again.\r\n";
     if (ip_look_same(name, "NET CARD") || ip_look_same(name, "NET BAR"))
-        return "The hypervisor has no driver for this network port, or the firmware gave it no addresses.\r\n"
+        return "The hypervisor has no driver for this network port, or the firmware gave it no\r\n"
+               "addresses.\r\n"
                "What to do: use the network card that this medium was made for.\r\n";
 #endif
     return "What to do: write down the name above, and look it up on the second PC.\r\n";
@@ -312,8 +321,8 @@ __declspec(noreturn) static void link_stays(EFI_SYSTEM_TABLE *st, const char *na
     /* 0 seconds switch it off. The codes up to FFFFh are the firmware's own (p. 289). */
     const EFI_STATUS quiet = st->BootServices->SetWatchdogTimer(0, 0x10000, 0, 0);
     ip_field("HV:IP:LINK:WATCHDOG=", quiet); ip_out("\r\n");
-    screen("The hypervisor did not start. Windows was NOT started: without the hypervisor it would\r\n"
-           "have the network port that belongs to the hypervisor alone.\r\n");
+    screen("The hypervisor did not start. Windows was NOT started: without the hypervisor\r\n"
+           "it would have the network port that belongs to the hypervisor alone.\r\n");
     screen(link_advice(name));
     screen("This PC waits here and starts nothing by itself. P switches it off.\r\n");
     for (unsigned i = 0; in && i < 64 && in->ReadKeyStroke(in, &key) == EFI_SUCCESS; ++i) {} /* pressed before */

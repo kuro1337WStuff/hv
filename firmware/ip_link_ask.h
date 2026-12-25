@@ -10,6 +10,18 @@
 #define HV_IP_LINK_ASK_H
 #include "ip_link_file.h"
 
+/** What the screen says in front of the entry of an image whose key goes to a real PC (HV_IP_PACKETS = 1). Behind the
+ * entry nothing reaches the screen, so what to do about LINK NO PC stands there before it can happen:
+ * ip_link_port_key() waits for a minute, and the stop behind it resets the machine after another one.
+ * Lines as long as those of link_advice(). */
+static const char link_wait_text[] =
+    "Waiting up to a minute for the second PC, which gets its key over the network\r\n"
+    "cable now. If nothing goes on here, the second PC has not answered, and\r\n"
+    "nothing is started.\r\n"
+    "What to do: start hvorder.py on the second PC, and look at the cable and at\r\n"
+    "the addresses in hvlink.txt. This PC resets itself about two minutes from now\r\n"
+    "and then tries again.\r\n";
+
 /** @param own        the volume this program came from.
  * @param cable,peer  as for ip_link_file().
  * @return NULL; "LINK NO ADDRESSES": there is no such file, or it cannot be read; "LINK ADDRESSES WRONG". */
