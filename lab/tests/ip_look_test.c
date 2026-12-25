@@ -440,7 +440,7 @@ static const struct { const char *code, *what; } stays[] = {
     {"    const char *why = ask_link(at, 0);\n    link_said(\"HV:LOOK:WOULD:LINK=\", at, stand_in, why);\n"
      "    if (why && ip_look_same(why, \"LINK NOT ALONE\")) {\n        why = ask_link(at, 1);\n"
      "        link_said(\"HV:LOOK:WOULD:LINK:SHARED=\", at, stand_in, why);\n    }\n"
-     "    said(\"HV:LOOK:WOULD:LINK:NOT ASKED=\", \"GAP,TABLES,WINDOWS,IN USE,IOMMU\");\n}",
+     "    said(\"HV:LOOK:WOULD:LINK:NOT ASKED=\", \"GAP,TABLES,WINDOWS,TWO DEVICES,IN USE,NET,IOMMU\");\n}",
      "each answer about `link` is the one that was given, and what was not asked stands below"},
     {"    const IpIommuAnswer a = ip_iommu_would(&q);\n    text(\"HV:LOOK:WOULD:IOMMU=\"); text(a.why ? a.why : \"OK\");\n",
      "OK about the IOMMU stands only where nothing refused"},
@@ -512,6 +512,13 @@ static const struct { const char *code, *what; } stays[] = {
     {"    ip_log_drain(&ip_log);\n#if HV_IP_PACKETS\n    ip_packets_last(ip_cpu());\n#endif\n}\n", "and the line of a reset before the reset"},
     {"    ip_log_drain(&ip_log);\n#if HV_IP_PACKETS\n    ip_packets_last(c);\n#endif\n    ip_end_gates();\n",
      "and the line of a machine that goes off before it does"},
+    {"    if (left) { ip_out(\"HV:IP:PACKETS:LEFT=\"); ip_out(left); ip_out(\"\\r\\n\"); }\n    if (why) ip_stop(why);\n",
+     "no guest runs without a network port and a PC that has the key"},
+    {"    screen(\"HV:IP: taking over the machine\\r\\n\");\n#if HV_IP_PACKETS == 1\n    screen(link_wait_text);\n#endif\n",
+     "what to do if no PC answers is on the screen before the entry"},
+    {"#if HV_IP_LINK && HV_IP_LINK_START != 1\n    map_drop(bs, &memory_map);\n"
+     "    (void)wait_for_key; (void)ip_card_back; (void)port_back; \n    link_stays(system_table, name);\n}\n#else\n",
+     "a refusal with a closed port does not go back to the firmware, which would start the next entry"},
 };
 /** Does `first` stand in the text, and in front of the first `then`? */
 static int before(const char *text, const char *first, const char *then)
