@@ -21,6 +21,13 @@ static uint32_t config(void *ctx, uint32_t address)
     if ((address & ~0xffu) != At || address & 3) { ++stray; return 0xffffffffu; }
     return reg[(address & 0xff) / 4];
 }
+static IpLinkIommu found[4];
+static uint32_t blocks(uint32_t room)
+{
+    memset(found, 0, sizeof found);
+    reads = 0;
+    return ip_link_iommus(config, 0, At, found, room);
+}
 static void check_iommu(void)
 {
     memset(reg, 0, sizeof reg);
@@ -30,26 +37,33 @@ static void check_iommu(void)
     reg[0x50 / 4] = 0x1903640fu; /* type 011b */
     reg[0x54 / 4] = 0xfd203fffu; /* bits 13:1 are no address */
     reg[0x58 / 4] = 0x00000012u;
-    IpLinkIommu u = ip_link_iommu(config, 0, At);
-    CHECK(u.capability == 0x50 && u.enabled && u.base == UINT64_C(0x12fd200000));
+    CHECK(blocks(4) == 1 && found[0].capability == 0x50 && found[0].enabled && found[0].base == UINT64_C(0x12fd200000));
     reg[0x54 / 4] &= ~1u;
-    u = ip_link_iommu(config, 0, At);
-    CHECK(u.capability == 0x50 && !u.enabled && u.base == UINT64_C(0x12fd200000));
+    CHECK(blocks(4) == 1 && found[0].capability == 0x50 && !found[0].enabled && found[0].base == UINT64_C(0x12fd200000));
+    /* A second IOMMU in the same function, behind an entry of another kind. */
+    reg[0x64 / 4] = 0x00007005u;
+    reg[0x70 / 4] = 0x1903000fu;
+    reg[0x74 / 4] = 0xfd300001u;
+    CHECK(blocks(4) == 2 && found[0].capability == 0x50 && !found[0].enabled && found[1].capability == 0x70 && found[1].enabled &&
+          found[1].base == 0xfd300000u);
+    CHECK(blocks(1) == 2 && found[0].capability == 0x50 && !found[1].capability); /* no room, and counted */
+    CHECK(blocks(0) == 2 && !found[0].capability);
+    reg[0x70 / 4] = 0x1903500fu; /* back to the first of them: each counts once */
+    CHECK(blocks(4) == 2 && reads == 2 + 4 + 2 * 2);
     reg[1] = 0; /* no list */
-    CHECK(!ip_link_iommu(config, 0, At).capability);
+    CHECK(!blocks(4) && !found[0].capability);
     reg[1] = 0x00100000u;
-    reg[0x50 / 4] = 0x00004005u; /* back to the first: a circle */
-    reads = 0;
-    CHECK(!ip_link_iommu(config, 0, At).capability && reads <= 2 + IpLinkCaps);
+    reg[0x50 / 4] = 0x00004005u; /* a circle without an IOMMU */
+    CHECK(!blocks(4) && reads == 2 + 2);
     reg[0x40 / 4] = 0xffffffffu;
-    CHECK(!ip_link_iommu(config, 0, At).capability);
+    CHECK(!blocks(4));
     reg[0x40 / 4] = 0x0003f80fu & ~0xff00u; /* a block at the very end has no room for its base */
     reg[0x34 / 4] = 0xf8;
     reg[0xf8 / 4] = 0x0003000fu;
-    CHECK(!ip_link_iommu(config, 0, At).capability);
+    CHECK(!blocks(4));
     reg[0x34 / 4] = 0xf4;
     reg[0xf4 / 4] = 0x0003000fu;
-    CHECK(ip_link_iommu(config, 0, At).capability == 0xf4);
+    CHECK(blocks(4) == 1 && found[0].capability == 0xf4);
     CHECK(!stray);
 }
 
