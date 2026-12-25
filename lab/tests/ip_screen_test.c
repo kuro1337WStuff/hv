@@ -117,8 +117,8 @@ static int log_lines(void)
     CHECK(!strcmp(row_of(d, 1), "A=A0E:B=0:C=F0"));
     line(&s, "A=0000000000000000");                                          /* a zero that ends the line */
     CHECK(!strcmp(row_of(d, 2), "A=0"));
-    for (unsigned i = 3; i < d->rows + 2u; ++i) { sprintf(text, "LINE %u", i); line(&s, text); }
-    sprintf(text, "LINE %u", d->rows + 1u);
+    for (unsigned i = 3; i < d->rows + 2u; ++i) { snprintf(text, sizeof text, "LINE %u", i); line(&s, text); }
+    snprintf(text, sizeof text, "LINE %u", d->rows + 1u);
     CHECK(!strcmp(row_of(d, 1), text));                                      /* from the top again */
     CHECK(!strcmp(row_of(d, 2), "") && !strcmp(row_of(d, 3), "LINE 3"));     /* the gap behind the newest */
     char exact[128];
