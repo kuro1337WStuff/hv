@@ -6,16 +6,24 @@
  * on the volumes are looked at by ip_shut_start.h, which asks the firmware for all three.
  *
  * What counts:
- *   Boot####        if BootOrder (p. 153) or BootNext (p. 154) names it
+ *   Boot####        always, also one that BootOrder does not name: a person can choose it in the firmware's
+ *                   menu or by a key (p. 157), and a program can put its number into BootNext
  *   Driver####, SysPrep####, OsRecovery####
  *                   always: they run before a boot option or in place of one (pp. 154, 159, 167)
  *   PlatformRecovery####
  *                   never: it is the firmware's own and holds the default file (p. 168), which is looked
  *                   at on every volume
  * Such an entry is another way if it names a file on a volume, a File Path node (4, 4; p. 380), and that
- * is not our loader. One that names a device only is none, because the files there are looked at, and one
- * that names a program inside the firmware (4, 6; p. 381) is none either. Whether an entry is active is not
- * asked: a setup program can switch it on again. One that cannot be read counts as another way.
+ * is not our loader. So it is if the file is gone: whether its disk is only away for this start cannot be
+ * seen, and the entry can be removed. One that names a disk or a CD only is none, because the files there
+ * are looked at, and one that names a program inside the firmware (4, 6; p. 381) is none either.
+ * No file on a volume has to be there for these, and so they are another way by themselves:
+ *   - a network node: a MAC address, IPv4, IPv6 or URI (3 and 11, 12, 13, 24; pp. 357, 358, 373). The image
+ *     comes from the network (pp. 169, 170);
+ *   - the old kind (type 5; p. 383), for systems that do not know EFI;
+ *   - more than one instance or path (pp. 155, 156): only the first one is judged here.
+ * Whether an entry is active is not asked: a setup program can switch it on again. One that cannot be read
+ * counts as another way.
  *
  * An EFI system partition on a disk that is not our medium counts too, even an empty one: it is where
  * Windows' own tools put its boot files, and the next start would find them there. It is looked for in the
@@ -23,8 +31,7 @@
  * (bit 1 of its attributes, p. 204). Both GPT headers count, each by its signature alone: the firmware uses
  * the backup if the primary one is damaged (p. 203), and a check sum that is wrong is no reason to look away.
  *
- * Not seen: a Boot#### outside BootOrder, which a person can choose in the firmware's menu or by a key
- * (p. 157), and an order in which another entry comes first: our loader does not run then, and neither
+ * Not seen: an order in which another entry comes first, for our loader does not run then, and neither
  * does this check. Nor a system partition inside an extended MBR partition or on our own medium, nor the
  * one of a CD (p. 549), whose files are looked at like those of every volume.
  *
@@ -148,13 +155,9 @@ static inline int ip_alone_system(const uint8_t *entry)
     return 1;
 }
 
-/** Does a variable of this kind count?
- * @param kind   its number in ip_boot_kind.
- * @param listed 1: BootOrder or BootNext names it, or one of them cannot be read. */
-static inline int ip_alone_counts(uint32_t kind, int listed)
-{
-    return kind == 0 ? listed : kind < IpBootKinds - 1;
-}
+/** Does a variable of this kind count? All but the last one, PlatformRecovery####.
+ * @param kind its number in ip_boot_kind. */
+static inline int ip_alone_counts(uint32_t kind) { return kind < IpBootKinds - 1; }
 /** Is this load option another way to start something?
  * @param v the variable, `size` bytes of it. */
 static inline int ip_alone_other(const uint8_t *v, uint32_t size, const IpAloneOwn *own)
@@ -162,10 +165,17 @@ static inline int ip_alone_other(const uint8_t *v, uint32_t size, const IpAloneO
     IpBootOption o;
     IpAlonePath p;
     if (ip_boot_option(v, size, &o)) return 1;
-    if (!ip_shut_names_file(&o)) return 0;
-    uint32_t at = 6; /* ip_boot_option() has found the end of the name and room for the path (p. 155) */
+    uint32_t at = 6, end = 0; /* ip_boot_option() has found the end of the name and that of the path (p. 155) */
     while (v[at] || v[at + 1]) at += 2;
-    at += 2;
-    return !ip_alone_path(v + at, v[4] | (uint32_t)v[5] << 8, &p) || !ip_alone_own(own, v + at, &p);
+    const uint8_t *path = v + at + 2;
+    const uint32_t bytes = v[4] | (uint32_t)v[5] << 8;
+    while (path[end] != 0x7f) end += ip_alone_node(path, bytes, end);
+    if (path[end + 1] != 0xff || end + ip_alone_node(path, bytes, end) != bytes) return 1; /* another one behind it */
+    for (uint32_t i = 0; i < o.nodes && i < IpBootNodes; ++i) {
+        const uint8_t type = o.node[i][0], sub = o.node[i][1];
+        if (type == 5 || (type == 3 && (sub == 11 || sub == 12 || sub == 13 || sub == 24))) return 1;
+    }
+    if (!ip_shut_names_file(&o)) return 0;
+    return !ip_alone_path(path, bytes, &p) || !ip_alone_own(own, path, &p);
 }
 #endif

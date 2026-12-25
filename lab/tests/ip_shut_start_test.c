@@ -84,7 +84,7 @@ typedef struct {
     EFI_PCI_IO_PROTOCOL io;
     UINTN segment, bus, device, function;
     uint32_t command;
-    int drivers, stays, sticky;
+    int drivers, stays, sticky, fixed; /* fixed: the firmware switches nothing on */
     EFI_STATUS gone, told;
 } Device;
 static Device device[2];
@@ -197,6 +197,7 @@ static EFI_STATUS EFIAPI attributes_of(EFI_PCI_IO_PROTOCOL *io, EFI_PCI_IO_PROTO
     const int on = operation == EfiPciIoAttributeOperationEnable, memory = bits == EFI_PCI_IO_ATTRIBUTE_MEMORY;
     CHECK((memory || bits == EFI_PCI_IO_ATTRIBUTE_BUS_MASTER) && (on || operation == EfiPciIoAttributeOperationDisable) && !d->drivers);
     event(memory ? on ? 'E' : 'F' : on ? 'N' : 'M');
+    if (on && d->fixed) return EFI_UNSUPPORTED;
     if (on) d->command |= memory ? 2 : 4;
     else if (memory) d->command &= ~2u;
     else if (!d->sticky) d->command &= ~4u;
@@ -379,7 +380,6 @@ static void start(void)
         device[i].drivers = 1;
     }
     devices = 2;
-    memset(&port_was, 0, sizeof port_was);
     memset(events, 0, sizeof events);
     said[0] = shown[0] = 0;
     stalls = key_at = before = resets = 0;
@@ -461,13 +461,9 @@ static void check_disks(void)
 
 static void check_options(void)
 {
-    static const uint8_t four[] = {4, 0};
-    start(); option(L"Boot0004", &global, 1, WINDOWS); CHECK(!refused()); /* in no list */
-    start(); option(L"Boot0004", &global, 1, WINDOWS); add(L"BootNext", &global, four, 2);
+    start(); option(L"Boot0004", &global, 1, WINDOWS); /* BootOrder does not name it */
     CHECK(refused() && lines("OTHER=OPTION:KIND=Boot:N=0000000000000004:") == 1);
-    start(); variable[0].data[2] = 4; option(L"Boot0004", &global, 1, WINDOWS); CHECK(refused());
-    start(); variable[0].status = EFI_DEVICE_ERROR; option(L"Boot0004", &global, 1, WINDOWS); CHECK(refused());
-    start(); variable[2].status = EFI_DEVICE_ERROR; CHECK(refused()); /* one that is listed and cannot be read */
+    start(); variable[2].status = EFI_DEVICE_ERROR; CHECK(refused()); /* one that cannot be read */
     start(); option(L"Driver0000", &global, 1, WINDOWS); CHECK(refused());
     start(); option(L"OsRecovery0000", &vendor, 1, WINDOWS); CHECK(refused());
     start(); option(L"Driver0000", &vendor, 1, WINDOWS); CHECK(!refused()); /* a name of somebody else's */
@@ -492,24 +488,22 @@ static int in_use(uint32_t at)
 static void check_release(void)
 {
 #if HV_IP_LINK_START == 2
-    start(); CHECK(in_use(0x400) && !strcmp(events, "I") && device[1].drivers == 1 && device[1].command == 7 && !port_was.io);
+    start(); CHECK(in_use(0x400) && !strcmp(events, "I") && device[1].drivers == 1 && device[1].command == 7);
 #else
     start(); CHECK(!in_use(0x400) && !strcmp(events, "DIME") && device[1].command == 3 && !device[1].drivers);
     CHECK(device[0].command == 7 && device[0].drivers == 1); /* the other one keeps its driver */
-    port_back(); CHECK(!strcmp(events, "DIMEN") && device[1].command == 7);
-    /* the driver has switched it off itself, and so it stays */
-    start(); device[1].command = 3; CHECK(!in_use(0x400)); port_back(); CHECK(!strcmp(events, "DIME") && device[1].command == 3);
-    /* the driver has switched everything off: the device answers behind the release, and not behind a refusal */
+    /* the driver has switched everything off: the device answers behind the release */
     start(); device[1].command = 0; CHECK(!in_use(0x400) && device[1].command == 2);
-    port_back(); CHECK(!strcmp(events, "DIMEF") && !device[1].command);
-    start(); device[1].stays = 1; CHECK(in_use(0x400) && !strcmp(events, "DI") && !port_was.io);
+    /* a firmware that does not switch memory decoding on: only a device that has it already is released */
+    start(); device[1].command = 0; device[1].fixed = 1; CHECK(in_use(0x400) && !device[1].command);
+    start(); device[1].fixed = 1; CHECK(!in_use(0x400) && device[1].command == 3);
+    start(); device[1].stays = 1; CHECK(in_use(0x400) && !strcmp(events, "DI"));
     start(); device[1].gone = EFI_DEVICE_ERROR; CHECK(in_use(0x400) && !strcmp(events, "DI"));
     start(); device[1].told = EFI_OUT_OF_RESOURCES; CHECK(in_use(0x400) && !strcmp(events, "DI"));
     start(); device[1].sticky = 1; CHECK(in_use(0x400));
     start(); device[1].segment = 1; CHECK(in_use(0x400) && !events[0]); /* the same place on another segment */
     start(); CHECK(in_use(0x500) && !events[0]);
     start(); devices = 0; CHECK(in_use(0x400) && !events[0]);
-    start(); port_back(); CHECK(!events[0] && !said[0]); /* nothing was released */
 #endif
 }
 
@@ -537,7 +531,7 @@ static void check_stays(void)
     }
 #if HV_IP_LINK_START != 2
     start(); CHECK(!in_use(0x400)); stay("NO MEMORY BELOW 4 GIB"); /* a refusal behind the release */
-    CHECK(!strcmp(events, "DIMEWN") && device[1].command == 7 && lines("HV:IP:LINK:BACK=0000000000000400:") == 1);
+    CHECK(!strcmp(events, "DIMEW") && device[1].command == 3); /* it still starts no transfer */
 #endif
 }
 

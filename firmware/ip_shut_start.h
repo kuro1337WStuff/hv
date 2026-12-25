@@ -37,7 +37,6 @@
  *   HV:IP:LINK:RELEASED= once: the device, the answers to the disconnection and to the question who still
  *                        holds it, how many drivers do, and its command register before and behind it.
  *                        Behind it bit 1 is on and bit 2 off: it answers, and starts no transfer
- *   HV:IP:LINK:BACK=     behind the stop's name, if the device had been released: its command register
  *   HV:IP:LINK:WATCHDOG= once behind a refusal: what the firmware answered when its watchdog was switched
  *                        off. 0, or EFI_UNSUPPORTED: there is none. After another answer (p. 290) the
  *                        machine may reset itself 5 minutes after our start, and our loader comes again
@@ -180,29 +179,16 @@ static uint64_t alone_read_only(EFI_HANDLE own)
     return io->Media->ReadOnly ? 1 : 0;
 }
 
-/** Read BootOrder or BootNext, UINT16 numbers of Boot#### options (p. 165).
- * @param size receives the bytes that were read.
- * @return 0: it is there and was not read. */
-static int alone_order(EFI_RUNTIME_SERVICES *rs, CHAR16 *name, uint8_t *to, UINTN *size)
-{
-    static EFI_GUID global = EFI_GLOBAL_VARIABLE;
-    const EFI_STATUS status = rs->GetVariable(name, &global, 0, size, to);
-    if (status != EFI_SUCCESS) *size = 0;
-    return status == EFI_SUCCESS || status == EFI_NOT_FOUND;
-}
 /** Judge every load option by ip_shut_alone.h.
  * @param names receives how many variables there are.
  * @return 0: the list was not read to its end. */
 static int alone_options(EFI_RUNTIME_SERVICES *rs, const IpAloneOwn *own, uint32_t *names)
 {
     static EFI_GUID global = EFI_GLOBAL_VARIABLE;
-    static CHAR16 order_name[] = L"BootOrder", next_name[] = L"BootNext", name[512];
-    static uint8_t order[512], next[2], value[4096];
+    static CHAR16 name[512];
+    static uint8_t value[4096];
     EFI_GUID guid = {0, 0, 0, {0}};
     EFI_STATUS status = EFI_SUCCESS;
-    UINTN order_bytes = sizeof order, next_bytes = sizeof next;
-    const int order_known = alone_order(rs, order_name, order, &order_bytes);
-    const int next_known = alone_order(rs, next_name, next, &next_bytes);
     name[0] = 0; /* the first call asks with an empty name (p. 301) */
     for (*names = 0; *names < AloneNames; ++*names) {
         UINTN size = sizeof name;
@@ -211,9 +197,7 @@ static int alone_options(EFI_RUNTIME_SERVICES *rs, const IpAloneOwn *own, uint32
         if (status != EFI_SUCCESS) break;
         const int number = ip_boot_name(name, &kind);
         if (number < 0 || (kind != IpBootOsRecovery && !same_guid(&guid, &global))) continue;
-        const int listed = ip_boot_listed(order, order_bytes, order_known, (uint32_t)number)[0] != '0' ||
-                           ip_boot_listed(next, next_bytes, next_known, (uint32_t)number)[0] != '0';
-        if (!ip_alone_counts(kind, listed)) continue;
+        if (!ip_alone_counts(kind)) continue;
         size = sizeof value;
         const EFI_STATUS read = rs->GetVariable(name, &guid, 0, &size, value);
         if (read == EFI_SUCCESS && !ip_alone_other(value, (uint32_t)size, own)) continue;
@@ -253,8 +237,6 @@ enum { /* the command register */
     PortMemory = 2, /**< bit 1: the function answers in its memory ranges */
     PortMaster = 4  /**< bit 2: it may start transfers */
 };
-/** The device behind port_release(), for port_back(). `io` NULL: nothing was changed. */
-static struct { EFI_PCI_IO_PROTOCOL *io; uint32_t at, command; } port_was;
 static uint32_t port_command(uint32_t at) { return ip_card_read(0, at << 8 | 4) & 0xffff; }
 
 /** Take the device away from the firmware's driver, and let it start no transfer any more. Whatever that
@@ -262,10 +244,13 @@ static uint32_t port_command(uint32_t at) { return ip_card_read(0, at << 8 | 4) 
  * The driver's children, such as a network interface, go first (p. 272).
  * It answers in its memory ranges afterwards, also if the driver has switched that off (observed on VMware
  * nested SVM: the register was 0). The hypervisor's own driver needs its registers. And only a device that
- * answers shows whether its ranges are closed: another one reads as ones for everybody.
+ * answers shows whether its ranges are closed: another one reads as ones for everybody. So the register is
+ * judged and not the firmware's two answers, for EFI_UNSUPPORTED is an allowed one (p. 732).
+ * Nothing here is taken back behind a later refusal: the memory that the driver gave the device is free, and
+ * the machine waits with it until it is switched off.
  * @param at bus << 8 | device << 3 | function.
  * @return NULL, or "LINK IN USE": a driver still holds it (BY_DRIVER, p. 261), the firmware does not say so
- *         or has no interface for it, or the command register keeps bit 2. */
+ *         or has no interface for it, or the command register does not end with bit 1 on and bit 2 off. */
 static const char *port_release(uint32_t at)
 {
     static EFI_GUID guid = EFI_PCI_IO_PROTOCOL_GUID;
@@ -297,28 +282,13 @@ static const char *port_release(uint32_t at)
     }
     const int held = gone != EFI_SUCCESS || told != EFI_SUCCESS || drivers;
     if (!held) {
-        port_was.at = at;
-        port_was.command = port_command(at); /* as the driver has left it: its transfers are over */
-        port_was.io = io;
         (void)io->Attributes(io, EfiPciIoAttributeOperationDisable, EFI_PCI_IO_ATTRIBUTE_BUS_MASTER, 0); /* p. 732 */
         (void)io->Attributes(io, EfiPciIoAttributeOperationEnable, EFI_PCI_IO_ATTRIBUTE_MEMORY, 0); /* p. 714 */
     }
     const uint32_t now = port_command(at);
     ip_field("HV:IP:LINK:RELEASED=", at); ip_field(":GONE=", gone); ip_field(":TOLD=", told); ip_field(":DRIVERS=", drivers);
     ip_field(":BEFORE=", before); ip_field(":COMMAND=", now); ip_out("\r\n");
-    return held || now & PortMaster ? "LINK IN USE" : 0;
-}
-/** The device as port_release() found it behind the driver. The driver itself is not started again: it
- * would open the port to a network, and the only way on from here is power-off. */
-static void port_back(void)
-{
-    if (!port_was.io) return;
-    if (!(port_was.command & PortMemory))
-        (void)port_was.io->Attributes(port_was.io, EfiPciIoAttributeOperationDisable, EFI_PCI_IO_ATTRIBUTE_MEMORY, 0);
-    if (port_was.command & PortMaster)
-        (void)port_was.io->Attributes(port_was.io, EfiPciIoAttributeOperationEnable, EFI_PCI_IO_ATTRIBUTE_BUS_MASTER, 0);
-    ip_field("HV:IP:LINK:BACK=", port_was.at); ip_field(":COMMAND=", port_command(port_was.at));
-    ip_field(":WAS=", port_was.command); ip_out("\r\n");
+    return held || (now & (PortMemory | PortMaster)) != PortMemory ? "LINK IN USE" : 0;
 }
 
 /* ---- behind a refusal ---- */
@@ -352,7 +322,6 @@ __declspec(noreturn) static void link_stays(EFI_SYSTEM_TABLE *st, const char *na
     EFI_INPUT_KEY key;
     /* 0 seconds switch it off. The codes up to FFFFh are the firmware's own (p. 289). */
     const EFI_STATUS quiet = st->BootServices->SetWatchdogTimer(0, 0x10000, 0, 0);
-    port_back();
     ip_field("HV:IP:LINK:WATCHDOG=", quiet); ip_out("\r\n");
     screen("The hypervisor did not start. Windows was NOT started: without the hypervisor it would\r\n"
            "have the network port that belongs to the hypervisor alone.\r\n");

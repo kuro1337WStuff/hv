@@ -161,6 +161,22 @@ static void check_no_file(void)
     memset(&p, 0, sizeof p);
     node(&p, 4, 7, guid, 16); node(&p, 4, 6, guid, 16); end(&p); /* a program inside the firmware */
     CHECK(!other(&p, &own));
+    /* no file has to be on a volume for these: MAC, IPv4, IPv6, URI, and the old kind */
+    static const uint8_t ways[][2] = {{3, 11}, {3, 12}, {3, 13}, {3, 24}, {5, 1}}, body[33] = {2};
+    for (unsigned i = 0; i < sizeof ways / sizeof ways[0]; ++i) {
+        memset(&p, 0, sizeof p);
+        node(&p, 1, 1, slot, sizeof slot); node(&p, ways[i][0], ways[i][1], body, sizeof body); end(&p);
+        CHECK(other(&p, &own));
+    }
+    /* our own file or a bare disk in front, and another instance or path behind it */
+    for (unsigned i = 0; i < 4; ++i) {
+        memset(&p, 0, sizeof p);
+        disk(&p, port, 7);
+        if (i & 1) file(&p, OWN);
+        node(&p, 0x7f, i & 2 ? 1 : 0xff, 0, 0);
+        disk(&p, other_port, 9); file(&p, "\\EFI\\Microsoft\\Boot\\bootmgfw.efi"); end(&p);
+        CHECK(other(&p, &own));
+    }
 }
 
 static void check_broken(void)
@@ -201,11 +217,11 @@ static void check_counts(void)
     static const uint16_t boot[] = {'B', 'o', 'o', 't', '0', '0', '0', '4', 0}, driver[] = {'D', 'r', 'i', 'v', 'e', 'r', '0', '0', '0', '0', 0};
     static const uint16_t prepare[] = {'S', 'y', 's', 'P', 'r', 'e', 'p', '0', '0', '0', '0', 0};
     uint32_t kind = 9;
-    CHECK(ip_boot_name(boot, &kind) == 4 && ip_alone_counts(kind, 1) && !ip_alone_counts(kind, 0));
-    CHECK(!ip_boot_name(driver, &kind) && ip_alone_counts(kind, 0));
-    CHECK(!ip_boot_name(prepare, &kind) && ip_alone_counts(kind, 0));
-    CHECK(ip_boot_name(recovery, &kind) == 1 && ip_alone_counts(kind, 0));
-    CHECK(!ip_boot_name(platform, &kind) && !ip_alone_counts(kind, 0) && !ip_alone_counts(kind, 1));
+    CHECK(ip_boot_name(boot, &kind) == 4 && ip_alone_counts(kind));
+    CHECK(!ip_boot_name(driver, &kind) && ip_alone_counts(kind));
+    CHECK(!ip_boot_name(prepare, &kind) && ip_alone_counts(kind));
+    CHECK(ip_boot_name(recovery, &kind) == 1 && ip_alone_counts(kind));
+    CHECK(!ip_boot_name(platform, &kind) && !ip_alone_counts(kind));
 }
 
 static void check_medium(void)
