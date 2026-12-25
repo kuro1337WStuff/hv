@@ -28,7 +28,8 @@ standard input, one in a line, and the session is kept until its end.
                                each that was written and runs again, before its first instruction. The store
                                has 512 pages of 4 KiB and 1024 records. When it is full the first ones stay,
                                with --last the last ones. Pages of libraries that run for the first time
-                               take room as well. It ends with the watch, or by itself: `tracking` says why.
+                               take room as well, and what came into a page while that was open gets half of
+                               it at most. It ends with the watch, or by itself: `tracking` says why.
                                After `no more tables` only a new start of that machine helps. Code at CPL 0,
                                of a driver for example, is counted (kernel=) and not copied, and a page that
                                ran there first and then, not written, in the process has no copy either
@@ -905,7 +906,7 @@ class Analyst:
                  f'list={os.path.basename(path)} folder={folder}')
         state = self.still(state)  # it can have gone on, or ended, since
         seen = dict(zip(SEEN, state[6:]))
-        missing['left out, of pages that were opened too often'] = seen['skipped']
+        missing['left out, as what comes into open pages has half of the store'] = seen['skipped']
         for f in self.missed():
             if asked(f.linear):
                 self.out(frame_line(f, self.s.hz))

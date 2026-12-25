@@ -385,14 +385,14 @@ class HvOrderTest(unittest.TestCase):
         lost = struct.pack('<4Q3I4BQ32x', 0x8000, 0x402234, 0x402000, 1, 17, 0, 5, 1, 0, 0, 0, 0)
         blind = struct.pack('<4Q3I4BQ32x', 0x9000, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0)
         board.opened = [lost, blind]
-        fails(board, '8 records no longer or never in the store; 5 records left out, of pages that were opened too often; '
+        fails(board, '8 records no longer or never in the store; 5 records left out, as what comes into open pages has half of the store; '
                      '1 pages that cannot be copied; all behind its end: no more tables')
         named = ['may have missed address=0x402000 frame=0x8000 rip=0x402234 opens=17 changed=0 longest=1.000ms lost=5',
                  'may have missed address=? frame=0x9000 rip=0x0 opens=0 changed=0 longest=0.000ms lost=0 cannot be copied']
         self.assertEqual(self.lines[1:], named + [
             'saved opened=2 changed=1: a content can have been missed while one of these pages was open',
             'saved kernel=7: runs at CPL 0, which are counted and not copied'])
-        fails(board, '8 records no longer or never in the store; 5 records left out, of pages that were opened too often; '
+        fails(board, '8 records no longer or never in the store; 5 records left out, as what comes into open pages has half of the store; '
                      '1 pages that cannot be copied; all behind its end: no more tables', '0x500000..0x501000')
         self.assertEqual(self.lines[1:2], named[1:])  # not at these addresses, and one of which that is not known
         # It ends by itself while the copies are taken, and it makes records meanwhile.

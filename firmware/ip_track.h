@@ -27,7 +27,7 @@
  * quiet second is opened too: one thread may write what another one runs. The first opening of a page
  * lasts 1 ms, the next one 10 ms and all others 100 ms, until it is quiet for a second. Then it
  * is closed at the next exit, and has to fault again to run. What can delay that exit is said at
- * ip_track_due().
+ * ip_track_due(). At its closing the page is looked at once more, also if the tracking ends before.
  *
  * What is not seen:
  * - a content that is written, run and overwritten within one opening. Openings are counted for each
@@ -35,21 +35,25 @@
  * - writes of devices (DMA). The nested tables are those of a processor; a device has the tables of an
  *   IOMMU, and where that translates nothing for it, "no address translation or access checking is
  *   performed" (48882 Rev. 3.11, physical p. 114). A page that a device writes keeps its state, and
- *   what then runs there is not copied;
- * - a frame that code at CPL 0 has run first and CPL 3 runs behind it with no write between. Both must
- *   have it mapped for that;
- * - an older content on a processor that did not write the page, where the program leaves out what it owes:
- *   "the target thread must then execute a serializing instruction" (24593 Rev. 3.46, physical p. 671).
- *   VMRUN is not in the list of these (p. 675), so an exit is not counted on to take its place;
+ *   what then runs there is not copied. A program can ask its system for such a write;
+ * - a frame that code at CPL 0 has run first and CPL 3 runs behind it with no write between, or with one
+ *   while the page is open for that code. Both must have it mapped for that;
+ * - an older content on a processor that did not write the page (24593 Rev. 3.46, physical pages). If the
+ *   writer signals that it is done, "the target thread must then execute a serializing instruction"
+ *   (p. 671), and a program can leave that out. If the change is a single store within an aligned quadword,
+ *   it need not, and can meet old and new instructions side by side (the same page). An exit is not counted
+ *   on to end that: VMRUN is not in the list of serializing instructions (p. 675), and where p. 666 calls a
+ *   #VMEXIT serializing, it speaks of the write buffers and not of what has been fetched;
  * - what a frame held before its first run. `First` says that the copy may be older than the tracking,
  *   as the page of a library is.
  *
  * Bounds. The store holds IpTrackRecords records, and IpTrackCopies pages, each with the record that it
- * was made for. Of what does not fit, the first or the last is kept, as the order says. What the end of an
- * opening shows of a page that was opened more than IpTrackTold times gets a record at powers of two only, so
- * that one loop does not fill the store. That hides no layer: a content that runs while the page is not open
- * gets its record then, and so does one that was written before the page is opened again. Each record that the
- * store does not have is counted, also for its frame, so the analyst knows which page to look at. When
+ * was made for. Of what does not fit, the first or the last is kept, as the order says. A content that the
+ * end of an opening shows first gets one of IpTrackHalf copies, so that one loop does not fill the store;
+ * behind that it has no record. What is written behind that end and runs is none of these, and nothing is
+ * left out because its page was opened often. Each record that the store does not have is counted, also for
+ * its frame, so the analyst knows which page to look at. A program can fill the store with layers that it
+ * does run, and it can bring the tracking to its end; neither happens without being told. When
  * the tables, the places for frames or the time run out, or a processor makes no progress, tracking ends
  * by itself with a name (IpTrackOver), and the machine goes on.
  *
@@ -64,6 +68,7 @@
 /** Starting values, none of them measured. */
 enum {
     IpTrackCopies = 512,      /**< pages of 4 KiB in the store */
+    IpTrackHalf = IpTrackCopies / 2, /**< of them at most for what came while a page was open */
     IpTrackRecords = 1024,
     IpTrackPlaces = 8192,     /**< of the table of frames, a power of two */
     IpTrackFrames = 6144,     /**< of them in use at most, so that a search is short */
@@ -72,10 +77,9 @@ enum {
     IpTrackOpenings = 16,     /**< pages open at the same time */
     IpTrackEach = 2,          /**< of them by one processor: an instruction lies in two pages at most */
     IpTrackCycles = 8,
-    IpTrackTold = 16,
-    IpTrackAgainMost = 64,    /**< faults of a processor at one instruction with no way forward: at the same
-                               *   page as before or for the other right, no opening closed and no quiet
-                               *   second between. One that lies in two pages and writes to both needs six */
+    IpTrackAgainMost = 64,    /**< faults of a processor at one instruction with no way forward: for the other
+                               *   right, or for one that it has, no opening closed and no quiet second
+                               *   between. One that lies in two pages and writes to both needs six */
     IpTrackSteps = 3          /**< lengths of an opening */
 };
 
@@ -129,6 +133,7 @@ _Static_assert(sizeof(IpTrackRecord) == 128, "the PC knows this layout");
 typedef struct {
     uint8_t hash[32];
     uint64_t number;
+    uint64_t open;      /**< 1: one of IpTrackHalf */
     IpTrackRecord from; /**< the one that it was made for: it stays as long as the copy */
 } IpTrackCopy;
 
@@ -139,19 +144,18 @@ typedef struct {
     uint64_t linear;    /**< as in the record */
     uint64_t longest;   /**< opening, in ticks */
     uint32_t opens, changed; /**< openings; those behind which the page was another one */
-    uint32_t lost;      /**< records of it that the store does not have: left out by IpTrackTold, without a
+    uint32_t lost;      /**< records of it that the store does not have: left out by IpTrackHalf, without a
                          *   place, or overwritten */
     uint8_t state;      /**< IpTrackState */
     uint8_t cycles;     /**< from Run to Written, without a quiet second */
     uint8_t step;       /**< length of the next opening */
-    uint8_t flags;      /**< IpTrackHashed, IpTrackShut, IpTrackBare */
+    uint8_t flags;      /**< IpTrackHashed, IpTrackShut */
     uint64_t busy;      /**< TSC of the last change */
     uint8_t hash[32];   /**< of the last content that was looked at */
 } IpTrackFrame;
 enum {
     IpTrackHashed = 1, /**< `hash` has a value */
-    IpTrackShut = 2,   /**< Written because an opening has ended, not for a write that was seen */
-    IpTrackBare = 4    /**< IpTrackTold has left out the record for `hash` */
+    IpTrackShut = 2    /**< Written because an opening has ended, not for a write that was seen */
 };
 _Static_assert(sizeof(IpTrackFrame) == 88, "the PC knows this layout");
 
@@ -170,7 +174,7 @@ typedef struct {
     uint64_t copies;      /**< different contents, without those that found no room */
     uint64_t full;        /**< records whose content found no room, */
     uint64_t full_first;  /**< and the number of the first of them */
-    uint64_t skipped;     /**< records left out by IpTrackTold */
+    uint64_t skipped;     /**< records left out by IpTrackHalf */
     uint64_t first, again; /**< first runs, and runs behind a write, at CPL 3 */
     uint64_t kernel;      /**< both at a lower CPL */
     uint64_t written;     /**< changes from Run to Written, */
@@ -319,11 +323,13 @@ static inline IpTrackStep ip_track_fault(IpTrack *t, IpTrackCpu *c, const IpTrac
     IpTrackFrame *p = ip_track_find(t, f->frame, f->kind == IpTrackFetch);
     const int here = c->number == t->number && c->rip == f->rip && c->process == f->process;
     const int pair = here && c->frame == f->frame && c->kind != f->kind;
+    const int has = !p || ip_track_may(p->state, f->kind);
     /* Between two closings only: a loop comes back to the same instruction for ever, and may. One that
-     * copies to many pages needs the same right to another page each time: that is a way forward. And an
-     * instruction that gets nowhere faults again at once: behind a quiet second it is another round. */
+     * copies to many pages needs the same right to another page each time: that is a way forward. So is the
+     * same right to the same page if another processor has taken it since: IpTrackCycles is for these two. And
+     * an instruction that gets nowhere faults again at once: behind a quiet second it is another round. */
     c->again = here && c->closes == t->closes && now - c->when <= t->ticks.quiet
-                   ? c->again + (c->frame == f->frame || c->kind != f->kind) : 0;
+                   ? c->again + (c->kind != f->kind || (c->frame == f->frame && has)) : 0;
     c->when = now;
     c->number = t->number;
     c->closes = t->closes;
@@ -334,7 +340,7 @@ static inline IpTrackStep ip_track_fault(IpTrack *t, IpTrackCpu *c, const IpTrac
     *place = p;
     if (c->again >= IpTrackAgainMost) { *over = IpTrackOverFlips; return IpTrackEnds; }
     if (!p && f->kind == IpTrackFetch) { *over = IpTrackOverFrames; return IpTrackEnds; }
-    if (!p || ip_track_may(p->state, f->kind)) { ++t->seen.stale; return IpTrackStale; }
+    if (has) { ++t->seen.stale; return IpTrackStale; }
     if (now - p->busy > t->ticks.quiet) p->cycles = p->step = 0;
     p->busy = now;
 #if !defined(HV_IP_TRACK) || HV_IP_TRACK != 3 /* no-open: nothing has both rights, ever */
@@ -507,38 +513,40 @@ static inline const IpTrackFrame *ip_track_missed(const IpTrack *t, uint64_t *at
 }
 /** A page was looked at: make a record, and keep the content if it is a new one.
  * Not for a page that was opened, closed, or runs again only because it was closed, and has the content
- * of the last look: that is `same`. If that look has left no record, the content gets it when it runs again.
+ * of the last look: that is `same`. But with IpTrackKeepLast the store can have lost that content since, and
+ * then a new run brings it back.
  * @param r     all but `number`, `copy`, `stored` and `opens`; `hash` is that of t->stage.
  * @return the record in the store; NULL: none was made, or none was kept. */
 static inline const IpTrackRecord *ip_track_keep(IpTrack *t, IpTrackFrame *p, IpTrackRecord *r)
 {
     const int same = (p->flags & IpTrackHashed) && ip_track_same(p->hash, r->hash);
-    const int shut = p->flags & IpTrackShut;
+    const int open = r->why == IpTrackClosed || (same && (p->flags & IpTrackShut)); /* another one was written since */
+    unsigned half = 0;
     if (r->why == IpTrackClosed && !same) { ++p->changed; ++t->seen.changed; }
     __movsb(p->hash, r->hash, 32);
     p->flags |= IpTrackHashed;
     if (r->why != IpTrackClosed) p->flags &= (uint8_t)~IpTrackShut;
     if (r->linear) p->linear = r->linear;
-    if (same && (r->why == IpTrackOpened || r->why == IpTrackClosed || (r->why == IpTrackAgain && shut && !(p->flags & IpTrackBare)))) {
+    r->copy = 0;
+    r->stored = IpTrackFull;
+    for (unsigned i = 0; i < IpTrackCopies && !r->copy; ++i) {
+        if (!t->copy[i].number) continue;
+        half += (unsigned)t->copy[i].open;
+        if (!ip_track_same(t->copy[i].hash, r->hash)) continue;
+        r->copy = (uint32_t)t->copy[i].number;
+        r->stored = IpTrackKnown;
+    }
+    if (same && (r->why == IpTrackClosed || ((open || r->why == IpTrackOpened) && (r->copy || t->keep == IpTrackKeepFirst)))) {
         ++t->seen.same;
         return 0;
     }
-    if (r->why == IpTrackClosed && p->opens > IpTrackTold && (p->opens & (p->opens - 1))) {
-        p->flags |= IpTrackBare;
+    if (open && !r->copy && half >= IpTrackHalf) {
         ++p->lost;
         ++t->seen.skipped;
         return 0;
     }
-    p->flags &= (uint8_t)~IpTrackBare;
     r->opens = p->opens;
     r->number = ++t->seen.records;
-    r->copy = 0;
-    r->stored = IpTrackFull;
-    for (unsigned i = 0; i < IpTrackCopies && !r->copy; ++i)
-        if (t->copy[i].number && ip_track_same(t->copy[i].hash, r->hash)) {
-            r->copy = (uint32_t)t->copy[i].number;
-            r->stored = IpTrackKnown;
-        }
     IpTrackCopy *copy = 0;
     if (!r->copy && (t->keep == IpTrackKeepLast || t->seen.copies < IpTrackCopies)) {
         const uint32_t at = (uint32_t)(t->seen.copies % IpTrackCopies);
@@ -549,6 +557,7 @@ static inline const IpTrackRecord *ip_track_keep(IpTrack *t, IpTrackFrame *p, Ip
         r->copy = (uint32_t)++t->seen.copies;
         r->stored = IpTrackKept;
         copy->number = r->copy;
+        copy->open = open != 0;
         __movsb(copy->hash, r->hash, 32);
         __movsb((unsigned char *)&copy->from, (const unsigned char *)r, sizeof *r);
         __movsb(t->page[at], t->stage, 0x1000);

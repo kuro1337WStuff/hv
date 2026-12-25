@@ -16,10 +16,12 @@ static uint64_t region[TrRegion * 512], full[512 * 512], from[512];
 static uint8_t block[0x1000];
 static const TrPlaces at = {0x100, 0x108, 0x110, 0x118, 0x120, 0x128, 0x130};
 
+#include "ip_fixture_track_cpu.h"
 /** Where a user's linear address is, through four levels with P, R/W and U/S set in each. */
-static uint8_t *mem(uint64_t top, uint64_t linear)
+static uint8_t *mem(uint64_t top, uint64_t linear, TrAccess how, uint64_t rip)
 {
     uint64_t table = top;
+    (void)how; (void)rip;
     for (unsigned shift = 39;; shift -= 9) {
         if (table - Region >= sizeof region) return 0;
         const uint64_t e = region[(table - Region) / 8 + (linear >> shift & 511)], phys = e & 0x000ffffffffff000ull;
@@ -29,64 +31,19 @@ static uint8_t *mem(uint64_t top, uint64_t linear)
         table = phys;
     }
 }
-static uint64_t get(const uint8_t *p, unsigned bytes)
-{
-    uint64_t v = 0;
-    memcpy(&v, p, bytes);
-    return v;
-}
 static uint64_t *word(uint64_t offset) { return (uint64_t *)(block + offset); }
 
-static uint64_t tsc, stack[8];
+static uint64_t tsc;
+static uint64_t clock_read(void) { return (tsc += 1000) - 1000; }
 /** Every page in which an instruction began, once for each time that the program came into it. */
 static uint64_t went[4096];
 static unsigned goes;
-/** @return the RIP of INT DlEnd; 0: an instruction that is not known, or a page that is not there. */
-static uint64_t run(uint64_t top, uint64_t rip)
+static void turn(uint64_t rip, uint64_t rcx)
 {
-    uint64_t rax = 0, rcx = 0, rdx = 0, rsi = 0, rdi = 0;
-    unsigned sp = 8;
-    int below = 0, zero = 0;
-    goes = 0;
-    for (unsigned n = 0; n < 2000000; ++n) {
-        const uint8_t *p = mem(top, rip);
-        if (!p) return 0;
-        if (!goes || went[goes - 1] != rip >> 12) went[goes < 4095 ? goes++ : 4095] = rip >> 12;
-        const uint64_t next3 = rip + 7;
-        const int32_t disp = (int32_t)get(p + 3, 4);
-        if (p[0] == 0xcd) return p[1] == DlEnd ? rip : 0;
-        if (!memcmp(p, "\x48\xff\x83", 3)) { ++*word(disp); rip = next3; }
-        else if (!memcmp(p, "\x48\xc7\x83", 3)) { *word(disp) = get(p + 7, 4); rip += 11; }
-        else if (!memcmp(p, "\x48\x8d\x35", 3)) { rsi = next3 + disp; rip = next3; }
-        else if (!memcmp(p, "\x48\x8d\x3d", 3)) { rdi = next3 + disp; rip = next3; }
-        else if (p[0] == 0xb9) { rcx = get(p + 1, 4); rip += 5; }
-        else if (p[0] == 0xac) { const uint8_t *s = mem(top, rsi++); if (!s) return 0; rax = (rax & ~0xffull) | *s; ++rip; }
-        else if (p[0] == 0x34) { rax ^= p[1]; rip += 2; }
-        else if (p[0] == 0xaa) { uint8_t *d = mem(top, rdi++); if (!d) return 0; *d = (uint8_t)rax; ++rip; }
-        else if (p[0] == 0xe2) { rip += 2; if (--rcx) rip += (int8_t)p[1]; }
-        else if (p[0] == 0xe9) rip += 5 + (int32_t)get(p + 1, 4);
-        else if (p[0] == 0xff && p[1] == 0x05) { uint8_t *d = mem(top, rip + 6 + (int32_t)get(p + 2, 4)); if (!d) return 0; ++*(uint32_t *)d; rip += 6; }
-        else if (p[0] == 0x0f && p[1] == 0x31) { rdx = tsc >> 32; rax = (uint32_t)tsc; tsc += 1000; rip += 2; }
-        else if (!memcmp(p, "\x48\xc1\xe2\x20", 4)) { rdx <<= 32; rip += 4; }
-        else if (!memcmp(p, "\x48\x09\xd0", 3)) { rax |= rdx; rip += 3; }
-        else if (!memcmp(p, "\x48\x3b\x83", 3)) { below = rax < *word(disp); rip = next3; }
-        else if (p[0] == 0x72) { rip += 2; if (below) rip += (int8_t)p[1]; }
-        else if (!memcmp(p, "\x48\x8b\xbb", 3)) { rdi = *word(disp); rip = next3; }
-        else if (!memcmp(p, "\x48\x8b\x8b", 3)) { rcx = *word(disp); rip = next3; }
-        else if (!memcmp(p, "\x48\x8b\x93", 3)) { rdx = *word(disp); rip = next3; }
-        else if (!memcmp(p, "\x48\x89\x17", 3)) { uint8_t *d = mem(top, rdi); if (!d) return 0; memcpy(d, &rdx, 8); rip += 3; }
-        else if (p[0] == 0xff && p[1] == 0xd7) { stack[--sp] = rip + 2; rip = rdi; }
-        else if (p[0] == 0xb8) { rax = get(p + 1, 4); rip += 5; }
-        else if (p[0] == 0xc3) rip = stack[sp++];
-        else if (!memcmp(p, "\x48\x01\x83", 3)) { *word(disp) += rax; rip = next3; }
-        else if (!memcmp(p, "\x48\x81\xc2", 3)) { rdx += disp; rip = next3; }
-        else if (!memcmp(p, "\x48\x81\xc7", 3)) { rdi += disp; rip = next3; }
-        else if (!memcmp(p, "\x48\xff\xc9", 3)) { zero = !--rcx; rip += 3; }
-        else if (p[0] == 0x75) { rip += 2; if (!zero) rip += (int8_t)p[1]; }
-        else return 0;
-    }
-    return 0;
+    (void)rcx;
+    if (!goes || went[goes - 1] != rip >> 12) went[goes < 4095 ? goes++ : 4095] = rip >> 12;
 }
+static uint64_t run(uint64_t top, uint64_t rip) { goes = 0; return tr_run(top, rip); }
 
 static uint8_t *page(unsigned process, uint32_t cpu, unsigned which) { return (uint8_t *)region + 0x1000 * tr_page(process, cpu, which); }
 static void build(void)
@@ -103,6 +60,7 @@ static void build(void)
             tr_pack(page(p, i, TrPackedMore), TrMore, i, &at);
             tr_content(page(p, i, TrWriter), TrWriterCode, i, &at);
             tr_loop(page(p, i, TrSelf), 1, at.until);
+            tr_loop(page(p, i, TrOften), 1, at.until);
             tr_loop(page(p, i, TrIdle), 0, at.until);
             tr_fill(page(p, i, TrFill), &at);
         }
@@ -155,9 +113,9 @@ static int check_packer(void)
     }
     CHECK(tr_page(0, 3, TrAlias) == tr_page(0, 3, TrTarget));
     /* No two contents are the same, in no part but the code: else a copy of the wrong one would pass. */
-    static uint8_t all[7 * Cpus][0x1000];
-    for (unsigned w = 0; w < 7; ++w) for (uint32_t i = 0; i < Cpus; ++i) tr_content(all[w * Cpus + i], w, i, &at);
-    for (unsigned a = 0; a < 7 * Cpus; ++a) for (unsigned b = 0; b < a; ++b)
+    static uint8_t all[TrContents * Cpus][0x1000];
+    for (unsigned w = 0; w < TrContents; ++w) for (uint32_t i = 0; i < Cpus; ++i) tr_content(all[w * Cpus + i], w, i, &at);
+    for (unsigned a = 0; a < TrContents * Cpus; ++a) for (unsigned b = 0; b < a; ++b)
         CHECK(memcmp(all[a] + 64, all[b] + 64, 0x1000 - 64));
     return 0;
 }

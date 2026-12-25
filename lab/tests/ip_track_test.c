@@ -128,9 +128,17 @@ static int check_pairs(void)
         CHECK(fault(1, PAGE, IpTrackWrite, 0x300, (uint64_t)i * 2 * Hz + 5) == IpTrackMoves);
     }
 
+    /* Nor does the tracking end by a writer that does get on: 8 layers in each of 200 pages, one instruction. */
+    unsigned n = 0;
+    start(IpTrackKeepFirst);
+    for (unsigned i = 0; i < 1600; ++i) {
+        CHECK(fault(1, PAGE + 0x1000ull * (i / 8), IpTrackFetch, 0x200, ++n) == IpTrackRuns);
+        CHECK(fault(0, PAGE + 0x1000ull * (i / 8), IpTrackWrite, 0x300, ++n) == IpTrackMoves);
+    }
+
     /* No way forward: the same instruction faults again and again, and nothing is closed. At one page: */
     start(IpTrackKeepFirst);
-    unsigned n = 0;
+    n = 0;
     while (n < 1000 && fault(0, PAGE, IpTrackFetch, 0x400, n) != IpTrackEnds) ++n;
     CHECK(n == 64 && over == IpTrackOverFlips);
     /* at two in turn, whose rights it needs in turn; */
@@ -239,13 +247,18 @@ static int check_openings(void)
 }
 
 /* ---- the store ---- */
+static void hash_of(uint8_t hash[32], unsigned content)
+{
+    memset(hash, 0, 32);
+    memcpy(hash, &content, sizeof content);
+    hash[31] = 0x5a;
+}
 static const IpTrackRecord *look(uint64_t frame, IpTrackWhy reason, unsigned content)
 {
     IpTrackRecord r = {.frame = frame, .linear = frame + 0x400000, .why = (uint8_t)reason, .cpl = 3};
     memset(t.stage, 0, sizeof t.stage);
     memcpy(t.stage, &content, sizeof content);
-    memcpy(r.hash, &content, sizeof content);
-    r.hash[31] = 0x5a;
+    hash_of(r.hash, content);
     return ip_track_keep(&t, ip_track_find(&t, frame, 1), &r);
 }
 static int has(uint64_t number, unsigned content)
@@ -295,27 +308,18 @@ static int check_store(void)
     p->state = IpTrackRun;
     CHECK(fault(1, PAGE, IpTrackWrite, 0x500, 1) == IpTrackMoves && look(PAGE, IpTrackAgain, 13));
 
-    /* a page that is opened for ever: records at powers of two behind the 16th */
-    unsigned made = 0;
-    for (p->opens = 1; p->opens <= 64; ++p->opens) made += look(PAGE, IpTrackClosed, 1000 + p->opens) != 0;
-    CHECK(made == 18 && p->lost == 46 && t.seen.skipped == 46);
-    /* That hides no layer: what is written there and runs while the page is not open has its record. */
-    for (unsigned i = 0; i < 40; ++i) {
-        r = look(PAGE, IpTrackAgain, 2000 + i);
-        CHECK(r && r->stored == IpTrackKept && has(r->copy, 2000 + i));
+    /* However often a page was opened, each new content has its record, once: at the end of an opening, */
+    for (p->opens = 100; p->opens < 140; ++p->opens) {
+        r = look(PAGE, IpTrackClosed, 1000 + p->opens);
+        CHECK(r && r->stored == IpTrackKept && r->opens == p->opens && has(r->copy, 1000 + p->opens));
+        p->flags |= IpTrackShut;
+        CHECK(!look(PAGE, IpTrackAgain, 1000 + p->opens) && !look(PAGE, IpTrackOpened, 1000 + p->opens));
     }
-    CHECK(p->lost == 46 && t.seen.skipped == 46);
-    /* Nor one that is written in an opening and runs behind it, */
-    CHECK(p->opens == 65 && !look(PAGE, IpTrackClosed, 3000) && p->lost == 47);
-    p->flags |= IpTrackShut;
+    /* or written behind that, and run or opened anew */
     r = look(PAGE, IpTrackAgain, 3000);
     CHECK(r && r->stored == IpTrackKept && has(r->copy, 3000));
-    p->flags |= IpTrackShut;
-    CHECK(!look(PAGE, IpTrackAgain, 3000)); /* once is enough */
-    /* or is written behind it and opens the page anew. The loop itself gets no more records by that. */
-    CHECK(!look(PAGE, IpTrackClosed, 3001) && !look(PAGE, IpTrackOpened, 3001));
-    r = look(PAGE, IpTrackOpened, 3002);
-    CHECK(r && r->stored == IpTrackKept && has(r->copy, 3002) && p->lost == 48);
+    r = look(PAGE, IpTrackOpened, 3001);
+    CHECK(r && r->stored == IpTrackKept && has(r->copy, 3001) && !p->lost && !t.seen.skipped);
 
     /* full, and the first ones stay */
     start(IpTrackKeepFirst);
@@ -353,6 +357,133 @@ static int check_store(void)
         CHECK(r && r->number == (i < 5 ? 5u : i) && ip_track_find(&t, 0x1000ull * i, 0)->lost == (i < 5 ? 1u : 0u));
     }
     CHECK(ip_track_next(&t, 1034) && !ip_track_next(&t, 1035));
+    return 0;
+}
+
+/* What came while a page was open has half of the store. */
+static int check_half(void)
+{
+    start(IpTrackKeepFirst);
+    IpTrackFrame *p = ip_track_find(&t, PAGE, 1);
+    for (unsigned i = 1; i <= 1000; ++i) CHECK((look(PAGE, IpTrackClosed, i) != 0) == (i <= 256));
+    CHECK(p->lost == 744 && t.seen.skipped == 744 && t.seen.records == 256 && t.seen.copies == 256 && !t.seen.full);
+    uint64_t at = 0;
+    CHECK(ip_track_missed(&t, &at) == p); /* it has its name */
+    p->flags |= IpTrackShut;
+    CHECK(!look(PAGE, IpTrackAgain, 1000) && p->lost == 744); /* it is counted already */
+    p->flags |= IpTrackShut;
+    CHECK(look(PAGE, IpTrackAgain, 2000)->stored == IpTrackKept); /* the closing has not shown it: written since */
+    CHECK(look(PAGE, IpTrackClosed, 7)->stored == IpTrackKnown);  /* this one needs no room */
+    /* The other half is for everybody, also for this page if the write was seen. */
+    CHECK(look(PAGE, IpTrackAgain, 2001)->stored == IpTrackKept);
+    for (unsigned i = 1; i < 255; ++i) CHECK(look(PAGE + 0x1000ull * i, IpTrackFirst, 3000 + i)->stored == IpTrackKept);
+    CHECK(look(0x900000, IpTrackFirst, 4000)->stored == IpTrackFull && t.seen.full == 1 && p->lost == 744);
+
+    /* The last ones stay: what others have pushed out makes room, and comes back when it runs again. */
+    start(IpTrackKeepLast);
+    p = ip_track_find(&t, PAGE, 1);
+    for (unsigned i = 1; i <= 257; ++i) CHECK((look(PAGE, IpTrackClosed, i) != 0) == (i <= 256));
+    for (unsigned i = 0; i < 512; ++i) CHECK(look(PAGE + 0x1000, IpTrackAgain, 5000 + i)->stored == IpTrackKept);
+    CHECK(!look(PAGE, IpTrackClosed, 257)); /* nothing has run there */
+    p->flags |= IpTrackShut;
+    CHECK(look(PAGE, IpTrackAgain, 257)->stored == IpTrackKept && look(PAGE, IpTrackClosed, 258)->stored == IpTrackKept);
+    for (unsigned i = 0; i < 512; ++i) CHECK(look(PAGE + 0x1000, IpTrackAgain, 6000 + i)->stored == IpTrackKept);
+    CHECK(look(PAGE, IpTrackOpened, 258)->stored == IpTrackKept && !look(PAGE, IpTrackOpened, 258));
+    return 0;
+}
+
+/* ---- a program that wants to run a content without a record ---- */
+static uint64_t now;
+static unsigned content, last;
+/** One processor needs a right to PAGE, and gets it as ip_tracking.h does it.
+ * @return 1: tracking has ended. */
+static int need(unsigned c, IpTrackKind kind, uint64_t rip)
+{
+    const IpTrackFrame *p = ip_track_find(&t, PAGE, 0);
+    if (ip_track_may(p ? p->state : IpTrackNot, kind)) return 0;
+    const IpTrackStep step = fault(c, PAGE, kind, rip, ++now);
+    if (step == IpTrackRuns || step == IpTrackOpens) (void)look(PAGE, why, content);
+    if (step == IpTrackOpens) ip_track_open(&t, place, c, 3, rip, 0, now);
+    return step == IpTrackEnds;
+}
+/** The end of the opening, if there is one. */
+static void shut(void)
+{
+    if (!t.opening[0].frame) return;
+    if ((int64_t)(now - t.opening[0].due) < 0) now = t.opening[0].due;
+    (void)ip_track_close(&t, &t.opening[0], now);
+    (void)look(PAGE, IpTrackClosed, content);
+}
+/** Has the store what is in the page, or has IpTrackHalf left it out, with a count? */
+static int kept(void)
+{
+    uint8_t hash[32];
+    unsigned half = 0;
+    hash_of(hash, content);
+    for (unsigned i = 0; i < IpTrackCopies; ++i) {
+        if (t.copy[i].number && !memcmp(t.copy[i].hash, hash, 32)) return 1;
+        half += t.copy[i].number && t.copy[i].open;
+    }
+    return half >= 256 && ip_track_find(&t, PAGE, 0)->lost;
+}
+static int check_program(void)
+{
+    /* A page that was opened 21 times. A layer is written into it while it is open, and the program is elsewhere
+     * when it is closed. Then it goes to the instruction whose write has opened the page, which is a pair. */
+    start(IpTrackKeepFirst);
+    memset(cpu, 0, sizeof cpu);
+    now = 0;
+    content = last = 1;
+    while (t.seen.opened < 21) {
+        CHECK(!need(0, IpTrackFetch, 0x110) && !need(0, IpTrackWrite, 0x100) && !need(0, IpTrackFetch, 0x100) && t.opens);
+        content = ++last;
+        shut();
+    }
+    for (unsigned i = 0; i < 10; ++i) {
+        CHECK(!need(0, IpTrackWrite, 0x900)); /* a layer to be seen, whose first instruction writes */
+        content = ++last;
+        CHECK(!need(0, IpTrackFetch, 0x100) && !need(0, IpTrackWrite, 0x100) && t.opens);
+        content = ++last;                     /* the one to be hidden */
+        shut();
+        CHECK(kept());                        /* also if it has run by now and never does again */
+        CHECK(!need(0, IpTrackFetch, 0x100) && t.opens && kept());
+        shut();
+    }
+
+    /* And any order at all of two processors that write new and old contents, run them from three places, write into
+     * their own page, fault elsewhere, wait, and exit. Only what is gone within one opening may be missing. */
+    unsigned random = 1, ran = 0, opened = 0;
+    for (unsigned n = 0; n < 400000; ++n) {
+        if (!(n % 2000)) {
+            start(n / 2000 % 2 ? IpTrackKeepLast : IpTrackKeepFirst);
+            memset(cpu, 0, sizeof cpu);
+        }
+        random = random * 1103515245 + 12345;
+        const unsigned c = random >> 16 & 1, what = (random >> 17) % 9;
+        const uint64_t rip = 0x100 + (random >> 22) % 3;
+        int over_now = 0;
+        const IpTrackFrame *p = ip_track_find(&t, PAGE, 0);
+        const int closed = !p || p->state != IpTrackOpen;
+        switch (what) {
+        case 0: case 1: case 2: /* run what is there */
+            over_now = need(c, IpTrackFetch, rip);
+            if (!over_now && closed) { ++ran; CHECK(kept()); }
+            break;
+        case 3: case 4: /* write */
+            over_now = need(c, IpTrackWrite, rip);
+            content = what == 3 ? ++last : last - (random >> 24) % 4;
+            break;
+        case 5: /* an instruction that writes into its own page */
+            for (unsigned i = 0; i < 4 && !over_now; ++i) over_now = need(c, i % 2 ? IpTrackWrite : IpTrackFetch, rip);
+            if (!over_now) { CHECK(t.opens); content = ++last; }
+            break;
+        case 6: (void)fault(c, PAGE + 0x1000, random >> 25 & 1 ? IpTrackWrite : IpTrackFetch, rip, ++now); break;
+        case 7: now += random >> 25 & 1 ? 2 * Hz : 100; break;
+        case 8: if (!closed) { ++opened; shut(); CHECK(kept()); } break;
+        }
+        if (over_now || !t.on) n += 1999 - n % 2000;
+    }
+    CHECK(ran > 50000 && opened > 20000); /* the orders that matter do come */
     return 0;
 }
 
@@ -591,14 +722,14 @@ static int check_reserve(void)
         CHECK(ip_map_room(&map) >= Reserve);
         ip_track_end(&map, &view, &t, IpTrackOverTables, &flush);
     }
-    IpMapCpu now = types;
-    CHECK(!ip_map_write(&map, &now, 0x200, 0x7000001000ull, &flush) && !ip_map_write(&map, &now, 0x201, 0xfffffff800ull, &flush));
+    IpMapCpu mine = types;
+    CHECK(!ip_map_write(&map, &mine, 0x200, 0x7000001000ull, &flush) && !ip_map_write(&map, &mine, 0x201, 0xfffffff800ull, &flush));
     return 0;
 }
 
 int main(void)
 {
-    if (check_states() || check_info() || check_pairs() || check_frames() || check_openings() || check_store() ||
+    if (check_states() || check_info() || check_pairs() || check_frames() || check_openings() || check_store() || check_half() || check_program() ||
         check_word() || check_time() || check_roots() || check_reserve()) return 1;
     puts("ip_track: all checks passed");
     return 0;

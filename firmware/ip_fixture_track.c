@@ -3,7 +3,9 @@
  *
  * Processor 0 gives the orders, compares what was caught with what it knows itself, and prints; another
  * one prints only when it fails. */
+#ifndef HV_NPT_HOST_TYPES /* its host test has no EDK II */
 #include <Uefi.h>
+#endif
 #include "hv_config.h"
 #include "ip_fixture_blocks.h"
 #include "ip_fixture_track.h"
@@ -17,7 +19,7 @@ typedef enum {
     TrGoWrite,     /**< a layer into the page of the next processor, from the process of the fixture */
     TrGoTarget,    /**< run what is there */
     TrGoSelf,      /**< the loop that writes into itself, with interrupts */
-    TrGoLater,     /**< a layer into the page of that loop, behind more than IpTrackTold openings */
+    TrGoLater,     /**< two layers into another page with that loop, behind more than TrManyOpens openings */
     TrGoShut,      /**< the loop at CPL 0 without interrupts */
     TrGoTicks,     /**< take interrupts in the process of the fixture for TrShutMs */
     TrGoHot        /**< write and run until tracking ends, for TrHotMs at most */
@@ -141,19 +143,29 @@ static void loop(TrCpu *me, uint64_t top, uint64_t start, int kernel, int ticks,
     me->again = 0;
     dl_go(&me->head, frame);
 }
+/** Wait until a page is closed. Each question is an exit, at which one that is due is closed. */
+static void closed(uint32_t index, uint64_t frame)
+{
+    for (const uint64_t begin = ask(IpAskClock); state_of(frame) == IpTrackOpen; wait_us(50))
+        if (ask(IpAskClock) - begin > ms(5000)) fail(index, "TRACK OPEN LONG", frame, 0);
+}
 static void later(TrCpu *me)
 {
     const uint32_t index = me->head.index;
-    const uint64_t frame = frame_of(TrWatched, index, TrSelf);
-    for (unsigned n = 0; opens_of(frame) <= IpTrackTold; ++n) {
+    const uint64_t frame = frame_of(TrWatched, index, TrOften);
+    for (unsigned n = 0; opens_of(frame) <= TrManyOpens; ++n) {
         if (n == TrMoreRounds) fail(index, "TRACK NOT OPENED", opens_of(frame), n);
-        loop(me, top_of(TrWatched), tr_linear(index, TrSelf), 0, 1, TrSelfMs);
+        loop(me, top_of(TrWatched), tr_linear(index, TrOften), 0, 1, TrSelfMs);
     }
-    /* What runs in an opening is not caught. Each question is an exit, at which a page that is due is closed. */
-    for (const uint64_t begin = ask(IpAskClock); state_of(frame) == IpTrackOpen; wait_us(50))
-        if (ask(IpAskClock) - begin > ms(5000)) fail(index, "TRACK OPEN LONG", frame, 0);
+    closed(index, frame);
+    unpack(me, TrWatched); /* the last fault is at another page now, so the loop needs both rights anew: */
+    loop(me, top_of(TrWatched), tr_linear(index, TrOften), 0, 0, 1); /* first to run, and then to write */
+    tr_content((uint8_t *)frame, TrHidden, index, &places);
+    closed(index, frame);
+    visit(me, TrWatched, TrOften, 1, TrHidden); /* the other half of a pair: the page is opened at once */
+    closed(index, frame);
     tr_content((uint8_t *)frame, TrLater, index, &places);
-    visit(me, TrWatched, TrSelf, 1, TrLater);
+    visit(me, TrWatched, TrOften, 1, TrLater);
 }
 /** This processor runs so many pages in the watched process, and they return code and so on. CR3 has that one.
  * @param page the first one, of TR_FULL. */
@@ -302,28 +314,31 @@ static void check_opened(const char *name, uint32_t many, int kernel, uint64_t l
     field(":SPIN=", ms(length)); ip_say("\r\n");
 }
 
-/** The layer TrLater of each processor: the store has it once, from a page with so many openings. */
+/** The layers TrHidden and TrLater of each processor: the store has them once. */
 static void check_later(void)
 {
-    uint64_t opens = 0, layers = 0;
+    uint64_t opens = 0, layers = 0, inside = 0;
     part = "LATER";
     const uint64_t records = SEEN(records);
     const char *why = tr_on(over());
     if (why) fail(0, why, records, 0);
     for (uint32_t cpu = 0; cpu < cpus; ++cpu) {
-        const uint64_t frame = frame_of(TrWatched, cpu, TrSelf);
-        uint64_t got = 0;
-        for (uint64_t n = 1; n <= records; ++n) {
-            if (told(IpTrackTellRecord, n, offsetof(IpTrackRecord, frame) / 8) != frame ||
-                told(IpTrackTellRecord, n, offsetof(IpTrackRecord, opens) / 8) <= IpTrackTold) continue;
-            got += differs(cpu, told(IpTrackTellRecord, n, offsetof(IpTrackRecord, cs) / 8) >> 32, TrLater) == 512;
+        const uint64_t frame = frame_of(TrWatched, cpu, TrOften);
+        for (unsigned layer = TrHidden; layer <= TrLater; ++layer) {
+            uint64_t got = 0;
+            for (uint64_t n = 1; n <= records; ++n) {
+                if (told(IpTrackTellRecord, n, offsetof(IpTrackRecord, frame) / 8) != frame ||
+                    differs(cpu, told(IpTrackTellRecord, n, offsetof(IpTrackRecord, copy) / 8) >> 32, layer) != 512) continue;
+                ++got;
+                inside += (told(IpTrackTellRecord, n, offsetof(IpTrackRecord, why) / 8) >> 32 & 0xff) == IpTrackClosed;
+            }
+            why = tr_count(got, 1);
+            if (why) fail(cpu, why, layer, opens_of(frame));
+            layers += got;
         }
-        why = tr_count(got, 1);
-        if (why) fail(cpu, why, got, opens_of(frame));
-        layers += got;
         opens += opens_of(frame);
     }
-    field("IP:TRACK:LATER:LAYERS=", layers); field(":OPENED=", opens); ip_say("\r\n");
+    field("IP:TRACK:LATER:LAYERS=", layers); field(":INSIDE=", inside); field(":OPENED=", opens); ip_say("\r\n");
 }
 static void check_full(IpTrackKeep keep)
 {
@@ -380,6 +395,7 @@ void ip_fixture_track(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32
             tr_pack((uint8_t *)frame_of(p, i, TrPackedMore), TrMore, i, &places);
             tr_content((uint8_t *)frame_of(p, i, TrWriter), TrWriterCode, i, &places);
             tr_loop((uint8_t *)frame_of(p, i, TrSelf), 1, places.until);
+            tr_loop((uint8_t *)frame_of(p, i, TrOften), 1, places.until);
             tr_loop((uint8_t *)frame_of(p, i, TrIdle), 0, places.until);
             tr_fill((uint8_t *)frame_of(p, i, TrFill), &places);
         }
@@ -408,6 +424,8 @@ void ip_fixture_track(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32
     check_caught("OUTSIDE", TrOutsideEnd);
     all(TrGoSelf, TrGoSelf);
     check_opened("SELF", cpus, 0, TrSelfMs);
+    ip_call(IpCallTrack, 0, 0, 0, 0);
+    ip_call(IpCallTrack, IpTrackKeepFirst, 0, 0, 0); /* with eight processors IpTrackHalf is too little for both */
     all(TrGoLater, TrGoLater);
     check_later();
     ip_call(IpCallTrack, 0, 0, 0, 0);

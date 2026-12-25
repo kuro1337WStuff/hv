@@ -10,7 +10,8 @@
  * What it cannot show: a page that a device writes. ip_track.h says that such a write is not seen.
  *
  * This header has the call and the parts without a machine: the programs, the layers, the tables, what has
- * to be caught, the verdicts. Host test: lab/tests/ip_fixture_track_test.c. */
+ * to be caught, the verdicts. Host tests: lab/tests/ip_fixture_track_test.c for these, and
+ * lab/tests/ip_fixture_track_run_test.c for ip_fixture_track.c from its beginning to its end. */
 #ifndef HV_IP_FIXTURE_TRACK_H
 #define HV_IP_FIXTURE_TRACK_H
 #include "ip_fixture_delivery.h"
@@ -30,9 +31,11 @@
  *   IP:TRACK:SELF:OPENED=:CHANGED=:LONGEST=:SPIN=
  *       every processor runs a loop at CPL 3 that writes into its own page. LONGEST and SPIN are the
  *       longest opening and the time of the loop in units of 100 ns
- *   IP:TRACK:LATER:LAYERS=:OPENED=
- *       each processor goes on until its page was opened more than IpTrackTold times, and then a layer is
- *       written there and runs. It has to be caught all the same: one from each
+ *   IP:TRACK:LATER:LAYERS=:INSIDE=:OPENED=
+ *       the same loop in another page, until that was opened more than TrManyOpens times. Then a layer is
+ *       written there while it is open, and runs behind that, from the instruction whose write has opened
+ *       it; and another one is written while it is closed. Both have to be caught from each. INSIDE counts
+ *       those that the end of an opening has shown: one from each, but for a processor that stood still
  *   IP:TRACK:SHUT:... SELF on processor 0 at CPL 0 with IF = 0, while the others take interrupts
  *   IP:TRACK:FULL:KEEP=:RECORDS=:COPIES=:FULL=:FIRST=
  *       TrFullRuns different pages, more than the store has room for: with each IpTrackKeep
@@ -66,6 +69,7 @@ typedef enum {
     TrSelf,                  /**< tr_loop() that writes into itself */
     TrFill,                  /**< tr_fill() */
     TrIdle,                  /**< tr_loop() that does not */
+    TrOften,                 /**< as TrSelf, until TrLater takes its place: no other part can run it behind that */
     TrEach = 16
 } TrPage;
 /** What can be in a page. 1 to 3 are the layers. */
@@ -74,7 +78,9 @@ typedef enum {
     TrMore,      /**< a last layer that comes through TrAlias */
     TrForeign,   /**< and one that another processor writes from another process */
     TrWriterCode,
-    TrLater      /**< a last layer in the page TrSelf */
+    TrHidden,    /**< a last layer in the page TrOften, written while that is open */
+    TrLater,     /**< and one while it is closed */
+    TrContents
 } TrContent;
 enum {
     TrTables = 4,                          /**< of a process: top, and one on each level below */
@@ -250,7 +256,8 @@ static inline const char *tr_exits(int watch, uint64_t exits, uint64_t in, uint6
 /* ---- openings ---- */
 enum {
     TrSelfMs = 700,   /**< each length of an opening comes at least once */
-    TrMoreRounds = 20, /**< of TrSelfMs each, at most, for more than IpTrackTold openings */
+    TrManyOpens = 16,
+    TrMoreRounds = 20, /**< of TrSelfMs each, at most, for more than TrManyOpens */
     TrShutMs = 3000,
     TrLateMs = 900,   /**< how late an opening may end behind what ip_track_due() says: a virtual processor
                        *   can stand still that long */
