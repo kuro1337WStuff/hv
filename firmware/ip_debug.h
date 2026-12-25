@@ -72,8 +72,11 @@ enum {
 #define IP_CR3_BASE UINT64_C(0x000ffffffffff000) /**< bits 11:0 can hold a PCID (p. 622) */
 
 /** Why a site is no longer armed. IpDebugDownRepeated is a pause: ip_debug_rearm(). With
- * IpDebugDownSession the PC that armed it is gone (ip_order.h). */
-typedef enum { IpDebugUp, IpDebugDownOrder, IpDebugDownRepeated, IpDebugDownForeign, IpDebugDownSession } IpDebugDown;
+ * IpDebugDownSession the PC that armed it is gone (ip_order.h), with IpDebugDownView the watch that it
+ * was armed for is over (ip_view.h). */
+typedef enum {
+    IpDebugUp, IpDebugDownOrder, IpDebugDownRepeated, IpDebugDownForeign, IpDebugDownSession, IpDebugDownView
+} IpDebugDown;
 
 typedef struct {
     uint64_t process; /**< CR3 without bits 11:0 */
@@ -81,6 +84,7 @@ typedef struct {
     long id;          /**< number of the list when it was armed; stays when it is taken down */
     uint8_t cpl, armed;
     uint8_t down;     /**< IpDebugDown */
+    uint8_t view;     /**< 1: only while the processor is in the root of a watched process (ip_view.h) */
 } IpDebugSite;
 
 /** One for all processors. Changed while every processor is outside the guest. */
@@ -120,10 +124,13 @@ typedef struct {
     uint8_t held;                /**< bit n: DRn */
     uint8_t watch;               /**< something is armed, held or not */
     uint8_t waiting;             /**< bit s: site s is armed and has no register */
+    uint8_t in;                  /**< in the root of a watched process: by the caller, before ip_debug_stale() */
+    uint8_t was;                 /**< `in` when the list was loaded */
+    uint8_t views;               /**< it has a site that depends on `in` */
     uint8_t merged;              /**< the VMCB has the processor's DR6 and DR7, not the guest's */
     uint8_t resume;              /**< the instruction at `at` still has to run behind its hit */
     uint8_t hit;                 /**< bit s: the hit that is resumed was one of site s */
-    IpDebugSite site[IpDebugSites];
+    IpDebugSite site[IpDebugSites]; /**< of the list; one that waits for `in` is not armed here */
     IpDebugReal own;             /**< the guest's values of the held registers */
     uint64_t dr6, dr7;           /**< the guest's while `merged` */
     uint64_t seen;               /**< DR6 of the processor at the last exit */
@@ -188,6 +195,7 @@ static inline const char *ip_debug_arm(IpDebugList *list, uint64_t process, unsi
     list->site[free].address = address;
     list->site[free].cpl = (uint8_t)cpl;
     list->site[free].armed = 1;
+    list->site[free].view = 0;
     list->site[free].down = IpDebugUp;
     ip_debug_change(list);
     list->site[free].id = list->number;
@@ -222,7 +230,7 @@ static inline int ip_debug_disarm(IpDebugList *list, unsigned which, IpDebugDown
 static inline const char *ip_debug_down_name(IpDebugDown why)
 {
     return why == IpDebugDownRepeated ? "BREAKPOINT REPEATED" : why == IpDebugDownForeign ? "FOREIGN HITS" :
-           why == IpDebugDownSession ? "SESSION" : why == IpDebugDownOrder ? "ORDER" : "UP";
+           why == IpDebugDownSession ? "SESSION" : why == IpDebugDownView ? "WATCH ENDED" : why == IpDebugDownOrder ? "ORDER" : "UP";
 }
 
 /* ---- the registers ---- */
@@ -253,7 +261,7 @@ static inline uint64_t ip_debug_merged(uint64_t guest, uint32_t held)
  * @param number of the list now. @param dr7 the guest's. */
 static inline int ip_debug_stale(const IpDebugCpu *d, long number, uint64_t dr7)
 {
-    if (d->number != number) return 1;
+    if (d->number != number || (d->views && d->in != d->was)) return 1;
     if (!d->watch) return 0;
     const uint32_t used = ip_debug_enabled(dr7);
     return (d->held & used) || (d->waiting && (used | d->held) != 0xf);
@@ -273,9 +281,14 @@ static inline unsigned ip_debug_load(IpDebugCpu *d, const IpDebugList *list, uin
         real->dr[n] = d->own.dr[n];
         real->mask[n] = d->own.mask[n];
     }
-    d->watch = d->waiting = 0;
+    d->watch = d->waiting = d->views = 0;
+    d->was = d->in;
     for (unsigned s = 0; s < IpDebugSites; ++s) {
         d->site[s] = list->site[s];
+        if (d->site[s].armed && d->site[s].view) {
+            d->views = 1;
+            d->site[s].armed = d->in;
+        }
         if (d->counts[s].id != d->site[s].id) {
             ++d->other; /* the equal hits in a row were those of the site before it */
             d->counts[s].id = d->site[s].id;

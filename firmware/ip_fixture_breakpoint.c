@@ -7,7 +7,6 @@
 #include "hv_config.h"
 #include "ip_fixture_blocks.h"
 #include "ip_fixture_breakpoint.h"
-#include "ip_orders.h"
 
 /** One processor, at the start of its block. */
 typedef struct {
@@ -48,12 +47,6 @@ __declspec(noreturn) static void fail(const BpCpu *me, const char *name, const D
 }
 
 /* ---- on each processor ---- */
-static void apic_write(unsigned offset, uint32_t value)
-{
-    const uint64_t apic = __readmsr(0x1b);
-    if (apic >> 10 & 1) __writemsr(0x800 + (offset >> 4), value); /* x2APIC mode (pp. 1150-1151) */
-    else *(volatile uint32_t *)((apic & UINT64_C(0x000ffffffffff000)) + offset) = value;
-}
 /** One interrupt, by the timer of the processor (pp. 1130-1132). */
 static void timer(int on)
 {
@@ -151,12 +144,7 @@ void dl_main(DlHead *head)
 /* ---- on processor 0 ---- */
 static void order(IpOrderCall *call, IpOrderKind kind, unsigned site, unsigned cpl, unsigned index, uint64_t rdx, uint64_t r8)
 {
-    char why[17];
-    const IpOrderResult got = ip_order_send(&client, call, kind, site, cpl, index, rdx, r8);
-    if (got == IpOrderDone) return;
-    if (got != IpOrderRefused) stop("BREAKPOINT REJECTED");
-    ip_order_text(call, why);
-    stop(why);
+    dl_order(&client, "BREAKPOINT REJECTED", call, kind, site, cpl, index, rdx, r8);
 }
 
 static int others_run(void)

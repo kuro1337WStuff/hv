@@ -9,6 +9,7 @@
 #include "ip_fixture_blocks.h"
 #include "ip_fixture_serial.h"
 #include "ip_smp.h" /* IpSmpGuest */
+#include "ip_view.h" /* IpViewOver */
 
 /** One processor, at the start of its block. */
 typedef struct {
@@ -35,13 +36,6 @@ static SfCpu *cpu_of(uint32_t index) { return (SfCpu *)dl_block(base, index + 1)
 static uint64_t shared(uint64_t at) { return dl_block(base, 0) + at; }
 
 /* ---- on each processor ---- */
-static void apic_write(unsigned offset, uint32_t value)
-{
-    const uint64_t apic = __readmsr(0x1b);
-    if (apic >> 10 & 1) __writemsr(0x800 + (offset >> 4), value); /* x2APIC mode (pp. 1150-1151) */
-    else *(volatile uint32_t *)((apic & UINT64_C(0x000ffffffffff000)) + offset) = value;
-}
-
 void dl_trap(DlTrap *t)
 {
     SfCpu *me = (SfCpu *)((uint64_t)t & ~(uint64_t)(DlCpuBytes - 1));
@@ -391,6 +385,102 @@ static void check_sites(void)
     passed("PAUSE");
 }
 
+/** Begin a watch of the second process, with a site for its root only. @return the ID of the watch. */
+static uint64_t begin_watch(uint64_t *site, uint64_t *id)
+{
+    order(IpSerialWatch, second, 0, 0, 8);
+    const uint64_t watch = sf_word(&heard, 0);
+    order(IpSerialArm, second, shared(SfProgramAt), IpSerialView, 16);
+    *site = sf_word(&heard, 0);
+    *id = sf_word(&heard, 1);
+    return watch;
+}
+/** Ask for the watch, and compare it. Only this processor has ever been in the second process.
+ * @param now    1: it is in the root of that process.
+ * @param in,out its changes of the root since the watch began. */
+static void watch_state(uint64_t watch, IpViewOver over, uint64_t now, uint64_t in, uint64_t out)
+{
+    order(IpSerialWatching, 0, 0, 0, (int)(8 * (5 + (1 + IpViewTold) * cpus)));
+    if (sf_word(&heard, 0) != watch || sf_word(&heard, 1) != (uint64_t)over || sf_word(&heard, 3) || !sf_word(&heard, 4) ||
+        sf_word(&heard, 2) != (over == IpViewOn ? second : 0)) fail("ORDERS WATCH");
+    for (uint32_t i = 0; i < cpus; ++i) for (unsigned n = 0; n <= IpViewTold; ++n) {
+        const uint64_t want = i ? 0 : n == 0 ? now : n == 1 ? in : n == 5 ? out : 0;
+        if (sf_word(&heard, 5 + (1 + IpViewTold) * i + n) != want) fail("ORDERS WATCH");
+    }
+}
+/** Ask for the site of begin_watch(). A processor has a register for it only while it is in that root. */
+static void watched_site(uint64_t site, uint64_t id, IpDebugDown down, uint64_t held, uint64_t hits)
+{
+    order(IpSerialSite, site, 0, 0, (int)(8 * (5 + 6 * cpus)));
+    if (sf_word(&heard, 0) != down || sf_word(&heard, 1) != id || sf_word(&heard, 2) != second ||
+        sf_word(&heard, 3) != shared(SfProgramAt) || sf_word(&heard, 4) != IpSerialView) fail("ORDERS WATCH");
+    for (uint32_t i = 0; i < cpus; ++i)
+        if (sf_word(&heard, 5 + 6 * i) != (i ? 0 : held) || sf_word(&heard, 6 + 6 * i) != (i ? 0 : hits) ||
+            sf_word(&heard, 8 + 6 * i)) fail("ORDERS WATCH");
+}
+static void check_watch(void)
+{
+    const uint64_t cr4 = __readcr4(), program = shared(SfProgramAt);
+    uint64_t site, id, watch;
+    IpDebugRecord r;
+    __writecr4(cr4 & ~UINT64_C(0x80)); /* PGE: a global translation needs no walk, and so no other root */
+    refused(IpSerialUnwatch, 0, 0, 0, "VIEW NONE", "ORDERS WATCH");
+    refused(IpSerialArm, second, program, IpSerialView, "SITE NOT WATCHED", "ORDERS WATCH");
+    refused(IpSerialWatch, 0, 0, 0, "VIEW ADDRESS", "ORDERS WATCH");
+    refused(IpSerialWatch, second + 1, 0, 0, "VIEW ADDRESS", "ORDERS WATCH");
+    refused(IpSerialWatch, second, second, 0, "VIEW ADDRESS", "ORDERS WATCH");
+    refused(IpSerialWatch, ask(IpAskBlock), 0, 0, "VIEW PAGE", "ORDERS WATCH");
+    refused(IpSerialWatch, __readmsr(0x1b) & UINT64_C(0x000ffffffffff000), 0, 0, "VIEW PAGE", "ORDERS WATCH"); /* the APIC's */
+
+    watch = begin_watch(&site, &id);
+    refused(IpSerialWatch, process, 0, 0, "VIEW TWICE", "ORDERS WATCH");
+    refused(IpSerialArm, process, program, IpSerialView, "SITE NOT WATCHED", "ORDERS WATCH");
+    watch_state(watch, IpViewOn, 0, 0, 0);
+    run_all(SfPasses); /* the same address in the other process */
+    watched_site(site, id, IpDebugUp, 0, 0);
+    __writecr3(second);
+    run(cpu_of(0), SfPasses);
+    watch_state(watch, IpViewOn, 1, 1, 0);
+    watched_site(site, id, IpDebugUp, 1, SfPasses);
+    __writecr3(process);
+    watch_state(watch, IpViewOn, 0, 1, 1);
+    watched_site(site, id, IpDebugUp, 0, SfPasses);
+    for (unsigned n = 0; n < SfPasses; ++n) {
+        order(IpSerialRecord, 0, 0, 0, SfRecordAt + sizeof r);
+        __movsb((unsigned char *)&r, heard.byte + 4 + SfRecordAt, sizeof r);
+        if (r.rip != program || r.cr3 != second || r.cpl || r.site != site || (uint64_t)r.id != id) fail("ORDERS RECORD");
+    }
+    order(IpSerialUnwatch, 0, 0, 0, 8);
+    if (sf_word(&heard, 0) != watch) fail("ORDERS WATCH");
+    watch_state(watch, IpViewOverOrder, 0, 1, 1);
+    watched_site(site, id, IpDebugDownView, 0, SfPasses);
+    order(IpSerialRecord, 0, 0, 0, SfRecordAt); /* no more than the passes of the second process */
+    if (told(site) != IpDebugDownView) fail("ORDERS WATCH");
+    passed("WATCH");
+
+    /* It ends as the sites do: at a Hello in the middle, and with the session unless Bye keeps it. */
+    watch = begin_watch(&site, &id);
+    begin_session(IpSerialHello);
+    watch_state(watch, IpViewOverSession, 0, 0, 0);
+    watched_site(site, id, IpDebugDownSession, 0, 0);
+    watch = begin_watch(&site, &id);
+    order(IpSerialBye, IpSerialKeep, 0, 0, 0);
+    if (session_on()) fail("ORDERS SESSION");
+    __writecr3(second);
+    run(cpu_of(0), SfPasses);
+    __writecr3(process);
+    begin_session(IpSerialResume); /* Hello would end it by itself */
+    watch_state(watch, IpViewOn, 0, 1, 1);
+    watched_site(site, id, IpDebugUp, 0, SfPasses);
+    order(IpSerialBye, 0, 0, 0, 0);
+    if (session_on()) fail("ORDERS SESSION");
+    begin_session(IpSerialResume);
+    watch_state(watch, IpViewOverSession, 0, 1, 1);
+    watched_site(site, id, IpDebugDownSession, 0, SfPasses);
+    __writecr4(cr4);
+    passed("WATCH END");
+}
+
 /** Behind the end of a session: nobody has one, and its site is down for that reason.
  * @param hits that it had before. */
 static void session_over(uint64_t site, uint64_t id, uint64_t hits)
@@ -484,6 +574,7 @@ void ip_fixture_serial(const IpFixtureSmp *with, void (*send)(uint32_t id, uint3
     check_memory();
     check_processes();
     check_sites();
+    check_watch();
     order(IpSerialState, 0, 0, 0, SfStateBytes);
     const uint64_t listened = sf_word(&heard, 3), silent = check_end();
     field("IP:ORDERS:EXITS:SILENT=", silent); field(":LISTENING=", listening); field(":SESSION=", in_session);
