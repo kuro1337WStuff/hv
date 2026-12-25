@@ -166,7 +166,7 @@ static inline const char *ip_ivrs_entries(const uint8_t *t, uint32_t at, uint32_
  * A block of another type is passed over by its length.
  * @param t     `len` bytes whose sum was checked.
  * @param see   gets each thing in the order of the table, those before a refusal too.
- * @param where behind a refusal the offset it was found at.
+ * @param where offset of the block or entry at hand, while `see` runs too; behind a refusal it was found there.
  * @return NULL; "IVRS BLOCK": one that does not fit; "IVRS ENTRY": a device entry without a known length, or
  *         that does not fit; "IVRS RANGE": a range without its end, or that runs backwards. */
 static inline const char *ip_ivrs_walk(const uint8_t *t, uint32_t len, IpIvrsSee see, void *ctx, uint32_t *where)

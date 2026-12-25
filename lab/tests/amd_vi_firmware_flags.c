@@ -36,6 +36,6 @@ const char *ip_iommu_firmware_flags_probe(const IpIommuAsked *asked, const IpIom
     if (!why) why = ip_iommu_pages(demand->misc, demand->hidden[0].bytes, demand->hiddens, demand->closeds, demand->rings.bytes, &pages);
     if (!why) why = ip_iommu_build(demand, pool, devices);
     if (!why) why = ip_iommu_check(demand, page, pool, &seen).why;
-    if (!why) why = ip_iommu_start(unit, &seen, demand->registers, buffers, clock).why;
+    if (!why) why = ip_iommu_start(unit, demand, page, pool, &seen, demand->registers, buffers, clock).why;
     return why ? why : ip_iommu_event(unit, event, &got);
 }

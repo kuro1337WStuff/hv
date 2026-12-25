@@ -17,6 +17,17 @@ typedef struct {
     uint64_t to; /**< of UnitPasses */
 } UnitGo;
 
+/** The addresses from FD_0000_0000h to FF_FFFF_FFFFh while they are special (p. 51 Table 3).
+ * @param e the device table entry.
+ * @return 1: the access reaches no memory, whatever the tables say; 0: the tables alone decide. */
+static int unit_special(const uint64_t *e, uint64_t at)
+{
+    if (at < UINT64_C(0xfd00000000) || at > UINT64_C(0xffffffffff)) return 0;
+    if (at < UINT64_C(0xfdf9000000)) return 1; /* an interrupt, or a request that is not allowed (p. 161 Table 64) */
+    if (at >= UINT64_C(0xfdf9100000) && at < UINT64_C(0xfdf9200000)) return (e[1] >> 40 & 3) != 3; /* SysMgt (p. 68) */
+    if (at >= UINT64_C(0xfdfc000000) && at < UINT64_C(0xfdfe000000)) return (e[1] >> 35 & 3) != 2; /* IoCtl (p. 69) */
+    return 0; /* FD_FB00_0000h to FD_FBFF_FFFFh too: that is so with HtAtsResv = 0, and it is the worse case */
+}
 /** An access without a PASID that is not called translated.
  * @param base     register 0000h: base 51:12, size 8:0 (p. 214).
  * @param levels   the most that the unit has (HATS, p. 227).
@@ -32,7 +43,7 @@ static UnitGo unit_go(uint64_t base, uint32_t levels, int ordinary, uint32_t dev
     const uint64_t *e = t + device * 32 % 4096 / 8;
     if (!(e[0] & 1)) return go; /* V = 0 (p. 74) */
     if (e[0] & 0xc || e[0] >> 63 || (e[1] >> 35 & 3) == 3) return illegal; /* some of p. 144 */
-    if (!ordinary && at >= UINT64_C(0xfd00000000) && at <= UINT64_C(0xffffffffff)) return fault; /* no memory (p. 51) */
+    if (!ordinary && unit_special(e, at)) return fault;
     if (!(e[0] & 2)) return fault; /* TV = 0 (p. 74) */
     uint64_t rights = e[0], table = e[0] & place;
     uint32_t level = e[0] >> 9 & 7;
