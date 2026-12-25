@@ -58,6 +58,9 @@
 #if HV_IP_PACKETS
 #include "ip_link_ask.h"
 #endif
+#if HV_IP_PACKETS == 1
+#include "ip_link_card.h"
+#endif
 #if HV_IP_LINK
 #define SHUT_PICK(list, shut) ip_shut_class(list, HV_IP_HIDE_CLASS, HV_IP_LINK_SHARED, shut)
 #define SHUT_FRESH(record)
@@ -322,6 +325,10 @@ static const char *host_build(IpHv *hv, const uint8_t *image, const IpImage *im,
 #if HV_IP_LINK
     if (!why) why = shut_host(hv, root);
 #endif
+#if HV_IP_PACKETS == 1
+    if (!why) why = ip_host_map(&hv->pool, root, hv->chip.config, 0x1000, IpMapWrite | IpMapUncached);
+    if (!why) why = ip_host_map(&hv->pool, root, hv->chip.registers, IpNetRegisters, IpMapWrite | IpMapUncached);
+#endif
     if (why || !several) return why;
     why = ip_host_map(&hv->pool, root, hv->apic, 0x1000, IpMapWrite | IpMapUncached);
     if (!why) why = ip_host_map(&hv->pool, root, hv->low, 0x1000, IpMapExec);
@@ -458,6 +465,16 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #endif
     if (!why) why = ask_state(&live);
     if (!why) why = look_steady();
+#if HV_IP_PACKETS == 1 /* the last question, as it takes something: refuse() gives it back */
+#if HV_IP_LINK
+    const uint32_t chip = hide.shut.place[0].at;
+#else /* with a serial card for the log that card is the hidden one, and link_card_take() refuses: NET CARD */
+    const uint32_t chip = hide.device[0];
+#endif
+    const uint64_t chip_config = ip_pci_page(&hide, chip);
+    uint64_t chip_registers = 0;
+    if (!why) why = link_card_take(bs, chip, chip_config, &chip_registers);
+#endif
     if (why) return why;
 
     /* Nothing was allocated so far but pool, and from here on a refusal may cost a reset more. */
@@ -521,6 +538,10 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #if HV_IP_PACKETS
     copy_bytes(&hv->packets.cable, &cable, sizeof cable);
     copy_bytes(&hv->packets.link.peer, &peer, sizeof peer);
+#if HV_IP_PACKETS == 1
+    hv->chip.config = chip_config;
+    hv->chip.registers = chip_registers;
+#endif
 #if HV_IP_PACKETS == 5
     static uint8_t key[IpHmacKey];
     why = ip_random_fill(key, IpHmacKey / 8);
@@ -642,6 +663,10 @@ static const char *boot(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL *loaded)
     EFI_HANDLE child = 0;
     EFI_EVENT event = 0;
     connect_all();
+#if HV_IP_PACKETS == 1
+    const char *held = link_card_still(bs);
+    if (held) return held;
+#endif
     const char *why = volumes_ask(bs, loaded->DeviceHandle, 0, 0, &volumes);
     ip_field("HV:IP:BOOTMGR:VOLUMES=", volumes.count); ip_field(":WITH=", volumes.with);
     if (!why) { ip_field(":PICK=", volumes.index); ip_field(":OWN=", volumes.own); }
@@ -692,6 +717,9 @@ static EFI_STATUS refuse(const char *name)
     if (own_block.pages) bs->FreePages(own_block.at, own_block.pages);
     map_drop(bs, &memory_map);
     ip_card_back(card_switched);
+#if HV_IP_PACKETS == 1
+    link_card_back(bs);
+#endif
     screen("The hypervisor did not start. Windows starts next: a key, or 20 seconds.\r\n");
     wait_for_key(system_table);
     return EFI_ABORTED;

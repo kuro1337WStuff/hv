@@ -123,10 +123,10 @@
 #endif
 #if HV_IP_PACKETS
 #include "ip_random.h"
-#if HV_IP_PACKETS >= 2
-#include "ip_net_guest.h"
+#if HV_IP_PACKETS == 1
+#include "ip_net_82574.h"
 #else
-#error ip_host.h: HV_IP_PACKETS = 1 needs the driver of its chip here
+#include "ip_net_guest.h"
 #endif
 static void ip_packets_window(void);
 #define IP_LINK_PORT_WINDOW() ip_packets_window()
@@ -275,6 +275,9 @@ typedef struct {
 #endif
 #if HV_IP_PACKETS
     IpLinkPort packets;            /**< with the key; for the owner of packets_lock */
+#if HV_IP_PACKETS == 1
+    struct { uint64_t config, registers; } chip; /**< physical addresses, mapped UC by the loader: ip_net_start() */
+#endif
     volatile long packets_lock;    /**< 1 + the processor: 0 in a look, or the one that stops the machine */
 #endif
 #if HV_IP_ORDERS >= 2 /* IpCallPort: two FIFOs of a UART */
@@ -739,7 +742,12 @@ static void ip_packets_start(void)
     why = ip_random_fill(p->link.key, IpHmacKey / 8);
 #endif
     if (!why) {
-        why = ip_net_start(&p->net, (IpNetRings *)((uint8_t *)hv->track + IP_TRACK_BYTES - IP_NET_BYTES));
+        IpNetRings *rings = (IpNetRings *)((uint8_t *)hv->track + IP_TRACK_BYTES - IP_NET_BYTES);
+#if HV_IP_PACKETS == 1
+        why = ip_net_start(&p->net, hv->chip.config, hv->chip.registers, rings, &hv->clock);
+#else
+        why = ip_net_start(&p->net, rings);
+#endif
         if (why) ip_net_stop(&p->net);
     }
     if (!why) {
