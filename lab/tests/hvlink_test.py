@@ -24,7 +24,7 @@ from unittest import mock
 
 from lab import hvlink as l
 from lab import hvorder as h
-from lab.tests.hvorder_test import BASE, PROCESS, Board, part, program, record
+from lab.tests.hvorder_test import BASE, PROCESS, Board, part, program, record, run
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 KEY, NEXT, WRONG = bytes(range(0x40, 0x60)), bytes(range(0x80, 0xA0)), bytes(32)
@@ -857,6 +857,29 @@ class BothEndsTest(Made):
         self.assertTrue(any(' hello version=' in line for line in shown) and 'HV:IP:LINE=00000002' in shown)
         self.assertTrue(any(line.endswith(' shape=12 forged=13 old=14') for line in shown), shown)
         self.assertNotIn(KEY, pathlib.Path(raw).read_bytes())
+
+    def test_tracking(self):
+        """The orders of tracking on this link: each count at its place, a copy that needs several packets, and both lists."""
+        hv = self.hypervisor()
+        first, second = bytes([1]) * 4096, bytes(range(256)) * 16
+        hv.guest.runs = [run(1, first, 1, 1), run(2, second, 2, h.DEVICE, efer=0, cs=0, since=6500, marks=3)]
+        hv.guest.pages = {1: first, 2: second}
+        hv.guest.track[6:] = [2, *range(101, 128)]
+        hv.guest.opened = [struct.pack('<4Q3I4BQ32xQ2I', 0xA000, 0, 0x403000, 0, 0, 0, 0, 2, 0, 0, h.LEFT, 0, 0, 0, 0)]
+        folder = os.path.join(self.folder, 'saved')
+        code, lines, told = self.main(Cable(hv, self.clock), '--wait', '9', '--log', os.path.join(self.folder, 'log'), 'track', 'tracking',
+                                      f'save "{folder}"')
+        self.assertEqual((code, told), (1, ''), lines)  # as save says what is missing by these counts
+        self.assertRegex(lines[-2], '^refused save: missing: 104 records .*; 117 pages .*; 126 pages .*; 127 pages ')
+        self.assertIn((h.TRACK, h.KEEP_FIRST), hv.guest.done)
+        counts = next(line for line in lines if line.startswith('tracking on '))
+        for number, name in enumerate(h.SEEN[1:], 101):
+            self.assertIn(f' {name}={number}' + ('.000ms' if name in h.TICKS else ''), f'{counts} ')
+        self.assertTrue(any(line.startswith('may have missed address=0x403000 ') and line.endswith(' not compared at the end') for line in lines), lines)
+        rows = pathlib.Path(folder, 'caught-1.txt').read_text(encoding='ascii').splitlines()
+        self.assertEqual([pathlib.Path(folder, row.rpartition(' file=')[2]).read_bytes() for row in rows], [first, second])
+        for words in ('run 2 by a device ', ' since=6500 ', ' frame passed on ran at CPL 0 before '):
+            self.assertIn(words, rows[1])
 
 
 if __name__ == '__main__':
