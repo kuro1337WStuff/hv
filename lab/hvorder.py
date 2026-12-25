@@ -28,17 +28,24 @@ standard input, one in a line, and the session is kept until its end.
                                each that was written and runs again, before its first instruction. The store
                                has 512 pages of 4 KiB and 1024 records. When it is full the first ones stay,
                                with --last the last ones. Pages of libraries that run for the first time
-                               take room as well. It ends with the watch, or by itself: `tracking` says why
+                               take room as well. It ends with the watch, or by itself: `tracking` says why.
+                               After `no more tables` only a new start of that machine helps. Code at CPL 0,
+                               of a driver for example, is counted (kernel=) and not copied, and a page that
+                               ran there first and then, not written, in the process has no copy either
     tracking                   its state and its counts. A page that writes into itself is open for a time:
                                what it has written, run and wiped within one opening is not copied. A
-                               `may have missed` line for each such page says where to look
+                               `may have missed` line names each such page, each with a record that the
+                               store does not have (lost=), and each that cannot be copied
     caught [NUMBER]            the records from this number on
     save FOLDER [SECONDS] [FROM..TO ...]
                                writes the copies into files named by their SHA-256, and the records to
-                               caught-ID.txt. With FROM..TO only pages at these addresses. Takes no more
+                               caught-ID.txt, or to caught-ID-2.txt and so on if that one has records of
+                               another start of that machine, or older ones. With FROM..TO only pages at
+                               these addresses, and those whose address is not known. Takes no more
                                copies behind SECONDS (300): one is 5.5 KB on the line. First those of pages
-                               that were written and run again. Says what is missing, and fails for it; again
-                               with the same FOLDER it goes on where it was
+                               that were written and run again. Says what is missing, names the pages as
+                               `tracking` does, and fails for it; again with the same FOLDER it goes on
+                               where it was
     arm [--view] ADDRESS [PROCESS [CPL]] | disarm SITE | again SITE | site SITE
                                with --view it hits only in the process that is watched, and the same
                                address costs nothing in any other. It goes down with the watch
@@ -74,6 +81,7 @@ import argparse
 import collections
 import contextlib
 import hashlib
+import itertools
 import os
 import queue
 import shlex
@@ -479,6 +487,37 @@ def run_line(r, since=None, hz=None):
             f'sha256={r.hash.hex()}')
 
 
+Frame = collections.namedtuple('Frame', 'frame rip linear longest opens changed lost state')
+BLIND = 4  # IpTrackState
+
+
+def frames(body):
+    """The IpTrackFrames, 88 bytes each, in an answer to OPENED."""
+    return [Frame(*struct.unpack_from('<4Q3IB', body, at)) for at in range(8, len(body), 88)]
+
+
+def frame_line(f, hz=None):
+    return (f'may have missed address={f"{f.linear:#x}" if f.linear else "?"} frame={f.frame:#x} rip={f.rip:#x} opens={f.opens} '
+            f'changed={f.changed} longest={time_text(f.longest, hz)} lost={f.lost}' + (' cannot be copied' if f.state == BLIND else ''))
+
+
+def list_path(folder, ident, every):
+    """The name for the list of these records. A file with a record that is not among them stays: the IDs begin
+    at 1 again when that machine starts anew, and with --last old records go."""
+    def record(line):  # without the time in this session, and the file
+        return ' '.join(word for word in line.partition(' file=')[0].split() if not word.startswith('at='))
+
+    mine = {record(run_line(r)) for r in every}
+    for n in itertools.count(1):
+        path = os.path.join(folder, f'caught-{ident}{f"-{n}" if n > 1 else ""}.txt')
+        try:
+            with open(path, encoding='ascii', errors='replace') as file:
+                if {record(line) for line in file} <= mine:
+                    return path
+        except FileNotFoundError:
+            return path
+
+
 def time_text(ticks, hz):
     return f'{ticks / hz * 1000:.3f}ms' if hz else f'{ticks} ticks'
 
@@ -551,10 +590,8 @@ def show(kind, body, address=0, since=None, hz=None):
         for r in runs(body):
             yield run_line(r, since, hz)
     elif kind == OPENED:
-        for at in range(8, len(body), 88):
-            frame_, rip, linear, longest, opens, changed, skipped = struct.unpack_from('<4Q3I', body, at)
-            yield (f'may have missed address={linear:#x} frame={frame_:#x} rip={rip:#x} opens={opens} changed={changed} '
-                   f'longest={time_text(longest, hz)} skipped={skipped}')
+        for f in frames(body):
+            yield frame_line(f, hz)
     elif kind == WATCHING and not w[0]:
         yield 'watching nothing so far'
     elif kind == WATCHING:
@@ -799,29 +836,36 @@ class Analyst:
 
     def tracking(self):
         self.show(TRACKING)
+        for f in self.missed():
+            self.out(frame_line(f, self.s.hz))
+
+    def missed(self):
+        """The pages of which something can have run that the store does not show."""
         at = 0
         while True:
             body = self.s.ask(OPENED, at)
-            for line in show(OPENED, body, 0, self.s.tsc, self.s.hz):
-                self.out(line)
+            yield from frames(body)
             at, = words(body[:8])
             if not at:
                 return
 
-    def runs(self, number=1):
+    def runs(self, state, number=1):
         """The records that the store has now, from this number on. It ends also if the process makes them
-        faster than the line carries them."""
-        most = words(self.s.ask(TRACKING))[6]
-        while number <= most:
-            some = runs(self.s.ask(CAUGHT, number))
+        faster than the line carries them.
+        @param state the answer to TRACKING."""
+        while number <= state[6]:
+            body = self.s.ask(CAUGHT, number)
+            if words(body[:8])[0] != state[0]:
+                raise Refused('another tracking has begun, and the records of the one before are gone')
+            some = runs(body)
             if not some:
                 return
             yield from some
             number = some[-1].number + 1
 
     def caught(self, number='1'):
-        count = 0
-        for r in self.runs(int(number, 0)):
+        count, first = 0, int(number, 0)
+        for r in self.runs(words(self.s.ask(TRACKING)), first):
             self.out(run_line(r, self.s.tsc, self.s.hz))
             count += 1
         self.out(f'caught records={count}')
@@ -833,9 +877,13 @@ class Analyst:
         state = words(self.s.ask(TRACKING))
         if not state[0]:
             raise Refused('save: nothing was tracked so far')
-        seen = dict(zip(SEEN, state[6:]))
-        every = list(self.runs())
-        wanted = [r for r in every if not ranges or any(low <= r.linear < high for low, high in ranges)]
+        made = state[6]
+        every = list(self.runs(state))
+
+        def asked(linear):  # 0: not known, so it can be one of them
+            return not ranges or not linear or any(low <= linear < high for low, high in ranges)
+
+        wanted = [r for r in every if asked(r.linear)]
         missing = collections.Counter()
         files = {}  # by hash: the name, or why there is none
         os.makedirs(folder, exist_ok=True)
@@ -843,7 +891,8 @@ class Analyst:
             # A content whose copy was overwritten can have a later one.
             if not files.get(r.hash.hex(), '').endswith('.bin'):
                 files[r.hash.hex()] = self.take(r, folder, end)
-        with open(os.path.join(folder, f'caught-{state[0]}.txt'), 'w', encoding='ascii') as file:
+        path = list_path(folder, state[0], every)
+        with open(path, 'w', encoding='ascii') as file:
             for r in every:
                 name = files.get(r.hash.hex(), 'not asked for')
                 file.write(f'{run_line(r, self.s.tsc, self.s.hz)} file={name}\n')
@@ -851,16 +900,35 @@ class Analyst:
             if not files[r.hash.hex()].endswith('.bin'):
                 missing[files[r.hash.hex()]] += 1
                 self.out(f'missing {files[r.hash.hex()]}: {run_line(r, self.s.tsc, self.s.hz)}')
-        missing['no longer or never in the store'] = seen['records'] - sum(r.number <= seen['records'] for r in every)
+        missing['no longer or never in the store'] = made - sum(r.number <= made for r in every)
+        self.out(f'saved records={len(wanted)} of={made} files={sum(name.endswith(".bin") for name in files.values())} '
+                 f'list={os.path.basename(path)} folder={folder}')
+        state = self.still(state)  # it can have gone on, or ended, since
+        seen = dict(zip(SEEN, state[6:]))
         missing['left out, of pages that were opened too often'] = seen['skipped']
-        self.out(f'saved records={len(wanted)} of={seen["records"]} files={sum(name.endswith(".bin") for name in files.values())} folder={folder}')
+        for f in self.missed():
+            if asked(f.linear):
+                self.out(frame_line(f, self.s.hz))
+        if seen['records'] > made:
+            self.out(f'saved without the {seen["records"] - made} records made meanwhile: they are for the next `save`')
         if seen['opened']:
-            self.out(f'saved opened={seen["opened"]} changed={seen["changed"]}: `tracking` says where a content can have been missed')
+            self.out(f'saved opened={seen["opened"]} changed={seen["changed"]}: a content can have been missed while one of these pages was open')
+        if seen['kernel']:
+            self.out(f'saved kernel={seen["kernel"]}: runs at CPL 0, which are counted and not copied')
         told = [f'{count} records {why}' for why, count in missing.items() if count]
+        if seen['blind']:
+            told.append(f'{seen["blind"]} pages that cannot be copied')
         if state[2] not in (0, ENDED.index('order'), ENDED.index('watch ended')):
             told.append(f'all behind its end: {down_name(state[2], ENDED)}')
         if told:
             raise Refused(f'save: missing: {"; ".join(told)}')
+
+    def still(self, state):
+        """@return the answer to TRACKING now, if it is about the same one."""
+        now = words(self.s.ask(TRACKING))
+        if now[0] != state[0]:
+            raise Refused(f'save: another tracking has begun. What the list of tracking {state[0]} does not have is gone')
+        return now
 
     def take(self, r, folder, end):
         """One copy into its file. @return the name, or why there is none."""

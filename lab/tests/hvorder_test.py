@@ -288,18 +288,21 @@ class HvOrderTest(unittest.TestCase):
         del self.lines[:]
         board.track[2], board.track[6:] = 5, list(range(100, 120))
         board.opened = [struct.pack('<4Q3I4BQ32x', 0x7000, 0x401234, 0x401000, 2500, 3, 1, 0, 1, 0, 0, 0, 0),
-                        struct.pack('<4Q3I4BQ32x', 0x8000, 0x402234, 0x402000, 1, 17, 0, 2, 1, 0, 0, 0, 0)]
+                        struct.pack('<4Q3I4BQ32x', 0x8000, 0x402234, 0x402000, 1, 17, 0, 2, 1, 0, 0, 0, 0),
+                        struct.pack('<4Q3I4BQ32x', 0x9000, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0)]
         analyst.do('tracking')
-        self.assertEqual(board.done[-3:], [(26,), (29, 0), (29, 1)])
+        self.assertEqual(board.done[-4:], [(26,), (29, 0), (29, 1), (29, 2)])
         self.assertEqual(self.lines, [
             'tracking too much time id=1 keeps=first pages=7 open=2 records=100 copies=101 full=102 full_first=103 skipped=104 first=105 '
             'again=106 kernel=107 written=108 walked=109 outside=110 opened=111 closed=112 changed=113 same=114 longest=115.000ms stale=116 '
             'blind=117 frames=118 spent=119.000ms',
-            'may have missed address=0x401000 frame=0x7000 rip=0x401234 opens=3 changed=1 longest=2500.000ms skipped=0',
-            'may have missed address=0x402000 frame=0x8000 rip=0x402234 opens=17 changed=0 longest=1.000ms skipped=2'])
+            'may have missed address=0x401000 frame=0x7000 rip=0x401234 opens=3 changed=1 longest=2500.000ms lost=0',
+            'may have missed address=0x402000 frame=0x8000 rip=0x402234 opens=17 changed=0 longest=1.000ms lost=2',
+            'may have missed address=? frame=0x9000 rip=0x0 opens=0 changed=0 longest=0.000ms lost=0 cannot be copied'])
         board.track = [0] * 26
         analyst.do('tracking')
-        self.assertEqual(self.lines[3], 'tracking nothing so far')
+        self.assertEqual(self.lines[4], 'tracking nothing so far')
+        board.track[0] = 1
         del self.lines[:]
         board.track[6] = 3
         page = bytes(range(256)) * 16
@@ -336,7 +339,7 @@ class HvOrderTest(unittest.TestCase):
             with open(os.path.join(folder, 'caught-1.txt'), encoding='ascii') as file:
                 lines = file.read().splitlines()
             self.assertEqual([line.rpartition(' file=')[2] for line in lines], [name[a], name[b], name[a]])
-            self.assertEqual(self.lines, [f'saved records=3 of=3 files=2 folder={folder}'])
+            self.assertEqual(self.lines, [f'saved records=3 of=3 files=2 list=caught-1.txt folder={folder}'])
             count = len(board.done)
             save(board, folder)  # nothing is taken twice
             self.assertNotIn(28, [order[0] for order in board.done[count:]])
@@ -344,6 +347,22 @@ class HvOrderTest(unittest.TestCase):
                 file.write(b[:100])
             save(board, folder)
             self.assertEqual([order for order in board.done[count:] if order[0] == 28], [(28, 2)])
+            self.assertEqual(sorted(file for file in os.listdir(folder) if file.endswith('.txt')), ['caught-1.txt'])
+            # More records of the same tracking: the list grows. That machine started anew: its list stays, and so
+            # does the new one at the next `save`.
+            board.runs.append(run(4, b, 2))
+            save(board, folder)
+            with open(os.path.join(folder, 'caught-1.txt'), encoding='ascii') as file:
+                first = file.read()
+            self.assertEqual(len(first.splitlines()), 4)
+            anew = Board()
+            anew.runs, anew.pages = [run(1, c, 1)], {1: c}
+            for _ in range(2):
+                save(anew, folder)
+                self.assertEqual(self.lines[0], f'saved records=1 of=1 files=1 list=caught-1-2.txt folder={folder}')
+            self.assertEqual(sorted(file for file in os.listdir(folder) if file.endswith('.txt')), ['caught-1-2.txt', 'caught-1.txt'])
+            with open(os.path.join(folder, 'caught-1.txt'), encoding='ascii') as file:
+                self.assertEqual(file.read(), first)
 
         def fails(board, why, *rest):
             with tempfile.TemporaryDirectory() as folder:
@@ -362,9 +381,45 @@ class HvOrderTest(unittest.TestCase):
         board = Board()
         board.runs, board.pages, board.track[2] = [run(9, a, 1)], {1: a}, 3
         board.track[10], board.track[17], board.track[19] = 5, 2, 1
+        board.track[13], board.track[23] = 7, 1  # runs at CPL 0; pages that cannot be copied
+        lost = struct.pack('<4Q3I4BQ32x', 0x8000, 0x402234, 0x402000, 1, 17, 0, 5, 1, 0, 0, 0, 0)
+        blind = struct.pack('<4Q3I4BQ32x', 0x9000, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0)
+        board.opened = [lost, blind]
         fails(board, '8 records no longer or never in the store; 5 records left out, of pages that were opened too often; '
-                     'all behind its end: no more tables')
-        self.assertEqual(self.lines[-1], 'saved opened=2 changed=1: `tracking` says where a content can have been missed')
+                     '1 pages that cannot be copied; all behind its end: no more tables')
+        named = ['may have missed address=0x402000 frame=0x8000 rip=0x402234 opens=17 changed=0 longest=1.000ms lost=5',
+                 'may have missed address=? frame=0x9000 rip=0x0 opens=0 changed=0 longest=0.000ms lost=0 cannot be copied']
+        self.assertEqual(self.lines[1:], named + [
+            'saved opened=2 changed=1: a content can have been missed while one of these pages was open',
+            'saved kernel=7: runs at CPL 0, which are counted and not copied'])
+        fails(board, '8 records no longer or never in the store; 5 records left out, of pages that were opened too often; '
+                     '1 pages that cannot be copied; all behind its end: no more tables', '0x500000..0x501000')
+        self.assertEqual(self.lines[1:2], named[1:])  # not at these addresses, and one of which that is not known
+        # It ends by itself while the copies are taken, and it makes records meanwhile.
+        class Ends(Board):
+            def _answer(self, kind, words):
+                got = super()._answer(kind, words)
+                if kind == h.COPY:
+                    self.track[1], self.track[2], self.track[6] = 0, 5, 4
+                return got
+        board = Ends()
+        board.runs, board.pages = [run(1, a, 1)], {1: a}
+        fails(board, 'all behind its end: too much time')
+        self.assertIn('saved without the 3 records made meanwhile: they are for the next `save`', self.lines)
+        # Another tracking has begun, before the records or behind them.
+        for kind in (h.TRACKING, h.COPY):
+            class Another(Board):
+                def _answer(self, asked, words):
+                    got = super()._answer(asked, words)
+                    if asked == h.CAUGHT and self.track[0] == 2:
+                        got = struct.pack('<Q', 2) + got[8:]
+                    if asked == kind:
+                        self.track[0] = 2
+                    return got
+            board = Another()
+            board.runs, board.pages = [run(1, a, 1)], {1: a}
+            with tempfile.TemporaryDirectory() as folder, self.assertRaisesRegex(h.Refused, 'another tracking has begun'):
+                save(board, folder)
         # A copy that is not what its record says is not written.
         board = Board()
         board.runs, board.pages = [run(1, a, 1)], {1: d}
@@ -377,6 +432,12 @@ class HvOrderTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             save(board, folder, '0x401000..0x402000')
             self.assertEqual(sorted(os.listdir(folder)), sorted([name[b], 'caught-1.txt']))
+        # One without an address can be one of them.
+        board = Board()
+        board.runs, board.pages = [run(1, a, 1, linear=0), run(2, b, 2, linear=0x500000)], {1: a}
+        with tempfile.TemporaryDirectory() as folder:
+            save(board, folder, '0x401000..0x402000')
+            self.assertEqual(sorted(os.listdir(folder)), sorted([name[a], 'caught-1.txt']))
         board = Board()
         board.track, board.runs = [0] * 26, [run(1, a, 1)]
         with self.assertRaisesRegex(h.Refused, 'nothing was tracked so far'):
