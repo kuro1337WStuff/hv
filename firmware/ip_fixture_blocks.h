@@ -1,7 +1,7 @@
-/** @file What the guests of ip_fixture_delivery.c, ip_fixture_breakpoint.c and ip_fixture_serial.c have
- * in common: a block of memory for each processor with its own descriptor tables, the start of the
- * others, and the way into code at CPL 0 or 3 and back (ip_fixture_delivery.asm). Included by those
- * three only.
+/** @file What the guests of ip_fixture_delivery.c, ip_fixture_breakpoint.c, ip_fixture_serial.c and
+ * ip_fixture_view.c have in common: a block of memory for each processor with its own descriptor
+ * tables, the start of the others, and the way into code at CPL 0 or 3 and back
+ * (ip_fixture_delivery.asm). Included by those four only.
  *
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46. */
 #ifndef HV_IP_FIXTURE_BLOCKS_H
@@ -10,6 +10,9 @@
 #include <intrin.h>
 #include "ip_call.h"
 #include "ip_fixture_delivery.h"
+#if HV_WIRE
+#include "ip_orders.h"
+#endif
 #include "ip_start_page.h"
 #pragma intrinsic(_disable)
 
@@ -48,6 +51,33 @@ __declspec(noreturn) static inline void stop(const char *name)
 {
     ip_send(IpCallStop, name);
     for (;;) { _disable(); __halt(); }
+}
+#if HV_WIRE
+/** Send an order of ip_orders.h that has to be carried out. A refusal stops with its reason.
+ * @param rejected the stop if it was not even taken as an order. */
+static inline void dl_order(IpOrderClient *client, const char *rejected, IpOrderCall *call, IpOrderKind kind, unsigned site,
+                            unsigned cpl, unsigned index, uint64_t rdx, uint64_t r8)
+{
+    char why[17];
+    const IpOrderResult got = ip_order_send(client, call, kind, site, cpl, index, rdx, r8);
+    if (got == IpOrderDone) return;
+    if (got != IpOrderRefused) stop(rejected);
+    ip_order_text(call, why);
+    stop(why);
+}
+#endif
+/** A register of the processor's APIC; in x2APIC mode it is an MSR (pp. 1150-1151). */
+static inline void apic_write(unsigned offset, uint32_t value)
+{
+    const uint64_t apic = __readmsr(0x1b);
+    if (apic >> 10 & 1) __writemsr(0x800 + (offset >> 4), value);
+    else *(volatile uint32_t *)((apic & UINT64_C(0x000ffffffffff000)) + offset) = value;
+}
+static inline uint32_t apic_read(unsigned offset)
+{
+    const uint64_t apic = __readmsr(0x1b);
+    if (apic >> 10 & 1) return (uint32_t)__readmsr(0x800 + (offset >> 4));
+    return *(volatile uint32_t *)((apic & UINT64_C(0x000ffffffffff000)) + offset);
 }
 static inline uint64_t ms(uint64_t n) { return n * (IP_CLOCK_UNITS_PER_SECOND / 1000); }
 static inline void wait_us(uint64_t us)

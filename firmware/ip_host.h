@@ -50,6 +50,12 @@
  *                progress; an order has set it again (ip_debug_rearm()); the guest has enabled all four
  *                of its own, so on this processor a site has no register until it gives one up
  *                (ip_debug.h). WAITS counts with the 32 lines of ip_tell()
+ *   HV:IP:WATCH:ON, HV:IP:WATCH:OFF=<why>
+ *                a process is watched from here on (ip_view.h), or no longer: by ORDER, with the
+ *                SESSION, or because others wrote too often to the frame of its top table (OUTSIDE).
+ *                PROCESS and SECOND are its top tables, PAGES the tables that all watches have taken.
+ *                The first 32, then each whose number N is a power of two, and every end that is not
+ *                by ORDER
  *   HV:IP:SESSION:ON, HV:IP:SESSION:OFF=<why>
  *                the PC has begun a session by the serial port (ip_order.h), and it is over. The
  *                number is that of the knock; the first 32, then each power of two. OFF alone:
@@ -92,6 +98,9 @@
 #include "ip_walk.h"
 #include "ip_apic_store.h"
 #include "stock_hypercall.h"
+#if HV_VIEWS
+#include "ip_view.h"
+#endif
 #if HV_WIRE
 #include "ip_orders.h"
 #endif
@@ -152,7 +161,12 @@ typedef struct {
 #endif
 #if HV_IP_DELIVERY
     uint32_t back[IpBackCount]; /**< events that ip_resume() has taken back, by IpBack */
+#endif
+#if HV_IP_DELIVERY || HV_IP_VIEW
     uint64_t armed;        /**< the page of the last IpCallArm, 0 for none */
+#endif
+#if HV_VIEWS
+    IpViewCpu view;
 #endif
     char line[IpLineMost]; /**< goes to the log as a whole, so that no two lines mix */
 } IpCpu;
@@ -201,6 +215,10 @@ typedef struct {
     IpDebugList sites;             /**< hidden breakpoints; changed with the gate of the map closed */
     IpDebugRing hits;
     volatile long site_lines;      /**< of ip_site_line(), with those that were not printed */
+#endif
+#if HV_VIEWS
+    IpView view;                   /**< changed with the gate of the map closed */
+    volatile long watch_lines;     /**< of ip_watch(), with those that were not printed */
 #endif
 #if HV_IP_ORDERS /* ip_serial.h; processor 0 only */
     IpSerialLine line;
@@ -518,6 +536,9 @@ static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }
 #include "ip_breakpoint.h"
 #endif
 #include "ip_processors.h"
+#if HV_VIEWS
+#include "ip_watch.h"
+#endif
 #if HV_IP_ORDERS
 #include "ip_serial.h"
 #endif
@@ -584,6 +605,10 @@ static int ip_start_other(IpCpu *c)
     stock_smp_vmcb_sipi_state(c->vmcb, c->vector);
 #if HV_SITES
     ip_breakpoint_init(c);
+#endif
+#if HV_VIEWS
+    /* CR3 is another one now, and nobody has written it. The flush is below. */
+    if (c->view.in) ip_view_set(c->vmcb, &ip_hv->map, &ip_hv->view, &c->view, 0);
 #endif
     /* An INIT inside the guest's NMI handler leaves it set, and ip_smp_fresh() has forgotten
      * the handler: the exit at the next IRET would come again and again. */
@@ -694,7 +719,7 @@ static uint64_t ip_answer(const IpCpu *c, uint64_t what)
     }
 }
 
-#if HV_IP_DELIVERY
+#if HV_IP_DELIVERY || HV_IP_VIEW
 /** IpCallArm: take rights of a page of the guest away until this processor touches it. The page
  * before gets its own back. Every other processor leaves the guest for it, needed or not: that
  * is the stream of kicks of the fixture.
@@ -747,12 +772,24 @@ static int ip_exit_call(IpCpu *c)
         if (hv->left) return 0;
         hv->keep = 1;
         return 1;
-#if HV_IP_DELIVERY
+#if HV_IP_DELIVERY || HV_IP_VIEW
     case IpCallArm: {
         const char *why = ip_arm(c, part[0], (unsigned)part[1]);
         if (why) ip_stop(why);
         return 1;
     }
+#endif
+#if HV_IP_VIEW
+    case IpCallWatch: {
+        const uint64_t top[IpViewTops] = {part[0], part[1]};
+        const char *why = ip_watch(c, part[0] ? top : 0, IpViewOverOrder);
+        if (why) ip_stop(why);
+        return 1;
+    }
+    case IpCallSeen:
+        if (part[0] >= sizeof c->view.seen / 8) return 0;
+        ip_vmcb_put64(c->vmcb, 0x5f8, ((const uint64_t *)&c->view.seen)[part[0]]);
+        return 1;
 #endif
 #if HV_IP_ORDERS >= 2
     case IpCallPort: {
@@ -1002,7 +1039,11 @@ static const char *ip_resume(IpCpu *c)
  * all of them are in the guest: carry the store out, or the message in it. On an open page the
  * store came by a translation from before the opening, and is carried out in the same way; the
  * flush ends that translation.
- * @return also "NESTED FAULT": at any other page; and before all of these "EXIT DURING DELIVERY":
+ * With HV_VIEWS the page of a watched top table comes first: the processor goes on in the other
+ * root, and an event whose delivery has walked that table is delivered again.
+ * @return also "VIEW FAULT IN W": the root that has just been loaded lets the access through, and the
+ *         processor still has the translation of the one before, though ip_view_gate() saw the flush;
+ *         "NESTED FAULT": at any other page; and before all of these "EXIT DURING DELIVERY":
  *         at whatever page, the access was one of the delivery of an event, to its frame, a gate,
  *         a descriptor or the TSS. It is not that of the instruction at RIP, which would be
  *         carried out instead. */
@@ -1011,10 +1052,22 @@ static const char *ip_exit_store(IpCpu *c)
     const IpHv *hv = ip_hv;
     IpApicStore store;
     int out = 1;
-#if HV_IP_DELIVERY
+#if HV_IP_DELIVERY || HV_IP_VIEW
     if (c->armed && (ip_vmcb64(c->vmcb, 0x080) & ~UINT64_C(0xfff)) == c->armed) {
         const char *gone = ip_arm(c, 0, 0);
         return gone ? gone : ip_resume(c);
+    }
+#endif
+#if HV_VIEWS
+    switch (ip_view_fault(c->vmcb, &hv->map, &hv->view, &c->view)) {
+    case IpViewGoes:
+#if HV_IP_VIEW != 3 /* view-no-flush */
+        ip_flush(c);
+#endif
+        if (ip_view_many(&c->view)) (void)ip_watch(c, 0, IpViewOverOutside); /* tried again if an INIT comes first */
+        return ip_resume(c);
+    case IpViewStale: return "VIEW FAULT IN W";
+    case IpViewNo: break;
     }
 #endif
     if (ip_vmcb32(c->vmcb, 0x088) >> 31) return "EXIT DURING DELIVERY";
@@ -1140,6 +1193,11 @@ static const char *ip_exit_one(IpCpu *c, uint32_t nmis)
     }
 #endif
     switch (code) {
+#if HV_VIEWS
+    case 0x13:
+        if (!c->view.in) break; /* nobody has asked for it */
+        return ip_exit_cr3(c, info1, next);
+#endif
     case 0x76: /* INVD: what the hypervisor has in the caches must not be lost */
         __wbinvd();
         return ip_done(c, next);
@@ -1161,6 +1219,12 @@ static const char *ip_exit_one(IpCpu *c, uint32_t nmis)
     case 0x7c: return ip_exit_msr(c, next);
     case 0x7f: return "GUEST SHUTDOWN";
     case 0x81:
+#if HV_IP_VIEW
+        if (v[0x4cb] == 3) {
+            ip_view_mark(v, &c->view);
+            return ip_done(c, next);
+        }
+#endif
         if (ip_exit_call(c) || ip_exit_wire(c)) return ip_done(c, next);
         return ip_exit_fault(v, IP_EVENT_UD);
     case 0x400: return ip_exit_store(c);
@@ -1200,6 +1264,9 @@ int IpExit(IpStart *start)
     }
     ++c->exits;
     ip_exit_begin(v);
+#if HV_VIEWS
+    ip_view_exit(v, &c->view);
+#endif
 #if HV_SITES
     if (c->debug.number && ip_debug_exit(v, &c->debug, ip_vmcb64(v, 0x070), c->bank.rcx)) ip_hit_interrupted(c);
 #endif

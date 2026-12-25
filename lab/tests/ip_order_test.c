@@ -60,7 +60,7 @@ static const uint64_t word[3] = {0x1234567000, 0x00007ff6b5a43210, 0xfedcba98765
 static int check_orders(void)
 {
     static const struct { uint8_t kind, words; } row[] = {{1, 0}, {2, 1}, {3, 0}, {4, 0}, {5, 1}, {6, 2}, {7, 3}, {8, 0}, {9, 0},
-                                                          {16, 3}, {17, 1}, {18, 1}, {19, 1}, {20, 0}};
+                                                          {16, 3}, {17, 1}, {18, 1}, {19, 1}, {20, 0}, {21, 2}, {22, 0}, {23, 0}};
     IpSerialReceiver r = {0};
     uint8_t line[256];
     CHECK(crc((const uint8_t *)"123456789", 9) == 0xcbf43926 && ip_serial_sum((const uint8_t *)"123456789", 9) == 0xcbf43926);

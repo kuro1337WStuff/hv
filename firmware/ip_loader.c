@@ -368,7 +368,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     /* [block: image, IpHv, IpCpu of each processor, IpSmpCpu of each, own tables, nested
      * tables][shown for it][shown for the low page] */
     const uint64_t fixed = im.bytes + IP_HV_BYTES + cpus * IP_CPU_BYTES + IP_SMP_BYTES(cpus) + IpHostPool * 0x1000;
-    why = ip_map_pages(&memory, fixed + 0x1000, 2, 16 + IpMapSetPlaces, &nested);
+    why = ip_map_pages(&memory, fixed + 0x1000, 2, IpMapLaterPlaces, &nested);
     const StockMemoryView view = {table_entry, 0, &memory.mtrr, memory.pat, __readcr3(), __readcr4(),
                                   stock_smp_host_table_limit(memory.mtrr.phys_bits, UINT64_C(1) << 47)};
     if (!why) why = ask_hide(ip_log.found == IpLogCard ? &card : 0, admit.svm_edx, memory.pat, guest.hwcr, &view, rsdp,

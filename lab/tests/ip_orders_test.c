@@ -60,6 +60,10 @@ static int check_next(void)
     CHECK(ip_order_next(&s, request(37, 3, 6 | 0xffff << 8), Tag, 3, &o) && o.kind == IpOrderWords && o.index == 0xffff);
     CHECK(ip_order_next(&s, request(37, 4, 7 | 3 << 4 | 2 << 8), Tag, 3, &o));
     CHECK(o.kind == IpOrderWaits && o.site == 3 && o.index == 2);
+    /* Arm for a watched process, 1 in the place of the processor: not in an image that cannot watch one */
+    CHECK(ip_order_next(&s, request(37, 5, 1 | 3 << 6 | 1 << 8), Tag, 3, &o) && o.kind == IpOrderArm);
+    CHECK(!ip_order_views(&o, 1) && ip_order_views(&o, 0) && !strcmp(ip_order_views(&o, 0), "SITE NO VIEWS"));
+    CHECK(ip_order_next(&s, request(37, 6, 1 | 3 << 6), Tag, 3, &o) && !ip_order_views(&o, 0) && !ip_order_views(&o, 1));
     s = session(0x3fffff); /* the last number of 22 bits, and none behind it */
     CHECK(ip_order_next(&s, request(37, 0x3fffff, 0), Tag, 3, &o) && s.next_seq == 0x400000);
     CHECK(!ip_order_next(&s, request(37, 0, 0), Tag, 3, &o));
