@@ -455,6 +455,8 @@ static const struct { const char *code, *what; } stays[] = {
      "    own_at = block;\n    own_bytes = block ? 2 * bytes + 0x1000 : 0;\n",
      "the memory that IVRS may not name is the piece that the loader would ask for"},
     {"        for (uint32_t i = 0; i < blocks; ++i, ++units) {\n", "each capability block counts as an IOMMU"},
+    {"= ip_link_iommus(ip_card_read, 0, f->at, block, LookUnits);", "a function hands out no more of them than there is room for"},
+    {"            if (units >= LookUnits) continue;", "and no more are kept than there is room for"},
     {"            unit[units].at = f->at;\n            unit[units].block = block[i];\n", "and is kept with its function"},
     {"of_class += functions.f[i].class_code >> 16 == 0x0806;", "the functions that are counted have the IOMMU's class"},
     {"        unit[i].more = ip_iommu_block(ip_card_read, 0, unit[i].at, unit[i].block.capability);\n"

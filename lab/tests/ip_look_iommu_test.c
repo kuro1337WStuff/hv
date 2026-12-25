@@ -378,6 +378,8 @@ static void check_would(void)
                                      0xf0, 0x00, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     good(); begin(); ivhd(0x11, 2, BASE, others, sizeof others);
     CHECK(no("IVRS PORT NOT LISTED", 0, 0));
+    ivmd(0x20, 2, 0, 0, 0x7000, 0x1000); /* memory for all devices lists none either */
+    CHECK(no("IVRS PORT NOT LISTED", 0, 0));
     ivhd(0x40, 2, BASE, plain, sizeof plain);
     CHECK(no(0, 0, 0));
 
