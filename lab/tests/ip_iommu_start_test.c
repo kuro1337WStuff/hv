@@ -64,6 +64,8 @@ typedef struct {
     uint32_t wakes;     /* ticks until the Run bits come */
     uint64_t waking, awake; /* those bits, and when */
     uint32_t storm;     /* events in the moment it is switched on */
+    uint64_t *stray;    /* a write of a device that it has passed while it was off, */
+    uint64_t strays;    /* and what that puts there; it comes when the unit is on (pp. 49, 139) */
     uint32_t late;      /* ticks from the tail to its record; Never */
     uint64_t hold;      /* once, ticks that the processor is away while it waits for the next commands */
     uint32_t held;      /* readings of the clock until then: the first one behind the tail makes the deadline */
@@ -127,6 +129,7 @@ static void unit_moves(void)
         unit.late_due = 0;
     }
     if (unit.delay == Never || unit.now < unit.due) return;
+    if (unit.stray && unit.control & 1) { *unit.stray = unit.strays; unit.stray = 0; } /* before the last command is done */
     while (unit.status & 0x10 && unit.head != unit.tail) {
         const uint64_t *c = unit.queue[unit.head / 16];
         if (!unit_command(c[0], c[1])) return;
@@ -324,7 +327,7 @@ static void ready(void)
 static IpIommuAnswer start(void)
 {
     memset(&buffers, 0x5a, sizeof buffers); /* nobody promises zeros */
-    return ip_iommu_start(&mine, &seen, 0x1000, &buffers, &clock);
+    return ip_iommu_start(&mine, &demand, page, 0, &seen, 0x1000, &buffers, &clock);
 }
 /** On, with nothing left that the unit has read before, and each device where it belongs. */
 static int protects(void)
@@ -552,6 +555,7 @@ static void check_stops(void)
     devices[4 * 0x1234] &= ~UINT64_C(1); /* one of 65536 lets everything pass: the walk says no, and so does the start */
     CHECK(is(ip_iommu_check(&demand, page, 0, &seen).why, "IOMMU ENTRY V"));
     UNTOUCHED("IOMMU NOT CHECKED");
+    demand.devices += 0x1000; UNTOUCHED("IOMMU NOT CHECKED"); /* the walk has agreed to another place */
     unit.features ^= UINT64_C(1) << 50; UNTOUCHED("IOMMU OTHER UNIT");
     unit.features = ~UINT64_C(0); UNTOUCHED("IOMMU OTHER UNIT"); /* it does not answer any more */
     unit.control |= 1; UNTOUCHED("IOMMU IS ON"); /* since it was asked */
@@ -573,6 +577,16 @@ static void check_stops(void)
     unit.gone = 1; STOPPED("IOMMU NOT RUNNING", ANY_STATUS); bench(); ready(); /* ones are no Run bits */
     unit.delay = Never; STOPPED("IOMMU NO ANSWER", ANY_STATUS); CHECK(unit.stale_devices == IpIommuDevices); bench(); ready();
     unit.delay = 2 * (uint32_t)Second; STOPPED("IOMMU NO ANSWER", ANY_STATUS); bench(); ready();
+
+    /* Somebody writes to the tables behind the check: before the start, and while it is under way. */
+    devices[4 * 0x1234] = 0;
+    STOPPED("IOMMU ENTRY V", 0x1234); bench(); ready();
+    unit.stray = devices + 4 * 0xffff;
+    unit.strays = 0;
+    STOPPED("IOMMU ENTRY V", 0xffff); CHECK(go(0xffff, Block).to == Block); bench(); ready(); /* and what it means */
+    unit.stray = stock_npt_pool_at(&pool, seen.root) + 1; /* 512 GiB that lead nowhere */
+    unit.strays = 0;
+    STOPPED("IOMMU NO WAY", UINT64_C(1) << 39); bench(); ready();
 
     /* A command that it does not know: it stops, and its log says where. */
     unit.refuses = 1;

@@ -6,7 +6,8 @@
  *  2. ip_iommu_pages(), the block, ip_iommu_ask() again with the ranges as they came to lie, ip_iommu_build();
  *  3. ip_iommu_check(). Up to here nothing was written to the unit: every refusal leaves the machine as it was;
  *  4. the processors are taken over;
- *  5. ip_iommu_start(). From its first write on, `on` says so, a name is a stop and not a refusal;
+ *  5. ip_iommu_start(), which checks the tables once more when the unit is on. From its first write on, `on`
+ *     says so, a name is a stop and not a refusal;
  *  6. ip_iommu_event() until nothing is left, now and later. At a stop too: it often says why.
  *
  * There is no way to switch the unit off, on purpose. At a stop and up to a power-off or a reset it stays on
@@ -280,27 +281,34 @@ static inline void ip_iommu_set(const IpIommu *u, uint32_t at, uint64_t value, u
     if ((IP_IOMMU_READ(u, at) ^ value) & fields) *bad = at;
 }
 /** Switch the unit on: device table, command buffer, no exclusion range, event log, and then all of control
- * with one write (pp. 120, 121). When it returns without a name, every device goes through the checked tables,
- * and nothing is under way that did not.
+ * with one write (pp. 120, 121). When it returns without a name, the unit takes every device through the
+ * tables, and these were as they have to be behind that too.
+ * They are checked again because a unit that is off passes everything (p. 49): a write to the tables could
+ * come behind the first check. Such a write may even be under way when the start is over, for the commands
+ * promise an end only of those transfers that used what they invalidate (p. 139). One that comes later than
+ * the second check is not seen here.
  * The caller holds the firmware off the unit: its registers are closed to the guest, and the processors are
  * taken over.
  * @param u         written whole.
- * @param seen      what ip_iommu_check() has said about these tables.
+ * @param d, page, ctx as for ip_iommu_check(), from where this runs.
+ * @param seen      what ip_iommu_check() has said about this demand before.
  * @param registers where the processor finds the unit's registers, uncached.
  * @param buffers   the same for the memory at seen->buffers.
  * @param clock     measured. It takes 1 s at most for each wait, one of them with IASup, 513 without.
- * @return no `why`. With `on` = 0 the unit is as it was: "IOMMU NOT CHECKED": the walk has not agreed; "IOMMU
- *         OTHER UNIT": its features are not those that the tables were made for; those of ip_iommu_idle(). With
- *         `on` = 1: "IOMMU REGISTER": the one at AT did not take its value, and unless that is control, the unit
- *         is still off; "IOMMU NOT RUNNING"; those of ip_iommu_wait(), behind which devices may still use what
- *         the unit has read before. */
-static inline IpIommuAnswer ip_iommu_start(IpIommu *u, const IpIommuSeen *seen, uint64_t registers, IpIommuBuffers *buffers,
-                                           const IpClock *clock)
+ * @return no `why`. With `on` = 0 the unit is as it was: "IOMMU NOT CHECKED": the walk has not agreed, or to
+ *         other tables; "IOMMU OTHER UNIT": its features are not those that the tables were made for; those of
+ *         ip_iommu_idle(). With `on` = 1: "IOMMU REGISTER": the one at AT did not take its value, and unless
+ *         that is control, the unit is still off; "IOMMU NOT RUNNING"; those of ip_iommu_wait(), behind which
+ *         devices may still use what the unit has read before; those of ip_iommu_check(): the tables are not
+ *         any more what they were, and a device may already have got through. */
+static inline IpIommuAnswer ip_iommu_start(IpIommu *u, const IpIommuDemand *d, IpIommuPage page, void *ctx, const IpIommuSeen *seen,
+                                           uint64_t registers, IpIommuBuffers *buffers, const IpClock *clock)
 {
     const uint64_t place = UINT64_C(0x000ffffffffff000), length = UINT64_C(0xf) << 56, pointer = 0x7fff0;
     const uint64_t entries = UINT64_C(8) << 56; /* 1000b: 256 of them (pp. 215, 216) */
     const uint64_t enable = IP_IOMMU_LOG | IP_IOMMU_TAKE | IP_IOMMU_ON;
     uint32_t bad = ~0u;
+    IpIommuSeen now;
     u->registers = registers;
     u->buffers = buffers;
     u->buffers_at = seen->buffers;
@@ -308,7 +316,7 @@ static inline IpIommuAnswer ip_iommu_start(IpIommu *u, const IpIommuSeen *seen, 
     u->control = seen->links | enable;
     u->number = 0;
     u->tail = u->next = u->lost = u->on = 0;
-    if (!seen->devices) return ip_iommu_no("IOMMU NOT CHECKED", 0, 0);
+    if (!seen->devices || seen->devices != d->devices) return ip_iommu_no("IOMMU NOT CHECKED", 0, 0);
     const uint64_t features = IP_IOMMU_READ(u, IpIommuFeatures);
     if (features != seen->features) return ip_iommu_no("IOMMU OTHER UNIT", "EFR", features);
     const uint64_t control = IP_IOMMU_READ(u, IpIommuControl);
@@ -338,7 +346,9 @@ static inline IpIommuAnswer ip_iommu_start(IpIommu *u, const IpIommuSeen *seen, 
          !(IP_IOMMU_READ(u, IpIommuStatus) & IpIommuOverflow)))
         return ip_iommu_no("IOMMU NOT RUNNING", "STATUS", IP_IOMMU_READ(u, IpIommuStatus));
     const char *why = ip_iommu_forget(u, features);
-    return why ? ip_iommu_no(why, "STATUS", IP_IOMMU_READ(u, IpIommuStatus)) : idle;
+    if (why) return ip_iommu_no(why, "STATUS", IP_IOMMU_READ(u, IpIommuStatus));
+    _ReadWriteBarrier(); /* what a device has written is not known to the compiler */
+    return ip_iommu_check(d, page, ctx, &now);
 }
 
 /* ---- the event log ---- */
