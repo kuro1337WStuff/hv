@@ -383,7 +383,7 @@ static int ip_packets_out(int made, uint64_t now, uint64_t quiet)
     IpHv *hv = ip_hv;
     IpLinkPort *p = &hv->packets;
     const IpSerialAnswer *a = &hv->line.answer;
-    if (!ip_packets_take()) return 1; /* the machine stops: no session ends any more */
+    if (!ip_packets_take()) return 1; /* the machine stops, and nothing goes out from here any more */
     /* No line: ip_serial_order() has given up for an INIT, and nobody gets an answer. */
     if (made && a->line) ip_link_answer(&p->link, a->bytes - 4);
     if (ip_link_port_answer(p, a->byte, IpPacketsLook) && !p->repeats) ip_serial_sent(&hv->line.session, now, quiet);
