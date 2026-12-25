@@ -42,7 +42,7 @@
 #if HV_IP_BREAKPOINT
 #include "ip_fixture_breakpoint.h"
 #endif
-#if HV_IP_ORDERS
+#if HV_ORDERS
 #include "ip_fixture_serial.h"
 #endif
 #if HV_IP_VIEW
@@ -808,7 +808,7 @@ static void alone(void)
     ip_fixture_delivery(&together, apic_send);
 #elif HV_IP_BREAKPOINT
     ip_fixture_breakpoint(&together, apic_send);
-#elif HV_IP_ORDERS
+#elif HV_ORDERS
     ip_fixture_serial(&together, apic_send);
 #elif HV_IP_VIEW
     ip_fixture_view(&together, apic_send);
@@ -881,7 +881,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE handle, EFI_SYSTEM_TABLE *st)
     }
     if (timer.memory && timer.address >= top) stop("FIXTURE PM TIMER");
     const UINTN own = (UINTN)(5 + (top >> 39) + (top >> 30)), checks = own + 1024 + (cpus - 1) * (FxStack >> 12);
-    const int more = cpus > 1 || HV_IP_BREAKPOINT || HV_IP_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY;
+    const int more = cpus > 1 || HV_IP_BREAKPOINT || HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY;
     const UINTN pages = checks + (more ? (UINTN)((sg_memory_bytes(cpus) + 0xfff) >> 12) : 0);
     if (bs->AllocatePages(AllocateMaxAddress, EfiLoaderData, pages, &pool) != EFI_SUCCESS) stop("FIXTURE MEMORY");
     if (more) {

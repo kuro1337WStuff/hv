@@ -114,7 +114,7 @@
 #if HV_WIRE
 #include "ip_orders.h"
 #endif
-#if HV_IP_ORDERS
+#if HV_ORDERS
 #include "ip_order.h"
 #endif
 #include "stock_smp_ipi.h" /* stock_smp_vmcb_init_state, stock_smp_vmcb_sipi_state */
@@ -242,7 +242,7 @@ typedef struct {
     IpTrack *track;                /**< in the block; changed with the lock of the map held */
     volatile long track_lines;     /**< of ip_track_line(), with those that were not printed */
 #endif
-#if HV_IP_ORDERS /* ip_serial.h; processor 0 only */
+#if HV_ORDERS /* ip_serial.h; processor 0 only */
     IpSerialLine line;
     IpSerialList met;
     uint8_t hears;                 /**< processor 0 exits at its interrupts for the port */
@@ -581,7 +581,7 @@ static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }
 #if HV_COPIES
 #include "ip_copying.h"
 #endif
-#if HV_IP_ORDERS
+#if HV_ORDERS
 #include "ip_serial.h"
 #endif
 
@@ -1279,7 +1279,7 @@ static const char *ip_exit_one(IpCpu *c, uint32_t nmis)
     /* Before the exits of a hit, which has the same 60h: ip_listen_entry() has seen to it that one
      * exit does for both. */
     if (ip_listen_exit(v, &c->listen, code)) {
-#if HV_IP_ORDERS
+#if HV_ORDERS
         if (!c->index && hv->hears) ++ip_hv->heard.listened;
 #endif
         return ip_resume(c);
@@ -1397,7 +1397,7 @@ int IpExit(IpStart *start)
 #if HV_TRACKS
     ip_track_look(c);
 #endif
-#if HV_IP_ORDERS
+#if HV_ORDERS
     if (!c->index) ip_serial_look(c);
 #endif
     return ip_enter(c);

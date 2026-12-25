@@ -810,6 +810,9 @@ HOST_CASES = (
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_BREAKPOINT=5 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc7 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_ORDERS=1 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc8 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_ORDERS=4 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xcb /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DEXPECT_MASK=0x9000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x81 /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=1 /DEXPECT_MASK=0xb000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x81 /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_PACKETS=5 /DEXPECT_MASK=0x9000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x85 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_VIEW=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xcc /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_VIEW=2 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xcd /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_VIEW=4 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xcf /DEXPECT_RESET=0'),
@@ -924,6 +927,13 @@ INVALID_CASES = (
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_ORDERS=1 /DHV_IP_DELIVERY=1', 'hv_config.h: HV_IP_ORDERS is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_ORDERS=1', 'hv_config.h: HV_IP_ORDERS is built with HV_WIRE = 0'),
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_ORDERS=1 /DHV_IP_COST=1', 'hv_config.h: HV_IP_COST is built with HV_INPLACE = 1'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=6', 'hv_config.h: HV_IP_PACKETS is 0 to 5'),
+    ('/DHV_WIRE=0 /DHV_IP_PACKETS=2', 'hv_config.h: HV_IP_PACKETS is built with HV_INPLACE = 1 and no other variant'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=2 /DHV_IP_ORDERS=1', 'hv_config.h: HV_IP_PACKETS is built with HV_INPLACE = 1'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=1', 'hv_config.h: HV_IP_PACKETS = 1 needs HV_IP_HIDE_CLASS'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=2 /DHV_IP_HIDE_CLASS=0x0200', 'hv_config.h: HV_IP_PACKETS = 1 needs HV_IP_HIDE_CLASS'),
+    ('/DHV_INPLACE=1 /DHV_IP_PACKETS=2', 'hv_config.h: HV_IP_PACKETS is built with HV_WIRE = 0'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=2 /DHV_IP_COPY=1', 'hv_config.h: HV_IP_COPY is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_VIEW=6', 'hv_config.h: HV_IP_VIEW is 0 to 5'),
     ('/DHV_IP_VIEW=1', 'hv_config.h: HV_IP_VIEW is built with HV_INPLACE = 1 and no other variant'),
     ('/DHV_INPLACE=1 /DHV_IP_VIEW=1 /DHV_IP_BREAKPOINT=1', 'hv_config.h: HV_IP_VIEW is built with HV_INPLACE = 1'),
@@ -1549,6 +1559,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(bits.pop('NoWire'), '12')     # the same
         self.assertEqual(bits.pop('Link'), '13')       # the same
         self.assertEqual(bits.pop('LinkShared'), '14') # the same
+        self.assertEqual(bits.pop('Packets'), '15')    # the same
         self.assertEqual([name.lower() for name, bit in sorted(bits.items(), key=lambda item: int(item[1]))],
                          list(COMPONENTS))
         script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')
@@ -1615,6 +1626,7 @@ class Rules(unittest.TestCase):
             '(0xa2 + HV_IP_LINK)': upto('HV_IP_LINK'),
             '(0xc2 + HV_IP_BREAKPOINT)': upto('HV_IP_BREAKPOINT'),
             '(0xc7 + HV_IP_ORDERS)': upto('HV_IP_ORDERS'),
+            '(0x80 + HV_IP_PACKETS)': upto('HV_IP_PACKETS'),
             '(0xcb + HV_IP_VIEW)': range(1, 5),       # 5 has a line of its own
             '(0xb8 + HV_IP_TRACK)': upto('HV_IP_TRACK'),
             '(0xb5 + HV_IP_COPY)': upto('HV_IP_COPY'),

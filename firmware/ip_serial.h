@@ -1,5 +1,5 @@
 /** @file The hypervisor's end of the serial line: it looks at the port, carries the orders of ip_order.h
- * out, and ends the session. Included by ip_host.h only, and only with HV_IP_ORDERS.
+ * out, and ends the session. Included by ip_host.h only, and only with HV_ORDERS.
  *
  * Processor 0 does all of it, as it never leaves for an INIT of the guest, so nothing here but the port
  * has a second user. It looks behind the work of an exit, those of the listening (ip_listen.h) and those

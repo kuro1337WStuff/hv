@@ -653,8 +653,33 @@
 #if HV_IP_ORDERS && HV_WIRE
 #error hv_config.h: HV_IP_ORDERS is built with HV_WIRE = 0, its guest sends no orders
 #endif
+/** The in-place hypervisor that takes the same orders as packets (ip_link.h) over a network port of its own,
+ * and none from its guest. 1: for the system on the disk, with the chip of HV_IP_HIDE_CLASS. 2: beneath a
+ * guest that is the cable and the PC at its other end. The negatives, each with the stop that it has to
+ * end in:
+ *   3  packet-forged  the HMAC of a packet is not compared: FIXTURE LINK FORGED
+ *   4  packet-old     the counter of an order is not compared: FIXTURE LINK OLD
+ *   5  packet-key     the key stays in memory that the guest gets: FIXTURE LINK KEY */
+#ifndef HV_IP_PACKETS
+#define HV_IP_PACKETS 0
+#endif
+#if HV_IP_PACKETS < 0 || HV_IP_PACKETS > 5
+#error hv_config.h: HV_IP_PACKETS is 0 to 5
+#endif
+#if HV_IP_PACKETS && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_REFUSE || HV_IP_DELIVERY || \
+                      HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || HV_IP_ORDERS)
+#error hv_config.h: HV_IP_PACKETS is built with HV_INPLACE = 1 and no other variant but the hidden device
+#endif
+#if HV_IP_PACKETS && (HV_IP_PACKETS == 1) != (HV_IP_HIDE_CLASS != 0)
+#error hv_config.h: HV_IP_PACKETS = 1 needs HV_IP_HIDE_CLASS, the class of its chip, and the fixtures have no chip
+#endif
+#if HV_IP_PACKETS && HV_WIRE
+#error hv_config.h: HV_IP_PACKETS is built with HV_WIRE = 0, its guest sends no orders
+#endif
+/** Orders come from a PC, by either way. */
+#define HV_ORDERS (HV_IP_ORDERS || HV_IP_PACKETS)
 /** Hidden breakpoints (ip_breakpoint.h) are in the image: somebody can arm one. */
-#define HV_SITES (HV_WIRE || HV_IP_ORDERS)
+#define HV_SITES (HV_WIRE || HV_ORDERS)
 
 /** The in-place hypervisor with a second nested root for one process (ip_view.h), beneath the guest
  * of ip_fixture_view.h, which names the process itself. VMMCALL at CPL 3 is no #UD in this image: it
@@ -671,7 +696,7 @@
 #endif
 #if HV_IP_VIEW && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                    HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
-                   HV_IP_ORDERS)
+                   HV_ORDERS)
 #error hv_config.h: HV_IP_VIEW is built with HV_INPLACE = 1 and no other variant
 #endif
 #if HV_IP_VIEW && !HV_WIRE
@@ -692,7 +717,7 @@
 #endif
 #if HV_IP_TRACK && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                     HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
-                    HV_IP_ORDERS || HV_IP_VIEW)
+                    HV_ORDERS || HV_IP_VIEW)
 #error hv_config.h: HV_IP_TRACK is built with HV_INPLACE = 1 and no other variant
 #endif
 #if HV_IP_TRACK && !HV_WIRE
@@ -711,18 +736,18 @@
 #endif
 #if HV_IP_COPY && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                    HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
-                   HV_IP_ORDERS || HV_IP_VIEW || HV_IP_TRACK)
+                   HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK)
 #error hv_config.h: HV_IP_COPY is built with HV_INPLACE = 1 and no other variant
 #endif
 #if HV_IP_COPY && !HV_WIRE
 #error hv_config.h: HV_IP_COPY needs HV_WIRE = 1, as every image with a copy has HV_SITES
 #endif
 /** The second root is in the image: somebody can begin a watch. Each such image has HV_SITES. */
-#define HV_VIEWS (HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_ORDERS)
+#define HV_VIEWS (HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_ORDERS)
 /** So is the tracking of written pages (ip_tracking.h). Each such image has HV_VIEWS. */
-#define HV_TRACKS (HV_IP_TRACK || HV_IP_COPY || HV_IP_ORDERS)
+#define HV_TRACKS (HV_IP_TRACK || HV_IP_COPY || HV_ORDERS)
 /** And the copy of a process (ip_copying.h). Each such image has HV_TRACKS. */
-#define HV_COPIES (HV_IP_COPY || HV_IP_ORDERS)
+#define HV_COPIES (HV_IP_COPY || HV_ORDERS)
 
 /** 1 in the image of `build.cmd inplace cost`: its loader starts nothing, times instructions and
  * pieces of a kernel's entry before and behind its own entry, and stops (ip_cost_run.h). */
@@ -734,7 +759,7 @@
 #endif
 #if HV_IP_COST && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                    HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
-                   HV_IP_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY)
+                   HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY)
 #error hv_config.h: HV_IP_COST is built with HV_INPLACE = 1 and no other variant
 #endif
 
@@ -826,7 +851,7 @@
 
 /** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.
  * A new component takes the next free bit; a bit is never reused. The next free
- * bit is 15 (8000h). */
+ * bit is 16 (10000h). */
 enum {
     HvCfgNpt      = 1 << 0,
     HvCfgEvent    = 1 << 1,
@@ -844,9 +869,17 @@ enum {
     HvCfgNoWire     = 1 << 12, /* the same; set when HV_WIRE is 0 */
 #if HV_IP_LINK /* two more names change the order in which cl lays out the constants of other images */
     HvCfgLink       = 1 << 13, /* the same; HV_IP_LINK */
-    HvCfgLinkShared = 1 << 14  /* the same; HV_IP_LINK_SHARED */
+    HvCfgLinkShared = 1 << 14, /* the same; HV_IP_LINK_SHARED */
+#endif
+#if HV_IP_PACKETS
+    HvCfgPackets    = 1 << 15  /* the same; HV_IP_PACKETS */
 #endif
 };
+#if HV_IP_PACKETS
+#define HV_CFG_PACKETS HvCfgPackets
+#else
+#define HV_CFG_PACKETS 0
+#endif
 #if HV_IP_LINK
 #define HV_CFG_LINK (HvCfgLink | HV_IP_LINK_SHARED * HvCfgLinkShared)
 #else
@@ -858,7 +891,7 @@ enum {
                      HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile | \
                      HV_FORCED_EXIT * HvCfgForcedExit | HV_GUEST_RESET * HvCfgGuestReset | \
                      HV_DISK_CACHE * HvCfgDiskCache | HV_TRIPLE_FAULT_RESET * HvCfgTripleFaultReset | \
-                     !HV_WIRE * HvCfgNoWire | HV_CFG_LINK)
+                     !HV_WIRE * HvCfgNoWire | HV_CFG_LINK | HV_CFG_PACKETS)
 /** What HV_BUILD_DEBUG alone selects, and the forced exit where it is on by
  * default. MASK ^ DEF includes the profile bit in bench, whether selected by
  * name or by `release +profile`. */
@@ -901,7 +934,9 @@ enum {
  * process, B7h and B8h its negatives (HV_IP_COPY 1 to 3);
  * A3h the in-place hypervisor that closes everything around its device, A4h the same beneath its
  * fixture, A5h to A9h the negatives and AAh to ADh the guests that do what is forbidden
- * (HV_IP_LINK 1 to 11); AEh and AFh A3h and ADh with HV_FAULT_IP 19. */
+ * (HV_IP_LINK 1 to 11); AEh and AFh A3h and ADh with HV_FAULT_IP 19;
+ * 81h the in-place hypervisor that takes orders as packets, 82h the same beneath its fixture, 83h to
+ * 85h the negatives (HV_IP_PACKETS 1 to 5). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -951,6 +986,8 @@ enum {
 #define HV_CFG_FIXTURE (0xf8 + HV_IP_PAGE_FAULT)
 #elif HV_IP_STARVE
 #define HV_CFG_FIXTURE 0xfe
+#elif HV_IP_PACKETS
+#define HV_CFG_FIXTURE (0x80 + HV_IP_PACKETS)
 #elif HV_FAULT_IP == 19 && HV_IP_LINK == 1
 #define HV_CFG_FIXTURE 0xae
 #elif HV_FAULT_IP == 19
