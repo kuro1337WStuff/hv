@@ -711,7 +711,11 @@ class HvOrderTest(unittest.TestCase):
                 with open(path, 'w', encoding='latin-1', newline='') as file:
                     file.write(damage(text))
                 board.done.clear()
-                self.assertIn(f'{name} ', self.copying(board, line % folder), what)
+                try:
+                    why = self.copying(board, line % folder)
+                except Exception as error:  # it would end the program, and the session with it
+                    self.fail(f'{what}: {error!r}')
+                self.assertIn(f'{name} ', why, what)
                 self.assertFalse(self.holds(board) or any(x.startswith('copied') for x in self.lines), what)
 
     def test_copy_of_a_process_that_has_ended(self):
