@@ -862,6 +862,10 @@
 #if HV_IP_PACKETS && HV_IP_LINK == 1 && !HV_IP_PORT_ID
 #error hv_config.h: HV_IP_PACKETS for the system on the disk needs HV_IP_PORT_ID, which names the port
 #endif
+/* The only driver is that of ip_net_82574.h. For another chip the loader could only refuse, with NET CARD. */
+#if HV_IP_PACKETS && HV_IP_PORT_ID && HV_IP_PORT_ID != 0x10d38086
+#error hv_config.h: HV_IP_PACKETS has a driver for HV_IP_PORT_ID = 0x10d38086 only, the Intel 82574L
+#endif
 
 /** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
  * board that starts at the reset vector, 0 with a guest of our own, a probe or

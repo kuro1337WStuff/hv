@@ -963,6 +963,8 @@ INVALID_CASES = (
      'hv_config.h: HV_IP_PACKETS is built with HV_IP_LINK = 1 or 2'),
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=1',
      'hv_config.h: HV_IP_PACKETS for the system on the disk needs HV_IP_PORT_ID'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=1 /DHV_IP_PORT_ID=0x15f28086 /DHV_IP_LINK=1',
+     'hv_config.h: HV_IP_PACKETS has a driver for HV_IP_PORT_ID = 0x10d38086 only'),
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PACKETS=2 /DHV_IP_NET=1', 'hv_config.h: HV_IP_NET is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_LINK=1 /DHV_IP_NET=1',
      'hv_config.h: HV_IP_PORT_ID is built with HV_IP_LINK = 1'),

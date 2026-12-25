@@ -540,6 +540,7 @@ rem The word packets behind that is the image for real use: the hypervisor takes
 rem its orders over this port (HV_IP_PACKETS=1), from the PC that hvlink.txt at
 rem the root of the medium names: build\IPLINKN-10d38086.EFI and
 rem build\hv-inplace-port-10d38086-link-packets.iso, with build\hvlink.txt on it.
+rem Only this ID is built with packets: there is no driver for another chip.
 rem fixture hide-0200 link packets is its fixture: the guest of link and then that
 rem of packets-card, build\hv-inplace-fixture-hide-0200-link-packets.iso.
 rem An image with one of these words starts the boot manager of its own medium
