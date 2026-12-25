@@ -55,6 +55,14 @@ enum { Bridge, Nic, Machine, NicPlace = 3 << 8, BridgeLink = 0x50 };
 static struct { uint32_t at, reg[64]; } machine[Machine];
 static uint32_t port_address;
 static int l0s_sticky;
+static int chip_busy; /* the chip's transfers do not end */
+
+/* ---- what happens, in its order ----
+ * E memory and transfers asked for, D driver sent away, M transfers off, l L0s off at the port above, A memory for the
+ * rings, R the receiver runs, S the chip was reset with its rings in use, U unmapped, F freed, L L0s on again, C drivers
+ * may come back */
+static char events[32];
+static void event(char c) { const size_t n = strlen(events); CHECK(n + 1 < sizeof events); events[n] = c; }
 static uint32_t port_in(unsigned number)
 {
     CHECK(number == 0xcfc && port_address >> 31);
@@ -71,6 +79,7 @@ static void port_out(unsigned number, uint32_t value, unsigned bytes)
     }
     CHECK(number == 0xcfc && bytes == 2 && port_address == (0x80000000u | machine[Bridge].at | BridgeLink));
     uint32_t *link = &machine[Bridge].reg[BridgeLink / 4];
+    event(value & 1 ? 'L' : 'l');
     if (!l0s_sticky) *link = (*link & 0xffff0000) | value;
 }
 uint32_t ip_mmcfg_read(uint64_t at)
@@ -82,19 +91,14 @@ void ip_mmcfg_write16(uint64_t at, uint32_t value)
 {
     CHECK(at - PAGE < 256);
     uint32_t *to = &machine[Nic].reg[(at - PAGE) / 4];
-    *to = at & 2 ? (*to & 0xffff) | value << 16 : (*to & 0xffff0000) | (value & 0xffff);
+    const uint32_t old = *to;
+    *to = at & 2 ? (old & 0xffff) | value << 16 : (old & 0xffff0000) | (value & 0xffff);
+    CHECK(!chip_busy || to != &machine[Nic].reg[1] || !(*to & ~old & 4)); /* no transfers for a chip that has not stopped */
 }
-
-/* ---- what happens, in its order ----
- * E memory and transfers asked for, D driver sent away, M transfers off, A memory for the rings, R the receiver runs,
- * S the chip was reset with its rings in use, U unmapped, F freed, C drivers may come back */
-static char events[32];
-static void event(char c) { const size_t n = strlen(events); CHECK(n + 1 < sizeof events); events[n] = c; }
 
 /* ---- the chip ---- */
 static uint32_t chip[0x6000 / 4];
 static unsigned chip_writes;
-static int chip_busy; /* its transfers do not end */
 static uint32_t chip_read(uint32_t at)
 {
     switch (at) {
@@ -187,11 +191,12 @@ static EFI_STATUS EFIAPI attributes(EFI_PCI_IO_PROTOCOL *of, EFI_PCI_IO_PROTOCOL
     CHECK(of == &nic_io && !result && !(bits & ~(EFI_PCI_IO_ATTRIBUTE_MEMORY | EFI_PCI_IO_ATTRIBUTE_BUS_MASTER)));
     if (what == EfiPciIoAttributeOperationEnable) {
         if (!events[0]) event('E');
+        CHECK(!chip_busy || !(set & ~*command & 4)); /* as in ip_mmcfg_write16() */
         if (firmware.enable == EFI_SUCCESS) *command |= set;
         return firmware.enable;
     }
     CHECK(what == EfiPciIoAttributeOperationDisable);
-    if (set == 4 && !strchr(events, 'M')) event('M');
+    if (set & *command & 4 && !strchr(events, 'M')) event('M');
     if (!firmware.sticky) *command &= ~set;
     return EFI_SUCCESS;
 }
@@ -251,6 +256,12 @@ static EFI_STATUS EFIAPI output(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *of, CHAR16 *wid
     return EFI_SUCCESS;
 }
 
+static uint32_t before; /* the card's command register as the program finds it */
+static void found(uint32_t command)
+{
+    before = command;
+    machine[Nic].reg[1] = 0x00100000 | command;
+}
 static void anew(void)
 {
     static EFI_SYSTEM_TABLE table;
@@ -270,7 +281,7 @@ static void anew(void)
     machine[Bridge].reg[BridgeLink / 4] = 0x10110043;
     machine[Nic].at = 3 << 16;
     machine[Nic].reg[0] = 0x10d38086;
-    machine[Nic].reg[1] = 0x00100003; /* transfers off, though a driver is there: the port has to be left so */
+    found(3); /* transfers off, though a driver is there: the port has to be left so */
     machine[Nic].reg[4] = BAR;
     machine[Nic].reg[0x34 / 4] = 0xe0;
     machine[Nic].reg[0xe0 / 4] = 0x00010010;
@@ -321,7 +332,7 @@ static int is(const char *got, const char *want) { return got && !strcmp(got, wa
 /** Registers as they were before, no memory of the firmware's lost, and its drivers asked back `connects` times. */
 static void as_before(int connects)
 {
-    CHECK((machine[Nic].reg[1] & 0xffff) == 3 && machine[Nic].reg[0xf0 / 4] == 0x10110043);
+    CHECK((machine[Nic].reg[1] & 0xffff) == before && machine[Nic].reg[0xf0 / 4] == 0x10110043);
     CHECK(machine[Bridge].reg[BridgeLink / 4] == 0x10110043);
     CHECK(connected == connects && !pool);
 }
@@ -331,13 +342,19 @@ static void check_good(void)
 {
     anew();
     CHECK(!port_take());
-    CHECK(is(events, "EDMAR") && (machine[Nic].reg[1] & 0x407) == 0x406);
+    CHECK(is(events, "EDMlAR") && (machine[Nic].reg[1] & 0x407) == 0x406);
     CHECK(machine[Bridge].reg[BridgeLink / 4] == 0x10110042); /* L0s off, L1 as it was */
     CHECK(strstr(said_text, "HV:NET:BRIDGE:AT=000000000000A800:COMMAND=0000000000000007\r\nHV:NET:WAY=OK:"));
     CHECK(!card_back());
-    CHECK(is(events, "EDMARSUFC"));
+    CHECK(is(events, "EDMlARSUFLC"));
     CHECK(strstr(said_text, ":STOP=OK:L0S=OK:CONNECT=0000000000000000:"));
     as_before(1);
+    for (uint32_t command = 0; command < 8; ++command) {
+        anew();
+        found(command);
+        CHECK(!port_take() && !card_back());
+        as_before(1);
+    }
     /* Nobody held it, so nobody is asked back. */
     anew();
     firmware.drivers = 0;
@@ -351,14 +368,19 @@ static void check_release(void)
     firmware.enable = EFI_UNSUPPORTED;
     CHECK(is(port_take(), "NET ENABLE") && !card_back() && is(events, "E"));
     as_before(0);
-    anew();
-    firmware.gone = EFI_DEVICE_ERROR;
-    firmware.stays = 1;
-    CHECK(is(port_take(), "LINK IN USE") && !card_back() && is(events, "EDC") && connected == 1 && !pool);
-    CHECK(machine[Nic].reg[1] & 4); /* not taken from under that driver */
-    anew();
-    firmware.silent = 1;
-    CHECK(is(port_take(), "LINK IN USE") && !card_back() && is(events, "EDC") && connected == 1 && !pool);
+    for (uint32_t i = 0; i < 16; ++i) { /* it stays, or nobody says whether it does */
+        const uint32_t command = i & 7;
+        anew();
+        found(command);
+        if (i & 8) firmware.silent = 1;
+        else {
+            firmware.gone = EFI_DEVICE_ERROR;
+            firmware.stays = 1;
+        }
+        CHECK(is(port_take(), "LINK IN USE") && is(events, "ED") && (machine[Nic].reg[1] & 7) == (command | 6));
+        CHECK(!card_back() && is(events, command & 4 ? "EDC" : "EDMC")); /* what it had on is not taken from under it */
+        as_before(1);
+    }
     anew(); /* all have gone, and still it says that something failed */
     firmware.gone = EFI_DEVICE_ERROR;
     CHECK(is(port_take(), "LINK IN USE") && is(events, "EDM") && !card_back());
@@ -380,7 +402,7 @@ static void check_way(void)
     }
     anew();
     l0s_sticky = 1;
-    CHECK(is(port_take(), "NET L0S") && is(events, "EDM") && !chip_writes);
+    CHECK(is(port_take(), "NET L0S") && is(events, "EDMl") && !chip_writes);
     CHECK(!card_back());
     as_before(1);
 }
@@ -392,38 +414,47 @@ static void check_rings(void)
         if (i & 1) memory.pat = (memory.pat & ~UINT64_C(0xff)) | others[i / 2];
         else memory.mtrr.default_type = others[i / 2];
         CHECK(is(port_take(), "NET NOT WRITE-BACK") && !chip_writes);
-        CHECK(!card_back() && is(events, "EDMAUFC"));
+        CHECK(!card_back() && is(events, "EDMlAUFLC"));
         as_before(1);
     }
     anew();
     firmware.map = EFI_UNSUPPORTED;
-    CHECK(is(port_take(), "NET MEMORY") && !card_back() && is(events, "EDMAFC"));
+    CHECK(is(port_take(), "NET MEMORY") && !card_back() && is(events, "EDMlAFLC"));
     as_before(1);
     anew();
     firmware.elsewhere = 1;
-    CHECK(is(port_take(), "NET DEVICE ADDRESS") && !card_back() && is(events, "EDMAUFC"));
+    CHECK(is(port_take(), "NET DEVICE ADDRESS") && !card_back() && is(events, "EDMlAUFLC"));
     as_before(1);
 }
-/** A chip that does not say that it is silent keeps its memory; everything else goes back. */
+/** A chip that does not say that it is silent keeps its memory and may start no transfer; everything else goes back. */
 static void check_stop(void)
 {
-    anew();
-    CHECK(!port_take());
-    chip_busy = 1;
-    CHECK(is(card_back(), "NET MASTER") && is(events, "EDMARSC"));
-    CHECK(strstr(said_text, ":STOP=NET MASTER:L0S=OK:CONNECT=0000000000000000:"));
-    as_before(1);
+    for (uint32_t command = 0; command < 8; ++command) {
+        anew();
+        found(command);
+        CHECK(!port_take());
+        chip_busy = 1;
+        CHECK(is(card_back(), "NET MASTER") && is(events, "EDMlARSLC"));
+        CHECK(strstr(said_text, ":STOP=NET MASTER:L0S=OK:CONNECT=0000000000000000:"));
+        before = command & ~4u;
+        as_before(1);
+    }
     anew();
     CHECK(!port_take());
     l0s_sticky = 1;
-    CHECK(is(card_back(), "NET L0S") && is(events, "EDMARSUFC") && strstr(said_text, ":STOP=OK:L0S=NET L0S:"));
+    CHECK(is(card_back(), "NET L0S") && is(events, "EDMlARSUFLC") && strstr(said_text, ":STOP=OK:L0S=NET L0S:"));
 }
 #else
 /** The negative `net-in-use`. */
 static void check_in_use(void)
 {
-    anew();
-    CHECK(is(port_take(), "LINK IN USE") && !card_back() && is(events, "E") && !connected && !pool && !chip_writes);
+    for (uint32_t command = 0; command < 8; ++command) {
+        anew();
+        found(command);
+        CHECK(is(port_take(), "LINK IN USE") && is(events, "E") && !card_back() && !chip_writes);
+        CHECK(!strstr(said_text, "HV:NET:BACK"));
+        as_before(0);
+    }
 }
 #endif
 

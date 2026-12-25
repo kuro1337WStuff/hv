@@ -17,8 +17,9 @@
  *  - not put back: the chip has been reset, and Wake on LAN is off, in its own registers and by PME_En in its
  *    power management register (data sheet physical p. 270, 371). A driver may switch it on again, and so
  *    may a reset, which reads the card's NVM anew (physical p. 64);
- *  - not given back: the memory of the rings, if the chip does not say that it has stopped. The name of that is
- *    in the line HV:NET:BACK, and in the last line if nothing else went wrong;
+ *  - not given back: the memory of the rings, if the chip does not say that it has stopped. Bus mastering then
+ *    stays off too, until a driver switches it on. The name of that is in the line HV:NET:BACK, and in the last
+ *    line if nothing else went wrong;
  *  - the firmware's watchdog timer is off, as it has to be behind a return (p. 289);
  *  - as in ip_look.c: the registers of the serial port, port CF8h, the serial card's I/O decode until the
  *    return, and IDTR for the time of some RDMSRs. No MSR, variable, disk or file is written.
@@ -469,24 +470,27 @@ static void serve(void)
 
 /** Everything back, whatever was reached. The card is silent first; then its memory goes. If the chip does not say
  * that it is silent, that memory stays taken, as it may still be written to: under the next system too, which
- * preserves memory of this kind (p. 237). A driver that has stayed keeps the port as it is.
+ * preserves memory of this kind (p. 237). Bus mastering then stays off as well, also where it was on before: that
+ * is what still holds such a chip (data sheet physical p. 37), and a driver switches it on itself when it starts
+ * (p. 707). Where the firmware's driver has stayed, only what port_release() has switched on goes off again.
  * @return NULL, or the name of what did not end as it should. */
 static const char *card_back(void)
 {
-    if (!asked && !released) return 0;
+    if (!keeps) return 0;
     const uint32_t was = kept[0].value;
-    const char *stop = 0, *link = 0;
+    const char *stop = released ? ip_net_stop(&net) : 0, *link = 0;
+    if (stop) kept[0].value &= ~(uint32_t)EchoMaster;
+    const UINT64 on = (kept[0].value & EchoMemory ? EFI_PCI_IO_ATTRIBUTE_MEMORY : 0) |
+                      (kept[0].value & EchoMaster ? EFI_PCI_IO_ATTRIBUTE_BUS_MASTER : 0);
+    if (!stop && mapping) (void)io->Unmap(io, mapping);
+    if (!stop && rings) (void)io->FreeBuffer(io, EchoPages, rings);
+    (void)io->Attributes(io, EfiPciIoAttributeOperationDisable, memory_and_master & ~on, 0);
     if (released) {
-        const UINT64 on = (was & EchoMemory ? EFI_PCI_IO_ATTRIBUTE_MEMORY : 0) |
-                          (was & EchoMaster ? EFI_PCI_IO_ATTRIBUTE_BUS_MASTER : 0);
-        stop = ip_net_stop(&net);
-        if (!stop && mapping) (void)io->Unmap(io, mapping);
-        if (!stop && rings) (void)io->FreeBuffer(io, EchoPages, rings);
-        (void)io->Attributes(io, EfiPciIoAttributeOperationDisable, memory_and_master & ~on, 0);
         (void)io->Attributes(io, EfiPciIoAttributeOperationEnable, on, 0);
         for (uint32_t i = 0; i < keeps; ++i) ip_mmcfg_write16(config + kept[i].at, kept[i].value);
         link = ip_net_l0s(ip_card_read, ip_net_port_write, 0, &above, 1);
     }
+    if (!asked && !released) return 0; /* nobody was told to go */
     field("HV:NET:BACK=", place); field(":COMMAND=", config_word(EchoCommand)); field(":WAS=", was);
     text(":STOP="); text(stop ? stop : "OK"); text(":L0S="); text(link ? link : "OK");
     /* EFI_NOT_FOUND: no driver has taken it (p. 269). Without one before us there is nobody to ask. */
