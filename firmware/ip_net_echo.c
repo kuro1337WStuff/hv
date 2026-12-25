@@ -1,4 +1,5 @@
-/** @file The program for the network port alone, the images `inplace net` and `inplace net-in-use`: an EFI
+/** @file The program for the network port alone, the image `inplace net` and its negatives `net-in-use` (nobody
+ * asks the firmware's driver to go) and `net-spoilt` (a wrong byte in one of EchoSpoil echoes): an EFI
  * application without a hypervisor. It takes the port from the firmware's driver, starts it with our own
  * (ip_net_82574.h), answers ARP, sends each UDP datagram back to where it came from (ip_udp.h), and gives
  * the port and the machine back after EchoTime seconds or a key. The other side is lab/net_echo.py.
@@ -64,6 +65,7 @@ enum {
     EchoPages = sizeof(IpNetRings) / 4096,
     EchoSecond = 10000000, /**< units of ip_clock.h */
     EchoLook = EchoSecond / 10, /**< between two looks at the keys and the cable */
+    EchoSpoil = 100,       /**< net-spoilt only: one of so many echoes goes back with a changed byte */
     EchoCommand = 4, EchoMemory = 2, EchoMaster = 4 /**< the command register and two of its bits, as in the driver */
 };
 _Static_assert(!(sizeof(IpNetRings) % 4096) && EchoSecond == IP_CLOCK_UNITS_PER_SECOND, "whole pages; 100 ns");
@@ -343,6 +345,9 @@ static const char *card_start(void)
 }
 
 static struct { uint32_t frames, arp, echoed, dropped; const char *last; } seen;
+#if HV_IP_NET == 3
+static uint32_t spoilt;
+#endif
 static void seen_say(const char *head)
 {
     field(head, seen.frames); field(":ARP=", seen.arp); field(":ECHOED=", seen.echoed); field(":DROPPED=", seen.dropped);
@@ -365,6 +370,14 @@ static void frame_answer(const uint8_t *frame, uint32_t bytes, uint8_t *room)
             return;
         }
         ip_udp_copy(room + IpUdpText, from_text, count);
+#if HV_IP_NET == 3
+        /* Before the checksum is made: the PC's system has to drop a datagram with a wrong one (RFC 1122
+         * section 4.1.3.4), and lab/net_echo.py would see a loss instead of a wrong byte. */
+        if (count && seen.echoed % EchoSpoil == EchoSpoil - 1) {
+            room[IpUdpText + count / 2] ^= 1;
+            ++spoilt;
+        }
+#endif
         reply = ip_udp_send(&cable, &peer, room, count);
         ++seen.echoed;
     }
@@ -411,6 +424,9 @@ static void serve(void)
     while (!ip_net_idle(&net) && !ip_clock_due(most)) _mm_pause();
     text("HV:NET:END="); text(why); field(":IDLE=", (uint64_t)ip_net_idle(&net)); field(":UP=", (uint64_t)up); end();
     seen_say("HV:NET:TOTAL=");
+#if HV_IP_NET == 3
+    field("HV:NET:SPOILT=", spoilt); end();
+#endif
 }
 
 /** Everything back, whatever was reached. The card is silent first; then its memory goes. */
