@@ -65,6 +65,7 @@ ip_debug ip_fixture_breakpoint ip_fixture_serial ip_fixture_view ip_listen ip_or
 ip_view ip_volume ip_walk ip_watch
 ip_fixture_aml ip_shut ip_shut_moves ip_shut_port ip_shut_record
 linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_discovery optical_read10
+ip_hmac ip_link ip_udp
 optical_select page_fixture_entry pit_channel2 pit_quick pit_shared pit_uart_pic platform_clock platform_s5 platform_s5_tx
 power_event power_request power_sci power_tables q35_rtc shared_sci_pic stock_apstart stock_board_lock stock_clock
 stock_clock_fault stock_cpu_exit
@@ -84,6 +85,7 @@ PY_SCRIPTS = ['smp_fixture_replay', 'smp_stress_replay', 'stock_forced_exit_entr
               'stock_smp_entry_test', 'stock_status_records_test', 'w01_host_gdt_test', 'w01_media_test']
 PY_MODULES = """guest_tx_evidence_test hv_plan_test hvorder_test inspect_exec_layout_test install_content_witness_test
 install_udf_extent_test inventory_compare_test paired_boot_evidence_test plan_cards_test plant_marker_test userprobe_log_test
+hvlink_test
 verify_initramfs_test win_core_inventory_test winpe_optical_test winpe_storage_test""".split()
 POWERSHELL = ['lane_preflight_test', 'stage_identity_test']
 NOT_RUN = {
