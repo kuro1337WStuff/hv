@@ -444,14 +444,15 @@ static const struct { const char *code, *what; } stays[] = {
      "        link_said(\"HV:LOOK:WOULD:LINK:SHARED=\", at, stand_in, why);\n    }\n"
      "    said(\"HV:LOOK:WOULD:LINK:NOT ASKED=\", \"GAP,TABLES,WINDOWS,TWO DEVICES,IN USE,NET,IOMMU\");\n}",
      "each answer about `link` is the one that was given, and what was not asked stands below"},
-    {"    const IpIommuAnswer a = ip_iommu_would(&q);\n    text(\"HV:LOOK:WOULD:IOMMU=\"); text(a.why ? a.why : \"OK\");\n",
-     "OK about the IOMMU stands only where nothing refused"},
+    {"    IpIommuAnswer a = ip_iommu_would(&q);\n    if (!a.why) a = ip_iommu_ask(&q, &unit[0].more, &demand);\n"
+     "    text(\"HV:LOOK:WOULD:IOMMU=\"); text(a.why ? a.why : \"OK\");\n",
+     "OK about the IOMMU stands only where nothing refused, also not what the loader asks besides"},
     {"        look_admit(p, !wanted);\n        would_iommu(p);\n    }\n    if (!nets) {\n", "the IOMMU is asked about for each port that is"},
     {"        would_iommu(0);\n    }\n", "and without any port too"},
     {"    q.units = units;\n    q.id = unit[0].at >> 8;\n    q.block = unit[0].block;\n    q.head = unit[0].more.head;\n"
      "    q.registers = &unit[0].registers;\n    q.port = p ? p->f->at >> 8 : IP_IOMMU_NO_PORT;\n    q.ivrs = ivrs_stop;\n"
      "    q.table = ivrs;\n    q.len = ivrs_bytes;\n    q.own = own_at;\n    q.own_bytes = own_bytes;\n"
-     "    const IpIommuAnswer a = ip_iommu_would(&q);\n",
+     "    IpIommuAnswer a = ip_iommu_would(&q);\n",
      "the IOMMU is judged by what was read of it, with its place and the port's as DeviceIDs"},
     {"block = free_below(UINT64_C(1) << 32, (2 * bytes + 0x1000) >> 12), low = free_below(0x100000, 1);\n"
      "    own_at = block;\n    own_bytes = block ? 2 * bytes + 0x1000 : 0;\n",
@@ -576,7 +577,8 @@ static void check_never(void)
     /* The headers it takes code from: inline functions there write no register either. */
     static const char *const headers[] = {
         "firmware/amd_vi_ivrs.h", "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_alike.h", "firmware/ip_ask.h", "firmware/ip_clock.h",
-        "firmware/ip_firmware.h", "firmware/ip_log_pci.h", "firmware/ip_look_boot.h", "firmware/ip_look_iommu.h", "firmware/ip_look_link.h",
+        "firmware/ip_firmware.h", "firmware/ip_iommu_ask.h", "firmware/ip_iommu_map.h", "firmware/ip_iommu_walk.h",
+        "firmware/ip_log_pci.h", "firmware/ip_look_boot.h", "firmware/ip_look_iommu.h", "firmware/ip_look_link.h",
         "firmware/ip_look_net.h", "firmware/ip_look_page.h", "firmware/ip_look_shut.h", "firmware/ip_look_smbios.h", "firmware/ip_map.h",
         "firmware/ip_msr.h", "firmware/ip_same.h", "firmware/ip_shut.h", "firmware/ip_shut_ask.h", "firmware/ip_shut_moves.h",
         "firmware/ip_shut_record.h", "firmware/ip_state.h", "firmware/ip_tables.h", "firmware/ip_volume.h", "firmware/stock_memory_type.h"};
