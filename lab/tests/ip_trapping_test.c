@@ -455,6 +455,16 @@ static int check_hot(void)
     ip_trap_hot(&one, "TRAP HOT");
     snprintf(line, sizeof line, "HV:IP:TRAP:PAUSED=41:ID=%llX:", id);
     CHECK(!strncmp(told, line, strlen(line)) && !order(IpTrapAgain, 0x41, 0) && !wrong);
+    /* An instruction lies in two pages with sites: both are paused, and each has its line. */
+    OK(visiting());
+    CHECK(!order(IpTrapArm, LINEAR + 0x1010, 1) && answer[0] == 0x44);
+    CHECK(fetch(&one, frame_of(1), LINEAR + 0x1000)); /* its first run */
+    two.vmcb[0x05c] = 3;
+    CHECK(!enter(&one, 1) && !enter(&two, 1));
+    CHECK(fetch(&one, frame_of(1), LINEAR + 0xffe) && one.trap.code[0] == frame_of(1) && one.trap.code[1] == frame_of(0));
+    told[0] = 0;
+    ip_trap_hot(&one, "TRAP HOT");
+    CHECK(strstr(told, ":PAUSED=40:") && strstr(told, ":PAUSED=44:") && store.traps.page[0].hot && store.traps.page[1].hot && !wrong);
     return 0;
 }
 

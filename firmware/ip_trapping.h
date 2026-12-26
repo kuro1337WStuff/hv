@@ -167,13 +167,14 @@ static int ip_trap_fault(IpCpu *c, const IpTrackFault *f, BOOLEAN *flush, const 
     return 1;
 }
 /** Pause the pages that this processor has in A, and leave it: they cost too much, or the program makes no progress
- * there. Tried again at the next one if an INIT comes first. */
+ * there. Tried again at the next one if an INIT comes first. Each page has a line. */
 static void ip_trap_hot(IpCpu *c, const char *why)
 {
     IpHv *hv = ip_hv;
     IpTraps *t = &hv->track->traps;
     BOOLEAN flush = FALSE;
-    uint64_t frame = 0, linear = 0, id = 0, number = 0;
+    struct { uint64_t number, id, linear, frame; } paused[IpTrapPages];
+    unsigned n = 0;
     if (!ip_map_take(c, 1)) return;
     if (hv->cpus > 1) ip_map_close(c);
     for (unsigned k = 0; k < IpTrapCode; ++k) {
@@ -181,10 +182,10 @@ static void ip_trap_hot(IpCpu *c, const char *why)
         for (unsigned p = 0; p < IpTrapPages; ++p) if (ip_trap_has(t, code) && t->page[p].sites && t->page[p].frame == code) {
             unsigned s = 0; /* the first one that is armed: `again` takes its number */
             while (!(t->page[p].sites >> s & 1)) ++s;
-            frame = code;
-            linear = t->page[p].linear;
-            id = (uint64_t)t->page[p].site[s].id;
-            number = IpTrapFirst + p * IpTrapEach + s;
+            paused[n].number = IpTrapFirst + p * IpTrapEach + s;
+            paused[n].id = (uint64_t)t->page[p].site[s].id;
+            paused[n].linear = t->page[p].linear;
+            paused[n++].frame = code;
         }
         if (ip_trap_pause(t, &hv->sites, code)) ip_trap_free(code, &flush);
     }
@@ -192,7 +193,8 @@ static void ip_trap_hot(IpCpu *c, const char *why)
     c->trap.events = 0;
     ip_map_give(flush);
     if (flush) ip_flush(c);
-    if (frame) ip_trap_line(c, "PAUSED", number, id, linear, frame, why);
+    for (unsigned i = 0; i < n; ++i)
+        ip_trap_line(c, "PAUSED", paused[i].number, paused[i].id, paused[i].linear, paused[i].frame, why);
 }
 /** Exit 41h: a site of ip_debug.h in the list that is loaded has hit. One of a page has counts of its own, and
  * makes no more records than were ordered. */
