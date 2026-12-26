@@ -399,7 +399,8 @@ static const char *host_build(IpHv *hv, const uint8_t *image, const IpImage *im,
 #if HV_IP_IOMMU
     const IpIommuDemand *unit_is = &hv->unit.demand;
     if (!why) why = ip_host_map(&hv->pool, root, hv->unit.at, hv->unit.bytes, IpMapWrite);
-    if (!why) why = ip_host_map(&hv->pool, root, unit_is->registers, ip_iommu_bytes(unit_is->features), IpMapWrite | IpMapUncached);
+    if (!why) why = ip_host_map(&hv->pool, root, unit_is->registers, ip_iommu_bytes(unit_is->features),
+                                IpMapWrite | IpMapUncached);
 #endif
 #if HV_IP_PACKETS == 1
     if (!why) why = ip_host_map(&hv->pool, root, hv->chip.config, 0x1000, IpMapWrite | IpMapUncached);
@@ -623,7 +624,8 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     if (!low) return "NO PAGE BELOW 1 MIB"; /* page 0: an address of 0 means none here */
 #if HV_IP_IOMMU /* below 4 GiB, so that every disk controller can be given its address */
     EFI_PHYSICAL_ADDRESS shut = 0xffffffffu;
-    if (bs->AllocatePages(AllocateMaxAddress, EfiRuntimeServicesData, 1, &shut) != EFI_SUCCESS) return "NO MEMORY BELOW 4 GIB";
+    if (bs->AllocatePages(AllocateMaxAddress, EfiRuntimeServicesData, 1, &shut) != EFI_SUCCESS)
+        return "NO MEMORY BELOW 4 GIB";
     own_shut.at = shut;
     own_shut.pages = 1;
 #endif

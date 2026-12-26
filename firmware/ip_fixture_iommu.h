@@ -22,7 +22,7 @@
  *   IP:FIXTURE:IOMMU:DISK=:BLOCK=:STATUS=:KEPT=:SPARE=    of 2: KEPT 1, the page of the hypervisor is whole; SPARE 1,
  *                                                         the blocks are in the spare page
  *   IP:FIXTURE:IOMMU:SHUT=:STATUS=:CAME=:FAULTS=          of 3: CAME 1, the page has changed; faults of this read
- *   IP:FIXTURE:IOMMU:DISKS=:HELD=                         how many there were, and how many left a fault and nothing else
+ *   IP:FIXTURE:IOMMU:DISKS=:HELD=                         how many there were, and how many left a fault, nothing else
  *
  * "UEFI p." is a physical page of UEFI 2.11. Included by ip_fixture.c only, behind its helpers. */
 #ifndef HV_IP_FIXTURE_IOMMU_H
@@ -47,7 +47,8 @@ static EFI_BLOCK_IO_PROTOCOL *unit_disk(EFI_HANDLE handle)
 {
     static EFI_GUID guid = EFI_BLOCK_IO_PROTOCOL_GUID;
     EFI_BLOCK_IO_PROTOCOL *io = 0;
-    if (bs->HandleProtocol(handle, &guid, (void **)&io) != EFI_SUCCESS || !io || !io->Media || io->Media->LogicalPartition) return 0;
+    if (bs->HandleProtocol(handle, &guid, (void **)&io) != EFI_SUCCESS || !io || !io->Media) return 0;
+    if (io->Media->LogicalPartition) return 0;
     (void)unit_reads(io, (uint64_t)unit_plain);
     const EFI_BLOCK_IO_MEDIA *m = io->Media;
     if (!m->MediaPresent || !m->BlockSize || 0x1000 % m->BlockSize || m->IoAlign > 0x1000 ||

@@ -50,9 +50,9 @@ static void unit_see(void *ctx, const IpLookFunction *f)
     }
     unit_found.units += blocks;
 }
-/** IpIommuRead, with the questions of ip_look.c. Each page is asked for by itself: the status register lies two behind the
- * others, and the hypervisor uses no third one. It maps them with PAT type UC, which gives UC only where the MTRR type
- * is UC too (APM p. 694, Table 7-11). @param ctx the StockMemoryView. */
+/** IpIommuRead, with the questions of ip_look.c. Each page is asked for by itself: the status register lies two behind
+ * the others, and the hypervisor uses no third one. It maps them with PAT type UC, which gives UC only where the MTRR
+ * type is UC too (APM p. 694, Table 7-11). @param ctx the StockMemoryView. */
 static const char *unit_value(void *ctx, uint32_t offset, uint64_t *value)
 {
     const StockMemoryView *view = ctx;
@@ -80,8 +80,8 @@ static const char *unit_said(IpIommuAnswer a)
  * @param d       zeroed. Its first part is written.
  * @return NULL; "CF8 FAULTS"; "ADMIT NO DECODE ASSISTS": a lost write could not be told from another (ip_mov_store.h);
  *         "HOST PAT": the pages would not be UC; those of ip_iommu_ask(), the machine without a unit first, NO IOMMU. */
-static const char *unit_ask(uint64_t hwcr, uint32_t svm_edx, const StockMemoryView *view, uint64_t rsdp, FirmwareMap *map,
-                            IpIommuDemand *d)
+static const char *unit_ask(uint64_t hwcr, uint32_t svm_edx, const StockMemoryView *view, uint64_t rsdp,
+                            FirmwareMap *map, IpIommuDemand *d)
 {
     static IpLookFunction function;
     IpIommuAsked *q = &unit_found.asked;
@@ -100,7 +100,8 @@ static const char *unit_ask(uint64_t hwcr, uint32_t svm_edx, const StockMemoryVi
     q->registers = &unit_found.registers;
     q->port = IP_IOMMU_NO_PORT;
     q->ivrs = ip_acpi_find(rsdp, acpi_at, map, "IVRS", &q->table, &q->len);
-    ip_field("HV:IP:IOMMU:UNITS=", unit_found.units); ip_field(":AT=", unit_found.at); ip_field(":BASE=", unit_found.block.base);
+    ip_field("HV:IP:IOMMU:UNITS=", unit_found.units); ip_field(":AT=", unit_found.at);
+    ip_field(":BASE=", unit_found.block.base);
     ip_field(":CONTROL=", unit_found.registers.control); ip_field(":EFR=", unit_found.registers.features);
     ip_field(":MISC=", unit_found.more.misc); ip_out(":IVRS="); ip_out(q->ivrs ? q->ivrs : "OK"); ip_out("\r\n");
     return unit_said(ip_iommu_ask(q, &unit_found.more, d));
@@ -113,7 +114,8 @@ static const char *unit_ask(uint64_t hwcr, uint32_t svm_edx, const StockMemoryVi
  * @param fixed  bytes of the block without the unit's part and the nested tables.
  * @param tables, nested receive the pages.
  * @return NULL; a name of ip_map_pages() or ip_iommu_pages(). */
-static const char *unit_room(const IpMapCpu *memory, uint64_t fixed, const IpIommuDemand *d, uint32_t *tables, uint32_t *nested)
+static const char *unit_room(const IpMapCpu *memory, uint64_t fixed, const IpIommuDemand *d, uint32_t *tables,
+                             uint32_t *nested)
 {
     const uint64_t low = 0x1000; /* the hidden page below 1 MiB */
     uint32_t before;
@@ -134,8 +136,8 @@ static const char *unit_room(const IpMapCpu *memory, uint64_t fixed, const IpIom
  * @param at     the unit's part, UNIT_PART(tables) bytes of the first range.
  * @param shut   a page of ordinary memory that no device gets to.
  * @return NULL; those of ip_iommu_ask() about the ranges, ip_iommu_build() and ip_iommu_check(). */
-static const char *unit_build(IpUnit *u, const IpIommuDemand *d, const IpMapHidden hidden[2], uint64_t at, uint32_t tables,
-                              uint64_t shut)
+static const char *unit_build(IpUnit *u, const IpIommuDemand *d, const IpMapHidden hidden[2], uint64_t at,
+                              uint32_t tables, uint64_t shut)
 {
     IpIommuDemand *own = &u->demand;
     __movsb((unsigned char *)own, (const unsigned char *)d, sizeof *own); /* no memcpy in the images */

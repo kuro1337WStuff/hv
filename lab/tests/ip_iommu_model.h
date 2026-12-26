@@ -229,6 +229,7 @@ static const char recorded[] =
     "0300180004FF18000300190004FF190003001A0004FF1A0003001B0004FF1B00"
     "03001C0004FF1C0003001D0004FF1D0003001E0004FF1E0003001F0004FF1F00"
     "0300200004FF20000300210004FF21000300220004FF22004800000004A00001";
+
 static void put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void put64(uint8_t *p, uint64_t v) { for (unsigned i = 0; i < 8; ++i) p[i] = (uint8_t)(v >> (8 * i)); }
 static uint32_t digit(char c) { return c <= '9' ? c - '0' : c - 'A' + 10; }
