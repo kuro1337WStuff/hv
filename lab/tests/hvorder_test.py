@@ -114,7 +114,7 @@ class Board:
         if kind == h.PROCESSES:
             return struct.pack('<Q', 0) + struct.pack('<QQQII', 0x5000, 0x10, 0x20, 3, 1) + struct.pack('<QQQII', PROCESS, BASE + 0x1090, BASE + 0x1005, 9, 2)
         if kind == h.REGISTERS:
-            return struct.pack('<51Q', *range(51))
+            return struct.pack('<51Q', *range(51)) if words[0] < 2 else 'ORDER PROCESSOR'
         if kind == h.MEMORY:
             process, address, size = words
             if process != PROCESS:
@@ -306,7 +306,7 @@ class HvOrderTest(unittest.TestCase):
         self.assertIn('interrupted', self.lines[0])
         self.assertIn('rcx=101 ', self.lines[1])
         self.assertEqual(self.lines[2:], ['  stack aa bb', 'records end lost=6'])
-        for wrong in ('arm 0x1000', 'arm nothing.exe!target', 'arm "my calls.exe!other"', 'memory 1 2', 'site x', 'jump 1', 'registers 0'):
+        for wrong in ('arm 0x1000', 'arm nothing.exe!target', 'arm "my calls.exe!other"', 'memory 1 2', 'site x', 'jump 1', 'registers 2'):
             with self.assertRaises(h.Refused, msg=wrong):
                 analyst.do(wrong)
 
@@ -1265,7 +1265,7 @@ class HvOrderTest(unittest.TestCase):
                 gone()
 
     def test_exit_codes(self):
-        for commands, code in ((['state'], 0), (['registers 0', 'state'], 1)):
+        for commands, code in ((['state'], 0), (['registers 2', 'state'], 1)):
             board = Board()
             with mock.patch.object(h, 'open_link', lambda name: board), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(h.main(['x', '--log', os.devnull, *commands]), code)
