@@ -20,6 +20,7 @@
  *   cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_net_aqtion_test.c && ip_net_aqtion_test.exe */
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int failed;
@@ -395,11 +396,18 @@ static void left_by_firmware(void)
     chip.reg[oForget / 4] = 1;
 }
 static const char *start(IpNet *n) { return ip_net_start(n, 0xe0100000, Bar, &rings, &clock); }
+/** A start that has to succeed. Without one there are no rings, and nothing behind it could be tried. */
+static void started(IpNet *n)
+{
+    const char *why = start(n);
+    if (!why) return;
+    printf("line %d: failed: the start says %s\n", __LINE__, why);
+    exit(1);
+}
 static void good_start(IpNet *n)
 {
     left_by_firmware();
-    const char *why = start(n);
-    if (why) printf("line %d: failed: the start says %s\n", __LINE__, why), failed = 1;
+    started(n);
 }
 static int same(const char *a, const char *b) { return a && b ? !strcmp(a, b) : a == b; }
 /** Behind a stop that has said yes the chip can reach nobody's memory. */
@@ -628,7 +636,7 @@ static void test_heads(void)
     uint32_t bytes = 0;
     left_by_firmware();
     chip.first = 61;
-    CHECK(!start(&n));
+    started(&n);
     chip_sends(9);
     CHECK(!chip.wires); /* nothing was given */
     for (unsigned i = 0; i < 2 * IpNetPlaces; ++i) {
