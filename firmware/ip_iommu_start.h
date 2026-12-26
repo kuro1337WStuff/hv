@@ -120,7 +120,7 @@ static inline const char *ip_iommu_wait(IpIommu *u)
         _mm_pause();
     }
 }
-/** Make the unit forget all that it has read before. With IASup, bit 6 (p. 227), one command does (opcode 8, p.
+/** Make the unit forget all that it has read before. With IASup, bit 6 (p. 228), one command does (opcode 8, p.
  * 136); without it that one is refused. Then opcode 2 for each DeviceID (p. 125), and behind these, as the
  * order demands (p. 138), opcode 3 for all addresses of each DomainID (S, PDE and 7_FFFF_FFFF_FFFFh, p. 126).
  * @return as ip_iommu_wait(). */

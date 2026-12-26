@@ -145,7 +145,7 @@ static inline IpIommuAnswer ip_iommu_ask(const IpIommuAsked *asked, const IpIomm
      * 206), or what comes through it is not translated (p. 222). */
     d->musts = IP_IOMMU_COHERENT | (q.head >> 25 & 1 ? IP_IOMMU_TUNNEL : 0);
     d->links |= d->musts; /* a table may recommend HtTunEn without a tunnel: such a unit need not keep it */
-    if (!(d->features >> 44 & 1)) d->links &= ~(UINT64_C(1) << 41); /* reserved without BlkStopMrkSup (p. 218) */
+    if (!(d->features >> 44 & 1)) d->links &= ~(UINT64_C(1) << 41); /* reserved without BlkStopMrkSup (pp. 218, 226) */
     return a;
 }
 #endif
