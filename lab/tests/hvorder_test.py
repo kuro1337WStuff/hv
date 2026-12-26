@@ -1218,7 +1218,7 @@ class HvOrderTest(unittest.TestCase):
         self.assertEqual((len(lines), lines[72]), (73, 'processor 72 id=72 state=guest exits=9 out=1072.000ms out_exit=61 held=none'))
         short = struct.pack('<231Q', *(value for i in range(77) for value in (i, 3, 10 + i)))
         lines = list(h.show(h.PROCESSORS, h.checked(h.PROCESSORS, short, 77), hz=1000, cpus=77))
-        self.assertEqual((len(lines), lines[0], lines[77]), (
+        self.assertEqual((len(lines), lines[0], lines[-1]), (
             78, 'processors: out= and held= are left out, for 77 processors they do not fit into one answer',
             'processor 76 id=76 state=guest exits=86'))
 
