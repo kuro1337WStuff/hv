@@ -1,19 +1,23 @@
 /** @file The loader's part of the hypervisor's own IOMMU (HV_IP_IOMMU): find the unit, ask what a refusal may still
- * answer, make room, fill the tables and check them, and close the registers to the guest. Included by ip_loader.c
- * only. Nothing here writes to the unit: that is ip_unit_start() of ip_iommu_host.h, behind the entry.
+ * answer, make room, fill the tables and check them, and close the registers and the unit's PCI function to the guest.
+ * Included by ip_loader.c only. Nothing here writes to the unit: that is ip_unit_start() of ip_iommu_host.h, behind the
+ * entry. The table IVRS, by which a system would look for the unit, is ip_ivrs.h's.
  *
  * In its order: unit_ask() and unit_room() before memory is taken, unit_build() with the places that it got, and
  * unit_close() on the finished nested map.
  *
  * The part of the block that is the unit's:
  *   [device table, IpIommuDeviceBytes][buffers, IpIommuBufferBytes][the page IpUnit.mark][tables of the map]
- * The look program does not count it: no image for a system has it yet.
+ * The look program does not count it (ip_look_block()): the room that it has for the stores of HV_TRACKS is more, and no
+ * image has both.
  *
  * Lines:
  *   HV:IP:IOMMU:UNITS=     capability blocks on PCI; AT, BASE and what was read of the first; IVRS=, the answer about
  *                          that table
  *   HV:IP:IOMMU:TABLES=    pages of the map, its ROOT and its leaves; SHUT is the page that no device reaches
  *   HV:IP:IOMMU:REFUSED=   in front of a refusal of this name, with the value that it was found at
+ *   HV:IP:IOMMU:HIDDEN=    the place of the unit's function, bus << 8 | device << 3 | function; PAGE, its configuration
+ *                          space in memory
  *
  * "p." is a physical page of 48882 Rev. 3.11, "APM p." one of 24593 Rev. 3.46.
  * Host test: lab/tests/ip_iommu_take_test.c, which gives what ip_loader.c has in front of this header. */
@@ -21,6 +25,7 @@
 #define HV_IP_IOMMU_TAKE_H
 #include "ip_iommu_host.h"
 #include "ip_look.h"           /* ip_look_pci */
+#include "ip_pci_hide.h"       /* IpPciHide */
 #include "stock_memory_type.h" /* StockMemoryView */
 
 #ifndef UNIT_LOAD
@@ -110,7 +115,7 @@ static const char *unit_ask(uint64_t hwcr, uint32_t svm_edx, const StockMemoryVi
 /** How many tables does the unit need, and how many the nested map? Both lie in the block and make it longer, and a
  * longer block needs more of either, so both are asked until nothing changes. They only grow, by a table for 2 MiB.
  * The registers are closed page by page, but lie on their size (IOMMU BASE), so within one leaf of 2 MiB: that is one
- * place more for ip_map_leaf() to cut.
+ * place more for ip_map_leaf() to cut. The page of the unit's function is the second.
  * @param fixed  bytes of the block without the unit's part and the nested tables.
  * @param tables, nested receive the pages.
  * @return NULL; a name of ip_map_pages() or ip_iommu_pages(). */
@@ -123,7 +128,7 @@ static const char *unit_room(const IpMapCpu *memory, uint64_t fixed, const IpIom
     *tables = 0;
     do {
         before = *tables;
-        why = ip_map_pages(memory, fixed + low + UNIT_PART(before), 2, IpMapLaterPlaces + 1, nested);
+        why = ip_map_pages(memory, fixed + low + UNIT_PART(before), 2, IpMapLaterPlaces + 2, nested);
         if (!why) why = ip_iommu_pages(d->misc, fixed + low + 0x1000 + ((uint64_t)*nested << 12), 2, 1, 0, tables);
     } while (!why && *tables != before);
     return why;
@@ -163,21 +168,29 @@ static const char *unit_build(IpUnit *u, const IpIommuDemand *d, const IpMapHidd
     return 0;
 }
 
-/** The unit's registers lead to the page of ones, as the pages of hidden devices do (hide_build()), for a guest that
- * could write there would switch the unit off. Behind ip_map_check(), which knows nothing of this.
- * @param ones a page of the hypervisor.
- * @return NULL; a name of ip_map_leaf(). */
-static const char *unit_close(IpMap *map, uint8_t *ones, const IpIommuDemand *d)
+/** One page of the guest leads to the page of ones. @return NULL; a name of ip_map_leaf(). */
+static const char *unit_ones(IpMap *map, const uint8_t *ones, uint64_t at)
 {
-    const char *why = 0;
+    UINT64 *slot;
+    BOOLEAN flush = FALSE; /* nobody has used the map yet */
+    const char *why = ip_map_leaf(map, at, &slot, &flush);
+    if (!why) *slot = (uint64_t)ones | 0x25 | STOCK_NPT_NX; /* P, U/S, A: read-only, no code */
+    return why;
+}
+/** The unit's registers lead to the page of ones, as the pages of hidden devices do (hide_build()), for a guest that
+ * could write there would switch the unit off. So does the configuration space of its function, by which a system would
+ * find it; the way over the ports is ip_pci_port()'s. Behind ip_map_check(), which knows nothing of this.
+ * @param ones a page of the hypervisor.
+ * @param h    with `unit` and `memory`.
+ * @return NULL; a name of ip_map_leaf(). */
+static const char *unit_close(IpMap *map, uint8_t *ones, const IpIommuDemand *d, const IpPciHide *h)
+{
+    const uint64_t page = ip_pci_page(h, h->unit & 0xffff);
     __stosb(ones, 0xff, 0x1000);
     __wbinvd(); /* the guest reads the page as UC: nothing of it may wait in a cache (APM p. 695) */
-    for (uint64_t at = 0; at < ip_iommu_bytes(d->features) && !why; at += 0x1000) {
-        UINT64 *slot;
-        BOOLEAN flush = FALSE; /* nobody has used the map yet */
-        why = ip_map_leaf(map, d->registers + at, &slot, &flush);
-        if (!why) *slot = (uint64_t)ones | 0x25 | STOCK_NPT_NX; /* P, U/S, A: read-only, no code */
-    }
+    const char *why = unit_ones(map, ones, page);
+    for (uint64_t at = 0; at < ip_iommu_bytes(d->features) && !why; at += 0x1000) why = unit_ones(map, ones, d->registers + at);
+    if (!why) { ip_field("HV:IP:IOMMU:HIDDEN=", h->unit & 0xffff); ip_field(":PAGE=", page); ip_out("\r\n"); }
     return why;
 }
 #endif

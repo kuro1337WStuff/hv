@@ -32,8 +32,9 @@
  * ip_shut_start.h. Behind CFG HV:IP:LINK:FOR then says what device the image was built for: ID= on a real
  * machine, CLASS= on the bench.
  *
- * With HV_IP_IOMMU the hypervisor takes the machine's IOMMU: HV:IP:IOMMU:UNITS comes in front of MEM and
- * HV:IP:IOMMU:TABLES behind NPT (ip_iommu_take.h), and the hypervisor's own lines behind ENTER (ip_iommu_host.h).
+ * With HV_IP_IOMMU the hypervisor takes the machine's IOMMU: HV:IP:IOMMU:UNITS comes in front of MEM,
+ * HV:IP:IOMMU:TABLES and HV:IP:IOMMU:HIDDEN behind NPT (ip_iommu_take.h), and the hypervisor's own lines behind ENTER
+ * (ip_iommu_host.h). HV:IP:IOMMU:LISTS comes behind BOOTMGR (ip_ivrs.h), but not in the negative image ivrs-left.
  *
  * With HV_IP_COST nothing is started: behind HV:IP:SAME come the lines of ip_cost_run.h
  * and the stop COST DONE, with the answer on the screen as well. So it also runs without a port
@@ -75,6 +76,7 @@
 #endif
 #if HV_IP_IOMMU
 #include "ip_iommu_take.h"
+#include "ip_ivrs.h"
 #endif
 /** The hypervisor has a device of its own, which the firmware's driver has to leave. */
 #define PORT_TAKES (HV_IP_PACKETS == 1 || HV_IP_LINK)
@@ -134,6 +136,7 @@ static FirmwareMap memory_map;
 static struct { EFI_PHYSICAL_ADDRESS at; UINTN pages; } own_block, own_low;
 #if HV_IP_IOMMU
 static struct { EFI_PHYSICAL_ADDRESS at; UINTN pages; } own_shut; /* the page that no device reaches */
+static IvrsMemory ivrs;
 #endif
 
 /* ---- the log's port ---- */
@@ -526,7 +529,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     ip_field(":VMCR=", __readmsr(0xc0010114u)); ip_field(":APICBASE=", apic_base);
     ip_field(":HWCR=", guest.hwcr); ip_field(":SMMOPEN=", ip_msr_smm_open(&guest) != 0);
     ip_field(":CPUS=", (uint64_t)census.count + census.unaddressable); ip_field(":OFF=", census.disabled); ip_out("\r\n");
-    if (!why) why = ask_processors(bs, &memory, ids, cpus, HV_IP_HIDE_CLASS || HV_IP_LINK || ip_log.found == IpLogCard);
+    if (!why) why = ask_processors(bs, &memory, ids, cpus, HV_IP_HIDE_CLASS || HV_IP_LINK || HV_IP_IOMMU || ip_log.found == IpLogCard);
 #if HV_IP_COST
     (void)volumes; /* nothing is started: two boot managers that nobody chooses between do not matter */
 #else
@@ -580,6 +583,11 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     static IpIommuDemand unit_wants;
     uint32_t unit_tables = 0;
     if (!why) why = unit_ask(guest.hwcr, admit.svm_edx, &view, rsdp, &memory_map, &unit_wants);
+    if (!why) why = ask_unit(&view, rsdp, &memory_map, unit_found.at >> 8, &hide);
+    ivrs.map = &memory_map;
+    ivrs.view = view;
+    IpAcpiLists lists;
+    if (!why) why = ivrs_ask(&ivrs, rsdp, &lists);
     if (!why) why = unit_room(&memory, fixed, &unit_wants, &unit_tables, &nested);
     const uint64_t unit_bytes = UNIT_PART(unit_tables); /* between the own tables and the nested ones */
 #else
@@ -723,7 +731,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #endif
 #if HV_IP_IOMMU
     if (!why) why = unit_build(&hv->unit, &unit_wants, hidden, nested_at - unit_bytes, unit_tables, shut);
-    if (!why) why = unit_close(&hv->map, hv->ones, &hv->unit.demand);
+    if (!why) why = unit_close(&hv->map, hv->ones, &hv->unit.demand, &hv->hide);
 #endif
     if (why) return why;
 #if HV_FAULT_IP == 2
@@ -796,6 +804,10 @@ static EFI_DEVICE_PATH_PROTOCOL *file_on(EFI_HANDLE handle)
 static VOID EFIAPI boot_services_end(EFI_EVENT event, VOID *context)
 {
     (void)event; (void)context;
+#if IVRS_GOES
+    const char *why = ivrs_back(&ivrs, system_table);
+    if (why) ip_stop(why);
+#endif
     ip_call(IpCallLeft, 0, 0, 0, 0);
 }
 
@@ -862,6 +874,10 @@ static const char *boot(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL *loaded)
     }
     if (bs->CreateEvent(EVT_SIGNAL_EXIT_BOOT_SERVICES, TPL_NOTIFY, boot_services_end, 0, &event) != EFI_SUCCESS)
         return "NO EVENT";
+#if IVRS_GOES
+    why = ivrs_out(&ivrs, bs, system_table);
+    if (why) return why;
+#endif
     status = bs->StartImage(child, 0, 0);
     ip_field("HV:IP:BOOTMGR:RETURNED=", status); ip_out("\r\n");
     return "BOOT MANAGER RETURNED";

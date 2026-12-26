@@ -211,6 +211,24 @@ static const char *ask_hide(const IpLogPci *on, uint32_t svm_edx, uint64_t pat, 
     return why;
 }
 
+#if HV_IP_IOMMU || HV_IP_LOOK
+/** Hide the function of the hypervisor's own IOMMU too, and find its page. Behind ask_hide(), for one entry of the MCFG
+ * has to hold all that is hidden, and behind the questions of unit_ask() (ip_iommu_take.h) about CF8h, the decode
+ * assists and the PAT, which are those of ask_hide() where that hides a device.
+ * @param at the place of the function.
+ * @return NULL; "IOMMU FUNCTION 0"; "PCI NO MCFG"; a name of ip_pci_mcfg(); "PCI MCFG NOT MAPPED"; "PCI MCFG DIFFERS". */
+static const char *ask_unit(const StockMemoryView *view, uint64_t rsdp, FirmwareMap *map, uint32_t at, IpPciHide *h)
+{
+    const uint8_t *table = 0;
+    uint32_t len = 0;
+    const char *why = ip_pci_hide_unit(ip_card_read, 0, at, h);
+    if (why) return why;
+    if (ip_acpi_find(rsdp, acpi_at, map, "MCFG", &table, &len)) return "PCI NO MCFG";
+    why = ip_pci_mcfg(table, len, h);
+    return why ? why : ask_both_ways(view, h, at);
+}
+#endif
+
 /* ---- the registers ---- */
 /** What ip_state_fill() will say to the registers of this processor. The VMCB it fills is this
  * program's own memory, and nobody enters it.
