@@ -366,7 +366,9 @@ static void ip_let_in(IpCpu *c)
     const long asked = ip_smp_asked(s);
     ip_dark_end(c);
     ip_window();
+#if HV_IP_ORDERS != 5 && HV_IP_PACKETS != 6 /* order-outside, packet-outside: `held` goes on across a window */
     c->dark = __rdtsc();
+#endif
     ip_smp_answer(s, asked); /* behind IpHostInit(), which makes the step of the state */
 }
 /** May this processor have a window in the middle of an output? See ip_log_take_lock(). */

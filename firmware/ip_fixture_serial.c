@@ -350,9 +350,10 @@ static void check_frames(void)
 }
 #endif
 
+/** The answer to IpSerialProcessors: words for a processor, behind its first three. */
+enum { Out = 3, OutCode, Held, HeldCode, Row };
 static void check_processors(const IpFixtureSmp *with)
 {
-    enum { Out = 3, OutCode, Held, HeldCode, Row }; /* words for a processor, behind its first three */
     static uint64_t out[IpSerialBodyMost / (8 * Row)];
     const uint64_t begin = __rdtsc();
     order(IpSerialProcessors, 0, 0, 0, (int)(8 * Row * cpus));
@@ -360,6 +361,9 @@ static void check_processors(const IpFixtureSmp *with)
         int known = 0;
         for (uint32_t n = 0; n < cpus; ++n) known += with->ids[n] == sf_word(&heard, Row * i);
         if (known != 1 || sf_word(&heard, Row * i + 1) != IpSmpGuest || !sf_word(&heard, Row * i + 2)) fail("ORDERS ANSWER");
+        /* dl_start() has sent each of the others an INIT, whose exit is a #SX (5Eh, p. 1262), and has started it 10 ms
+         * later. That is no stretch outside. The code stays in the VMCB, so a stretch would have it. */
+        if (sf_word(&heard, Row * i + OutCode) == 0x5e) fail("ORDERS OUTSIDE");
     }
     /* That has begun the longest stretches anew. This order closes the gate: the others, which only spin, leave
      * the guest for its NMI (61h, p. 1262) and for nothing else. A stretch is told when it has ended, so each of
@@ -377,6 +381,8 @@ static void check_processors(const IpFixtureSmp *with)
     }
     order(IpSerialProcessors, 0, 0, 0, (int)(8 * Row * cpus));
     for (uint32_t i = 1; i < cpus; ++i) if (sf_word(&heard, Row * i + Out) == out[i]) fail("ORDERS OUTSIDE");
+    /* Between these two questions nobody has closed the gate, so processor 0 had no window: its `held` ends at an entry. */
+    if (!sf_word(&heard, Held)) fail("ORDERS OUTSIDE");
     /* Each processor has tables of its own, and all of them are found. */
     uint64_t found = 0;
     for (uint32_t i = 0; i < cpus; ++i) {
@@ -467,8 +473,37 @@ static void check_copy(void)
     order(IpSerialPartNow, 0, 0, 0, Told);
     if (TOLD(number) != 4) fail("ORDERS COPY");
     passed("COPY");
-#undef TOLD
 }
+
+/** The others wait at the gate for as long as a copy of many pages takes, with a window in each round: `out` has all of
+ * the wait, and `held` only its longest part without a window. A machine beneath this one can take a processor away in
+ * such a part, so there are several tries, and each processor has to show it in one of them. */
+static void check_waits(void)
+{
+    const uint64_t pages = (uint64_t)(SgRegions - 1) * SgRegionBytes >> 12, all = (UINT64_C(1) << cpus) - 2;
+    uint64_t shown = 0;
+    if (cpus < 2) return;
+    order(IpSerialProcessors, 0, 0, 0, (int)(8 * Row * cpus)); /* begins them anew */
+    for (unsigned n = 1; n <= SfWaits && shown != all; ++n) {
+        order(IpSerialFrames, sg_region_at(base, cpus, 1), pages, 0, 8 * IpCopyWords);
+        const uint64_t shut = TOLD(hold) - TOLD(closing); /* all were out for so long at least */
+        uint64_t least = ~UINT64_C(0), most = 0;
+        run_all(1); /* a wait is told when it has ended */
+        order(IpSerialProcessors, 0, 0, 0, (int)(8 * Row * cpus));
+        for (uint32_t i = 1; i < cpus; ++i) {
+            const uint64_t out = sf_word(&heard, Row * i + Out), held = sf_word(&heard, Row * i + Held);
+            if (out < shut) fail("ORDERS OUTSIDE");
+            if (held < out / 2) shown |= UINT64_C(1) << i;
+            if (out < least) least = out;
+            if (held > most) most = held;
+        }
+        field("IP:ORDERS:WAIT:TRY=", n); field(":SHUT=", shut); field(":OUT=", least); field(":HELD=", most);
+        field(":SHOWN=", shown); ip_say("\r\n");
+    }
+    if (shown != all) fail("ORDERS OUTSIDE");
+    passed("WAITS");
+}
+#undef TOLD
 
 static void check_processes(void)
 {
@@ -851,6 +886,7 @@ void ip_fixture_serial(const IpFixtureSmp *with, void (*send)(uint32_t id, uint3
     check_processors(with);
     check_memory();
     check_copy();
+    check_waits();
     check_processes();
     check_sites();
     check_watch();
