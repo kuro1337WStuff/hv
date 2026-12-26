@@ -170,6 +170,9 @@ typedef struct {
     volatile long state;         /**< 0: free, or still being written. Else IpDebugWhole, the flags,
                                   *   and above them the number of the record */
     uint8_t site, cpl, words;    /**< words: how many of `stack` could be read */
+#if HV_TRAPS
+    uint8_t silent;              /**< 1: no hit. The instruction ran with RF = 1: ip_trap_silent() */
+#endif
     long id;                     /**< of the site */
 } IpDebugRecord;
 

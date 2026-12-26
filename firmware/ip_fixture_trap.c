@@ -56,7 +56,7 @@ __declspec(noreturn) static void fail(uint32_t cpu, const char *name, const PtSe
     ip_say("IP:TRAP:FAIL:PART="); ip_say(part); field(":CPU=", cpu); field(":A=", a); field(":B=", b);
     if (s) {
         field(":PASSES=", s->passes); field(":HITS=", s->hits); field(":INTERRUPTED=", s->interrupted);
-        field(":VISITS=", s->visits); field(":RESUMED=", s->resumed); field(":WAITS=", s->waits);
+        field(":VISITS=", s->visits); field(":RESUMED=", s->resumed); field(":SILENT=", s->silent); field(":WAITS=", s->waits);
     }
     ip_say("\r\n");
     stop(name);
@@ -67,7 +67,7 @@ void dl_trap(DlTrap *t)
 {
     PtCpu *me = (PtCpu *)((uint64_t)t & ~(uint64_t)(DlCpuBytes - 1));
     if (t->vector == DlVector) {
-        if (++me->ticks < PtTicks && me->again) apic_write(0x380, 20000);
+        if (++me->ticks < PtTicks && me->again) apic_write(0x380, PtCount * (uint32_t)(1 + me->ticks));
         apic_write(0xb0, 0);
         return;
     }
@@ -98,15 +98,15 @@ static void enter(PtCpu *me, unsigned process, unsigned page, uint64_t left)
     dl_go(&me->head, frame);
     __writecr3(own);
 }
-/** The ring with the timer of the processor (pp. 1130-1132). */
-static void timer(PtCpu *me, unsigned first)
+/** enter() in the watched process, with the timer of the processor (pp. 1130-1132). */
+static void timer(PtCpu *me, unsigned page, uint64_t left)
 {
     me->again = 1;
     apic_write(0xf0, 0x100 | SgSpurious);
     apic_write(0x3e0, 0xb);
     apic_write(0x320, DlVector);
-    apic_write(0x380, 20000);
-    enter(me, PtWatched, first, PtRing * PtRounds);
+    apic_write(0x380, PtCount);
+    enter(me, PtWatched, page, left);
     apic_write(0x320, 0x10000 | DlVector);
     /* One may have come behind the program: let it in, in the process that has no site. */
     me->ticks = PtTicks;
@@ -123,7 +123,8 @@ static void step(PtCpu *me, PtGo what)
     case PtGoLoop: enter(me, PtWatched, PtLoop, PtLoops); break;
     case PtGoCall: enter(me, PtWatched, PtCall, PtCalls); break;
     case PtGoEdge: enter(me, PtWatched, PtEdge, PtEdges); break;
-    case PtGoTimer: timer(me, first); break;
+    case PtGoTimer: timer(me, first, PtRing * PtRounds); break;
+    case PtGoBetween: timer(me, PtLoop, PtLoops); break;
     case PtGoOther: enter(me, PtUnwatched, first, PtRing * PtRounds); break;
     case PtGoFault:
         me->hole = pt_hole(index);
@@ -199,7 +200,7 @@ static void take(PtSeen *to)
         if (!number[n]) continue;
         if (TOLD(n, number) != number[n] || TOLD(n, hot)) fail(0, "TRAP TOLD", 0, n, TOLD(n, hot));
         to[n].hits = TOLD(n, hits); to[n].interrupted = TOLD(n, interrupted); to[n].waits = TOLD(n, waits);
-        to[n].visits = TOLD(n, visits); to[n].resumed = TOLD(n, resumed);
+        to[n].visits = TOLD(n, visits); to[n].resumed = TOLD(n, resumed); to[n].silent = TOLD(n, silent);
     }
 }
 /** Arm the sites of these pages. Each may make one record, so the ring has room for all. */
@@ -213,7 +214,7 @@ static void arm(unsigned from, unsigned to)
 static void check(const char *name, PtGo go)
 {
     static PtSeen before[PtSites], after[PtSites];
-    uint64_t passes = 0, hits = 0, interrupted = 0, visits = 0, resumed = 0, waits = 0, exits = 0, breaks = 0;
+    uint64_t passes = 0, hits = 0, interrupted = 0, visits = 0, resumed = 0, waits = 0, silent = 0, exits = 0, breaks = 0;
     unsigned last = PtEach;
     int first = 0;
     part = name;
@@ -240,18 +241,21 @@ static void check(const char *name, PtGo go)
         s.waits = after[n].waits - before[n].waits;
         s.visits = after[n].visits - before[n].visits;
         s.resumed = after[n].resumed - before[n].resumed;
+        s.silent = after[n].silent - before[n].silent;
         const char *why = go == PtGoOrder && page == PtLoop ? pt_order(want.passes, breaks, &s, &first) : pt_verdict(&want, &s);
         if (why) fail(0, why, &s, page, pt_site(n).at);
         hits += s.hits;
         interrupted += s.interrupted;
         waits += s.waits;
+        silent += s.silent;
         if (page == last) continue; /* the visits are those of the page */
         last = page;
         visits += s.visits;
         resumed += s.resumed;
     }
     ip_say("IP:TRAP:"); ip_say(name); field(":PASSES=", passes); field(":HITS=", hits); field(":INTERRUPTED=", interrupted);
-    field(":VISITS=", visits); field(":RESUMED=", resumed); field(":WAITS=", waits); field(":EXITS=", exits);
+    field(":VISITS=", visits); field(":RESUMED=", resumed); field(":SILENT=", silent); field(":WAITS=", waits);
+    field(":EXITS=", exits);
     if (go == PtGoOrder) field(":FIRST=", (uint64_t)first);
     ip_say("\r\n");
 }
@@ -306,6 +310,7 @@ void ip_fixture_trap(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_
     check("CALL", PtGoCall);
     check("EDGE", PtGoEdge);
     check("TIMER", PtGoTimer);
+    check("BETWEEN", PtGoBetween);
     *entry_of(PtWatched, pt_place(0)) = page_at(PtMoved) | 7; /* no processor is in this process */
     check("MOVED", PtGoRing);
     if (TOLD(0, frame) != page_at(PtMoved)) fail(0, "TRAP TOLD", 0, TOLD(0, frame), page_at(PtMoved));
@@ -317,7 +322,11 @@ void ip_fixture_trap(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_
         }
     check("LESS", PtGoRing);
     check("FAULT", PtGoFault);
+    for (unsigned n = 0; n < PtSites; ++n) if (pt_site(n).page == PtLoop) ip_call(IpCallTrap, IpTrapDisarm, number[n], 0, 0);
+    arm(PtLoop, PtLoop + 1); /* it has its record again, whether it hits or not */
     check("ORDER", PtGoOrder);
+    for (unsigned n = 0; n < PtSites; ++n)
+        if (pt_site(n).page == PtLoop && TOLD(n, made) != 1) fail(0, "TRAP TOLD", 0, n, TOLD(n, made));
     check_end();
     ip_call(IpCallWatch, 0, 0, 0, 0);
     sg_load(gdtr, idtr, 0);

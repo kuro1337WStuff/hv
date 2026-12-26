@@ -256,10 +256,12 @@ static void ip_hit_record(IpCpu *c, unsigned site, const uint64_t reg[IpDebugReg
     r->cr3 = ip_vmcb64(v, 0x550);
     __movsq(r->reg, reg, IpDebugRegisters); /* no loop: the compiler makes a call of memcpy of it */
     r->cpu = c->index;
-    r->id = c->debug.site[site].id;
 #if HV_TRAPS
-    r->site = (uint8_t)(site < IpDebugPlain ? site : IpTrapFirst + c->trap.place[site - IpDebugPlain] - 1u);
+    r->silent = site >= IpTrapFirst;
+    r->id = r->silent ? c->trap.at_id : c->debug.site[site].id;
+    r->site = (uint8_t)(site < IpDebugPlain || r->silent ? site : IpTrapFirst + c->trap.place[site - IpDebugPlain] - 1u);
 #else
+    r->id = c->debug.site[site].id;
     r->site = (uint8_t)site;
 #endif
     r->cpl = v[0x4cb];

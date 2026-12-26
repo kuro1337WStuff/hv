@@ -59,14 +59,17 @@ static void id_read(int r[4]) { r[0] = r[1] = r[2] = r[3] = 0; } /* APIC ID 0 */
 /* ---- the machine ---- */
 enum {
     Most = 8, Hz = 10000000,
-    ExitTicks = 3, CallTicks = 100, /* an instruction is one */
-    Period = 211,                   /* of the timer, whatever count it gets */
+    ExitTicks = 50, CallTicks = 100, /* an instruction is one */
+    Period = 40,                    /* of PtCount: less than the exit into a page, as in trial 574 */
     Between = 97,                   /* instructions until the next processor goes on */
     Start = 0x8000, Kernel = 0x1000 /* a frame of code without a site */
 };
 typedef struct {
     uint64_t cr2, cr3, dr6, dr7, exits, flags, due, late;
     DlHead *head;
+    const uint64_t *from;                       /* the frame that the program was entered with */
+    uint64_t rip, rsp, word[IpDebugWords];      /* of the fetch; the top of the stack of a handler */
+    unsigned cpl;
     int in, resume;      /* in W or A; the instruction behind a hit still has to run */
     int masked, pending; /* the timer */
     unsigned turns;
@@ -145,6 +148,7 @@ static void enters(Cpu *me)
 }
 static void exits(Cpu *me) { ++me->exits; mc.tsc += ExitTicks; }
 static void many(Cpu *me) { if (ip_trap_many(&me->trap, mc.tsc, Hz)) lost("a page would be paused"); }
+static void records(unsigned which) { (void)ip_trap_record(&mc.traps.page[which / IpTrapEach].site[which % IpTrapEach]); }
 /** A fetch. In O everything runs. @param other the frame of RIP.
  * @return 1: there was a fault. */
 static int fetch(Cpu *me, uint64_t frame, uint64_t linear, uint64_t other)
@@ -155,7 +159,10 @@ static int fetch(Cpu *me, uint64_t frame, uint64_t linear, uint64_t other)
     if (!may || *may) {
         const int sites = ip_trap_has(&mc.traps, frame);
         if (code[0] ? frame == code[0] || frame == code[1] || (mc.kept && !sites) : !sites) return 0;
+        if (me->trap.at) ip_trap_left(&mc.traps, &me->trap, me->rip, me->cpl, me->rsp, me->word, me->cpl ? 0 : IpDebugWords);
         if (!ip_trap_go(&mc.traps, &me->trap, frame, other, me->cr3, me->flags)) lost("a fault without a reason");
+        const unsigned silent = ip_trap_silent(&mc.traps, &me->trap, me->rip, me->cpl, me->rsp, me->flags);
+        if (silent) records(silent - 1);
         if (code[0]) many(me);
     } else {
         IpTrapPage *page = ip_trap_wants(&mc.traps, linear, frame);
@@ -169,8 +176,17 @@ static int fetch(Cpu *me, uint64_t frame, uint64_t linear, uint64_t other)
     enters(me);
     return 1;
 }
-/** A gate of the guest: its code is in a page without a site. */
-static void kernel(Cpu *me) { (void)fetch(me, Kernel, Kernel, 0); }
+/** A gate of the guest: its code is in a page without a site, and its stack begins with the frame.
+ * @param error 1: with an error code. */
+static void kernel(Cpu *me, int error, uint64_t rip, uint64_t flags)
+{
+    const uint64_t frame[5] = {6, rip, me->from[1], flags, me->from[3]};
+    for (unsigned i = 0; i < IpDebugWords; ++i) me->word[i] = frame[i + !error];
+    me->rip = Kernel;
+    me->rsp = (uint64_t)me->head + DlOtherAt + 0x1000 - 40 - 8 * (uint64_t)error;
+    me->cpl = 0;
+    (void)fetch(me, Kernel, Kernel, 0);
+}
 
 static uint64_t cr2_read(void) { return mc.cpu[mc.now].cr2; }
 static uint64_t cr3_read(void) { return mc.cpu[mc.now].cr3; }
@@ -201,7 +217,7 @@ static void dr_write(unsigned n, uint64_t value)
 static void msr_write(uint32_t msr, uint64_t value)
 {
     Cpu *me = &mc.cpu[mc.now];
-    if (msr == 0x838) me->due = value ? mc.tsc + Period : 0; /* the initial count */
+    if (msr == 0x838) me->due = value ? mc.tsc + value / PtCount * Period : 0; /* the initial count */
     else if (msr == 0x832) me->masked = value >> 16 & 1;     /* its LVT */
 }
 
@@ -210,7 +226,7 @@ static void msr_write(uint32_t msr, uint64_t value)
 static void event(Cpu *me, uint64_t vector, uint64_t rip)
 {
     DlTrap *t = (DlTrap *)((uint8_t *)me->head + DlOtherAt + 0x1000 - sizeof *t);
-    kernel(me);
+    kernel(me, 0, rip, me->flags);
     me->resume = 0;
     t->vector = vector;
     t->rip = rip;
@@ -233,7 +249,7 @@ static int breaks(Cpu *me, uint64_t rip)
     me->trap.hit = 0;
     for (unsigned s = 0; s < IpDebugSites; ++s) if (d->slot[s] && d->site[s].address == rip) {
         if (s < IpDebugPlain || d->site[s].process != me->cr3) lost("a hit of a site that is not of this process");
-        (void)ip_trap_hit(&me->trap, s, d->site[s].id);
+        records(ip_trap_hit(&me->trap, s, d->site[s].id, me->rsp, guest));
         many(me);
     }
     if (guest) {
@@ -265,6 +281,7 @@ void dl_go(DlHead *cpu, const uint64_t frame[5])
     uint64_t rip = frame[0], rax = 0, back = 0;
     int zero = 0;
     me->head = cpu;
+    me->from = frame;
     me->flags = frame[2];
     if ((frame[1] & 3) != 3) lost("a program below CPL 3");
     for (;;) {
@@ -294,6 +311,9 @@ void dl_go(DlHead *cpu, const uint64_t frame[5])
         const unsigned size = i[0] == 0x90 || i[0] == 0xc3 ? 1 : i[0] == 0xcd ? 2 : i[0] == 0xe8 || i[0] == 0xe9 ? 5 : i[0] == 0x0f ? 6
                               : i[0] == 0x48 && i[1] == 0xff && !i[2] ? 3 : 7;
         const uint64_t here = (uint64_t)first & ~UINT64_C(0xfff), next = rip + size;
+        me->rip = rip;
+        me->rsp = frame[3];
+        me->cpl = 3;
         if (mc.first && breaks(me, rip)) continue;
         if (fetch(me, here, rip, here)) continue;
         if ((next - 1) >> 12 != rip >> 12) {
@@ -314,7 +334,7 @@ void dl_go(DlHead *cpu, const uint64_t frame[5])
             uint64_t *to = (uint64_t *)mem(me->cr3, rax);
             if (!to) { /* #PF: a write at CPL 3 to a page that is not there. Its frame has RF = 1 (p. 713) */
                 PtFault *f = (PtFault *)((uint8_t *)me->head + DlOtherAt + 0x1000 - sizeof *f);
-                kernel(me);
+                kernel(me, 1, rip, me->flags | DlRf);
                 me->resume = 0;
                 me->cr2 = rax;
                 f->error = 6;
@@ -335,7 +355,7 @@ void dl_go(DlHead *cpu, const uint64_t frame[5])
     }
     me->resume = 0;
     me->flags = 0;
-    kernel(me);
+    kernel(me, 0, rip + 2, 0);
 }
 void dl_gates(void) {}
 void dl_end(void) {}
@@ -431,13 +451,12 @@ static uint64_t value_of(const char *name, const char *what)
 }
 int main(void)
 {
-    static const char *const parts[] = {"HALF:", "RING:", "LOOP:", "CALL:", "EDGE:", "TIMER:", "MOVED:", "OTHER:", "LESS:", "FAULT:",
-                                        "ORDER:", "END:"};
+    static const char *const parts[] = {"HALF:", "RING:", "LOOP:", "CALL:", "EDGE:", "TIMER:", "BETWEEN:", "MOVED:", "OTHER:", "LESS:",
+                                        "FAULT:", "ORDER:", "END:"};
     static const uint32_t machines[] = {1, 4, Most};
     static const uint32_t ids[Most] = {0, 1, 2, 3, 4, 5, 6, 7};
     static const struct { const char *part, *stop; } wrong[2] = {{"HALF:", "TRAP MISSED"}, {"CALL:", "TRAP NOT LEFT"}};
     void *const fiber = ConvertThreadToFiber(0);
-    uint64_t between = 0;
     IpFixtureSmp with = {.start_page = Start, .memory = (uint64_t)memory, .memory_bytes = sizeof memory, .ids = ids};
     for (unsigned i = 0; i < 512; ++i) {
         root[i] = (uint64_t)below_root | 7;
@@ -456,11 +475,8 @@ int main(void)
         if (*line) lost("more lines than parts");
         if (value_of("IP:TRAP:ORDER:", ":FIRST=") != (uint64_t)mc.first) lost("ORDER names the wrong one");
         if (value_of("IP:TRAP:OTHER:", ":HITS=") || value_of("IP:TRAP:OTHER:", ":VISITS=")) lost("the other process has counts");
-        between += value_of("IP:TRAP:TIMER:", ":INTERRUPTED=");
         for (uint32_t i = 1; i < mc.cpus; ++i) DeleteFiber(mc.cpu[i].fiber);
     }
-    /* else TIMER shows less than it says */
-    if (!between) lost("no interrupt has come between a hit and its instruction");
 
     with.cpus = 1;
     for (volatile int n = 0; n < 2; ++n) {

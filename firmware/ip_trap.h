@@ -18,12 +18,22 @@
  * An instruction can lie in two pages. Then both may run in A. If both have sites, the ones of the page that
  * was fetched last come first, and what finds no register is counted in IpTrapCount.waits.
  *
+ * A visit can begin at the instruction of a site with RF = 1, and then no breakpoint there hits (p. 517): the
+ * program has one of its own at this address, whose handler has returned; or the page was not there, and the
+ * #PF of the fetch has set RF in its frame, as an exception other than a #DB normally does (p. 713). The
+ * instruction runs, so this is counted and gets a record: ip_trap_silent(). It is another thing if the processor
+ * was at this instruction before, and an exception that it raised or an interrupt came first. The first fetch of
+ * that handler leaves A, and its frame has the address of the instruction: ip_trap_left(). The thread is known
+ * again by its stack, also on another processor.
+ *
  * What it does not see:
  * - a frame that runs in W already through another address, and is mapped at the address of a trap later: it
  *   makes no fault;
  * - a site inside the page, if the program comes to it behind a MOV SS or POP SS (p. 708), or by an IRET that
  *   sets RF (p. 517). The visit is counted all the same;
- * - what a page does while its sites are paused, because a processor came to them too often: ip_trap_many().
+ * - what a page does while its sites are paused, because a processor came to them too often: ip_trap_many();
+ * - a silent visit, if a thread with this stack had an exception at the site before and never came back to it.
+ *   The other way round, with more than IpTrapOpen threads in such handlers one that comes back is called silent.
  *
  * Pure: no lock, no table, no clock. Everything of IpTraps changes with the lock of the map held and every
  * processor outside the guest, but for IpTrapSite.made. Host test: lab/tests/ip_trap_test.c. */
@@ -42,6 +52,7 @@ enum {
     IpTrapTables = 1 + 3 * IpTrapCode, /**< pages of tables for the A of one processor */
     IpTrapHotMost = 50000,  /**< visits and hits of one processor in a second, after which a page is paused */
     IpTrapFirst = 0x40,     /**< the number of site 0 for whoever asks. Those of ip_debug_arm() are below */
+    IpTrapOpen = 8,         /**< threads of a site that are in a handler and have not run its instruction yet */
     IpTrapLongest = 15      /**< bytes of an instruction at most: a longer one is a #GP (p. 720) */
 };
 
@@ -55,6 +66,8 @@ typedef struct {
     long id;                /**< as IpDebugSite.id. It stays when the site is gone */
     uint32_t most;          /**< records that it may make. Behind them it only counts */
     volatile long made;     /**< and those that it has: ip_trap_record() */
+    uint64_t open[IpTrapOpen]; /**< RSP of those threads, 0: none. Read and written with the lock of the map */
+    uint8_t next;           /**< the place in `open` that is given away next when none is free */
     uint8_t cpl;
 } IpTrapSite;
 typedef struct {
@@ -80,6 +93,7 @@ typedef struct {
     uint64_t interrupted;   /**< of those, as in IpDebugCount: the program has passed hits - interrupted times */
     uint64_t waits;         /**< times that it was in the page without a register for the site: above 0, hits
                              *   can be missing */
+    uint64_t silent;        /**< times that the instruction ran without a hit, as RF was set: ip_trap_silent() */
 } IpTrapCount;
 /** One processor. Zeroed by the loader. */
 typedef struct {
@@ -95,6 +109,11 @@ typedef struct {
     uint32_t late;               /**< trap-late: what the entry before this one should have loaded */
 #endif
     uint64_t hit;                /**< bit n: site n is one of the hit that is resumed */
+    uint64_t stack;              /**< RSP at `at` */
+    long at_id;                  /**< IpTrapSite.id of `at` */
+    uint8_t at;                  /**< 1 + the site whose instruction is to run next with RF = 1; 0: none */
+    uint8_t given;               /**< 1: the guest has got a #DB there, whose frame has RF = 0 */
+    uint8_t came;                /**< 1: the last ip_trap_go() was a new visit */
     uint32_t events;             /**< since `window`, a value of the TSC: ip_trap_many() */
     uint64_t window;
     uint8_t place[IpTrapEach];   /**< 1 + the number of the site behind IpDebugPlain in the list; 0: none */
@@ -180,6 +199,7 @@ static inline const char *ip_trap_arm(IpTraps *t, IpDebugList *list, uint64_t ad
     page->site[s].id = list->number;
     page->site[s].most = (uint32_t)most;
     page->site[s].made = 0;
+    __stosq((unsigned long long *)page->site[s].open, 0, IpTrapOpen);
     page->site[s].cpl = (uint8_t)cpl;
     page->sites |= (uint8_t)(1u << s);
     t->over = IpTrapOn;
@@ -287,6 +307,7 @@ static inline void ip_trap_leave(IpTrapCpu *c)
 static inline int ip_trap_go(const IpTraps *t, IpTrapCpu *c, uint64_t frame, uint64_t other, uint64_t process,
                              uint64_t flags)
 {
+    c->came = 0;
     if (other == frame) other = 0;
     if (!ip_trap_has(t, frame) && !ip_trap_has(t, other)) {
         if (!c->code[0]) return 0;
@@ -301,6 +322,7 @@ static inline int ip_trap_go(const IpTraps *t, IpTrapCpu *c, uint64_t frame, uin
         if (c->visited[p] != page->id) { c->visited[p] = page->id; c->visits[p] = c->resumed[p] = 0; }
         ++c->visits[p];
         c->resumed[p] += (flags & IP_FLAG_RF) != 0;
+        c->came = 1;
     }
     c->code[0] = frame;
     c->code[1] = other;
@@ -326,27 +348,91 @@ static inline IpTrapCount *ip_trap_count(IpTrapCpu *c, unsigned which, long id)
     IpTrapCount *n = &c->count[which];
     if (n->id != id) {
         n->id = id;
-        n->hits = n->interrupted = n->waits = 0;
+        n->hits = n->interrupted = n->waits = n->silent = 0;
     }
     return n;
 }
+/** The instruction of this site is the next to run, with RF = 1. */
+static inline void ip_trap_here(IpTrapCpu *c, unsigned which, long id, uint64_t stack, int given)
+{
+    c->at = (uint8_t)(1 + which);
+    c->at_id = id;
+    c->stack = stack;
+    c->given = given != 0;
+}
 /** A #DB in A, which ip_debug.h has found to be that of a site behind IpDebugPlain.
- * @param s  its number in the list that is loaded.
- * @param id and its ID there.
+ * @param s     its number in the list that is loaded.
+ * @param id    and its ID there.
+ * @param stack RSP.
+ * @param given the guest gets a #DB too.
  * @return the number of the site here. */
-static inline unsigned ip_trap_hit(IpTrapCpu *c, unsigned s, long id)
+static inline unsigned ip_trap_hit(IpTrapCpu *c, unsigned s, long id, uint64_t stack, int given)
 {
     const unsigned which = c->place[s - IpDebugPlain] - 1u;
     ++ip_trap_count(c, which, id)->hits;
     c->hit |= UINT64_C(1) << which;
+    ip_trap_here(c, which, id, stack, given);
     return which;
 }
-/** Something else came before the instruction of the last hit: its sites hit again. */
+/** Something else came before the instruction of the last hit, with RF = 0 in its frame: its sites hit again. */
 static inline void ip_trap_interrupted(IpTrapCpu *c)
 {
     for (unsigned which = 0; which < IpTrapSites && c->hit; ++which)
         if (c->hit >> which & 1) ++c->count[which].interrupted;
     c->hit = 0;
+    c->at = 0;
+}
+/** In front of ip_trap_go(), if `at` is not 0: has the instruction there run? If not, the processor is at the first
+ * instruction of a handler, and the frame on the stack has the address of the site. The thread will be back.
+ * @param linear address of the instruction that was to be fetched.
+ * @param cpl    of it. A handler that the program could write itself counts for nothing.
+ * @param stack  RSP. The same as at the site: no frame was written. A SYSCALL comes to CPL 0 like that, and the
+ *               words are the program's.
+ * @param word   the top of the stack, `words` of them. */
+static inline void ip_trap_left(IpTraps *t, IpTrapCpu *c, uint64_t linear, unsigned cpl, uint64_t stack,
+                                const uint64_t word[IpDebugWords], unsigned words)
+{
+    const unsigned which = c->at - 1u;
+    IpTrapSite *site = &t->page[which / IpTrapEach].site[which % IpTrapEach];
+    const int same = site->id == c->at_id;
+    if (same && site->address == linear) return; /* its second page */
+    c->at = 0;
+    if (!same || cpl || stack == c->stack) return;
+    for (unsigned e = 0; e < 2; ++e) { /* without an error code, and with one */
+        if (words < e + 3 || word[e] != site->address || (word[e + 1] & 3) != site->cpl) continue;
+        if (!(word[e + 2] & IP_FLAG_RF) && !c->given) continue;
+        unsigned place = IpTrapOpen;
+        for (unsigned i = 0; i < IpTrapOpen; ++i) {
+            if (site->open[i] == c->stack) return;
+            if (!site->open[i] && place == IpTrapOpen) place = i;
+        }
+        if (place == IpTrapOpen) place = site->next++ % IpTrapOpen;
+        site->open[place] = c->stack;
+        return;
+    }
+}
+/** Behind ip_trap_go(): has the visit begun at the instruction of a site, with RF = 1?
+ * @param linear address of the instruction.
+ * @param stack  RSP.
+ * @return 1 + the number of the site, if this thread was not there before: the instruction runs now, and nobody
+ *         has seen it. 0: no. */
+static inline unsigned ip_trap_silent(IpTraps *t, IpTrapCpu *c, uint64_t linear, unsigned cpl, uint64_t stack, uint64_t flags)
+{
+    if (!c->came || !(flags & IP_FLAG_RF)) return 0;
+    for (unsigned which = 0; which < IpTrapSites; ++which) {
+        const IpTrapPage *page = &t->page[which / IpTrapEach];
+        IpTrapSite *site = &t->page[which / IpTrapEach].site[which % IpTrapEach];
+        if (!(page->sites >> which % IpTrapEach & 1) || page->hot || page->frame != c->code[0]) continue;
+        if (site->address != linear || site->cpl != cpl) continue;
+        ip_trap_here(c, which, site->id, stack, 0);
+        for (unsigned i = 0; i < IpTrapOpen; ++i) if (site->open[i] == stack) {
+            site->open[i] = 0;
+            return 0;
+        }
+        ++ip_trap_count(c, which, site->id)->silent;
+        return 1 + which;
+    }
+    return 0;
 }
 /** What this processor has to load in A: the ordinary sites in their places, and behind them those of the pages
  * in `code`. In front of ip_debug_load(). */
@@ -391,7 +477,7 @@ static inline int ip_trap_record(IpTrapSite *site)
 }
 
 /* ---- for the PC ---- */
-/** One site, 13 quadwords. The PC reads it as it is. */
+/** One site, 14 quadwords. The PC reads it as it is. */
 typedef struct {
     uint64_t number;        /**< from IpTrapFirst on */
     uint64_t id, address;
@@ -401,8 +487,9 @@ typedef struct {
     uint64_t most, made;    /**< records */
     uint64_t hits, interrupted, waits; /**< of all processors */
     uint64_t visits, resumed; /**< of its page: IpTrapCpu */
+    uint64_t silent;        /**< of the site, of all processors */
 } IpTrapTold;
-_Static_assert(sizeof(IpTrapTold) == 104, "the PC knows this layout");
+_Static_assert(sizeof(IpTrapTold) == 112, "the PC knows this layout");
 /** The first site from this one on, without the counts.
  * @param which from 0 on. It becomes that of the site.
  * @return 0: there is none. */
@@ -420,7 +507,7 @@ static inline int ip_trap_next(const IpTraps *t, uint64_t *which, IpTrapTold *to
         to->hot = page->hot;
         to->most = site->most;
         to->made = (uint64_t)site->made;
-        to->hits = to->interrupted = to->waits = to->visits = to->resumed = 0;
+        to->hits = to->interrupted = to->waits = to->visits = to->resumed = to->silent = 0;
         return 1;
     }
     return 0;
@@ -434,6 +521,7 @@ static inline void ip_trap_add(const IpTraps *t, const IpTrapCpu *c, IpTrapTold 
         to->hits += n->hits;
         to->interrupted += n->interrupted;
         to->waits += n->waits;
+        to->silent += n->silent;
     }
     if (c->visited[p] != t->page[p].id) return;
     to->visits += c->visits[p];

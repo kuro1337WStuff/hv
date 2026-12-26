@@ -178,10 +178,17 @@ static int check_verdicts(void)
     CHECK(!pt_verdict(&fault, &(PtSeen){f, f, 0, 2 * f, f, 0}) && is(pt_verdict(&fault, &(PtSeen){f, f, 0, 2 * f, f - 1, 0}), "TRAP RESUMED"));
     CHECK(!pt_verdict(&other, &(PtSeen){n, 0, 0, 0, 0, 0}) && is(pt_verdict(&other, &(PtSeen){n, 0, 0, 1, 0, 0}), "TRAP VISITS"));
     CHECK(is(pt_verdict(&other, &(PtSeen){n, 1, 0, 0, 0, 0}), "TRAP TWICE"));
+    CHECK(is(pt_verdict(&fault, &(PtSeen){f, f, 0, 2 * f, f, 0, 1}), "TRAP SILENT"));
+    const PtWant between = pt_want(PtGoBetween, PtLoop, 1);
+    const uint64_t m = PtLoops;
+    CHECK(between.passes == m && !pt_verdict(&between, &(PtSeen){m, m + 2, 2, 4, 0, 0}));
+    CHECK(is(pt_verdict(&between, &(PtSeen){m, m, 0, 201, 0, 0}), "TRAP NOT INTERRUPTED")); /* trial 574 */
 
     int first = 7;
     CHECK(!pt_order(8, 8, &(PtSeen){8, 8, 0, 8, 0, 0}, &first) && !first);
-    CHECK(!pt_order(8, 8, &(PtSeen){8, 0, 0, 8, 8, 0}, &first) && first);
+    CHECK(!pt_order(8, 8, &(PtSeen){8, 0, 0, 8, 8, 0, 8}, &first) && first);
+    CHECK(is(pt_order(8, 8, &(PtSeen){8, 0, 0, 8, 8, 0, 7}, &first), "TRAP ORDER")); /* one that nobody was told of */
+    CHECK(is(pt_order(8, 8, &(PtSeen){8, 8, 0, 16, 8, 0, 1}, &first), "TRAP ORDER"));
     CHECK(is(pt_order(8, 8, &(PtSeen){8, 5, 0, 8, 3, 0}, &first), "TRAP ORDER"));
     CHECK(is(pt_order(8, 8, &(PtSeen){8, 0, 0, 8, 0, 0}, &first), "TRAP ORDER")); /* missed, and not for RF */
     CHECK(is(pt_order(8, 7, &(PtSeen){8, 8, 0, 8, 0, 0}, &first), "TRAP PASSES"));

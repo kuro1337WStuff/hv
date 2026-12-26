@@ -17,7 +17,7 @@
 /** Run all parts on all processors, also on a single one. Called as ip_fixture_track() is, and leaves the machine
  * as that does. One line for each part, with the sums of all processors:
  *
- *   IP:TRAP:<part>:PASSES=:HITS=:INTERRUPTED=:VISITS=:RESUMED=:WAITS=:EXITS=
+ *   IP:TRAP:<part>:PASSES=:HITS=:INTERRUPTED=:VISITS=:RESUMED=:SILENT=:WAITS=:EXITS=
  *
  *   HALF    RING with sites in the first half of its pages only. The others get theirs behind it, when they have run
  *   RING    PtRing pages with PtRingSites sites, one after the other. Each processor begins in another page
@@ -25,6 +25,8 @@
  *   CALL    a page that calls one without a site in each pass, so each return is a visit
  *   EDGE    a site whose instruction lies in two pages
  *   TIMER   RING with interrupts: each can take a processor out of a page and lead to another visit
+ *   BETWEEN LOOP with interrupts. A processor spends its time there with hits, so an interrupt is waiting when the
+ *           instruction of one is to run. It comes first, and the site hits again: INTERRUPTED is not 0
  *   MOVED   RING with another frame behind the address of its first page
  *   OTHER   RING in the second process: no visit, no hit
  *   LESS    RING without the sites of its second page, which runs as any other again
@@ -32,14 +34,16 @@
  *           RF = 1 (p. 713), so the way back is a fetch fault with RF = 1 and no second hit: RESUMED
  *   ORDER   the guest has a breakpoint of its own at the first instruction of a page with a site. Which comes
  *           first, its #DB or the fetch fault, the manual does not say where this was looked for. FIRST=1: the
- *           #DB, and then the handler's RF = 1 hides the site; 0: the fault, and both hit
+ *           #DB, and then the handler's RF = 1 hides the site, which has to be told: SILENT, and a record; 0: the
+ *           fault, and both hit
  *   END     the tracking has ended, and the sites with it: RING exits for the watch only
  *
  * A failure is a line IP:TRAP:FAIL and a stop: "TRAP PASSES" (the program itself went wrong), "TRAP NOT LEFT" (too
  * few visits), "TRAP VISITS" (too many), "TRAP MISSED", "TRAP TWICE" (hits against passes), "TRAP RESUMED",
- * "TRAP WAITS", "TRAP ORDER" (now one first and now the other), "TRAP VECTOR" (an event that nobody has raised),
- * "TRAP TOLD" (a site is missing or paused), "TRAP STUCK", "TRAP NOT STARTED", "TRAP MEMORY", or a name of
- * ip_watch(), ip_track_order(), ip_trap_order() or ip_start_build().
+ * "TRAP NOT INTERRUPTED" (BETWEEN has not met what it is for), "TRAP SILENT" (a hit is said to be missing where none
+ * is), "TRAP WAITS", "TRAP ORDER" (now one first and now the other), "TRAP VECTOR" (an event that nobody has
+ * raised), "TRAP TOLD" (a site is missing or paused, or has not the records that it should), "TRAP STUCK",
+ * "TRAP NOT STARTED", "TRAP MEMORY", or a name of ip_watch(), ip_track_order(), ip_trap_order() or ip_start_build().
  * @param send one message: the APIC ID and the low half of the ICR. */
 void ip_fixture_trap(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_t low));
 
@@ -161,32 +165,36 @@ static inline PtSite pt_site(unsigned n)
 
 /* ---- the parts ---- */
 /** What a processor does next. */
-typedef enum { PtGoRing = 1, PtGoLoop, PtGoCall, PtGoEdge, PtGoTimer, PtGoOther, PtGoFault, PtGoOrder } PtGo;
+typedef enum { PtGoRing = 1, PtGoLoop, PtGoCall, PtGoEdge, PtGoTimer, PtGoBetween, PtGoOther, PtGoFault, PtGoOrder } PtGo;
 /** How often each processor does it. All parts together make fewer visits and hits than pause a page in one second
  * (IpTrapHotMost), so no verdict depends on how fast the machine is. */
 enum {
     PtRounds = 100,  /**< through the ring */
     PtLoops = 2000, PtCalls = 1000, PtEdges = 1000, PtFaults = 200, PtOrders = 200,
-    PtTicks = 200    /**< timer interrupts at most: with one always waiting the program would never get on */
+    PtTicks = 200,   /**< timer interrupts at most: with one always waiting the program would never get on */
+    PtCount = 20000  /**< of the timer for the first one. Each has so much more time than the one before: with equal
+                      *   times all of trial 574 came in the exit that leads back into the page, and none at a hit */
 };
-_Static_assert(5 * PtRounds * (PtRing + PtRingSites) + PtLoops + 2 * PtCalls + PtEdges + 3 * (PtFaults + PtOrders + PtTicks) + 16 <
+_Static_assert(5 * PtRounds * (PtRing + PtRingSites) + 2 * PtLoops + 2 * PtCalls + PtEdges + 3 * (PtFaults + PtOrders + 2 * PtTicks) + 16 <
                    IpTrapHotMost, "no page is paused");
 
 /* ---- the verdict ---- */
 /** Of one page with its sites, for all processors, since the part began. */
-typedef struct { uint64_t passes, hits, interrupted, visits, resumed, waits; } PtSeen;
+typedef struct { uint64_t passes, hits, interrupted, visits, resumed, waits, silent; } PtSeen;
 typedef struct {
     uint64_t passes, hits, visits, resumed;
-    int more; /**< 1: interrupts can lead to more visits, also with RF = 1 */
+    int more;    /**< 1: interrupts can lead to more visits, also with RF = 1 */
+    int between; /**< 1: one has to come between a hit and its instruction */
 } PtWant;
 /** What a part has to show at a page that has sites. For PtLoop in PtGoOrder that is pt_order(). */
 static inline PtWant pt_want(PtGo go, unsigned page, uint64_t cpus)
 {
-    PtWant w = {0, 0, 0, 0, go == PtGoTimer};
+    PtWant w = {0, 0, 0, 0, go == PtGoTimer || go == PtGoBetween, 0};
     if ((go == PtGoRing || go == PtGoTimer || go == PtGoOther) && page < PtRing) {
         w.passes = cpus * PtRounds;
         if (go != PtGoOther) w.hits = w.visits = w.passes;
-    } else if (go == PtGoLoop && page == PtLoop) {
+    } else if ((go == PtGoLoop || go == PtGoBetween) && page == PtLoop) {
+        w.between = go == PtGoBetween;
         w.passes = w.hits = cpus * PtLoops;
         w.visits = cpus;
     } else if (go == PtGoCall && page == PtCall) {
@@ -211,8 +219,10 @@ static inline const char *pt_verdict(const PtWant *want, const PtSeen *s)
     if (s->visits < want->visits) return "TRAP NOT LEFT";
     if (s->visits > want->visits && !want->more) return "TRAP VISITS";
     if (s->waits) return "TRAP WAITS";
+    if (s->silent) return "TRAP SILENT";
     if (s->interrupted > s->hits || s->hits - s->interrupted < want->hits) return "TRAP MISSED";
     if (s->hits - s->interrupted > want->hits) return "TRAP TWICE";
+    if (want->between && !s->interrupted) return "TRAP NOT INTERRUPTED";
     return s->resumed < want->resumed || (s->resumed > want->resumed && !want->more) ? "TRAP RESUMED" : 0;
 }
 /** The part ORDER: `runs` visits, each beginning at an instruction that has both breakpoints.
@@ -224,6 +234,7 @@ static inline const char *pt_order(uint64_t runs, uint64_t own, const PtSeen *s,
     *first = !s->hits;
     if (s->passes != runs || own != runs) return "TRAP PASSES";
     if (s->waits) return "TRAP WAITS";
-    return s->hits - s->interrupted == runs || (!s->hits && s->resumed == runs) ? 0 : "TRAP ORDER";
+    if (!s->hits) return s->resumed == runs && s->silent == runs ? 0 : "TRAP ORDER";
+    return s->hits - s->interrupted == runs && !s->silent ? 0 : "TRAP ORDER";
 }
 #endif

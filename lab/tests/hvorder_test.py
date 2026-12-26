@@ -174,9 +174,9 @@ class Quiet(Board):
         super()._frame(whole)
 
 
-def record():
+def record(silent=0):
     return (struct.pack('<4Q', 7000, BASE + 0x1080, 0x246, PROCESS) + struct.pack('<16Q', *range(0x100, 0x110)) +
-            struct.pack('<4Q', 0xAA, 0xBB, 0xCC, 0xDD) + struct.pack('<IiBBBxi', 1, 5, 0, 3, 2, 4))
+            struct.pack('<4Q', 0xAA, 0xBB, 0xCC, 0xDD) + struct.pack('<IiBBBBi', 1, 5, 0, 3, 2, silent, 4))
 
 
 def run(number, page, copy, why=2, stored=1, linear=0x401000, opens=0, efer=0x500, cs=0x29B, since=0, marks=0, frame=0x7000):
@@ -185,9 +185,9 @@ def run(number, page, copy, why=2, stored=1, linear=0x401000, opens=0, efer=0x50
             struct.pack('<3I', cs, copy, 1) + bytes([why, stored, 3, marks]) + hashlib.sha256(page).digest() + struct.pack('<2Q', opens, since))
 
 
-def trap_told(number, address, frame=0x7000, hot=0):
+def trap_told(number, address, frame=0x7000, hot=0, silent=0):
     """An IpTrapTold of ip_trap.h, field by field."""
-    return struct.pack('<13Q', number, 7, address, frame, 3, hot, 16, 2, 5, 1, 0, 9, 4)
+    return struct.pack('<14Q', number, 7, address, frame, 3, hot, 16, 2, 5, 1, 0, 9, 4, silent)
 
 
 ABSENT, REFUSED = 3, 4
@@ -291,9 +291,14 @@ class HvOrderTest(unittest.TestCase):
         self.assertEqual(board.done[-1], (h.ARM, PROCESS, BASE + 0x1080, 3))
         analyst.do('arm "my calls.exe+0x1000" 0x2000 0')
         self.assertEqual(board.done[-1], (h.ARM, 0x2000, BASE + 0x1000, 0))
+        board.records.append(record(silent=1))
+        del self.lines[:]
+        analyst.do('records')
+        self.assertIn(' silent: it ran without a hit, behind a breakpoint of the program itself or a page fault there', self.lines[0])
         board.records.append(record())
         del self.lines[:]
         analyst.do('records')
+        self.assertNotIn('silent', self.lines[0])
         self.assertIn('at=2.000000', self.lines[0])
         self.assertIn(f'rip={BASE + 0x1080:#x} cr3={PROCESS:#x} cpl=3', self.lines[0])
         self.assertIn('interrupted', self.lines[0])
@@ -398,16 +403,17 @@ class HvOrderTest(unittest.TestCase):
 
     def test_traps(self):
         board = Board()
-        board.traps = [trap_told(64, 0x401000), trap_told(69, 0x402010, frame=0, hot=1)]
+        board.traps = [trap_told(64, 0x401000), trap_told(69, 0x402010, frame=0, hot=1, silent=2)]
         code, out = self.main(board, 'trap --records 3 0x401000', 'trap 0x402010 0', 'traps', 'again 69', 'untrap 64')
         self.assertEqual(code, 0)
         orders = [order for order in board.done if order[0] in (h.TRAP, h.UNTRAP, h.TRAP_AGAIN, h.TRAPS, h.AGAIN)]
         self.assertEqual(orders, [(h.TRAP, 0x401000, 3, 3), (h.TRAP, 0x402010, 0, h.TRAP_RECORDS), (h.TRAPS, 0), (h.TRAPS, 1),
                                   (h.TRAP_AGAIN, 69), (h.UNTRAP, 64)])
         for line in ('trap site=64 id=8', 'trap again site=69 id=8', 'untrap site=64 id=8', 'traps on sites=2',
-                     'trap site=64 id=7 address=0x401000 frame=0x7000 cpl=3 hits=5 interrupted=1 records=2 of 16 visits=9 resumed=4 waits=0',
+                     'trap site=64 id=7 address=0x401000 frame=0x7000 cpl=3 hits=5 interrupted=1 records=2 of 16 visits=9 resumed=4 '
+                     'waits=0 silent=0',
                      'trap site=69 id=7 address=0x402010 frame=none so far cpl=3 hits=5 interrupted=1 records=2 of 16 visits=9 resumed=4 '
-                     'waits=0 paused'):
+                     'waits=0 silent=2 paused: it ran without a hit, behind a breakpoint of the program itself or a page fault there'):
             self.assertIn(line, out)
 
     def test_traps_that_have_ended(self):

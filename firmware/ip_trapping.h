@@ -71,6 +71,18 @@ static void ip_trap_found(IpCpu *c, uint64_t linear, uint64_t frame, BOOLEAN *fl
 }
 
 /* ---- a visit ---- */
+/** The instruction of this site runs without a hit: ip_trap_silent(). The analyst gets a record of it all the same,
+ * one of those that were ordered. */
+static void ip_trap_unseen(IpCpu *c, unsigned which)
+{
+    IpTrapSite *site = &ip_hv->track->traps.page[which / IpTrapEach].site[which % IpTrapEach];
+    uint64_t reg[IpDebugRegisters];
+    if (!ip_trap_record(site)) return;
+    for (unsigned i = 0; i < IpDebugRegisters; ++i) reg[i] = ip_mov_register(c->vmcb, &c->bank, i);
+    ip_hit_record(c, IpTrapFirst + which, reg, 0);
+    if (!c->hit) _InterlockedDecrement(&site->made); /* the ring was full, and `lost` has it */
+    c->hit = 0; /* no hit that could be interrupted */
+}
 /** Exit 400h, with the lock held, before the tracking judges it: a fetch from a frame that it lets run was
  * stopped, so it is a way into A, out of it, or on to another page there.
  * @return 0: it is none; 1: ip_trap_enter() loads the root; 2: the same, and there were too many:
@@ -91,7 +103,14 @@ static int ip_trap_fault(IpCpu *c, const IpTrackFault *f)
         if (ip_guest_walk(c, ip_walk_begin(v, at, &w), &w) == IpWalkDone) other = w.at & ~UINT64_C(0xfff);
         ip_guest_done(c);
     }
-    if (!ip_trap_go(&t->traps, own, f->frame, other, ip_view_watched(v, &c->view) ? f->process : 0, ip_vmcb64(v, 0x570))) return 0;
+    if (own->at) {
+        uint64_t word[IpDebugWords];
+        ip_trap_left(&t->traps, own, at, f->cpl, ip_vmcb64(v, 0x5d8), word, f->cpl ? 0 : ip_guest_stack(c, word));
+    }
+    const uint64_t flags = ip_vmcb64(v, 0x570);
+    if (!ip_trap_go(&t->traps, own, f->frame, other, ip_view_watched(v, &c->view) ? f->process : 0, flags)) return 0;
+    const unsigned silent = ip_trap_silent(&t->traps, own, at, f->cpl, ip_vmcb64(v, 0x5d8), flags);
+    if (silent) ip_trap_unseen(c, silent - 1);
     return own->code[0] && ip_trap_many(own, __rdtsc(), ip_hv->clock.hz) ? 2 : 1;
 }
 /** Pause the pages that this processor has in A: they cost too much, or a hit there makes no progress. Tried again at
@@ -126,7 +145,7 @@ static void ip_trap_note(IpCpu *c, unsigned s, const uint64_t reg[IpDebugRegiste
 {
     if (s >= IpDebugPlain) {
         const long id = c->debug.site[s].id;
-        const unsigned which = ip_trap_hit(&c->trap, s, id);
+        const unsigned which = ip_trap_hit(&c->trap, s, id, ip_vmcb64(c->vmcb, 0x5d8), guest_first);
         IpTrapSite *site = &ip_hv->track->traps.page[which / IpTrapEach].site[which % IpTrapEach];
         if (site->id != id || !ip_trap_record(site)) return;
         ip_hit_record(c, s, reg, guest_first);

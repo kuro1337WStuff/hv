@@ -118,8 +118,12 @@ standard input, one in a line, and the session is kept until its end.
                                counted. The numbers of these sites begin at 64. `traps` shows each: hits=;
                                visits=, how often a processor came into its page; resumed=, visits that began
                                with RF set, behind a hit or an exception of the same instruction; waits=, times
-                               without a register for it: above 0, hits can be missing. They end with the
-                               tracking. A page that a processor comes to 50,000 times in a second is paused,
+                               without a register for it: above 0, hits can be missing; silent=, times that
+                               its instruction ran without a hit, as RF was set when the program came to it.
+                               Each has a record too, one of the N, marked `silent`. The program can have a
+                               breakpoint of its own there, which hides this one, or the page was not present
+                               and that system has brought it: the hypervisor does not know which. They end with
+                               the tracking. A page that a processor comes to 50,000 times in a second is paused,
                                which `traps` says and `records` does not; `again SITE` sets its sites again.
                                No hit, and only the visit is counted: at an instruction that the program comes
                                to inside the page behind a MOV SS or POP SS, or by an IRET that sets RF. Not
@@ -218,8 +222,9 @@ TOLD = ('number end process from to next records kept zero absent refused moved 
 PART_END = ('never', 'done', 'store full', 'list full', 'time over')                         # IpCopyEnd
 WHAT = ('?', 'kept', 'zero', 'absent', 'refused')                                            # IpCopyWhat
 PAGE_LINE = 'address frame entry pages size rights copy changing'.split()                    # page_line()
-TRAPPED = 'number id address frame cpl hot most made hits interrupted waits visits resumed'  # IpTrapTold
+TRAPPED = 'number id address frame cpl hot most made hits interrupted waits visits resumed silent'  # IpTrapTold
 TRAP_ENDED = ('on', 'order', 'tracking ended')                                               # IpTrapOver
+BEHIND = 'it ran without a hit, behind a breakpoint of the program itself or a page fault there'  # `silent`
 UNKNOWN = 2**64 - 1  # `moved`, if the last copy was of something else
 COUNTS = 'session orders damaged listened looks busy'.split()                                # of State,
 BYTES, PACKETS = 'gone bytes begun'.split(), 'shape forged old'.split()  # and behind them, by the kind of the line
@@ -582,7 +587,7 @@ FORMS = {HELLO: (48, 0), RESUME: (48, 0), BYE: (0, 0), STATE: (72, 0), PROCESSOR
          WATCH: (8, 0), UNWATCH: (8, 0), WATCHING: (40, 72), TRACK: (8, 0), UNTRACK: (8, 0), TRACKING: (48 + 8 * len(SEEN), 0),
          CAUGHT: (8, 136), COPY: (PAGE, 0), OPENED: (8, 104), PART: (8 * len(TOLD), 0), FRAMES: (8 * len(TOLD), 0),
          PART_NOW: (8 * len(TOLD), 0), PART_LIST: (0, 40), PART_PAGE: (PAGE, 0), TRAP: (16, 0), UNTRAP: (16, 0),
-         TRAP_AGAIN: (16, 0), TRAPS: (24, 104)}
+         TRAP_AGAIN: (16, 0), TRAPS: (24, 112)}
 
 
 def checked(kind, body):
@@ -605,14 +610,14 @@ def dump(address, data):
         yield f'{address + at:016x}  {row.hex(" "):47}  ' + ''.join(chr(b) if 32 <= b < 127 else '.' for b in row)
 
 
-Hit = collections.namedtuple('Hit', 'tsc rip rflags cr3 reg stack cpu state site cpl id')
+Hit = collections.namedtuple('Hit', 'tsc rip rflags cr3 reg stack cpu state site cpl silent id')
 
 
 def hit(body):
     """An IpDebugRecord, 208 bytes. `count` words of the stack could be read."""
     head = struct.unpack_from('<24Q', body)
-    cpu, state, site, cpl, count, ident = struct.unpack_from('<IiBBBxi', body, 192)
-    return Hit(*head[:4], head[4:20], head[20:20 + count], cpu, state, site, cpl, ident)
+    cpu, state, site, cpl, count, silent, ident = struct.unpack_from('<IiBBBBi', body, 192)
+    return Hit(*head[:4], head[4:20], head[20:20 + count], cpu, state, site, cpl, silent, ident)
 
 
 Run = collections.namedtuple('Run', 'number tsc process linear frame rip cs_base cr0 efer cs copy cpu why stored cpl marks hash opens since')
@@ -672,14 +677,14 @@ Trapped = collections.namedtuple('Trapped', TRAPPED)
 
 
 def trapped(body):
-    """The IpTrapTolds, 104 bytes each, in an answer to TRAPS."""
-    return [Trapped(*struct.unpack_from('<13Q', body, at)) for at in range(24, len(body), 104)]
+    """The IpTrapTolds, 112 bytes each, in an answer to TRAPS."""
+    return [Trapped(*struct.unpack_from('<14Q', body, at)) for at in range(24, len(body), 112)]
 
 
 def trap_line(t):
     return (f'trap site={t.number} id={t.id} address={t.address:#x} frame={f"{t.frame:#x}" if t.frame else "none so far"} cpl={t.cpl} '
             f'hits={t.hits} interrupted={t.interrupted} records={t.made} of {t.most} visits={t.visits} resumed={t.resumed} '
-            f'waits={t.waits}' + (' paused' if t.hot else ''))
+            f'waits={t.waits} silent={t.silent}' + (' paused' if t.hot else '') + (f': {BEHIND}' if t.silent else ''))
 
 
 Page = collections.namedtuple('Page', 'linear frame entry pages copy what rights shift changing')
@@ -819,6 +824,7 @@ def show(kind, body, address=0, since=None, hz=None, window=1):
         r = hit(body[16:])
         when = f' at={(r.tsc - since) / hz:.6f}' if hz else ''
         flags = ''.join(f' {name}' for bit, name in ((1, 'interrupted'), (2, 'guest-first')) if r.state & bit)
+        flags += f' silent: {BEHIND}' if r.silent else ''
         yield (f'record site={r.site} id={r.id} cpu={r.cpu} tsc={r.tsc}{when} rip={r.rip:#x} cr3={r.cr3:#x} cpl={r.cpl} '
                f'rflags={r.rflags:#x} lost={w[0]}{flags}')
         yield '  ' + ' '.join(f'{name}={value:x}' for name, value in zip(GENERAL, r.reg))

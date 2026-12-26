@@ -146,10 +146,12 @@ static int check_hits(void)
     CHECK(!to.site[7].armed && !cpu.place[3]);
 
     /* A hit, an interrupt before its instruction, and the hit again. */
-    CHECK(ip_trap_hit(&cpu, 5, to.site[5].id) == 5 && cpu.hit == 1u << 5);
+    CHECK(ip_trap_hit(&cpu, 5, to.site[5].id, 0x9000, 0) == 5 && cpu.hit == 1u << 5 && cpu.at == 6);
     ip_trap_interrupted(&cpu);
     ip_trap_interrupted(&cpu);
-    CHECK(!cpu.hit && ip_trap_hit(&cpu, 5, to.site[5].id) == 5 && cpu.count[5].hits == 2 && cpu.count[5].interrupted == 1);
+    CHECK(!cpu.hit && !cpu.at); /* it is not in a handler with RF = 1 in its frame: the site hits again */
+    CHECK(ip_trap_hit(&cpu, 5, to.site[5].id, 0x9000, 0) == 5 && cpu.count[5].hits == 2 && cpu.count[5].interrupted == 1);
+    cpu.count[5].silent = 3;
     ip_trap_waits(&cpu, &to, 1 << 6 | 1 << 2);
     CHECK(cpu.count[6].waits == 1 && !cpu.count[5].waits && !cpu.count[4].waits);
 
@@ -172,13 +174,98 @@ static int check_hits(void)
     CHECK(ip_trap_next(&traps, &at, &told) && at == 5 && told.number == 69 && told.address == CODE + 0x1010 && told.made == 2 && told.most == 2);
     ip_trap_add(&traps, &cpu, &told);
     ip_trap_add(&traps, &cpu, &told);
-    CHECK(told.hits == 4 && told.interrupted == 2 && told.waits == 2 && told.visits == 2 && !told.resumed);
+    CHECK(told.hits == 4 && told.interrupted == 2 && told.waits == 2 && told.visits == 2 && !told.resumed && told.silent == 6);
     ++cpu.count[5].id;
     ++cpu.visited[1];
     ip_trap_add(&traps, &cpu, &told);
     CHECK(told.hits == 4 && told.visits == 2);
     at = 7;
     CHECK(!ip_trap_next(&traps, &at, &told));
+    return 0;
+}
+/* ---- the instruction of a site with RF = 1 ---- */
+enum { Stack = 0x9000, Handler = 0x7ff000, Ss0 = 0x5000 };
+/** Out of the page and back to an instruction with these flags. @return as ip_trap_silent(). */
+static unsigned back(IpTrapCpu *c, uint64_t linear, uint64_t stack, uint64_t flags)
+{
+    ip_trap_leave(c);
+    if (!ip_trap_go(&traps, c, A, 0, Process, flags)) return 99;
+    return ip_trap_silent(&traps, c, linear, 3, stack, flags);
+}
+/** The first fetch of a handler, whose frame has this address and these flags. */
+static void handler(IpTrapCpu *c, int error, uint64_t rip, uint64_t flags)
+{
+    const uint64_t frame[5] = {6, rip, 0x33, flags, c->stack};
+    ip_trap_left(&traps, c, Handler, 0, Ss0, frame + !error, IpDebugWords);
+}
+static int check_silent(void)
+{
+    static IpTrapCpu other;
+    anew();
+    memset(&other, 0, sizeof other);
+    CHECK(!arm(CODE, 3, 1));
+    IpTrapSite *site = &traps.page[0].site[0];
+    traps.page[0].frame = A;
+    cpu.place[0] = 1;
+    /* Behind a breakpoint of its own, or a #PF of the fetch: nobody has seen it, and it runs now. */
+    CHECK(!back(&cpu, CODE, Stack, 0) && !back(&cpu, CODE + 4, Stack, Rf) && !cpu.at);
+    CHECK(back(&cpu, CODE, Stack, Rf) == 1 && cpu.at == 1 && cpu.count[0].silent == 1);
+    CHECK(!ip_trap_go(&traps, &cpu, A, 0, Process, Rf) && !ip_trap_silent(&traps, &cpu, CODE, 3, Stack, Rf)); /* no visit */
+    CHECK(back(&cpu, CODE, Stack, Rf) == 1 && !ip_trap_silent(&traps, &cpu, CODE, 0, Stack, Rf)); /* another CPL */
+    /* The instruction of a hit has raised an exception: the way back is the same run. Once, and also elsewhere. */
+    for (int error = 0; error < 2; ++error) {
+        IpTrapCpu *c = error ? &cpu : &other;
+        (void)ip_trap_hit(&cpu, 4, site->id, Stack, 0);
+        handler(&cpu, error, CODE, Rf | 0x202);
+        CHECK(!cpu.at && !back(c, CODE, Stack, Rf) && back(c, CODE, Stack, Rf) == 1);
+    }
+    /* so does the way back of a silent one */
+    handler(&cpu, 1, CODE, Rf);
+    CHECK(!back(&cpu, CODE, Stack, Rf));
+    /* The guest gets a #DB at the same address: RF = 0 in its frame, and its handler sets it. */
+    (void)ip_trap_hit(&cpu, 4, site->id, Stack, 1);
+    handler(&cpu, 0, CODE, 0x202);
+    CHECK(!back(&cpu, CODE, Stack, Rf));
+    /* No exception of this instruction: it has run; or a SYSCALL, with words of the program; or a page at CPL 3. */
+    static const uint64_t forged[IpDebugWords] = {CODE, 0x33, Rf, Stack};
+    (void)ip_trap_hit(&cpu, 4, site->id, Stack, 0);
+    handler(&cpu, 0, CODE + 7, Rf);
+    CHECK(!cpu.at && !site->open[0] && !site->open[1] && !site->open[2] && !site->open[3]);
+    (void)ip_trap_hit(&cpu, 4, site->id, Stack, 0);
+    handler(&cpu, 0, CODE, 0x202); /* an interrupt before the next hit of a loop */
+    (void)ip_trap_hit(&cpu, 4, site->id, Stack, 0);
+    ip_trap_left(&traps, &cpu, Handler, 0, Stack, forged, IpDebugWords);
+    (void)ip_trap_hit(&cpu, 4, site->id, Stack, 0);
+    ip_trap_left(&traps, &cpu, Handler, 3, Ss0, forged, IpDebugWords);
+    (void)ip_trap_hit(&cpu, 4, site->id, Stack, 0);
+    ip_trap_left(&traps, &cpu, Handler, 0, Ss0, forged, 2); /* a stack that cannot be read */
+    CHECK(!cpu.at && back(&cpu, CODE, Stack, Rf) == 1);
+    /* its second page: the instruction is still to run */
+    ip_trap_left(&traps, &cpu, CODE, 3, Stack, forged, 0);
+    CHECK(cpu.at == 1);
+    /* a place that is free again is taken before that of a thread that is still away */
+    for (unsigned n = 0; n < IpTrapOpen; ++n) {
+        (void)ip_trap_hit(&cpu, 4, site->id, Stack + 0x100 * n, 0);
+        handler(&cpu, 1, CODE, Rf);
+    }
+    for (unsigned n = 0; n < IpTrapOpen; ++n) {
+        CHECK(!back(&cpu, CODE, Stack + 0x100, Rf));
+        (void)ip_trap_hit(&cpu, 4, site->id, Stack + 0x100, 0);
+        handler(&cpu, 1, CODE, Rf);
+    }
+    for (unsigned n = 0; n < IpTrapOpen; ++n) CHECK(!back(&cpu, CODE, Stack + 0x100 * n, Rf));
+    /* more threads than places: the first is forgotten */
+    for (unsigned n = 0; n <= IpTrapOpen; ++n) {
+        (void)ip_trap_hit(&cpu, 4, site->id, Stack + 0x100 * n, 0);
+        handler(&cpu, 1, CODE, Rf);
+    }
+    CHECK(!back(&cpu, CODE, Stack + 0x100 * IpTrapOpen, Rf) && back(&cpu, CODE, Stack, Rf) == 1);
+    /* another site in the place of this one knows nothing of it */
+    (void)ip_trap_hit(&cpu, 4, site->id, Stack, 0);
+    CHECK(ip_trap_end(&traps, &list, IpTrapOverTrack) == 1 && !arm(CODE, 3, 1));
+    traps.page[0].frame = A;
+    handler(&cpu, 1, CODE, Rf);
+    CHECK(!cpu.at && back(&cpu, CODE, Stack, Rf) == 1 && cpu.count[0].silent == 1);
     return 0;
 }
 static int check_many(void)
@@ -346,7 +433,8 @@ static int check_gate(void)
 
 int main(void)
 {
-    if (check_arm() || check_frames() || check_visits() || check_hits() || check_many() || check_roots() || check_gate()) return 1;
+    if (check_arm() || check_frames() || check_visits() || check_hits() || check_silent() || check_many() || check_roots() || check_gate())
+        return 1;
     puts("ip_trap: all checks passed");
     return 0;
 }

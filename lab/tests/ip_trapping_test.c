@@ -130,10 +130,20 @@ static IpWalkStep ip_guest_walk(IpCpu *c, IpWalkStep next, IpWalk *w)
         next = ip_guest_word(c, ip_walk_slot(w) & ~UINT64_C(7), &word) ? ip_walk_step(c->vmcb, w, word) : IpWalkNo;
     return next;
 }
+static uint64_t top_words[IpDebugWords]; /* the top of the guest's stack */
+static unsigned ip_guest_stack(IpCpu *c, uint64_t word[IpDebugWords])
+{
+    (void)c;
+    wrong += !held;
+    memcpy(word, top_words, sizeof top_words);
+    return IpDebugWords;
+}
+static unsigned last_site;
 static void ip_hit_record(IpCpu *c, unsigned site, const uint64_t reg[IpDebugRegisters], int guest_first)
 {
     static IpDebugRecord record;
-    (void)site; (void)reg; (void)guest_first;
+    (void)reg; (void)guest_first;
+    last_site = site;
     c->hit = full ? 0 : &record;
     recorded += !full;
 }
@@ -419,9 +429,46 @@ static int check_note(void)
     return 0;
 }
 
+/** The program comes to the instruction of the site with RF = 1. */
+static int comes(void)
+{
+    one.vmcb[0x4cb] = 3;
+    put(&one, 0x5d8, 0x9000);
+    put(&one, 0x570, 0x10202);
+    return fetch(&one, frame_of(0), LINEAR + 0x10) && !enter(&one, 1) && one.trap.code[0] == frame_of(0);
+}
+/** And goes on in the other page, at this level and with this stack. */
+static int goes(uint8_t cpl, uint64_t stack)
+{
+    one.vmcb[0x4cb] = cpl;
+    put(&one, 0x5d8, stack);
+    put(&one, 0x570, 0x2);
+    return fetch(&one, frame_of(1), LINEAR + 0x1000) && !enter(&one, 1) && !one.trap.code[0];
+}
+static int check_silent(void)
+{
+    const IpTrapSite *site = &store.traps.page[0].site[0];
+    const IpTrapCount *n = &one.trap.count[0];
+    CHECK(offsetof(IpDebugRecord, silent) == 203 && sizeof(IpDebugRecord) == 208); /* hit() of lab/hvorder.py */
+    OK(visiting());
+    CHECK(fetch(&one, frame_of(1), LINEAR + 0x1000)); /* it has not run: the tracking's */
+    two.vmcb[0x05c] = 3;
+    CHECK(!enter(&one, 1) && !enter(&two, 1) && goes(3, 0x9000));
+    full = 1;
+    CHECK(comes() && n->silent == 1 && !recorded && !site->made);
+    full = 0;
+    CHECK(goes(3, 0x9000) && comes() && n->silent == 2 && recorded == 1 && last_site == 0x40 && site->made == 1 && !one.hit);
+    CHECK(goes(3, 0x9000) && comes() && n->silent == 3 && recorded == 1); /* one record was ordered */
+    /* Now its instruction raises a #PF, and the way back is the same run. */
+    memcpy(top_words, ((uint64_t[IpDebugWords]){6, LINEAR + 0x10, 0x33, 0x10202}), sizeof top_words);
+    CHECK(goes(0, 0x5000) && comes() && n->silent == 3 && !n->hits && one.trap.resumed[0] == 4);
+    CHECK(goes(3, 0x9000) && comes() && n->silent == 4 && !wrong);
+    return 0;
+}
+
 int main(void)
 {
-    if (check_visit() || check_moved() || check_hot() || check_orders() || check_note()) return 1;
+    if (check_visit() || check_moved() || check_hot() || check_orders() || check_note() || check_silent()) return 1;
     puts("ip_trapping: all checks passed");
     return 0;
 }
