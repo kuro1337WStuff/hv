@@ -8,6 +8,16 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[583 · The delivery fixture with 2, 8 and 24 processors](trials/583.md) — `feature/many-processors` at `c8bea09b`.** With a test guest that repeats a lost STARTUP. No start needed it here. Three boots as declared.
+
+**[586 · A repeated STARTUP starts a processor, with 32 of them](trials/586.md) — `feature/many-processors` at `c8bea09b`.** Nothing declared. One of 93 starts got a third STARTUP and came.
+
+**[582 · A test guest that repeats a lost STARTUP: two of five boots had the wrong processors](trials/582.md) — `feature/many-processors` at `c8bea09b`.** Nothing declared. Two series had changed each other's settings.
+
+**[581 · Windows above the plain image with 8, 16 and 24 processors](trials/581.md) — `main` at `babfb7ec`.** Nothing declared. Six sessions, three of them without the hypervisor, all to their end.
+
+**[580 · The in-place images with 16, 24 and 32 processors](trials/580.md) — images of trials 537, 552 and 556, and the smallest fixture.** Nothing declared. Twelve of thirteen boots good. With 32 a processor did not start again, and the delivery fixture stopped.
+
 **[569 · Code that the disk writes into a program, tracked in Windows](trials/569.md) — `feature/track-device` at `aa5508f8`.** Every content of a page that the disk or a processor rewrites arrives byte for byte. Both boots as declared.
 
 **[573 · The look program asks what the loader asks about the IOMMU](trials/573.md) — `feature/own-iommu-start` at `6fac2874`.** The lines of trial 558 again. As declared.
