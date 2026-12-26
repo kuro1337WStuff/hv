@@ -210,13 +210,11 @@ static inline const char *ip_pci_mcfg(const uint8_t *table, uint32_t len, IpPciH
 static inline uint64_t ip_pci_page(const IpPciHide *h, uint32_t at) { return h->memory + ((uint64_t)at << 12); }
 
 /** Is anything hidden? If not, no access of the guest is looked at. */
-static inline int ip_pci_hides(const IpPciHide *h)
-{
 #if HV_IP_IOMMU || HV_IP_LOOK
-    if (h->unit) return 1;
+static inline int ip_pci_hides(const IpPciHide *h) { return h->unit || h->devices; }
+#else
+#define ip_pci_hides(h) ((h)->devices) /* a function here changes the bytes of the other images */
 #endif
-    return h->devices != 0;
-}
 /** Is the function at this place hidden? */
 static inline int ip_pci_hidden(const IpPciHide *h, uint32_t at)
 {
