@@ -157,6 +157,9 @@ static inline void ip_iommu_set(const IpIommu *u, uint32_t at, uint64_t value, u
  * come behind the first check. Such a write may even be under way when the start is over, for the commands
  * promise an end only of those transfers that used what they invalidate (p. 139). One that comes later than
  * the second check is not seen here.
+ * The procedure of p. 121 also names the registers of the SMI filter. They are left alone: SmiFEn is written as
+ * 0, and with that an SMI from any source is delivered (pp. 55, 220). Only the firmware knows the right sources
+ * (p. 56), so a unit where it has set SmiFEn is not taken: IOMMU CONTROL of ip_iommu_idle().
  * The caller holds the firmware off the unit: its registers are closed to the guest, and the processors are
  * taken over.
  * @param u         written whole.
