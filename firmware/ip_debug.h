@@ -49,11 +49,12 @@
 #include "ip_exit.h"
 
 enum {
+#if HV_TRAPS /* one more name changes the order in which cl lays out the constants of other images */
     IpDebugPlain = 4,            /**< for ip_debug_arm(): as many as there are registers */
-#if HV_TRAPS
     IpDebugSites = IpDebugPlain + 4, /**< and behind them those of the page that a processor is in: ip_trap.h */
 #else
-    IpDebugSites = IpDebugPlain,
+#define IpDebugPlain IpDebugSites
+    IpDebugSites = 4,            /**< as many as there are registers */
 #endif
     IpDebugRegisters = 16,       /**< general registers in a record, by their number */
     IpDebugWords = 4,            /**< of the stack in a record */
