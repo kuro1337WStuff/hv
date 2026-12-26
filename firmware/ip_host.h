@@ -931,6 +931,7 @@ static uint64_t ip_answer(const IpCpu *c, uint64_t what)
     case IpAskShut: return hv->unit.demand.closed[0].start;
     case IpAskShutFaults: ip_unit_events(&ip_hv->unit); return hv->unit.faults;
     case IpAskUnit: return hv->unit.demand.registers;
+    case IpAskUnitOthers: ip_unit_events(&ip_hv->unit); return hv->unit.others;
 #endif
     default: return 0;
     }

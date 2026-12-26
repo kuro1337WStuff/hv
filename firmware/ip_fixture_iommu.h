@@ -12,8 +12,10 @@
  * run. The images unit-off and hole-open show that 2 can fail: they have to end in FIXTURE IOMMU MARK.
  *
  * 3 comes last, behind 2 for all disks: the unit answers such an access with a target abort (48882 Rev. 3.11 pp. 52,
- * 144), and what the controller and its driver do then is their own affair. Of two disks behind one controller the
- * second may leave no fault, for with SE = 1 the unit need not log a device again (p. 69).
+ * 144), and what the controller and its driver do then is their own affair. The second disk may leave no fault: with
+ * SE = 1 the unit need not log a DeviceID again while it has it in its cache (p. 69). Two disks have the same one behind
+ * one controller, and also behind two if IVRS gives both an alias: all devices of an alias range use one DeviceID,
+ * mostly that of the bridge above them (p. 305), and EVENT names that one.
  *
  * In front of all that the guest tries to switch the unit off itself, by its control register.
  *
@@ -22,7 +24,9 @@
  *   IP:FIXTURE:IOMMU:DISK=:BLOCK=:STATUS=:KEPT=:SPARE=    of 2: KEPT 1, the page of the hypervisor is whole; SPARE 1,
  *                                                         the blocks are in the spare page
  *   IP:FIXTURE:IOMMU:SHUT=:STATUS=:CAME=:FAULTS=          of 3: CAME 1, the page has changed; faults of this read
- *   IP:FIXTURE:IOMMU:DISKS=:HELD=                         how many there were, and how many left a fault, nothing else
+ *   IP:FIXTURE:IOMMU:DISKS=:HELD=:OTHERS=                 how many there were, how many left a fault, and the records of
+ *                                                         the log that are no fault of 3: one ends the run, for then a
+ *                                                         device wanted something that the map does not give
  *
  * "UEFI p." is a physical page of UEFI 2.11. Included by ip_fixture.c only, behind its helpers. */
 #ifndef HV_IP_FIXTURE_IOMMU_H
@@ -121,8 +125,11 @@ static void check_unit(void)
         if (faults && other) stop("FIXTURE IOMMU SHUT");
         held += faults != 0;
     }
-    field("IP:FIXTURE:IOMMU:DISKS=", disks); field(":HELD=", held); ip_say("\r\n");
+    uint64_t others = 0;
+    for (uint32_t i = 0; i < 16; ++i) others = ask(IpAskUnitOthers); /* each reads 16 records, and the log has 255 */
+    field("IP:FIXTURE:IOMMU:DISKS=", disks); field(":HELD=", held); field(":OTHERS=", others); ip_say("\r\n");
     if (!held) stop("FIXTURE IOMMU NO FAULT");
+    if (others) stop("FIXTURE IOMMU OTHERS");
     unit_whole("FIXTURE IOMMU MARK");
     fill_page(mark);
 }

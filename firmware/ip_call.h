@@ -77,6 +77,7 @@ typedef enum {
     IpAskShut,       /**< a page of ordinary memory that no device reaches, */
     IpAskShutFaults, /**< and how often one has tried so far: the unit's log is read for the answer */
     IpAskUnit,       /**< where the unit's registers are */
+    IpAskUnitOthers, /**< records of the unit's log that are no fault of IpAskShut; the log is read for this too */
     IpAskCount
 #else
     IpAskCount = IpAskBack + IpBackCount

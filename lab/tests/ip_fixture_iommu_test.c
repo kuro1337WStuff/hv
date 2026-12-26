@@ -22,6 +22,7 @@ static int failures;
 static __declspec(align(4096)) uint8_t own_page[0x1000], spare_page[0x1000], shut_page[0x1000], unit_page[0x1000];
 static int unit_open, own_wrong;       /* devices reach own_page; it was written by somebody else */
 static uint32_t faults_now, faults_coming, coming_after; /* the log gets the second behind so many questions */
+static uint32_t others_now, others_after; /* records of another kind, found by the question behind so many */
 static char text_said[8192], stopped[64];
 static jmp_buf out;
 uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
@@ -47,6 +48,7 @@ uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
         else { faults_now += faults_coming; faults_coming = 0; }
         return faults_now;
     case IpAskUnit: return (uint64_t)unit_page;
+    case IpAskUnitOthers: return others_after ? --others_after, 0 : others_now;
     default: CHECK(!"no other question"); return 0;
     }
 }
@@ -167,7 +169,7 @@ static void anew(UINTN count)
     memset(unit_page, 0xff, sizeof unit_page);
     unit_open = own_wrong = store_arrives = 0;
     faults_now = 3; /* some from before: only new ones count */
-    faults_coming = coming_after = 0;
+    faults_coming = coming_after = others_now = others_after = 0;
     list_says = EFI_SUCCESS;
 }
 /** @return the name of the stop, "" for none. */
@@ -190,7 +192,8 @@ int main(void)
     firmware.SetWatchdogTimer = watchdog;
 
     anew(2); ENDS("");
-    CHECK(strstr(text_said, "IP:FIXTURE:IOMMU:DISKS=0000000000000002:HELD=0000000000000002\r\n") && stores == 1 && timers == 2 && !lists);
+    CHECK(strstr(text_said, "IP:FIXTURE:IOMMU:DISKS=0000000000000002:HELD=0000000000000002:OTHERS=0000000000000000\r\n") &&
+          stores == 1 && timers == 2 && !lists);
     for (uint32_t i = 0; i < 0x1000; i += 8) /* check_block_again() finds what check_block() has left */
         if (ip_le64(spare_page + i) != pattern((uint64_t)spare_page + i)) { CHECK(!"the pattern is back"); break; }
 
@@ -212,6 +215,11 @@ int main(void)
     anew(1); drive[0].shut_open = 1; ENDS("FIXTURE IOMMU SHUT");
     anew(1); coming_after = 50; ENDS("");
     anew(1); coming_after = 1000000; ENDS("FIXTURE IOMMU NO FAULT"); /* the wait has an end */
+
+    /* The log has something else: also where it is the last of a full log, which takes 16 questions to read. */
+    anew(1); others_now = 1; ENDS("FIXTURE IOMMU OTHERS");
+    CHECK(strstr(text_said, ":OTHERS=0000000000000001\r\n"));
+    anew(1); others_now = 1; others_after = 15; ENDS("FIXTURE IOMMU OTHERS");
 
     anew(1); drive[0].way = Nothing; ENDS("FIXTURE IOMMU SPARE");
     anew(1); drive[0].way = Refuses; ENDS("FIXTURE IOMMU SPARE");
