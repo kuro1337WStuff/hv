@@ -68,6 +68,9 @@ static inline void ip_track_roots(const IpMap *map, const IpView *view, const Ip
 static inline void ip_track_deny(const IpMap *map, const IpView *view, IpTrack *t, BOOLEAN *flush)
 {
     ip_track_follow(map, view, map->root, view->table[0], 39, 1);
+#if HV_TRAPS
+    ++t->traps.epoch;
+#endif
     ++t->takes;
     *flush = TRUE;
 }
@@ -157,6 +160,10 @@ static inline const char *ip_track_put(IpMap *map, const IpView *view, IpTrack *
         from = (*leaf & STOCK_NPT_FRAME) | 0x25 | (state == IpTrackRun ? 0 : 0x42);
     } else if (frame == view->top[0] || frame == view->top[1]) from |= 0x42;
     if (state == IpTrackNot || state == IpTrackWritten) from |= STOCK_NPT_NX;
+#if HV_TRAPS
+    if (ip_trap_has(&t->traps, frame)) from |= STOCK_NPT_NX; /* it runs in A only: ip_trap_map.h */
+    ++t->traps.epoch;
+#endif
     if (stock_npt_edit_narrows(*leaf, from)) taken = TRUE;
     *(volatile UINT64 *)leaf = from;
     if (taken) { ++t->takes; *flush = TRUE; }
@@ -184,6 +191,9 @@ static inline void ip_track_end(IpMap *map, const IpView *view, IpTrack *t, IpTr
     ip_track_drop(map, view, t, map->root, view->table[0], 39);
     ip_view_sync(map, view);
     ip_track_finish(t, over);
+#if HV_TRAPS
+    ++t->traps.epoch;
+#endif
     ++t->takes;
     *flush = TRUE;
 }

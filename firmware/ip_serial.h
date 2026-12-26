@@ -17,7 +17,7 @@
  * Host test: lab/tests/ip_serial_test.c, for the looks and that pause.
  *
  * Reasons why an order is refused, beside those of ip_order.h, ip_debug.h, ip_view.h, ip_watch(),
- * ip_track_order(), ip_copy_process() and ip_copy_frames():
+ * ip_track_order(), ip_trap_order(), ip_copy_process() and ip_copy_frames():
  *   ORDER PROCESSOR         there is no processor with this number
  *   PROCESSOR NOT IN GUEST  it has not started, or it is about to start anew
  *   SITE NUMBER, SITE NOT ARMED, SITE NO DECODE
@@ -196,14 +196,14 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
         const IpDebugSite want = {.process = first, .address = o->word[1], .cpl = (uint8_t)(level > 3 ? 4 : level),
                                   .view = (o->word[2] & IpSerialView) != 0};
         uint64_t site[2] = {first, 0};
-        if (!arms && first >= IpDebugSites) { why = "SITE NUMBER"; break; }
+        if (!arms && first >= IpDebugPlain) { why = "SITE NUMBER"; break; }
         why = ip_site_change(c, arms ? &want : 0, o->kind == IpSerialAgain, site);
         ip_answer_word(a, site[0]);
         ip_answer_word(a, site[1]);
         break;
     }
     case IpSerialSite: {
-        if (first >= IpDebugSites) { why = "SITE NUMBER"; break; }
+        if (first >= IpDebugPlain) { why = "SITE NUMBER"; break; }
         const IpDebugSite *site = &hv->sites.site[first];
         ip_answer_word(a, site->down);
         ip_answer_word(a, (uint64_t)site->id);
@@ -226,7 +226,7 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
     case IpSerialRecord: {
         IpDebugRecord record;
         uint64_t down = 0;
-        for (unsigned i = 0; i < IpDebugSites; ++i) down |= (uint64_t)hv->sites.site[i].down << 8 * i;
+        for (unsigned i = 0; i < IpDebugPlain; ++i) down |= (uint64_t)hv->sites.site[i].down << 8 * i;
         ip_answer_word(a, (uint64_t)hv->hits.lost);
         ip_answer_word(a, down);
         if (!ip_debug_take(&hv->hits, &record)) break;
@@ -300,6 +300,32 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
             ++at;
         }
         ip_serial_put(next, p ? at : 0, 8);
+        ip_map_done(0);
+        break;
+    }
+    case IpSerialTrap:
+    case IpSerialUntrap:
+    case IpSerialTrapAgain: {
+        uint64_t site[2] = {0, 0};
+        why = ip_trap_order(c, o->kind == IpSerialTrap ? IpTrapArm : o->kind == IpSerialUntrap ? IpTrapDisarm : IpTrapAgain,
+                            first, (unsigned)(o->word[1] > 3 ? 4 : o->word[1]), o->word[2], site);
+        ip_answer_word(a, site[0]);
+        ip_answer_word(a, site[1]);
+        break;
+    }
+    case IpSerialTraps: {
+        if (!ip_map_take(c, 1)) return;
+        uint8_t *next = ip_answer_room(a, 8), *to;
+        uint64_t which = first;
+        IpTrapTold told;
+        int more;
+        ip_answer_word(a, t->traps.over);
+        ip_answer_word(a, t->traps.gone);
+        while ((more = ip_trap_tell(&which, &told)) != 0 && (to = ip_answer_room(a, sizeof told)) != 0) {
+            __movsb(to, (const unsigned char *)&told, sizeof told);
+            ++which;
+        }
+        ip_serial_put(next, more ? which : 0, 8);
         ip_map_done(0);
         break;
     }

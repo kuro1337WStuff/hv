@@ -742,10 +742,31 @@
 #if HV_IP_COPY && !HV_WIRE
 #error hv_config.h: HV_IP_COPY needs HV_WIRE = 1, as every image with a copy has HV_SITES
 #endif
+/** The in-place hypervisor with page traps (ip_trap.h), beneath the guest of ip_fixture_trap.h, whose
+ * processors run through more sites than there are registers. 1: as it is. The negatives, each with the stop
+ * that it has to end in:
+ *   2  trap-late  the registers of a page are loaded one exit too late: TRAP MISSED
+ *   3  trap-kept  whatever runs in W runs in the root of a trap too, so nobody leaves it: TRAP NOT LEFT */
+#ifndef HV_IP_TRAP
+#define HV_IP_TRAP 0
+#endif
+#if HV_IP_TRAP < 0 || HV_IP_TRAP > 3
+#error hv_config.h: HV_IP_TRAP is 0 to 3
+#endif
+#if HV_IP_TRAP && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
+                   HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
+                   HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY)
+#error hv_config.h: HV_IP_TRAP is built with HV_INPLACE = 1 and no other variant
+#endif
+#if HV_IP_TRAP && !HV_WIRE
+#error hv_config.h: HV_IP_TRAP needs HV_WIRE = 1, as every image with a trap has HV_SITES
+#endif
 /** The second root is in the image: somebody can begin a watch. Each such image has HV_SITES. */
-#define HV_VIEWS (HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_ORDERS)
+#define HV_VIEWS (HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || HV_ORDERS)
 /** So is the tracking of written pages (ip_tracking.h). Each such image has HV_VIEWS. */
-#define HV_TRACKS (HV_IP_TRACK || HV_IP_COPY || HV_ORDERS)
+#define HV_TRACKS (HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || HV_ORDERS)
+/** And page traps (ip_trapping.h). Each such image has HV_TRACKS. */
+#define HV_TRAPS (HV_IP_TRAP || HV_ORDERS)
 /** And the copy of a process (ip_copying.h). Each such image has HV_TRACKS. */
 #define HV_COPIES (HV_IP_COPY || HV_ORDERS)
 
@@ -759,7 +780,7 @@
 #endif
 #if HV_IP_COST && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                    HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
-                   HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY)
+                   HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP)
 #error hv_config.h: HV_IP_COST is built with HV_INPLACE = 1 and no other variant
 #endif
 
@@ -781,7 +802,7 @@
 #endif
 #if HV_IP_NET && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                   HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
-                  HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_COST)
+                  HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || HV_IP_COST)
 #error hv_config.h: HV_IP_NET is built with HV_INPLACE = 1 and no other variant
 #endif
 /** The in-place hypervisor that closes everything around a PCI device of its own, not only its pages
@@ -840,8 +861,8 @@
 #endif
 #if HV_IP_PORT_ID && (HV_IP_LINK != 1 || HV_IP_HIDE_CLASS || HV_IP_LINK_SHARED || HV_IP_LINK_START || HV_FAULT_IP || \
                       HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_STARVE || \
-                      HV_IP_BREAKPOINT || HV_IP_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_COST || \
-                      HV_IP_NET)
+                      HV_IP_BREAKPOINT || HV_IP_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || \
+                      HV_IP_COST || HV_IP_NET)
 #error hv_config.h: HV_IP_PORT_ID is built with HV_IP_LINK = 1 and nothing that is for the bench
 #endif
 /** 1 in packets-card alone: the chip that takes the orders is hidden, but nothing closes it (HV_IP_LINK = 0), so
@@ -995,7 +1016,8 @@ enum {
  * C9h the same beneath its fixture, CAh and CBh the negatives (HV_IP_ORDERS 1 to 4); CCh the one
  * with a second nested root, CDh to CFh and C2h its negatives (HV_IP_VIEW 1 to 5); B9h the one that
  * copies written pages, BAh to BCh and 9Fh its negatives (HV_IP_TRACK 1 to 5); B6h the one that copies a
- * process, B7h and B8h its negatives (HV_IP_COPY 1 to 3);
+ * process, B7h and B8h its negatives (HV_IP_COPY 1 to 3); 89h the one with page traps, 8Ah and 8Bh its
+ * negatives (HV_IP_TRAP 1 to 3);
  * C0h the program for the network port alone, C1h and BFh its negatives (HV_IP_NET 1 to 3);
  * A3h the in-place hypervisor that closes everything around its device, A4h the same beneath its
  * fixture, A5h to A9h the negatives and AAh to ADh the guests that do what is forbidden
@@ -1087,6 +1109,8 @@ enum {
 #define HV_CFG_FIXTURE (0xb8 + HV_IP_TRACK)
 #elif HV_IP_COPY
 #define HV_CFG_FIXTURE (0xb5 + HV_IP_COPY)
+#elif HV_IP_TRAP
+#define HV_CFG_FIXTURE (0x88 + HV_IP_TRAP)
 #elif HV_IP_NET == 3
 #define HV_CFG_FIXTURE 0xbf
 #elif HV_IP_NET

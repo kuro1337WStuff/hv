@@ -22,6 +22,11 @@ static void ip_map_give(int changed);
 static const char *ip_done(IpCpu *c, uint64_t next);
 static const char *ip_resume(IpCpu *c);
 static const char *ip_refuse_msr(IpCpu *c, uint32_t msr, int write, uint64_t value);
+#if HV_TRAPS
+/* ip_trapping.h */
+static void ip_trap_note(IpCpu *c, unsigned s, const uint64_t reg[IpDebugRegisters], int guest_first);
+static void ip_trap_hot(IpCpu *c, const char *why);
+#endif
 
 /* ---- the registers ---- */
 /** The MSR of DRn_ADDR_MASK (p. 1227). */
@@ -45,6 +50,9 @@ static void ip_hit_interrupted(IpCpu *c)
     ip_debug_again(&c->debug);
     if (c->hit) ip_debug_mark(c->hit, c->hit_state);
     c->hit = 0;
+#if HV_TRAPS
+    ip_trap_interrupted(&c->trap);
+#endif
 }
 
 /** Before every VMRUN, behind the gate of the map and everything that writes EVENTINJ. The list
@@ -61,6 +69,15 @@ static const char *ip_breakpoint_enter(IpCpu *c)
 #if HV_VIEWS
     d->in = c->view.in;
 #endif
+#if HV_TRAPS
+    const uint32_t pages = c->trap.code[0] ? c->trap.moves : 0;
+#if HV_IP_TRAP == 2 /* trap-late: the registers of a page come with the entry behind the one into it */
+    d->pages = pages == c->trap.late ? pages : d->pages_were;
+    c->trap.late = pages;
+#else
+    d->pages = pages;
+#endif
+#endif
     if (ip_debug_stale(d, hv->sites.number, ip_vmcb64(v, 0x560))) {
         if (d->number != hv->sites.number) { /* not at each change of the view */
             uint32_t r[4];
@@ -68,7 +85,13 @@ static const char *ip_breakpoint_enter(IpCpu *c)
             c->masks = (uint8_t)(r[2] >> 26 & 1); /* p. 874 */
         }
         ip_debug_registers(c, &real);
+#if HV_TRAPS
+        IpDebugList list;
+        ip_trap_list(&hv->track->traps, &c->trap, &hv->sites, &list);
+        ip_trap_waits(&c->trap, &list, ip_debug_load(d, &list, ip_vmcb64(v, 0x560), &real));
+#else
         (void)ip_debug_load(d, &hv->sites, ip_vmcb64(v, 0x560), &real);
+#endif
         ip_debug_put(c, &real);
     }
     if (ip_debug_entry(v, d)) ip_hit_interrupted(c);
@@ -234,7 +257,11 @@ static void ip_hit_record(IpCpu *c, unsigned site, const uint64_t reg[IpDebugReg
     __movsq(r->reg, reg, IpDebugRegisters); /* no loop: the compiler makes a call of memcpy of it */
     r->cpu = c->index;
     r->id = c->debug.site[site].id;
+#if HV_TRAPS
+    r->site = (uint8_t)(site < IpDebugPlain ? site : IpTrapFirst + c->trap.place[site - IpDebugPlain] - 1u);
+#else
     r->site = (uint8_t)site;
+#endif
     r->cpl = v[0x4cb];
     r->words = (uint8_t)ip_guest_stack(c, r->stack);
     c->hit_state = ip_debug_whole(r, number, guest_first ? IpDebugGuestFirst : 0);
@@ -250,12 +277,20 @@ static const char *ip_exit_breakpoint(IpCpu *c)
     const unsigned many = ip_debug_count(d, whose);
     for (unsigned i = 0; i < IpDebugRegisters; ++i) reg[i] = ip_mov_register(v, &c->bank, i);
     c->hit = 0;
+#if HV_TRAPS
+    c->trap.hit = 0;
+    for (unsigned s = 0; s < IpDebugSites; ++s) if (whose.mine >> s & 1) ip_trap_note(c, s, reg, whose.guest);
+#else
     for (unsigned s = 0; s < IpDebugSites; ++s) if (whose.mine >> s & 1) ip_hit_record(c, s, reg, whose.guest);
+#endif
     if (whose.guest) {
         /* What EXITINTINFO may hold is not put back: the frame of this #DB is the one that the
          * processor would have written. */
         ip_debug_give(v, d);
         c->hit = 0;
+#if HV_TRAPS
+        c->trap.hit = 0;
+#endif
         return 0;
     }
     if (__readmsr(0x1d9) != c->debugctl) __writemsr(0x1d9, c->debugctl);
@@ -263,8 +298,20 @@ static const char *ip_exit_breakpoint(IpCpu *c)
 #if HV_IP_BREAKPOINT == 2 /* dbg-hit-norf */
     ip_vmcb_put64(v, 0x570, ip_vmcb64(v, 0x570) & ~IP_FLAG_RF);
 #endif
+#if HV_TRAPS
+    /* The sites behind IpDebugPlain are not in the list: their page is paused as a whole. */
+    const unsigned all = whose.mine | whose.foreign, plain = (1u << IpDebugPlain) - 1;
+    const int same = ip_debug_same(d, ip_vmcb64(v, 0x578), reg);
+    if (all & ~plain) {
+        if (same) ip_trap_hot(c, "BREAKPOINT REPEATED");
+        else if (ip_trap_many(&c->trap, __rdtsc(), ip_hv->clock.hz)) ip_trap_hot(c, "TRAP HOT");
+    }
+    if (same && (all & plain)) ip_site_down(c, all & plain, IpDebugDownRepeated);
+    else if (many & plain) ip_site_down(c, many & plain, IpDebugDownForeign);
+#else
     if (ip_debug_same(d, ip_vmcb64(v, 0x578), reg)) ip_site_down(c, whose.mine | whose.foreign, IpDebugDownRepeated);
     else if (many) ip_site_down(c, many, IpDebugDownForeign);
+#endif
     return ip_resume(c);
 }
 
@@ -354,6 +401,10 @@ static const char *ip_site_change(IpCpu *c, const IpDebugSite *want, int again, 
     if (!ip_map_take(c, 1)) return 0;
     if (hv->cpus > 1) ip_map_close(c);
 #if HV_VIEWS
+#if HV_TRAPS
+    if (want || again) why = ip_trap_beside(&hv->track->traps, &hv->sites, want ? want->address : hv->sites.site[which].address);
+    if (!why) /* else the traps need the registers, or have this address */
+#endif
     if (want && want->view) why = ip_view_arm(&hv->view, &hv->sites, want->process, want->cpl, want->address, &which);
     else
 #endif

@@ -56,6 +56,7 @@ class Board:
         self.runs, self.pages, self.opened = [], {}, []  # caught records; copies by their number; frames
         self.part, self.parts = ((0,) * 20, [], {}), []  # the last copy of a process, as part() makes them; those to come
         self.soon = 0  # so many orders for a copy come before that machine has run long enough
+        self.traps, self.traps_end = [], (0, 0)  # sites as trap_told() makes them; IpTrapOver, and how many ended with the tracking
 
     def write(self, data):
         assert len(data) <= self.room, 'more than the port can keep'
@@ -104,7 +105,7 @@ class Board:
     def _answer(self, kind, words):
         if kind in (h.HELLO, h.RESUME):
             self.on, self.room = True, self.window
-            return struct.pack('<6Q', 6, self.window, 2, 1000, 5000, 77)
+            return struct.pack('<6Q', h.VERSION, self.window, 2, 1000, 5000, 77)
         if kind == h.BYE:
             self.on = False
             return b''
@@ -129,6 +130,11 @@ class Board:
             return struct.pack('<2Q', 6, self.down) + (self.records.pop(0) if self.records else b'')
         if kind in (h.TRACK, h.UNTRACK):
             return struct.pack('<Q', 1)
+        if kind in (h.TRAP, h.UNTRAP, h.TRAP_AGAIN):
+            return struct.pack('<2Q', h.TRAP_FIRST if kind == h.TRAP else words[0], 8)
+        if kind == h.TRAPS:  # one in one answer
+            at = words[0]
+            return struct.pack('<3Q', at + 1 if at + 1 < len(self.traps) else 0, *self.traps_end) + b''.join(self.traps[at:at + 1])
         if kind == h.TRACKING:
             return struct.pack('<34Q', *self.track)
         if kind == h.CAUGHT:  # two in one answer
@@ -177,6 +183,11 @@ def run(number, page, copy, why=2, stored=1, linear=0x401000, opens=0, efer=0x50
     """An IpTrackRecord of ip_track.h, field by field."""
     return (struct.pack('<9Q', number, 5000 + 1000 * number, PROCESS, linear, frame, linear + 0x10, 0, 0x80050033, efer) +
             struct.pack('<3I', cs, copy, 1) + bytes([why, stored, 3, marks]) + hashlib.sha256(page).digest() + struct.pack('<2Q', opens, since))
+
+
+def trap_told(number, address, frame=0x7000, hot=0):
+    """An IpTrapTold of ip_trap.h, field by field."""
+    return struct.pack('<13Q', number, 7, address, frame, 3, hot, 16, 2, 5, 1, 0, 9, 4)
 
 
 ABSENT, REFUSED = 3, 4
@@ -384,6 +395,27 @@ class HvOrderTest(unittest.TestCase):
             board.runs = [run(4, page, 2, 5, since=8000, marks=marks)]
             analyst.do('caught 4')
             self.assertTrue(self.lines[0].endswith(f'sha256={hashlib.sha256(page).hexdigest()}{words}'), self.lines)
+
+    def test_traps(self):
+        board = Board()
+        board.traps = [trap_told(64, 0x401000), trap_told(69, 0x402010, frame=0, hot=1)]
+        code, out = self.main(board, 'trap --records 3 0x401000', 'trap 0x402010 0', 'traps', 'again 69', 'untrap 64')
+        self.assertEqual(code, 0)
+        orders = [order for order in board.done if order[0] in (h.TRAP, h.UNTRAP, h.TRAP_AGAIN, h.TRAPS, h.AGAIN)]
+        self.assertEqual(orders, [(h.TRAP, 0x401000, 3, 3), (h.TRAP, 0x402010, 0, h.TRAP_RECORDS), (h.TRAPS, 0), (h.TRAPS, 1),
+                                  (h.TRAP_AGAIN, 69), (h.UNTRAP, 64)])
+        for line in ('trap site=64 id=8', 'trap again site=69 id=8', 'untrap site=64 id=8', 'traps on sites=2',
+                     'trap site=64 id=7 address=0x401000 frame=0x7000 cpl=3 hits=5 interrupted=1 records=2 of 16 visits=9 resumed=4 waits=0',
+                     'trap site=69 id=7 address=0x402010 frame=none so far cpl=3 hits=5 interrupted=1 records=2 of 16 visits=9 resumed=4 '
+                     'waits=0 paused'):
+            self.assertIn(line, out)
+
+    def test_traps_that_have_ended(self):
+        board = Board()
+        self.assertIn('traps nothing so far', self.main(board, 'traps')[1])
+        board = Board()
+        board.traps_end = 2, 5
+        self.assertIn('traps tracking ended sites=0 ended=5', self.main(board, 'traps')[1])
 
     def test_save(self):
         """Each content becomes one file, whose name is its hash, and all that is missing is named."""
@@ -1187,7 +1219,7 @@ class HvOrderTest(unittest.TestCase):
     def test_replay(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, 'raw')
-            hello = h.frame(h.HELLO | 0x80, 1, struct.pack('<6Q', 6, 15, 2, 1000, 5000, 77))
+            hello = h.frame(h.HELLO | 0x80, 1, struct.pack('<6Q', h.VERSION, 15, 2, 1000, 5000, 77))
             hit = h.frame(h.RECORD | 0x80, 2, struct.pack('<2Q', 0, 0) + record())
             for damage, code in ((0, 0), (4, 1)):
                 with open(path, 'wb') as file:
@@ -1315,7 +1347,9 @@ class HvOrderTest(unittest.TestCase):
                                        (h.RECORD, 'records', 0), (h.WATCH, 'watch 1', 0), (h.WATCHING, 'watching', 0),
                                        (h.WATCHING, 'watching', 48),  # cut in the middle of a processor
                                        (h.TRACK, 'track', 0), (h.TRACKING, 'tracking', 200), (h.OPENED, 'tracking', 90),
-                                       (h.CAUGHT, 'caught', 100)):
+                                       (h.CAUGHT, 'caught', 100), (h.TRAP, 'trap 0x401000', 0), (h.TRAP_AGAIN, 'again 64', 8),
+                                       (h.UNTRAP, 'untrap 64', 8), (h.TRAPS, 'traps', 0),
+                                       (h.TRAPS, 'traps', 100)):  # cut in the middle of a site
             board = Short()
             board.short, board.body = short, bytes(length)
             board.track[6] = 1  # a record, or `caught` would not ask for it

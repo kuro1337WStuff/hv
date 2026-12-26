@@ -1,0 +1,352 @@
+/* Host test of firmware/ip_trap.h and ip_trap_map.h: the sites and what refuses them, the frames behind their
+ * addresses, visits and hits of a processor, and the rights in its root A over a map of ip_map.h. Offsets and bits
+ * are written here from AMD APM vol. 2 (24593 Rev. 3.46), physical pp. 613, 616-620, 1014 and 1245, not taken from
+ * the headers.
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_trap_test.c */
+#include <malloc.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#define HV_NPT_HOST_TYPES 1
+#define HV_TRAPS 1
+#include "../../firmware/ip_trap_map.h"
+
+#define CHECK(x) do { if (!(x)) { printf("line %d: failed: %s\n", __LINE__, #x); return 1; } } while (0)
+#define OK(x) do { if (x) return 1; } while (0)
+static int is(const char *got, const char *want) { return got && !strcmp(got, want); }
+
+#define CODE UINT64_C(0x7ff600001000)
+enum { A = 0x7000, B = 0x8000, C = 0x9000, Process = 0x1000, Rf = 0x10000 };
+static IpTraps traps;
+static IpDebugList list;
+static IpTrapCpu cpu;
+static unsigned which;
+
+static void anew(void)
+{
+    memset(&traps, 0, sizeof traps);
+    memset(&list, 0, sizeof list);
+    memset(&cpu, 0, sizeof cpu);
+}
+static const char *arm(uint64_t address, unsigned cpl, uint64_t most) { return ip_trap_arm(&traps, &list, address, cpl, most, &which); }
+
+/* ---- sites ---- */
+static int check_arm(void)
+{
+    uint64_t frame = 1;
+    anew();
+    CHECK(is(arm(0xfff, 3, 1), "SITE ADDRESS") && is(arm(0x800000000000, 3, 1), "SITE ADDRESS"));
+    CHECK(is(arm(CODE, 4, 1), "SITE PRIVILEGE") && is(arm(CODE, 3, 65), "TRAP RECORDS") && !list.number);
+    for (unsigned p = 0; p < 16; ++p) for (unsigned s = 0; s < 4; ++s) {
+        CHECK(!arm(CODE + 0x1000 * (uint64_t)p + s, 3, 64) && which == 4 * p + s);
+        CHECK(list.number == (long)(4 * p + s + 1) && traps.page[p].site[s].id == list.number && traps.page[p].id == (long)(4 * p + 1));
+    }
+    CHECK(is(arm(CODE + 1, 3, 1), "SITE TWICE") && is(arm(CODE + 8, 3, 1), "TRAP NO REGISTER"));
+    CHECK(is(arm(CODE + 0x10000, 3, 1), "TRAP PAGES") && list.number == 64 && traps.over == IpTrapOn);
+
+    /* The last site of a page gives its frame back, and its place is another page afterwards. */
+    traps.page[1].frame = A;
+    for (unsigned s = 4; s < 7; ++s) CHECK(ip_trap_disarm(&traps, &list, s, &frame) && !frame);
+    CHECK(ip_trap_disarm(&traps, &list, 7, &frame) && frame == A && traps.over == IpTrapOn);
+    CHECK(!ip_trap_disarm(&traps, &list, 7, &frame) && !ip_trap_disarm(&traps, &list, 64, &frame) && list.number == 68);
+    CHECK(!arm(CODE + 0x10000, 0, 0) && which == 4 && traps.page[1].id == 69 && !traps.page[1].frame);
+
+    /* An ordinary site takes a register in each page, and an address belongs to one of the two only. */
+    anew();
+    CHECK(!ip_trap_beside(&traps, &list, CODE));
+    list.site[1].armed = 1;
+    list.site[1].address = CODE;
+    CHECK(is(arm(CODE, 3, 1), "SITE TWICE"));
+    for (unsigned s = 1; s < 4; ++s) CHECK(!arm(CODE + s, 3, 1));
+    CHECK(is(arm(CODE + 4, 3, 1), "TRAP NO REGISTER"));
+    CHECK(is(ip_trap_beside(&traps, &list, CODE + 1), "SITE TWICE"));
+    CHECK(is(ip_trap_beside(&traps, &list, CODE + 0x5000), "TRAP NO REGISTER"));
+
+    const long number = list.number;
+    CHECK(ip_trap_end(&traps, &list, IpTrapOverTrack) == 3 && traps.gone == 3 && traps.over == IpTrapOverTrack && list.number != number);
+    CHECK(!ip_trap_beside(&traps, &list, CODE + 1) && is(ip_trap_over_name(traps.over), "TRACK"));
+    CHECK(!ip_trap_end(&traps, &list, IpTrapOverTrack) && !traps.gone);
+    return 0;
+}
+
+/* ---- frames ---- */
+static int check_frames(void)
+{
+    uint64_t frame;
+    anew();
+    CHECK(!arm(CODE + 0x10, 3, 1) && !arm(CODE + 0x1010, 3, 1) && which == 4);
+    CHECK(ip_trap_wants(&traps, CODE + 0x123, A) == &traps.page[0] && !ip_trap_wants(&traps, 0, A) && !ip_trap_wants(&traps, CODE + 0x2000, A));
+    traps.page[0].frame = A;
+    CHECK(!ip_trap_wants(&traps, CODE, A) && ip_trap_wants(&traps, CODE, B) == &traps.page[0]);
+    CHECK(ip_trap_has(&traps, A) && !ip_trap_has(&traps, B) && !ip_trap_has(&traps, 0));
+
+    /* Paused, it runs in W, until somebody sets it again. Then its frame has to be found anew. */
+    CHECK(!ip_trap_pause(&traps, &list, B) && ip_trap_pause(&traps, &list, A) && !ip_trap_has(&traps, A) && !ip_trap_wants(&traps, CODE, A));
+    CHECK(is(ip_trap_again(&traps, &list, 4), "TRAP NOT PAUSED") && is(ip_trap_again(&traps, &list, 1), "TRAP NOT PAUSED"));
+    const long id = traps.page[0].id;
+    CHECK(!ip_trap_again(&traps, &list, 0) && traps.page[0].id == id && ip_trap_wants(&traps, CODE, A) == &traps.page[0]);
+
+    /* Two addresses lead to one frame: it may run in W again when neither has a site. */
+    traps.page[0].frame = traps.page[1].frame = A;
+    CHECK(ip_trap_disarm(&traps, &list, 0, &frame) && !frame && ip_trap_has(&traps, A));
+    CHECK(ip_trap_disarm(&traps, &list, 4, &frame) && frame == A && traps.over == IpTrapOverOrder);
+    return 0;
+}
+
+/* ---- one processor ---- */
+static int go(uint64_t frame, uint64_t other, uint64_t process, uint64_t flags) { return ip_trap_go(&traps, &cpu, frame, other, process, flags); }
+static int check_visits(void)
+{
+    anew();
+    CHECK(!arm(CODE, 3, 1) && !arm(CODE + 0x1000, 3, 1));
+    traps.page[0].frame = A;
+    traps.page[1].frame = B;
+    CHECK(!go(C, 0, Process, 0) && !cpu.moves);
+    CHECK(go(A, 0, Process, 0) && cpu.code[0] == A && !cpu.code[1] && cpu.moves == 1 && cpu.visits[0] == 1 && !cpu.resumed[0]);
+    CHECK(!go(A, A, Process, 0) && cpu.moves == 1 && cpu.visits[0] == 1); /* no fault of a trap */
+    /* An instruction from A into B: both run, and A is no new visit. */
+    CHECK(go(B, A, Process, 0) && cpu.code[0] == B && cpu.code[1] == A && cpu.visits[0] == 1 && cpu.visits[1] == 1);
+    CHECK(go(A, 0, Process, 0) && !cpu.code[1] && cpu.visits[0] == 1);
+    /* out of it, also by code without a site, and back behind a hit or an exception */
+    CHECK(go(C, 0, Process, 0) && !cpu.code[0] && cpu.moves == 4);
+    CHECK(go(A, 0, Process, Rf) && cpu.visits[0] == 2 && cpu.resumed[0] == 1);
+    /* another process in the same frame is no visit */
+    CHECK(go(A, 0, 0, 0) && !cpu.process && cpu.visits[0] == 2);
+    ip_trap_leave(&cpu);
+    CHECK(go(A, 0, 0, 0) && cpu.visits[0] == 2);
+    /* other sites in the same place: the visits begin at 0 */
+    CHECK(ip_trap_end(&traps, &list, IpTrapOverTrack) == 2 && !arm(CODE, 3, 1));
+    traps.page[0].frame = A;
+    ip_trap_leave(&cpu);
+    CHECK(go(A, 0, Process, 0) && cpu.visits[0] == 1 && !cpu.resumed[0]);
+    cpu.moves = ~0u;
+    ip_trap_leave(&cpu);
+    CHECK(cpu.moves == 1); /* 0 is for W */
+    return 0;
+}
+static int check_hits(void)
+{
+    IpDebugList to;
+    IpTrapTold told;
+    uint64_t at = 0;
+    anew();
+    for (unsigned p = 0; p < 2; ++p) for (unsigned s = 0; s < 3; ++s) CHECK(!arm(CODE + 0x1000 * p + 0x10 * s, 3, 2));
+    traps.page[0].frame = A;
+    traps.page[1].frame = B;
+    list.site[2].armed = 1; /* as it is, whatever page the processor is in */
+    list.site[2].address = 0x5555;
+    ip_trap_list(&traps, &cpu, &list, &to);
+    CHECK(to.number == list.number && to.site[2].address == 0x5555 && !to.site[4].armed && !cpu.place[0]);
+    CHECK(go(B, 0, Process, 0));
+    ip_trap_list(&traps, &cpu, &list, &to);
+    for (unsigned s = 0; s < 3; ++s) {
+        CHECK(to.site[4 + s].armed == 1 && to.site[4 + s].address == CODE + 0x1000 + 0x10 * s && to.site[4 + s].process == Process);
+        CHECK(to.site[4 + s].id == traps.page[1].site[s].id && to.site[4 + s].cpl == 3 && cpu.place[s] == 1 + 4 + s);
+    }
+    CHECK(!to.site[7].armed && !cpu.place[3]);
+
+    /* A hit, an interrupt before its instruction, and the hit again. */
+    CHECK(ip_trap_hit(&cpu, 5, to.site[5].id) == 5 && cpu.hit == 1u << 5);
+    ip_trap_interrupted(&cpu);
+    ip_trap_interrupted(&cpu);
+    CHECK(!cpu.hit && ip_trap_hit(&cpu, 5, to.site[5].id) == 5 && cpu.count[5].hits == 2 && cpu.count[5].interrupted == 1);
+    ip_trap_waits(&cpu, &to, 1 << 6 | 1 << 2);
+    CHECK(cpu.count[6].waits == 1 && !cpu.count[5].waits && !cpu.count[4].waits);
+
+    /* Both pages: the one that was fetched last comes first, and two sites of the other one have no place. */
+    CHECK(go(A, B, Process, 0));
+    ip_trap_list(&traps, &cpu, &list, &to);
+    CHECK(cpu.place[0] == 1 && cpu.place[1] == 2 && cpu.place[2] == 3 && cpu.place[3] == 5);
+    CHECK(cpu.count[5].waits == 1 && cpu.count[6].waits == 2);
+    /* not the watched process: no site at all */
+    CHECK(go(A, B, 0, 0));
+    ip_trap_list(&traps, &cpu, &list, &to);
+    CHECK(!to.site[4].armed && !cpu.place[0] && cpu.count[5].waits == 1);
+
+    IpTrapSite *site = &traps.page[1].site[1];
+    CHECK(ip_trap_record(site) && ip_trap_record(site) && !ip_trap_record(site) && site->made == 2);
+
+    /* what the PC gets: the sum of two processors, and nothing of an earlier site */
+    CHECK(ip_trap_next(&traps, &at, &told) && !at && told.number == 64 && told.frame == A);
+    at = 5;
+    CHECK(ip_trap_next(&traps, &at, &told) && at == 5 && told.number == 69 && told.address == CODE + 0x1010 && told.made == 2 && told.most == 2);
+    ip_trap_add(&traps, &cpu, &told);
+    ip_trap_add(&traps, &cpu, &told);
+    CHECK(told.hits == 4 && told.interrupted == 2 && told.waits == 2 && told.visits == 2 && !told.resumed);
+    ++cpu.count[5].id;
+    ++cpu.visited[1];
+    ip_trap_add(&traps, &cpu, &told);
+    CHECK(told.hits == 4 && told.visits == 2);
+    at = 7;
+    CHECK(!ip_trap_next(&traps, &at, &told));
+    return 0;
+}
+static int check_many(void)
+{
+    enum { Hz = 1000000 };
+    anew();
+    for (unsigned n = 1; n < IpTrapHotMost; ++n) CHECK(!ip_trap_many(&cpu, 10 + n, Hz));
+    CHECK(ip_trap_many(&cpu, Hz - 1, Hz));
+    CHECK(!ip_trap_many(&cpu, Hz, Hz) && cpu.events == 1); /* the next second */
+    return 0;
+}
+
+/* ---- A: 1 TiB of WB memory, the block at 40000000h and what is shown for it behind ---- */
+enum { Block = 0x40000000, BlockBytes = 0x1800000, Pages = BlockBytes >> 12 };
+#define TOP UINT64_C(0x123456000)
+static IpTrack t;
+static IpMap map;
+static IpMapCpu types;
+static IpView view;
+static uint64_t *tables;
+
+static int build(void)
+{
+    IpMapHidden hidden = {Block, BlockBytes, Block + BlockBytes};
+    const uint64_t top[2] = {TOP, 0};
+    BOOLEAN flush = FALSE;
+    uint32_t msr;
+    memset(&t, 0, sizeof t);
+    memset(&types, 0, sizeof types);
+    memset(&view, 0, sizeof view);
+    memset(&cpu, 0, sizeof cpu);
+    ip_map_cpu_init(&types, 0x2fd3fbff, 0x3028, 0, 0x0007040600070406ull);
+    for (unsigned i = 0; (msr = ip_map_cpu_msr(&types, i)) != 0; ++i)
+        ip_map_cpu_set(&types, msr, msr == 0xfe ? 0x508 : msr == 0x2ff ? 0xc06 : msr >= 0x250 && msr <= 0x26f ? 0x0606060606060606ull : 0);
+    if (!tables) tables = _aligned_malloc(BlockBytes, 4096);
+    CHECK(tables);
+    memset(tables, 0xcc, BlockBytes);
+    StockNptPool pool = {.virt = tables, .phys = Block, .pages = Pages};
+    CHECK(!ip_map_build(&map, &types, &hidden, 1, pool) && !ip_view_begin(&map, &types, &view, top, &flush));
+    ip_view_sync(&map, &view);
+    ip_track_begin(&t, IpTrackKeepFirst, 1000000, 0);
+    ip_track_deny(&map, &view, &t, &flush);
+    return 0;
+}
+typedef struct { uint64_t frame; unsigned rights, shift; } Walk;
+static Walk walk(uint64_t root, uint64_t gpa)
+{
+    Walk w = {.rights = 7};
+    for (unsigned shift = 39;; shift -= 9) {
+        if (root < Block || root - Block >= BlockBytes || (root & 0xfff)) return (Walk){.shift = 99};
+        const uint64_t e = tables[(root - Block) / 8 + (gpa >> shift & 511)], address = e & 0x000ffffffffff000ull;
+        if (!(e & 1)) return (Walk){.shift = 98};
+        if (!(e >> 1 & 1)) w.rights &= ~2u;
+        if (!(e >> 2 & 1)) return (Walk){.shift = 97};
+        if (e >> 63) w.rights &= ~4u;
+        if (shift == 12 || (shift != 39 && (e >> 7 & 1))) {
+            const uint64_t span = (1ull << shift) - 1;
+            w.frame = (address & ~span) + (gpa & span & ~0xfffull);
+            w.shift = shift;
+            return w;
+        }
+        root = address;
+    }
+}
+static const char *put(uint64_t frame, IpTrackState state)
+{
+    BOOLEAN flush = FALSE;
+    ip_track_find(&t, frame, 1)->state = (uint8_t)state;
+    return ip_track_put(&map, &view, &t, frame, state, &flush);
+}
+/* A leads everywhere to the place that W leads to, with the rights to read and write that W has there. Only the pages
+ * in `code` run. */
+static int as_built(void)
+{
+    for (unsigned n = 0; n < 2 + 512 + 1024 + 1024; ++n) {
+        const uint64_t gpa = n < 2 ? cpu.code[n] : n < 514 ? (TOP & ~0x1fffffull) + 0x1000ull * (n - 2)
+                           : n < 1538 ? (TOP & ~0x3fffffffull) + 0x100000ull * (n - 514) : 0x40000000ull * (n - 1538);
+        const Walk w = walk(view.table[0], gpa), a = walk(cpu.table[0], gpa);
+        const unsigned runs = gpa && (gpa == cpu.code[0] || gpa == cpu.code[1]) ? 4 : 0;
+        CHECK(a.shift == w.shift && a.frame == w.frame && a.rights == ((w.rights & 3) | runs));
+    }
+    return 0;
+}
+static int check_roots(void)
+{
+    /* in the 2 MiB of the watched frame, in the next ones, in another GiB and in other 512 GiB */
+    static const uint64_t at[] = {TOP + 0x1000, TOP + 0x2000, TOP ^ 0x200000, TOP ^ 0x40000000, TOP ^ 0x8000000000};
+    enum { Frames = sizeof at / sizeof at[0] };
+    BOOLEAN flush = FALSE;
+    OK(build());
+    for (unsigned i = 0; i < Frames; ++i) CHECK(!put(at[i], IpTrackRun) && walk(view.table[0], at[i]).rights == 5);
+    /* A page with sites loses the right to run in W, and keeps losing it at each change of its state. */
+    t.traps.page[0].sites = 1;
+    t.traps.page[0].frame = at[2];
+    uint32_t epoch = t.traps.epoch;
+    ip_trap_right(&map, &view, &t, ip_track_find(&t, at[2], 0), 0, &flush);
+    CHECK(flush && t.traps.epoch != epoch && walk(view.table[0], at[2]).rights == 1 && walk(map.root, at[2]).rights == 5);
+    CHECK(!put(at[2], IpTrackWritten) && walk(view.table[0], at[2]).rights == 3);
+    CHECK(!put(at[2], IpTrackRun) && walk(view.table[0], at[2]).rights == 1);
+
+    const UINT32 pages = t.pages, used = map.pool.used;
+    t.pages = IpTrackTables - 13;
+    CHECK(!ip_trap_room(&map, &t, 2) && ip_trap_room(&map, &t, 1) && ip_trap_room(&map, &t, 0));
+    t.pages = pages;
+    map.pool.used = map.pool.pages - 6;
+    CHECK(!ip_trap_room(&map, &t, 1));
+    map.pool.used = used;
+    CHECK(ip_trap_room(&map, &t, 1));
+    ip_trap_take(&map, &t, &cpu);
+    CHECK(t.pages == pages + 7 && map.pool.used == used + 7);
+    ip_trap_take(&map, &t, &cpu); /* it has them */
+    CHECK(t.pages == pages + 7);
+    for (unsigned i = 0; i < 7; ++i) for (unsigned k = 0; k < i; ++k) CHECK(cpu.table[i] && cpu.table[i] != cpu.table[k]);
+
+    /* each page alone, and each pair in both orders */
+    for (unsigned i = 0; i < Frames; ++i) for (unsigned k = 0; k < Frames; ++k) {
+        cpu.code[0] = at[i];
+        cpu.code[1] = i == k ? 0 : at[k];
+        ++cpu.moves;
+        CHECK(ip_trap_old(&t.traps, &cpu));
+        ip_trap_build(&map, &view, &t, &cpu);
+        CHECK(!ip_trap_old(&t.traps, &cpu));
+        OK(as_built());
+    }
+    /* What changes in W makes A old. A page that was written does not run in A either. */
+    cpu.code[0] = at[2];
+    cpu.code[1] = 0;
+    CHECK(!put(at[2], IpTrackWritten) && ip_trap_old(&t.traps, &cpu));
+    ip_trap_build(&map, &view, &t, &cpu);
+    CHECK(walk(cpu.table[0], at[2]).rights == 3);
+    CHECK(!put(at[2], IpTrackRun));
+    ip_trap_build(&map, &view, &t, &cpu);
+    OK(as_built());
+
+    /* Without its sites it runs in W again: no right is taken, so nobody has to flush for that. */
+    t.traps.page[0].sites = 0;
+    flush = FALSE;
+    ip_trap_right(&map, &view, &t, ip_track_find(&t, at[2], 0), 1, &flush);
+    CHECK(!flush && walk(view.table[0], at[2]).rights == 5 && ip_trap_old(&t.traps, &cpu));
+    return 0;
+}
+static int check_gate(void)
+{
+    static uint8_t vmcb[0x1000];
+    const uint64_t root = 0x5000, other = 0x6000;
+    anew();
+    CHECK(!ip_trap_gate(vmcb, &cpu));
+    cpu.code[0] = A;
+    cpu.table[0] = root;
+    cpu.moves = cpu.built = 1;
+    memcpy(vmcb + 0x0b0, &other, 8);
+    CHECK(is(ip_trap_gate(vmcb, &cpu), "TRAP OLD"));
+    memcpy(vmcb + 0x0b0, &root, 8);
+    CHECK(is(ip_trap_gate(vmcb, &cpu), "TRAP STALE"));
+    vmcb[0x05c] = 3;
+    CHECK(!ip_trap_gate(vmcb, &cpu));
+    vmcb[0x05c] = 0;
+    CHECK(!ip_trap_gate(vmcb, &cpu)); /* the same A as at the last entry */
+    ++cpu.epoch;
+    CHECK(is(ip_trap_gate(vmcb, &cpu), "TRAP STALE"));
+    ++cpu.moves;
+    CHECK(is(ip_trap_gate(vmcb, &cpu), "TRAP OLD"));
+    return 0;
+}
+
+int main(void)
+{
+    if (check_arm() || check_frames() || check_visits() || check_hits() || check_many() || check_roots() || check_gate()) return 1;
+    puts("ip_trap: all checks passed");
+    return 0;
+}

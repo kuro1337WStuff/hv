@@ -84,6 +84,9 @@
 #include <intrin.h>
 #include <stddef.h>
 #include <stdint.h>
+#if HV_TRAPS
+#include "ip_trap.h"
+#endif
 
 /** Starting values, none of them measured. */
 enum {
@@ -264,6 +267,9 @@ typedef struct {
     uint64_t window, busy, before; /**< ip_track_spent() */
     uint64_t rest;        /**< TSC before which no page is compared in turn: ip_track_rest() */
     uint32_t turn[2];     /**< where to go on in `used`, for pages with a copy and for those without */
+#if HV_TRAPS
+    IpTraps traps;        /**< they end with the tracking: ip_trap_end(), and not by ip_track_begin() */
+#endif
     IpTrackTicks ticks;
     IpTrackSeen seen;
     IpTrackOpening opening[IpTrackOpenings];
