@@ -161,7 +161,8 @@ static inline const char *ip_track_put(IpMap *map, const IpView *view, IpTrack *
     } else if (frame == view->top[0] || frame == view->top[1]) from |= 0x42;
     if (state == IpTrackNot || state == IpTrackWritten) from |= STOCK_NPT_NX;
 #if HV_TRAPS
-    if (ip_trap_has(&t->traps, frame)) from |= STOCK_NPT_NX; /* it runs in A only: ip_trap_map.h */
+    const IpTrackFrame *p = ip_track_find(t, frame, 0);
+    if (ip_trap_has(&t->traps, frame) || (p && (p->flags & IpTrackAsk))) from |= STOCK_NPT_NX; /* ip_trap_map.h */
     ++t->traps.epoch;
 #endif
     if (stock_npt_edit_narrows(*leaf, from)) taken = TRUE;

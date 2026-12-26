@@ -299,10 +299,10 @@ static int ip_track_exit(IpCpu *c, const char **why)
     f.outside = !c->view.in;
     f.blind = f.kind == IpTrackFetch && (top || !ip_walk_plain(&hv->map, ip_types(c), f.frame));
 #if HV_TRAPS
-    const int trap = ip_trap_fault(c, &f);
-    if (trap) {
-        ip_track_give(c, begin, IpTrackOn, FALSE, 1);
-        if (trap == 2) ip_trap_hot(c, "TRAP HOT");
+    const char *pause;
+    if (ip_trap_fault(c, &f, &flush, &pause)) {
+        ip_track_give(c, begin, IpTrackOn, flush, 1);
+        if (pause) ip_trap_hot(c, pause);
         *why = ip_resume(c);
         return 1;
     }
@@ -335,7 +335,7 @@ static int ip_track_exit(IpCpu *c, const char **why)
                 ip_track_note(c, p, &r);
             } else if (p->state == IpTrackBlind) p->linear = ip_track_linear(c, f.frame);
 #if HV_TRAPS
-            if (!out && f.kind == IpTrackFetch) ip_trap_found(c, ip_track_linear(c, f.frame), f.frame, &flush);
+            if (!out && f.kind == IpTrackFetch) ip_trap_found(c, ip_track_linear(c, f.frame), p, &flush);
 #endif
             if (!out) out = ip_track_put(&hv->map, &hv->view, t, f.frame, (IpTrackState)p->state, &flush);
             if (step == IpTrackOpens && !out) {

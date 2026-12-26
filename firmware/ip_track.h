@@ -191,7 +191,7 @@ typedef struct {
     uint8_t state;      /**< IpTrackState */
     uint8_t cycles;     /**< from Run to Written, without a quiet second */
     uint8_t step;       /**< length of the next opening */
-    uint8_t flags;      /**< IpTrackHashed, IpTrackShut, IpTrackBelow, IpTrackLeft */
+    uint8_t flags;      /**< IpTrackHashed, IpTrackShut, IpTrackBelow, IpTrackLeft, IpTrackAsk */
     uint64_t busy;      /**< TSC of the last change */
     uint8_t hash[32];   /**< of the last content that was looked at */
     uint64_t checked;   /**< in state Run: TSC of the last look that has found this content */
@@ -202,7 +202,8 @@ enum {
     IpTrackHashed = 1, /**< `hash` has a value */
     IpTrackShut = 2,   /**< Written because an opening has ended, not for a write that was seen */
     IpTrackBelow = 4,  /**< `hash` is of a run below CPL 3, which has no record */
-    IpTrackLeft = 8    /**< the end had no time to compare it: ip_track_leave() */
+    IpTrackLeft = 8,   /**< the end had no time to compare it: ip_track_leave() */
+    IpTrackAsk = 16    /**< it does not run in W before a fetch has said by which address: ip_trap_ask() */
 };
 _Static_assert(sizeof(IpTrackFrame) == 104, "the PC knows this layout");
 

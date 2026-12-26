@@ -13,7 +13,8 @@
  *
  * Traps need the tracking (ip_track.h), and end with it. An analyst names a linear address, and rights belong
  * to frames. Tracking sees the first run of each frame and with it the address: ip_trap_wants(). So a trap can
- * name a page that does not exist yet, and it follows the address when the system puts another frame there.
+ * name a page that does not exist yet, and it follows the address when the system puts another frame there. A
+ * frame that has run there comes back without a first run, so its next fetch is stopped once: ip_trap_ask().
  *
  * An instruction can lie in two pages. Then both may run in A. If both have sites, the ones of the page that
  * was fetched last come first, and what finds no register is counted in IpTrapCount.waits.
@@ -31,9 +32,11 @@
  *   makes no fault;
  * - a site inside the page, if the program comes to it behind a MOV SS or POP SS (p. 708), or by an IRET that
  *   sets RF (p. 517). The visit is counted all the same;
- * - what a page does while its sites are paused, because a processor came to them too often: ip_trap_many();
+ * - what a page does while its sites are paused: a processor came too often to pages with sites, all of them counted
+ *   together, and was in this one at that moment (ip_trap_many()); or the program went on in frame 0 from here;
  * - a silent visit, if a thread with this stack had an exception at the site before and never came back to it.
- *   The other way round, with more than IpTrapOpen threads in such handlers one that comes back is called silent.
+ *   The other way round, one that comes back is called silent if more than IpTrapOpen threads are in such
+ *   handlers, or if the stack of its handler could not be read.
  *
  * Pure: no lock, no table, no clock. Everything of IpTraps changes with the lock of the map held and every
  * processor outside the guest, but for IpTrapSite.made. Host test: lab/tests/ip_trap_test.c. */
@@ -73,7 +76,7 @@ typedef struct {
 } IpTrapSite;
 typedef struct {
     uint64_t linear;        /**< its first byte */
-    uint64_t frame;         /**< what runs there; 0: nothing has so far */
+    uint64_t frame;         /**< what runs there; 0: not known, so its sites wait for the next fetch, or are paused */
     long id;                /**< of its first site: another one is another page, whose visits begin at 0 */
     uint8_t sites;          /**< bit s: site[s] is armed. 0: this place is free */
     uint8_t hot;            /**< 1: paused, and the page runs in W: until ip_trap_again() */
@@ -110,6 +113,7 @@ typedef struct {
     uint32_t late;               /**< trap-late: what the entry before this one should have loaded */
 #endif
     uint64_t hit;                /**< bit n: site n is one of the hit that is resumed */
+    uint64_t asked;              /**< the frame of a fetch whose address was not found, and is made again: ip_trap_asked() */
     uint64_t stack;              /**< RSP at `at` */
     long at_id;                  /**< IpTrapSite.id of `at` */
     uint8_t at;                  /**< 1 + the site whose instruction is to run next with RF = 1; 0: none */

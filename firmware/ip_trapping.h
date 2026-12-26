@@ -8,7 +8,8 @@
  * change rights in W, and take every processor out.
  * The time of a visit counts as that of any other fault of the tracking does: ip_track_spent(). So visits that
  * hold the lock for five seconds in all, within one or two of its windows, end the tracking as BUSY, and the traps
- * with it. ip_trap_many() is meant to pause the page before that.
+ * with it. ip_trap_many() is meant to come before that. It counts what a processor does in all pages with sites
+ * together, and the page that the processor is in at the last of these visits is paused.
  *
  * Nothing that the guest does ends in a stop here. Its lines:
  *
@@ -30,19 +31,22 @@ static void ip_trap_line(const IpCpu *c, const char *what, uint64_t number, uint
     ip_field(":N=", n); ip_field(":AT=", address); ip_field(":FRAME=", frame); ip_out(":WHY="); ip_out(why); ip_out("\r\n");
 }
 
+static uint64_t ip_track_linear(IpCpu *c, uint64_t frame); /* ip_tracking.h */
+
 /* ---- rights in W: with every other processor outside the guest ---- */
-/** This frame has lost its sites. If it has none by another address, it runs in W again. */
+/** This frame has lost its sites. If it has none by another address, it runs in W again, or has to say its address. */
 static void ip_trap_free(uint64_t frame, BOOLEAN *flush)
 {
     IpHv *hv = ip_hv;
     IpTrack *t = hv->track;
     const IpTrackFrame *p = frame && !ip_trap_has(&t->traps, frame) ? ip_track_find(t, frame, 0) : 0;
-    if (!p) return;
+    if (!p || (p->flags & IpTrackAsk)) return;
     ip_trap_right(&hv->map, &hv->view, t, p, 1, flush);
     *flush = TRUE;
 }
 /** A page got a site, or gets its sites again: does something run there already? What has not run so far is found
- * at its first run: ip_trap_found(). */
+ * at its first run: ip_trap_found(). What has run there and is not there now, as the page is absent for example, is
+ * found when it comes back: ip_trap_ask(). */
 static void ip_trap_place(IpCpu *c, IpTrapPage *page, BOOLEAN *flush)
 {
     IpHv *hv = ip_hv;
@@ -50,24 +54,51 @@ static void ip_trap_place(IpCpu *c, IpTrapPage *page, BOOLEAN *flush)
     for (unsigned n = 0; n < IpViewTops && hv->view.top[n] && !page->frame; ++n) {
         IpWalk w;
         if (ip_guest_walk(c, ip_walk_from(c->vmcb, hv->view.top[n], 0, page->linear, &w), &w) != IpWalkDone) continue;
-        const IpTrackFrame *p = ip_track_find(t, w.at & ~UINT64_C(0xfff), 0);
+        IpTrackFrame *p = ip_track_find(t, w.at & ~UINT64_C(0xfff), 0);
         if (!p) continue;
         page->frame = p->frame;
+        p->flags &= (uint8_t)~IpTrackAsk;
         ip_trap_right(&hv->map, &hv->view, t, p, 0, flush);
     }
     ip_guest_done(c);
+    for (uint64_t i = 0; i < t->seen.frames; ++i) {
+        const IpTrackFrame *p = &t->frame[t->used[i]];
+        if (p->linear - page->linear < 0x1000 && p->frame != page->frame) ip_trap_ask(&hv->map, &hv->view, t, p->frame, flush);
+    }
 }
-/** The tracking lets a frame run. If its address is that of a trap, it is the trap's from now on, and the one that
- * was there before is not. In front of ip_track_put(), which gives the rights. */
-static void ip_trap_found(IpCpu *c, uint64_t linear, uint64_t frame, BOOLEAN *flush)
+/** This frame runs now, by this address. If that is the address of a trap, it is the trap's from now on, and the one
+ * that was there before is not. The caller gives the rights.
+ * @param linear 0: not found. Then the next fetch has to say it, if there is any trap. */
+static void ip_trap_found(IpCpu *c, uint64_t linear, IpTrackFrame *p, BOOLEAN *flush)
 {
-    IpTraps *t = &ip_hv->track->traps;
-    IpTrapPage *page = ip_view_watched(c->vmcb, &c->view) ? ip_trap_wants(t, linear, frame) : 0;
+    IpHv *hv = ip_hv;
+    IpTraps *t = &hv->track->traps;
+    IpTrapPage *page = ip_view_watched(c->vmcb, &c->view) ? ip_trap_wants(t, linear, p->frame) : 0;
+    if (linear) p->flags &= (uint8_t)~IpTrackAsk;
+    else if (ip_trap_registers(t)) p->flags |= IpTrackAsk;
     if (!page) return;
     const uint64_t before = page->frame;
-    page->frame = frame;
-    ip_debug_change(&ip_hv->sites); /* a processor can still be in A with the one before */
-    ip_trap_free(before, flush);
+    page->frame = p->frame;
+    ip_debug_change(&hv->sites); /* a processor can still be in A with the one before */
+    ip_trap_ask(&hv->map, &hv->view, hv->track, before, flush);
+}
+/** A fetch from a frame with IpTrackAsk: by which address? The access is made again behind it, with an empty TLB. */
+static void ip_trap_asked(IpCpu *c, IpTrackFrame *p, BOOLEAN *flush)
+{
+    IpHv *hv = ip_hv;
+    IpTrack *t = hv->track;
+    const uint64_t linear = ip_track_linear(c, p->frame);
+    /* An older translation of the processor (p. 624) can have led here. Made again, the fetch goes where the tables
+     * lead now. Once only: they can be where nobody may read them. */
+    if (!linear && c->trap.asked != p->frame) {
+        c->trap.asked = p->frame;
+        return;
+    }
+    c->trap.asked = 0;
+    if (hv->cpus > 1) ip_map_close(c);
+    ip_trap_found(c, linear, p, flush);
+    p->flags &= (uint8_t)~IpTrackAsk;
+    ip_trap_right(&hv->map, &hv->view, t, p, !ip_trap_has(&t->traps, p->frame), flush);
 }
 
 /* ---- a visit ---- */
@@ -84,17 +115,29 @@ static void ip_trap_unseen(IpCpu *c, unsigned which)
     c->hit = 0; /* no hit that could be interrupted */
 }
 /** Exit 400h, with the lock held, before the tracking judges it: a fetch from a frame that it lets run was
- * stopped, so it is a way into A, out of it, or on to another page there.
- * @return 0: it is none; 1: ip_trap_enter() loads the root; 2: the same, and there were too many:
- *         ip_trap_hot(). */
-static int ip_trap_fault(IpCpu *c, const IpTrackFault *f)
+ * stopped, so it is a way into A, out of it, or on to another page there; or the frame has IpTrackAsk.
+ * @param flush set if a right in W is taken away.
+ * @param pause written: NULL, or why the pages in A have to be paused by ip_trap_hot(): "TRAP HOT", there were too
+ *              many visits; "TRAP FRAME 0": the program goes on in frame 0, which ip_track.h cannot name, so it has
+ *              no right in A. An instruction that lies there and in a page with a site would go round for ever.
+ * @return 0: it is none; 1: ip_trap_enter() loads the root. */
+static int ip_trap_fault(IpCpu *c, const IpTrackFault *f, BOOLEAN *flush, const char **pause)
 {
     IpTrack *t = ip_hv->track;
     IpTrapCpu *own = &c->trap;
     const uint8_t *v = c->vmcb;
+    *pause = 0;
     if (f->kind != IpTrackFetch || f->outside || !own->table[0]) return 0;
-    const IpTrackFrame *p = ip_track_find(t, f->frame, 0);
+    if (!f->frame && own->code[0]) {
+        *pause = "TRAP FRAME 0";
+        return 1;
+    }
+    IpTrackFrame *p = ip_track_find(t, f->frame, 0);
     if (!p || !ip_track_may(p->state, IpTrackFetch)) return 0;
+    if (p->flags & IpTrackAsk) {
+        ip_trap_asked(c, p, flush);
+        return 1;
+    }
     const int is_64 = (ip_vmcb32(v, 0x4d0) >> 10 & 1) && (ip_vmcb32(v, 0x410) >> 25 & 1); /* as ip_track_linear() */
     const uint64_t at = is_64 ? f->rip : (uint32_t)(f->rip + ip_vmcb64(v, 0x418));
     uint64_t other = 0;
@@ -118,10 +161,11 @@ static int ip_trap_fault(IpCpu *c, const IpTrackFault *f)
     if (!ip_trap_go(&t->traps, own, f->frame, other, ip_view_watched(v, &c->view) ? f->process : 0, flags)) return 0;
     const unsigned silent = ip_trap_silent(&t->traps, own, at, f->cpl, ip_vmcb64(v, 0x5d8), flags);
     if (silent) ip_trap_unseen(c, silent - 1);
-    return own->code[0] && ip_trap_many(own, __rdtsc(), ip_hv->clock.hz) ? 2 : 1;
+    if (own->code[0] && ip_trap_many(own, __rdtsc(), ip_hv->clock.hz)) *pause = "TRAP HOT";
+    return 1;
 }
-/** Pause the pages that this processor has in A: they cost too much, or a hit there makes no progress. Tried again at
- * the next one if an INIT comes first. */
+/** Pause the pages that this processor has in A, and leave it: they cost too much, or the program makes no progress
+ * there. Tried again at the next one if an INIT comes first. */
 static void ip_trap_hot(IpCpu *c, const char *why)
 {
     IpHv *hv = ip_hv;
@@ -142,7 +186,7 @@ static void ip_trap_hot(IpCpu *c, const char *why)
         }
         if (ip_trap_pause(t, &hv->sites, code)) ip_trap_free(code, &flush);
     }
-    if (frame) ip_trap_leave(&c->trap);
+    ip_trap_leave(&c->trap); /* also if its sites were disarmed meanwhile */
     c->trap.events = 0;
     ip_map_give(flush);
     if (flush) ip_flush(c);

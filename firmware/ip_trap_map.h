@@ -45,7 +45,8 @@ static inline unsigned ip_trap_own(const uint64_t code[IpTrapCode], unsigned n, 
     return 3 * n + level;
 }
 /** Build A for the pages in c->code. The processor is outside the guest, and W cannot change meanwhile. A page
- * that the tracking does not let run has no right here either: its fetch is a fault, and the tracking's. */
+ * that the tracking does not let run has no right here either: its fetch is a fault, and the tracking's. Nor has
+ * one with IpTrackAsk. */
 static inline void ip_trap_build(const IpMap *map, const IpView *view, IpTrack *t, IpTrapCpu *c)
 {
     const uint64_t *code = c->code;
@@ -66,7 +67,7 @@ static inline void ip_trap_build(const IpMap *map, const IpView *view, IpTrack *
                     if (i != (code[m] >> shift & 511) || ip_trap_own(code, m, level) != own) continue;
                     const IpTrackFrame *p = shift > 12 ? 0 : ip_track_find(t, code[m], 0);
                     if (shift > 12) entry = c->table[ip_trap_own(code, m, level + 1)] | IP_MAP_TABLE;
-                    else if (p && ip_track_may(p->state, IpTrackFetch)) entry = w[i] & ~STOCK_NPT_NX;
+                    else if (p && ip_track_may(p->state, IpTrackFetch) && !(p->flags & IpTrackAsk)) entry = w[i] & ~STOCK_NPT_NX;
                 }
                 a[i] = entry;
             }
@@ -96,6 +97,17 @@ static inline void ip_trap_right(const IpMap *map, const IpView *view, IpTrack *
     if (!stock_npt_edit_narrows(now, entry)) return;
     ++t->takes;
     *flush = TRUE;
+}
+
+/** This frame has run at the address of a trap, and another one is there now, or none. It can come back with the same
+ * content, which is no fault of the tracking. So its next fetch in W or A is one, and says by which address:
+ * ip_trap_asked(). The caller has the gate closed. */
+static inline void ip_trap_ask(const IpMap *map, const IpView *view, IpTrack *t, uint64_t frame, BOOLEAN *flush)
+{
+    IpTrackFrame *p = frame ? ip_track_find(t, frame, 0) : 0;
+    if (!p) return;
+    p->flags |= IpTrackAsk;
+    ip_trap_right(map, view, t, p, 0, flush);
 }
 
 /** The last check before VMRUN.

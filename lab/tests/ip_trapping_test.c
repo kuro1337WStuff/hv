@@ -357,14 +357,71 @@ static int check_older(void)
 static int check_moved(void)
 {
     OK(visiting());
-    /* Another frame behind the address: it is the trap's, and the one before runs in W again. */
-    CHECK(fetch(&one, frame_of(3), LINEAR) && store.traps.page[0].frame == frame_of(0)); /* the address leads elsewhere */
-    ram[3][0] = frame_of(4) | 7;
+    /* The address leads elsewhere, so nobody knows by which one this frame runs. It is asked twice, and then runs. */
+    CHECK(fetch(&one, frame_of(3), LINEAR) && store.traps.page[0].frame == frame_of(0) && !runs(frame_of(3)));
     two.vmcb[0x05c] = 3;
     CHECK(!enter(&one, 1) && !enter(&two, 1));
+    CHECK(fetch(&one, frame_of(3), LINEAR) && !strcmp(steps, "tgf") && !runs(frame_of(3)) && !enter(&one, 1));
+    CHECK(fetch(&one, frame_of(3), LINEAR) && !strcmp(steps, "tcgf") && runs(frame_of(3)) && !enter(&one, 1));
+    /* Another frame behind the address: it is the trap's, and the one before has to say its address. */
+    ram[3][0] = frame_of(4) | 7;
     CHECK(fetch(&one, frame_of(4), LINEAR) && store.traps.page[0].frame == frame_of(4) && strchr(steps, 'G'));
     CHECK(!ip_trap_has(&store.traps, frame_of(0)) && ip_trap_has(&store.traps, frame_of(4)) && !wrong);
-    CHECK(runs(frame_of(0)) && !runs(frame_of(4)));
+    CHECK(!runs(frame_of(0)) && !runs(frame_of(4)));
+    two.vmcb[0x05c] = 3;
+    CHECK(!enter(&one, 1) && !enter(&two, 1));
+    CHECK(fetch(&one, frame_of(4), LINEAR) && one.trap.code[0] == frame_of(4) && one.trap.visits[0] == 2 && !enter(&one, 1));
+    /* The first one again, with what it had: no fault of the tracking, and a visit all the same. */
+    const uint64_t records = store.seen.records;
+    ram[3][0] = frame_of(0) | 7;
+    CHECK(fetch(&one, frame_of(0), LINEAR) && !strcmp(steps, "tcgf") && store.traps.page[0].frame == frame_of(0));
+    CHECK(!runs(frame_of(0)) && !runs(frame_of(4)) && !enter(&one, 1));
+    CHECK(fetch(&one, frame_of(0), LINEAR) && one.trap.code[0] == frame_of(0) && one.trap.visits[0] == 3 && !enter(&one, 1));
+    CHECK(root_of(&one) == one.trap.table[0] && store.seen.records == records);
+    /* The other one runs by an address without a site from now on: it is asked once, and the trap keeps its frame. */
+    ram[3][5] = frame_of(4) | 7;
+    CHECK(fetch(&one, frame_of(4), LINEAR + 0x5000) && runs(frame_of(4)) && store.traps.page[0].frame == frame_of(0));
+    CHECK(!enter(&one, 1) && fetch(&one, frame_of(4), LINEAR + 0x5000) && !one.trap.code[0] && !enter(&one, 1));
+    CHECK(root_of(&one) == board.view.table[0] && !wrong);
+    return 0;
+}
+
+/** The page has run, and is absent when its site is armed, or set again. */
+static int check_absent(void)
+{
+    OK(fresh(2));
+    OK(begin());
+    CHECK(fetch(&one, frame_of(0), LINEAR) && runs(frame_of(0)));
+    for (unsigned again = 0; again < 2; ++again) {
+        two.vmcb[0x05c] = 3;
+        CHECK(!enter(&one, 1) && !enter(&two, 1) && runs(frame_of(0)));
+        ram[3][0] = 0;
+        CHECK(!order(again ? IpTrapAgain : IpTrapArm, again ? 0x40 : LINEAR + 0x10, 1) && !strcmp(steps, "tcGf"));
+        CHECK(!store.traps.page[0].frame && !runs(frame_of(0)));
+        two.vmcb[0x05c] = 3;
+        CHECK(!enter(&one, 1) && !enter(&two, 1));
+        ram[3][0] = frame_of(0) | 7;
+        CHECK(fetch(&one, frame_of(0), LINEAR) && !strcmp(steps, "tcgf") && store.traps.page[0].frame == frame_of(0));
+        CHECK(!enter(&one, 1) && fetch(&one, frame_of(0), LINEAR) && one.trap.code[0] == frame_of(0));
+        CHECK(one.trap.visits[0] == 1 + again && !enter(&one, 1) && root_of(&one) == one.trap.table[0]);
+        ip_trap_hot(&one, "TRAP HOT");
+        CHECK(store.traps.page[0].hot && runs(frame_of(0)));
+    }
+    CHECK(store.seen.records == 1 && !wrong);
+    return 0;
+}
+
+/** In A the program goes on in frame 0, which has no place in the list of the tracking. */
+static int check_zero(void)
+{
+    OK(visiting());
+    told[0] = 0;
+    CHECK(fetch(&one, 0, LINEAR + 0x10) && !strcmp(steps, "tgftcGf") && !one.trap.code[0] && store.traps.page[0].hot);
+    CHECK(is(told, "HV:IP:TRAP:PAUSED=40:ID=1:CPU=0:N=2:AT=400000:FRAME=204000:WHY=TRAP FRAME 0\r\n"));
+    two.vmcb[0x05c] = 3;
+    CHECK(!enter(&one, 1) && !enter(&two, 1) && root_of(&one) == board.view.table[0] && !store.seen.blind);
+    /* From W it is the tracking's, as without a trap, and runs. */
+    CHECK(fetch(&one, 0, LINEAR + 0x10) && store.seen.blind == 1 && runs(0) && !wrong);
     return 0;
 }
 
@@ -509,9 +566,32 @@ static int check_silent(void)
     return 0;
 }
 
+/** A site at CPL 0, where a SYSCALL of the watched process enters. The page runs there for the first time. */
+static int check_calls(void)
+{
+    const uint64_t entry = LINEAR + 0x2040;
+    IpDebugList list;
+    OK(fresh(2));
+    OK(begin());
+    put(&one, 0x608, entry); /* LSTAR */
+    CHECK(!ip_trap_order(&one, IpTrapArm, entry, 0, 1, answer));
+    two.vmcb[0x05c] = 3;
+    CHECK(!enter(&one, 1) && !enter(&two, 1));
+    one.vmcb[0x4cb] = 0;
+    CHECK(fetch(&one, frame_of(2), entry) && store.traps.page[0].frame == frame_of(2) && !runs(frame_of(2)));
+    two.vmcb[0x05c] = 3;
+    CHECK(!enter(&one, 1) && !enter(&two, 1));
+    CHECK(fetch(&one, frame_of(2), entry) && one.trap.visits[0] == 1 && one.trap.code[0] == frame_of(2) && !enter(&one, 1));
+    ip_trap_list(&store.traps, &one.trap, &board.sites, &list);
+    const IpDebugSite *site = &list.site[IpDebugPlain];
+    CHECK(site->armed && site->address == entry && !site->cpl && site->process == TOP && !wrong);
+    return 0;
+}
+
 int main(void)
 {
-    if (check_visit() || check_older() || check_moved() || check_hot() || check_orders() || check_note() || check_silent()) return 1;
+    if (check_visit() || check_older() || check_moved() || check_absent() || check_zero() || check_hot() || check_orders() ||
+        check_note() || check_silent() || check_calls()) return 1;
     puts("ip_trapping: all checks passed");
     return 0;
 }
