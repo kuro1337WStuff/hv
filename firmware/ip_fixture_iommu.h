@@ -17,9 +17,12 @@
  * one controller, and also behind two if IVRS gives both an alias: all devices of an alias range use one DeviceID,
  * mostly that of the bridge above them (p. 305), and EVENT names that one.
  *
- * In front of all that the guest tries to switch the unit off itself, by its control register.
+ * In front of all that the guest looks for the unit where a system would, in the lists of ACPI tables, and tries to
+ * switch it off itself, by its control register. That the function of the unit cannot be found on PCI is check_pci()'s
+ * of ip_fixture.c.
  *
  * Lines:
+ *   IP:FIXTURE:IOMMU:TABLES=:OLDER=                       how many tables XSDT and RSDT name, none of them IVRS
  *   IP:FIXTURE:IOMMU:REGISTERS=:READ=                     where they are, and what a read of the control register finds
  *   IP:FIXTURE:IOMMU:DISK=:BLOCK=:STATUS=:KEPT=:SPARE=    of 2: KEPT 1, the page of the hypervisor is whole; SPARE 1,
  *                                                         the blocks are in the spare page
@@ -28,7 +31,8 @@
  *                                                         the log that are no fault of 3: one ends the run, for then a
  *                                                         device wanted something that the map does not give
  *
- * "UEFI p." is a physical page of UEFI 2.11. Included by ip_fixture.c only, behind its helpers. */
+ * "UEFI p." is a physical page of UEFI 2.11, "ACPI p." one of ACPI 6.6. Included by ip_fixture.c only, behind its
+ * helpers. */
 #ifndef HV_IP_FIXTURE_IOMMU_H
 #define HV_IP_FIXTURE_IOMMU_H
 #include <Protocol/BlockIo.h>
@@ -38,6 +42,28 @@
 #endif
 enum { UnitDisks = 16 /**< more are not asked */ };
 static __declspec(align(4096)) uint8_t unit_plain[0x1000];
+
+/** Neither the XSDT nor the RSDT, which an older system takes (ACPI pp. 175, 180, 181), names IVRS, and both are whole.
+ * Read here by itself and not by ip_acpi_without.h, whose work this is. */
+static void unit_unlisted(uint64_t rsdp)
+{
+    uint32_t named[2] = {0, 0};
+    for (uint32_t older = 0; older < 2; ++older) {
+        const uint32_t entry = older ? 4 : 8;
+        const uint8_t *list = (const uint8_t *)(older ? ip_le32((const uint8_t *)rsdp + 16) : ip_le64((const uint8_t *)rsdp + 24));
+        uint8_t sum = 0;
+        if (older && !list) break;
+        const uint32_t bytes = ip_le32(list + 4);
+        for (uint32_t i = 0; i < bytes; ++i) sum = (uint8_t)(sum + list[i]);
+        if (sum || ip_le32(list) != (older ? 0x54445352u : 0x54445358u)) stop("FIXTURE ACPI LIST"); /* RSDT, XSDT */
+        for (uint32_t i = 36; i + entry <= bytes; i += entry, ++named[older]) {
+            const uint8_t *table = (const uint8_t *)(older ? ip_le32(list + i) : ip_le64(list + i));
+            if (!table) stop("FIXTURE ACPI LIST");
+            if (ip_le32(table) == 0x53525649u) stop("FIXTURE IVRS");
+        }
+    }
+    field("IP:FIXTURE:IOMMU:TABLES=", named[0]); field(":OLDER=", named[1]); ip_say("\r\n");
+}
 
 static EFI_STATUS unit_reads(EFI_BLOCK_IO_PROTOCOL *io, uint64_t to)
 {

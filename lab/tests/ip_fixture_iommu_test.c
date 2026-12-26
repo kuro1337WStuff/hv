@@ -14,6 +14,7 @@
 #define HV_IP_IOMMU 1
 #include "../../firmware/ip_call.h"
 #include "../../firmware/ip_tables.h"
+__declspec(dllimport) void *__stdcall VirtualAlloc(void *at, size_t bytes, unsigned long type, unsigned long protect);
 
 static int failures;
 #define CHECK(x) do { if (!(x)) { printf("FAIL: line %d: %s\n", __LINE__, #x); ++failures; } } while (0)
@@ -172,6 +173,49 @@ static void anew(UINTN count)
     faults_coming = coming_after = others_now = others_after = 0;
     list_says = EFI_SUCCESS;
 }
+/* ---- the ACPI tables, below 4 GiB, for the RSDT has entries of 32 bits ---- */
+static uint8_t *low; /* RSDP, XSDT at 1000h, RSDT at 2000h, tables from 3000h on */
+static void put(uint8_t *to, uint64_t value, unsigned bytes) { for (unsigned i = 0; i < bytes; ++i) to[i] = (uint8_t)(value >> 8 * i); }
+static void list(uint32_t at, const char *name, uint32_t entry, const char *names)
+{
+    const uint32_t count = (uint32_t)strlen(names) / 4, bytes = 36 + count * entry;
+    uint8_t sum = 0;
+    memset(low + at, 0, 0x1000);
+    memcpy(low + at, name, 4);
+    put(low + at + 4, bytes, 4);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint8_t *table = low + 3 * (uint64_t)at + 0x100 * i;
+        memcpy(table, names + 4 * i, 4);
+        put(low + at + 36 + i * entry, names[4 * i] == '-' ? 0 : (uint64_t)table, entry);
+    }
+    for (uint32_t i = 0; i < bytes; ++i) sum = (uint8_t)(sum + low[at + i]);
+    low[at + 9] = (uint8_t)(0 - sum);
+}
+/** @param older NULL: there is no RSDT. @param spoilt the byte here is another one. @return the name of the stop. */
+static const char *unlisted(const char *names, const char *older, uint32_t spoilt)
+{
+    text_said[0] = stopped[0] = 0;
+    list(0x1000, "XSDT", 8, names);
+    list(0x2000, "RSDT", 4, older ? older : "");
+    put(low + 16, older ? (uint64_t)low + 0x2000 : 0, 4);
+    put(low + 24, (uint64_t)low + 0x1000, 8);
+    if (spoilt) ++low[spoilt];
+    if (!setjmp(out)) unit_unlisted((uint64_t)low);
+    return stopped;
+}
+static void acpi(void)
+{
+    low = VirtualAlloc((void *)UINT64_C(0x7d000000), 0x10000, 0x3000, 4); /* reserve, commit; read and write */
+    CHECK(low);
+    if (!low) return;
+    CHECK(!*unlisted("FACPAPICOEM0", "FACPAPIC", 0) && strstr(text_said, "TABLES=0000000000000003:OLDER=0000000000000002\r\n"));
+    CHECK(!*unlisted("FACPAPIC", 0, 0) && strstr(text_said, "TABLES=0000000000000002:OLDER=0000000000000000\r\n"));
+    CHECK(!strcmp(unlisted("FACPIVRSAPIC", "FACPAPIC", 0), "FIXTURE IVRS") && !strcmp(unlisted("IVRS", 0, 0), "FIXTURE IVRS"));
+    CHECK(!strcmp(unlisted("FACPAPIC", "FACPAPICIVRS", 0), "FIXTURE IVRS"));
+    CHECK(!strcmp(unlisted("FACP----", "FACP", 0), "FIXTURE ACPI LIST")); /* what a list has that was made too short */
+    CHECK(!strcmp(unlisted("FACP", "FACP", 0x1009), "FIXTURE ACPI LIST") && !strcmp(unlisted("FACP", "FACP", 0x2009), "FIXTURE ACPI LIST"));
+}
+
 /** @return the name of the stop, "" for none. */
 static const char *run(void)
 {
@@ -248,6 +292,7 @@ int main(void)
     anew(1); unit_page[0x18] = 0; ENDS("FIXTURE IOMMU REGISTERS");
     anew(1); store_arrives = 1; ENDS("FIXTURE IOMMU REGISTERS");
 
+    acpi();
     if (failures) { printf("ip_fixture_iommu_test: %d FAILED\n", failures); return 1; }
     printf("ip_fixture_iommu_test: ok\n");
     return 0;
