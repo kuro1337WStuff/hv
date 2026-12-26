@@ -447,6 +447,7 @@ static const struct { const char *code, *what; } stays[] = {
     {"    IpIommuAnswer a = ip_iommu_would(&q);\n    if (!a.why) a = ip_iommu_ask(&q, &unit[0].more, &demand);\n"
      "    if (!a.why) a.why = ask_unit(view, rsdp, &memory_map, unit[0].at >> 8, &hide);\n"
      "    if (!a.why) a.why = ivrs_ask(&tables, rsdp, &lists);\n"
+     "    if (!a.why && link_processors && ip_look_same(link_processors, \"CF8 TRAPS\")) a.why = link_processors;\n"
      "    if (!a.why) a.why = ask_modes();\n"
      "    text(\"HV:LOOK:WOULD:IOMMU=\"); text(a.why ? a.why : \"OK\");\n",
      "OK about the IOMMU stands only where nothing refused, also not what the loader asks besides"},
