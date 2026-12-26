@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 #define HV_NPT_HOST_TYPES 1
+#define HV_INPLACE 1
+#define HV_IP_IOMMU 1 /* for stock_memory_writable() */
 #include "../../firmware/stock_memory_type.h"
 
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"FAIL: line %d: %s\n",__LINE__,#e); return 1; } } while (0)
