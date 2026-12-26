@@ -684,6 +684,29 @@ the instruction and leaves the request's sentinel in R10. `HVBENCH_RUN` records 
 passes that differ, and in a profile pass they look for the `hypercall_ping` requests under that
 instruction's EXITCODE. A log without the field was written by a program that used `CPUID`.
 
+**The in-place image** (`firmware\build.cmd inplace`) takes the running machine over: Windows starts from its
+own disk and keeps the machine's devices. Give all commands `--vmmcall`. That image has no exit profile, so
+there is a timing pass and a control and no profile pass. The tools know the form by any line `HV:IP:...` on
+the serial log, for the emulated board prints none, and then judge by these rules:
+
+- The number of processors is that of the `HV:IP:JOIN:` lines plus one. The `SMP=0` of its `HV:CFG:` line is
+  about the emulated board.
+- An answer to an exit-count request is the count of the processor that was asked. The program is not bound to
+  one, so the counts need not rise. That the receipts are those of this run, all of them and in order, is
+  shown by their number and their sequence numbers, by the first and the last count, which both logs hold,
+  and by the retire behind the last. The values between the first and the last are not checked.
+- `HV:IP:STOP=` and `HV:IP:RESET=` end the run.
+- The runs of an arm have the same `BYTES=`, the size of the image, on the line `HV:IP:START:`. Two builds of
+  one size and one configuration are not told apart: compare the SHA-256 of the image.
+- Figure 7 says that the arms have the same devices but for the port of the hypervisor's log, which is a model,
+  or, with a line `HV:IP:HIDE:DEVICES=`, that PCI devices are hidden from Windows.
+- Figures 7 and 8 say that CPUID, RDTSC and maskable interrupts are not intercepted, and that there is no
+  Figure 9.
+
+In place, `hv_exits_start` and `hv_exits_end` are no measure of the exits of a run: the two answers can come
+from two processors. Without a profile pass, give `hvbench_figures.py` the timing logs as `--hv-log` and
+`--serial`. It then writes Figures 7 and 8 and two CSV files.
+
 Use the bench runner for the whole pair. Give the control the same vCPU count and memory as the
 guest above the hypervisor, or record the mismatch. For a guest with several vCPUs the tools refuse a
 control with another number of processors. A guest with one vCPU is accepted with a larger control, as
@@ -740,7 +763,7 @@ start the post-receipt hold at that retire. A watcher must not take any of these
   one `hvwire.exe` run at logon, the pass's retire is the second accepted retire line of the boot.
 - The `hypercall_ping` row prints accepted exit counts in mid-run. None of them is followed by a retire.
 - The profile table alone is not the end: the final count and the retire follow it.
-- A hypervisor stop is not the end. Any line matching `HV:(STOCK:STOP|SMP:STOP|NPF|UNH|LIMIT|IOFAIL|REPEXE)`
+- A hypervisor stop is not the end. Any line matching `HV:(STOCK:STOP|SMP:STOP|IP:STOP=|NPF|UNH|LIMIT|IOFAIL|REPEXE)`
   means the run loop stopped; keep the log as a failed run. `HV:LIMIT` is in logs of older images
   only, whose loop ended after 2^26 entries. A profile-on image then also prints its whole-run table
   with `MARK=0000000053544F50`.
@@ -1061,7 +1084,7 @@ does not identify the hypervisor image.
 | `... unknown workload or wrong unit/ratio` | the row does not match the program and figure units |
 | `hypercall_ping receipt outside its workload` | a slot-32 count was moved outside its row's NOTE interval |
 | `serial log has N exit-count receipts between the benchmark's first and final count, ...` | the receipts of the `hypercall_ping` requests do not match the guest log: lost serial lines, or logs of different boots |
-| `exit-count receipts do not increase` | the same |
+| `exit-count receipts do not increase` | the same. Not asked of the in-place image, whose processors count for themselves |
 | `the same <role> log is given twice` | one file, or two files with the same bytes, in a cohort |
 | `inputs mix synthetic and observed records` | some inputs carry the `# SYNTHETIC` banner and some do not |
 | `<arm> runs differ in <fact>`, `arms differ in <fact>` | runs of different `hvbench` builds or options, or guests of different shape, are not pooled |
@@ -1069,6 +1092,9 @@ does not identify the hypervisor image.
 | `<arm> runs do not hold the same measured rows` | the runs of one arm did not go through the same rows |
 | `the hv run has N processors, its control M: ...` | a guest with several vCPUs, or an image built for several, and a control of another size |
 | `the run header counts N processors, the image was built for one vCPU (SMP=...)` | the serial log is not that of the guest log's boot |
+| `the run header counts N processors, M entered the guest in place` | the same, or a processor of the machine runs without the hypervisor |
+| `one image runs in place, the other on the emulated board` | the runs of an arm, or the two passes, come from the two forms |
+| `images differ in BYTES of the HV:IP:START: line: ...` | the runs of an arm in place come from two images |
 | `images differ in <field> of the HV:CFG: line: ...`, `one serial log has an HV:CFG: line, the other has none` | the runs of an arm come from images of different configuration, or a profile and a timing pass from images that differ in more than the exit profile (bit 7 of `MASK`): one has the forced exit or debug components, the other has not |
 | `one arm has a clock proof, the other has none: ...` | the arms are not runs of one program |
 | `serial line N: the cycles of the K rows and OVF add up to M, HOST is K and BACK is zero` | the serial table's cycles per exit code are not its total |
@@ -1080,7 +1106,7 @@ does not identify the hypervisor image.
 | `... HOST + GUEST + LOCK + SERIAL + FAST cycles differ from ELAPSED and BACK is zero` | a table of layout 4 that does not account for every tick |
 | `a cohort needs at least two runs in each arm` | one arm has several runs, the other one |
 | `serial log has no receipt of the hv log's first exit count` | the serial log is from another boot, or the benchmark never started |
-| `... final exit count: benchmark not complete on serial` | the capture stopped before the final count |
+| `... final exit count: benchmark not complete on serial` | the capture stopped before the final count; in place also before the retire behind it |
 | `timing pass: no end receipt ...` / `profile pass: no end receipt ...` | no retire directly after the final count, or a timing pass whose exit counts do not carry the sequence numbers 1, 2, ... without a gap |
 | `serial log has N end-of-benchmark dumps, expected 1` | the end-of-benchmark table is missing |
 | `serial line N: second table with MARK=<mark> in one serial log` | a table was printed twice, the end-of-benchmark table included: nothing says which one belongs to the run |
@@ -1090,7 +1116,7 @@ does not identify the hypervisor image.
 | `provenance ...` | [Provenance file](#provenance-file) |
 | `serial end dump is not between the benchmark exit counts` | the end-of-benchmark table is not where this run printed it |
 | `serial end dump is older than the guest end window ...` | guest log and serial log are from different runs |
-| `serial log has stop markers: ...` | the hypervisor stopped, or the guest reset the machine or turned it off (`HV:STOCK:FIRMWARE`, `HV:STOCK:RESET`, `HV:STOCK:POWEROFF`, `HV:STOCK:FAIL`) |
+| `serial log has stop markers: ...` | the hypervisor stopped, or the guest reset the machine or turned it off (`HV:STOCK:FIRMWARE`, `HV:STOCK:RESET`, `HV:STOCK:POWEROFF`, `HV:STOCK:FAIL`; in place `HV:IP:STOP=`, `HV:IP:RESET=`) |
 | `hv run did not PASS`, `window <name>: status <status>` | the guest reported a failure (`rejected`, `protocol`, `short`, `bad_version`, `no_mark`, `mark_failed`, `session_replaced`) |
 | `window <name>: rows ..., sum ..., total ... differ` | an exit the run loop counted has no EXITCODE row |
 | `window <name>: tiling flag contradicts its numbers`, `... intervals do not tile and no TSC anomaly` | host + guest + serial + fast-path cycles differ from the elapsed TSC |
@@ -1207,10 +1233,13 @@ It cannot say:
 - what a row costs on bare metal. Every exit of the lab hypervisor is itself emulated by VMware
   (VMRUN, #VMEXIT and each intercepted instruction in the host path), so neither the exit costs nor
   the ratios here are those of hardware;
-- anything about absolute time: the guest's TSC is the hypervisor's synthesized clock, and
-  `QueryPerformanceCounter` above the hypervisor reads the emulated ACPI PM timer, one exit per read;
-- that the arms differ only by the hypervisor. The two guests do not have the same shape: processors,
-  memory, timer source and device models differ, and the figures' cards print each arm's values;
+- anything about absolute time: on the emulated board the guest's TSC is the hypervisor's synthesized clock, and
+  `QueryPerformanceCounter` reads the emulated ACPI PM timer, one exit per read. In place both are the virtual
+  machine's own;
+- that the arms differ only by the hypervisor, when it is the emulated board. The two guests do not have the
+  same shape: processors, memory, timer source and device models differ, and the figures' cards print each
+  arm's values. In place Windows has the same processors, clocks and devices in both arms, less the memory
+  that the hypervisor keeps and with a model for its log port;
 - anything about time on more than one processor until `tsc_cross_lp_monotonic` passes under the
   hypervisor on a guest with several processors ([Clock checks](#clock-checks));
 - equivalence. An unresolved row is a row this cohort could not separate, and no multiplicity correction

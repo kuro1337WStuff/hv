@@ -67,6 +67,8 @@
  *                the PC has the key of ip_link.h, before the guest runs: the UDP ports of the
  *                hypervisor and of the PC. Without it the stops are LINK NO RANDOM, LINK NO PC
  *                and LINK KEY HELD
+ *   HV:IP:IOMMU:...
+ *                the hypervisor's own IOMMU: ip_iommu_host.h
  *   HV:IP:STARTUP:AGAIN, HV:IP:STRAY, HV:IP:INIT:FIRST, HV:IP:NOANSWER
  *                a STARTUP was sent a second time; a processor arrived that nobody has
  *                started, and halts; an INIT for processor 0, which resets the machine;
@@ -106,6 +108,11 @@
 #include "stock_hypercall.h"
 #if HV_IP_SCREEN
 #include "ip_screen.h"
+#endif
+#if HV_IP_IOMMU
+static void ip_out(const char *text);
+static void ip_field(const char *name, uint64_t value);
+#include "ip_iommu_host.h"
 #endif
 #if HV_VIEWS
 #include "ip_view.h"
@@ -243,6 +250,9 @@ typedef struct {
     IpPciWay way;                  /**< to the log card, if that is one of them */
 #if HV_IP_SCREEN
     IpScreen screen;               /**< with log_lock */
+#endif
+#if HV_IP_IOMMU
+    IpUnit unit;                   /**< one processor at a time: ip_iommu_host.h */
 #endif
 #if HV_IP_LINK
     IpShutSleep sleep;             /**< ip_shut_host.h */
@@ -510,6 +520,9 @@ static void ip_stop_lines(const char *name)
         ip_field(":R12=", b->r12); ip_field(":R13=", b->r13); ip_field(":R14=", b->r14); ip_field(":R15=", b->r15);
         ip_out("\r\n");
     }
+#if HV_IP_IOMMU
+    if (c) ip_unit_events(&ip_hv->unit); /* it often says why */
+#endif
     ip_out("HV:STOCK:STOP:"); ip_out(name); ip_out("\r\n");
 }
 
@@ -818,6 +831,10 @@ int IpHostStart(IpStart *start)
 #if HV_IP_PACKETS
     ip_packets_start();
 #endif
+#if HV_IP_IOMMU
+    const char *unit_why = ip_unit_start(&hv->unit, &hv->clock);
+    if (unit_why) ip_stop(unit_why);
+#endif
     /* #GP: a write of MTRRcap (p. 688), and the GHCB register in host mode (p. 1087). */
     uint64_t ghcb;
     const int write_faulted = ip_msr_write(0xfe, 0), read_faulted = ip_msr_read(0xc0010130u, &ghcb);
@@ -907,6 +924,13 @@ static uint64_t ip_answer(const IpCpu *c, uint64_t what)
 #endif
 #if HV_IP_SCREEN
     case IpAskLogPort: return ip_log.ports ? ip_log.base : 0;
+#endif
+#if HV_IP_IOMMU
+    case IpAskMark: return hv->unit.mark;
+    case IpAskMarkKept: return ip_unit_kept(&hv->unit);
+    case IpAskShut: return hv->unit.demand.closed[0].start;
+    case IpAskShutFaults: ip_unit_events(&ip_hv->unit); return hv->unit.faults;
+    case IpAskUnit: return hv->unit.demand.registers;
 #endif
     default: return 0;
     }
@@ -1280,6 +1304,7 @@ static const char *ip_resume(IpCpu *c)
  * all of them are in the guest: carry the store out, or the message in it. On an open page the
  * store came by a translation from before the opening, and is carried out in the same way; the
  * flush ends that translation.
+ * With HV_IP_IOMMU a write to the registers of the unit is lost, as one to a hidden function.
  * With HV_VIEWS the page of a watched top table comes first: the processor goes on in the other
  * root, and an event whose delivery has walked that table is delivered again. Before that, with
  * HV_TRACKS, the pages of ip_tracking.h: also there an event is delivered again.
@@ -1318,6 +1343,9 @@ static const char *ip_exit_store(IpCpu *c)
 #endif
     if (ip_vmcb32(c->vmcb, 0x088) >> 31) return "EXIT DURING DELIVERY";
     if (ip_pci_by_memory(&hv->hide, ip_vmcb64(c->vmcb, 0x080))) return ip_exit_pci_store(c);
+#if HV_IP_IOMMU
+    if (ip_unit_register(&hv->unit, ip_vmcb64(c->vmcb, 0x080))) return ip_exit_pci_store(c);
+#endif
 #if HV_IP_LINK
     const char *shut;
     if (ip_exit_shut_store(c, &shut)) return shut;

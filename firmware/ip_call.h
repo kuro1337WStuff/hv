@@ -71,6 +71,13 @@ typedef enum {
 #if HV_IP_SCREEN
     IpAskLogPort = IpAskBack + IpBackCount, /**< the first port that is hidden for the log, 0 for none */
     IpAskCount
+#elif HV_IP_IOMMU
+    IpAskMark = IpAskBack + IpBackCount, /**< a page of the hidden block, IpUnit.mark of ip_iommu_host.h; */
+    IpAskMarkKept,   /**< 1: it is still as the hypervisor has written it */
+    IpAskShut,       /**< a page of ordinary memory that no device reaches, */
+    IpAskShutFaults, /**< and how often one has tried so far: the unit's log is read for the answer */
+    IpAskUnit,       /**< where the unit's registers are */
+    IpAskCount
 #else
     IpAskCount = IpAskBack + IpBackCount
 #endif

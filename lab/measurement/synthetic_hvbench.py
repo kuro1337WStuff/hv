@@ -292,6 +292,30 @@ def smp_texts():
     return out
 
 
+def in_place_texts():
+    """A timing pair of today's format as the in-place image would have written it, on four processors: nohv,
+    hv and serial. Its answers are the count of whichever processor was asked: they jump, the last one lies
+    below the one before, and a request in mid-run was already answered with it."""
+    out = records(COHORT_WORKLOADS, boot=0)
+    guest = out['timing_hv'].replace(' cpus=1 ', ' cpus=4 ')
+    logon, own = out['timing_serial'].split(receipt(wire_pack(12, 0, 1), ACK), 1)
+    count = re.compile(r'(HV:WIRE:RCX=8\w{15}:R10=\w{16}:RAX=)\w{16}')
+    requests = len(count.findall(own))
+    moved = requests // 2                    # from here on another processor is asked
+    answers = [1_100] + [20_000 + n for n in range(1, moved)] + [1_130 + n for n in range(requests - moved - 1)] + [1_131]
+    given = iter(answers)
+    own = count.sub(lambda m: f'{m[1]}{next(given):016X}', own)
+    guest = re.sub(r'hv_exits_start=\d+', f'hv_exits_start={answers[0]}', guest)
+    guest = re.sub(r'hv_exits_end=\d+', f'hv_exits_end={answers[-1]}', guest)
+    logon = re.sub(r':OPT=\w+:FIX=\w+', f':OPT={1:016X}:FIX={0xD0:016X}', logon)
+    start = f'HV:IP:START:IMAGE={0x180000000:016X}:BYTES={0x28000:016X}\r\n'
+    joins = ''.join(f'HV:IP:JOIN:CPU={n:016X}:ID={n:016X}:VECTOR={2:016X}:START={1:016X}:X2APIC={0:016X}\r\n'
+                    for n in (1, 2, 3))
+    logon = logon.replace('HV:STOCK:RUN\r\n', start + 'HV:STOCK:RUN\r\n' + joins)
+    vmmcall = lambda text: text.replace(' clock_proof=1', ' wire_by=vmmcall clock_proof=1')
+    return dict(nohv=vmmcall(out['nohv']), hv=vmmcall(guest), serial=logon + receipt(wire_pack(12, 0, 1), ACK) + own)
+
+
 def texts():
     """The five records: nohv log, profile-pass hv log + serial, timing-pass hv log + serial."""
     return records()

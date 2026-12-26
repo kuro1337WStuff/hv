@@ -39,6 +39,7 @@ set "PACKETS="
 set "VIEW="
 set "TRACK="
 set "COPY="
+set "IOMMU="
 set "IP_COST="
 set "BOOT_MANAGER="
 set "BOOT_NAME=bootmgfw.efi"
@@ -516,6 +517,10 @@ rem negatives.
 rem copy is a fixture on its own medium whose processors keep pages of a process
 rem equal while it is copied: ip_fixture_copy.c, HV_IP_COPY. copy-open and
 rem copy-held are its negatives; the last one needs two processors.
+rem iommu is a fixture on its own medium whose hypervisor takes the machine's
+rem IOMMU for itself: a disk controller tries to write to a page of it
+rem (ip_fixture_iommu.h, HV_IP_IOMMU). unit-off and hole-open are its negatives.
+rem The bench needs a unit, vvtd.enable, or the loader refuses with NO IOMMU.
 rem The word hide-<class> is for a test on a machine without the serial card: the
 rem first PCI device of this class and subclass, four hexadecimal digits, is
 rem hidden from the guest (HV_IP_HIDE_CLASS). Alone it is build\hv-inplace-hide-
@@ -761,6 +766,18 @@ if defined COPY (
   set "ISO=hv-inplace-fixture-%~2"
   set "BOOT_MANAGER=build\IPFIXC%COPY%.EFI"
   set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_COPY=%COPY% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+  exit /b 0
+)
+if /i "%~2"=="iommu" set "IOMMU=1"
+if /i "%~2"=="unit-off" set "IOMMU=2"
+if /i "%~2"=="hole-open" set "IOMMU=3"
+if defined IOMMU (
+  set "IP_FAULT=0"
+  set "IP_TAG=I%IOMMU%"
+  set "EFI=IPLOADI%IOMMU%"
+  set "ISO=hv-inplace-fixture-%~2"
+  set "BOOT_MANAGER=build\IPFIXI%IOMMU%.EFI"
+  set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_IOMMU=%IOMMU% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
   exit /b 0
 )
 if not defined IP_FAULT (echo Unexpected inplace firmware build argument: %2 & exit /b 1)
