@@ -6,13 +6,17 @@
  *
  * The image `inplace aq-look` is the same for a Marvell AQtion port (ip_net_aqtion.h), in two stages. Stage A
  * only reads what the port is, prints it and asks. Stage B is all of the above, and begins only when the letter
- * that the screen names is pressed: another key or EchoAsk seconds end the program there. So that the screen can
- * be read it stops wherever it is full (ip_look_screen.h), but not while the port is ours. What stage A says:
+ * that the screen names is pressed: another key or EchoAsk seconds end the program there. It asks only if nothing in
+ * stage A speaks against stage B; else the last line has the name. So that the screen can be read it stops wherever
+ * it is full (ip_look_screen.h), but not while the port is ours. What stage A says:
  *   CARD       each network function, of any vendor, so that AQ NONE says something: its place, ID, subsystem,
  *              class, revision, and its end of the PCI Express link;
  *   RANGE      its memory ranges and their sizes, as the firmware knows them;
- *   STATE      its command register and power state as found, and whether its registers can be read. MEMORY OFF
- *              and ASLEEP are no refusals: to read them would take a write. Nothing below follows then;
+ *   STATE      its command register and power state as found, and whether its registers can be read. With MEMORY OFF
+ *              and ASLEEP that would take a write, so the program ends there: nobody has seen this chip's firmware.
+ *              UEFI has the PCI bus driver leave a device in "a disabled safe initial state" (p. 707; p. 706 has other
+ *              rules for bridges and old ISA devices). So MEMORY OFF may well come where no driver of the firmware has
+ *              started the port. What a given firmware does is not known from there;
  *   CHIP       registers 1Ch (the chip's revision, o:2069), F4h (of its logic), 3040h (the boot of its firmware),
  *              0F00h (bit 0: it waits for a firmware from the host);
  *   FIRMWARE   its version, its interface, the first row of the filter table that is the host's;
@@ -31,11 +35,13 @@
  *  - the firmware's driver leaves the port, with everything on top of it, and is asked to come back;
  *  - the command register, Link Control and the enable bits of MSI and MSI-X are put back, and L0s at the port
  *    above the card (ip_net_above.h). In aq-look Device Control in place of Link Control, and L0s stays as it is
- *    all the time: the reason to switch it off is an erratum of the 82574;
+ *    all the time: the reason to switch it off is an erratum of the 82574. And there bus mastering stays off, also
+ *    where it was on: card_back();
  *  - not put back: the chip has been reset, and Wake on LAN is off, in its own registers and by PME_En in its
  *    power management register (data sheet physical p. 270, 371). A driver may switch it on again, and so
- *    may a reset, which reads the card's NVM anew (physical p. 64). An AQtion's firmware was started anew. A chip
- *    that slept is awake;
+ *    may a reset, which reads the card's NVM anew (physical p. 64). An AQtion's firmware was started anew; if it does
+ *    not run again, HV:AQ:BACK has the name behind FIRMWARE, and the last line if nothing else went wrong. A chip that
+ *    slept is awake;
  *  - not given back: the memory of the rings, if the chip does not say that it has stopped. Bus mastering then
  *    stays off too, until a driver switches it on. The name of that is in the line HV:NET:BACK, and in the last
  *    line if nothing else went wrong;
@@ -58,7 +64,12 @@
  *   NET ENABLE                the firmware refuses memory or transfers to the card; its driver was left alone;
  *   LINK IN USE               the firmware's driver has not left the port;
  *   NET MEMORY, NET DEVICE ADDRESS     no memory for the rings, or the card would see it at another address;
- *   NET NOT WRITE-BACK        the firmware gave memory of another type for them.
+ *   NET NOT WRITE-BACK        the firmware gave memory of another type for them;
+ *   and of stage A of aq-look, besides those of ip_net_known() and ip_net_firmware():
+ *   NET RANGE                 the firmware does not know BAR 0 as memory of IpNetRegisters bytes: what is behind it
+ *                             belongs to another device;
+ *   MEMORY OFF, ASLEEP        see STATE; NET NO ANSWER: the registers read as ones;
+ *   LINK WANTS FIRMWARE       the chip asks the host for a firmware, and there is none here.
  *
  * Host test of taking the port and giving it back: lab/tests/ip_net_echo_test.c.
  * "p." is a physical page of UEFI 2.11 where nothing else is said. */
@@ -125,6 +136,14 @@ static IpLookLine brief;
 static IpLookPage page;
 #define SCREEN_HEAD HEAD
 #include "ip_look_screen.h"
+/** A line for the screen only, without CR and LF. */
+static void shown(const char *t)
+{
+    uint32_t length = 0;
+    while (t[length]) ++length;
+    show(t, length);
+}
+_Static_assert(IpNetStartMost <= 45 * EchoSecond && IpNetStopMost <= 25 * EchoSecond, "what shown() says of the time");
 #else
 static void screen(const char *text)
 {
@@ -421,6 +440,9 @@ static const char *card_start(void)
     if (vectors) keep(vectors + 2);
     if (express) keep(express + EchoExpress);
     const char *why = registers ? registers_open(registers, IpNetRegisters) : "NET BAR";
+#if HV_IP_NET == 4
+    if (!why) shown("The chip is being started. This can take up to 45 seconds. Please wait, and do not switch off.");
+#endif
     if (!why) why = ip_net_start(&net, config, registers, rings, &clock);
     field(HEAD "START:BAR=", registers); field(":COMMAND=", config_word(EchoCommand));
     text(":STOP="); text(why ? why : "OK"); end();
@@ -441,10 +463,15 @@ static const char *speed_text(uint32_t megabits)
     }
 }
 /** The ranges with their sizes: the device itself says a size only when its BAR is written to, so the firmware is
- * asked, which has none for a BAR that is not there (p. 734). */
-static void ranges_say(void)
+ * asked, which has none for a BAR that is not there (p. 734).
+ * @param registers where BAR 0 says that they are.
+ * @return 1: the firmware knows that place as memory of BAR 0, and it holds all that our driver uses. 0 also where the
+ *         processor finds the range at another address than the BAR has (the translation offset, p. 734): our driver
+ *         takes the BAR's. */
+static int ranges_say(uint64_t registers)
 {
     static IpNetRange range[IpNetRanges];
+    int enough = 0;
     for (UINT8 bar = 0; bar < 6; ++bar) {
         void *descriptors = 0;
         uint32_t count = 0;
@@ -453,54 +480,51 @@ static void ranges_say(void)
         for (uint32_t i = 0; i < count; ++i) {
             small(HEAD "RANGE:BAR=", bar); text(range[i].kind == 0 ? ":MEMORY=" : range[i].kind == 1 ? ":IO=" : ":BUS=");
             field("", range[i].base); field(":BYTES=", range[i].bytes); end();
+            if (!bar && !range[i].kind && range[i].base == registers && range[i].bytes >= IpNetRegisters) enough = 1;
         }
         if (why) { small(HEAD "RANGE:BAR=", bar); text(":STOP="); text(why); end(); }
         if (descriptors) bs->FreePool(descriptors);
     }
+    return enough;
 }
 /** Stage A behind card_find(): what the port is, without a write to it. The firmware's driver may be using it.
  * @return NULL: stage B may be offered. Else the name with which our driver would refuse this chip, or why its
- *         registers cannot be used. */
+ *         registers cannot be read: then nobody knows whether it would. */
 static const char *chip_look(void)
 {
     static IpNet look; /* not `net`: card_back() stops that one */
     IpNetFirmware firmware;
     uint32_t rates;
     uint8_t mac[6];
+    int enough = 0;
     const char *why = ip_net_known(ip_mmcfg_read(config), &rates);
+    look.registers = ip_net_registers(config);
     interface_find();
-    if (handle) ranges_say();
+    if (handle) enough = ranges_say(look.registers);
     else said(HEAD "RANGE:STOP=", "NO PCI IO");
     if (why) return why; /* the places of its registers are not known */
 
     look.config = config;
     look.clock = &clock;
-    look.registers = ip_net_registers(config);
     const uint32_t command = config_word(EchoCommand), power = ip_net_capability(&look, 0x01);
     const uint32_t state = power ? config_word(power + 4) & 3 : 0;
-    const char *closed = !(command & EchoMemory) ? "MEMORY OFF" : state ? "ASLEEP" : 0;
-    why = look.registers ? registers_open(look.registers, IpNetRegisters) : "NET BAR";
-    if (!why && !closed && IP_NET_READ(&look, IpNetBoot) == ~0u) why = "NET NO ANSWER";
+    why = !look.registers ? "NET BAR" : !enough ? "NET RANGE" : registers_open(look.registers, IpNetRegisters);
+    if (!why) why = !(command & EchoMemory) ? "MEMORY OFF" : state ? "ASLEEP" : 0;
+    if (!why && IP_NET_READ(&look, IpNetBoot) == ~0u) why = "NET NO ANSWER";
     field(HEAD "STATE:COMMAND=", command); small(":POWER=", state); field(":BAR=", look.registers);
-    text(":REGISTERS="); text(why ? why : closed ? closed : "OK"); end();
-    if (why || closed) return why;
+    text(":REGISTERS="); text(why ? why : "OK"); end();
+    if (why) return why;
 
+    const uint32_t asks = IP_NET_READ(&look, IpNetAsk);
     field(HEAD "CHIP:REVISION=", IP_NET_READ(&look, IpNetRevision)); field(":LOGIC=", IP_NET_READ(&look, IpNetFpga));
-    field(":BOOT=", IP_NET_READ(&look, IpNetBoot)); field(":ASKS=", IP_NET_READ(&look, IpNetAsk)); end();
+    field(":BOOT=", IP_NET_READ(&look, IpNetBoot)); field(":ASKS=", asks); end();
     why = ip_net_firmware(&look, &firmware);
     field(HEAD "FIRMWARE:VERSION=", firmware.version); field(":INTERFACE=", firmware.speaks); field(":ROWS=", firmware.base);
     text(":STOP="); text(why ? why : "OK"); end();
     const char *nobody = ip_net_own(&look, mac);
     field(HEAD "PORT:LINK=", IP_NET_READ(&look, IpNetLink)); text(":SPEED="); text(speed_text(ip_net_speed(&look)));
     text(":MAKER="); ip_look_bytes(&line, mac, 3); text(":ADDRESS="); text(nobody ? nobody : "OK"); end();
-    return why;
-}
-/** A line for the screen only, without CR and LF. */
-static void shown(const char *t)
-{
-    uint32_t length = 0;
-    while (t[length]) ++length;
-    show(t, length);
+    return why ? why : asks & 1 ? "LINK WANTS FIRMWARE" : 0;
 }
 /** Is stage B wanted? Only the letter says so. A key that was pressed before does not count. A letter comes with the
  * scan code 0 (p. 486), and without a key there is EFI_NOT_READY (p. 495). */
@@ -509,8 +533,9 @@ static int stage_wanted(void)
     EFI_SIMPLE_TEXT_INPUT_PROTOCOL *in = system_table->ConIn;
     EFI_INPUT_KEY key;
     shown("Stage B takes this network port from the firmware, for 2 minutes or until a key, and gives it back.");
-    shown("For that: the cable to the other PC, lab/net_echo.py running there, and then the letter T here.");
-    shown("Any other key, or 60 seconds, ends the program without it. So far nothing was written to the port.");
+    shown("The PC at the other end of the cable needs the address 192.168.152.1, set by hand, and lab/net_echo.py running.");
+    shown("Then the letter T here. Any other key, or 60 seconds, ends the program without stage B.");
+    shown("So far nothing was written to the port.");
     for (unsigned i = 0; in && i < 64 && in->ReadKeyStroke(in, &key) == EFI_SUCCESS; ++i) {}
     for (unsigned i = 0; in && i < EchoAsk * 10; ++i) {
         if (in->ReadKeyStroke(in, &key) == EFI_SUCCESS)
@@ -621,15 +646,23 @@ static void serve(void)
 /** Everything back, whatever was reached. The card is silent first; then its memory goes. If the chip does not say
  * that it is silent, that memory stays taken, as it may still be written to: under the next system too, which
  * preserves memory of this kind (p. 237). Bus mastering then stays off as well, also where it was on before: that
- * is what still holds such a chip (data sheet physical p. 37), and a driver switches it on itself when it starts
- * (p. 707). Where the firmware's driver has stayed, only what port_release() has switched on goes off again.
+ * is what still holds such a chip (data sheet physical p. 37, of the 82574 alone; that an AQtion obeys the bit too is
+ * the rule of PCI, from memory), and a driver switches it on itself when it starts (p. 707). Where the firmware's
+ * driver has stayed, only what port_release() has switched on goes off again.
+ *
+ * In aq-look it stays off whatever the chip says. UEFI wants the old state back (p. 706, 707); but the last thing that
+ * the stop does with this chip is to start a firmware that nobody here knows, and there is no manual that says what
+ * is on behind that. The driver that comes next has to see to it that bus mastering is on (p. 706, 707).
  * @return NULL, or the name of what did not end as it should. */
 static const char *card_back(void)
 {
     if (!keeps) return 0;
     const uint32_t was = kept[0].value;
+#if HV_IP_NET == 4
+    if (released && net.registers) shown("The port is being given back. This can take up to 25 seconds. Please wait.");
+#endif
     const char *stop = released ? ip_net_stop(&net) : 0, *link = 0;
-    if (stop) kept[0].value &= ~(uint32_t)EchoMaster;
+    if (stop || (HV_IP_NET == 4 && released)) kept[0].value &= ~(uint32_t)EchoMaster;
     const UINT64 on = (kept[0].value & EchoMemory ? EFI_PCI_IO_ATTRIBUTE_MEMORY : 0) |
                       (kept[0].value & EchoMaster ? EFI_PCI_IO_ATTRIBUTE_BUS_MASTER : 0);
     if (!stop && mapping) (void)io->Unmap(io, mapping);
@@ -642,12 +675,19 @@ static const char *card_back(void)
     }
     if (!asked && !released) return 0; /* nobody was told to go */
     field(HEAD "BACK=", place); field(":COMMAND=", config_word(EchoCommand)); field(":WAS=", was);
-    text(":STOP="); text(stop ? stop : "OK"); text(":L0S="); text(link ? link : "OK");
+    text(":STOP="); text(stop ? stop : "OK");
+#if HV_IP_NET == 4
+    text(":FIRMWARE="); text(net.boot ? net.boot : "OK"); /* the chip's own */
+#endif
+    text(":L0S="); text(link ? link : "OK");
     /* EFI_NOT_FOUND: no driver has taken it (p. 269). Without one before us there is nobody to ask. */
     if (asked && drivers_before) {
         field(":CONNECT=", bs->ConnectController(handle, 0, 0, TRUE)); field(":DRIVERS=", drivers_now());
     }
     end();
+#if HV_IP_NET == 4
+    if (!link) link = net.boot;
+#endif
     return stop ? stop : link;
 }
 

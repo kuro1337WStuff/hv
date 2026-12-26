@@ -39,6 +39,10 @@ typedef struct {
     uint32_t lengths;  /**< dropped: empty, or longer than IpNetFrame */
     const char *left;  /**< what the last ip_net_stop() has said */
     uint8_t mac[6];    /**< the card's own address, from its NVM; valid behind a start that succeeded */
+#ifdef IP_NET_BOOTS    /* the driver's chip runs a firmware of its own, which ip_net_stop() starts anew */
+    const char *boot;  /**< NULL: that firmware runs as behind a boot, or nobody here has touched it. Else why it does
+                        *   not; "NOT STARTED": the stop did not come to it. Nothing about the memory: that is `left` */
+#endif
 } IpNet;
 
 static inline void ip_net_rest(const IpNet *n, uint32_t units)

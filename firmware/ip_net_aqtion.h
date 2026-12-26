@@ -31,11 +31,16 @@
  * WHAT ENDS A TRANSFER. None of the three asks the chip whether a request is still open. Here ip_net_quiet() does:
  * rings off and read back, bus mastering off and read back, then Transaction Pending (DS p. 277) has to be 0. That bit
  * is about requests that wait for an answer. A write of the chip needs none; that the answer to a later read of the
- * processor cannot pass such a write is the order of PCI, from memory. The descriptors that the chip has fetched hold
- * addresses too (fh:70); ip_net_forget() empties that store and waits for the chip's word.
+ * processor cannot pass such a write is the order of PCI, from memory; UEFI 2.11 asks for such a read too, "to flush
+ * all PCI write buffers" (physical p. 715). The descriptors that the chip has fetched to receive hold addresses as
+ * well (fh:70); ip_net_forget() empties that store and waits for the chip's word. Whether there is one for sending,
+ * none of the three says. So the stop does not rest on it: it leaves bus mastering off, every ring off, and none of
+ * our addresses in the registers of the rings. All three together, for the next driver may switch bus mastering on
+ * before it resets the chip: iPXE calls adjust_pci_device() first (ia:516, 545), which does that, from memory.
  *
- * TIME. Each wait has an end, the longest of the three drivers. A start that succeeds waits for the chip's firmware
- * to boot; iPXE allows 0.68 s, OpenBSD 22 s. So the caller must be able to stand still for 22 s in the worst case.
+ * TIME. Each wait has an end, the longest of the three drivers. For the boot of the chip's firmware iPXE allows
+ * 0.68 s, OpenBSD 22 s, and twice the start waits up to 10 s for an answer of that firmware. So the caller must be able
+ * to stand still for IpNetStartMost, 44 s, and at the stop for IpNetStopMost, 22.4 s.
  *
  * Used by the program aq-look (`inplace aq-look`, ip_net_echo.c with HV_IP_NET = 4). The loader has no word for this
  * chip yet. Host test: lab/tests/ip_net_aqtion_test.c, against a model written from o alone. Neither has met a chip.
@@ -109,6 +114,7 @@
  * POSSIBILITY OF SUCH DAMAGE. */
 #ifndef HV_IP_NET_AQTION_H
 #define HV_IP_NET_AQTION_H
+#define IP_NET_BOOTS
 #include "ip_net_chip.h"
 
 enum {
@@ -206,7 +212,12 @@ enum {
     IpNetMost = 1000000,      /**< 100 ms, where they have 10 ms or 100 ms (o:2087, 3955, fh:79, o:1947) */
     IpNetBeginMost = 20000000, /**< 2 s, o:1986 */
     IpNetBootMost = 200000000, /**< 20 s, o:1997 */
-    IpNetAckMost = 100000000  /**< 10 s, o:2308 */
+    IpNetAckMost = 100000000, /**< 10 s, o:2308 */
+    /** All waits of ip_net_start(), one behind the other. Of IpNetMost there are 17: ip_net_quiet() twice, the
+     * interrupts, ip_net_forget(), three words of the window, ten rows of the table. */
+    IpNetStartMost = IpNetWake + IpNetBeginMost + IpNetBootMost + 2 * IpNetAckMost + 17 * IpNetMost,
+    /** And of ip_net_stop(): the last settings, ip_net_quiet() twice, ip_net_forget(). */
+    IpNetStopMost = IpNetBeginMost + IpNetBootMost + 4 * IpNetMost
 };
 #define IP_NET_ON (1u << 31) /**< of a ring, of an entry of the filter, of the firmware that has booted */
 
@@ -454,8 +465,9 @@ static inline uint32_t ip_net_ring(const IpNet *n, uint32_t ring, const IpNetPla
     return head;
 }
 
-/** Take the chip over and start it.
- * @param n         written whole. After a failure only ip_net_stop() may get it.
+/** Take the chip over and start it. IpNetStartMost at the longest.
+ * @param n         written whole. After a failure only ip_net_stop() may get it. Not a second time without
+ *                  ip_net_stop() in between: it would forget that the chip has the rings.
  * @param config    the function's page in configuration space.
  * @param registers BAR 0, mapped uncached for IpNetRegisters bytes; see ip_net_registers().
  * @return NULL, or the name of the stop, and then the chip has none of our addresses in use once
@@ -488,6 +500,7 @@ static inline const char *ip_net_start(IpNet *n, uint64_t config, uint64_t regis
     n->clock = clock;
     n->in = n->out = n->sent = n->inside = n->errors = n->spans = n->lengths = 0;
     n->left = 0;
+    n->boot = 0;
     const char *why = ip_net_known(IP_NET_PCI_READ(config, 0), &rates);
     if (why) return why;
     if ((uintptr_t)rings & 0xfff) return "NET RINGS";
@@ -511,7 +524,7 @@ static inline const char *ip_net_start(IpNet *n, uint64_t config, uint64_t regis
     if (IP_NET_READ(n, IpNetBoot) == ~0u) return "NET NO ANSWER";
 
     why = ip_net_quiet(n);
-    if (!why) why = ip_net_boot(n);
+    if (!why) why = n->boot = ip_net_boot(n);
     if (why) return why;
     /* The interrupts (o:2080, fh:424): bit 29 off, 31 on, which goes off by itself. Then 29 again (o:2555, ia:176). */
     ip_net_bits(n, IpNetIrq, 1 << 29, 1u << 31);
@@ -664,28 +677,40 @@ static inline void ip_net_send(IpNet *n, uint32_t bytes)
     IP_NET_WRITE(n, IpNetOut + IpNetTail, n->out);
 }
 
-/** Stop the chip: link down, no transfer, no ring. Frames that it has not sent yet are lost. If it had our rings its
- * firmware is started anew behind that, as iPXE and FreeBSD do (ia:282, fm:855), so that the next driver finds the
- * settings of a boot. If that fails the next driver has to do it: the answer here is about the memory alone. A chip that
- * is not quiet is not started anew: nobody knows what it does then. As long as a start at the longest.
- * @return NULL: the memory of the rings is the caller's again. No request is open, the chip starts none, and it has
- *         forgotten the addresses, or it never got one. Otherwise the name of what failed, one of ip_net_quiet() and
- *         ip_net_forget(), or "NET NO ANSWER", and the chip may still read and write the rings: nobody else may use
- *         that memory until the machine is reset. A second call says the same and touches nothing. */
+/** Stop the chip: link down, no transfer, no ring. Frames that it has not sent yet are lost; nobody waits for a cable.
+ * If it had our rings its firmware is started anew behind that, as iPXE and FreeBSD do (ia:282, fm:855), so that the
+ * next driver finds the settings of a boot. If that fails the next driver has to do it: n->boot has the name, and the
+ * answer here is about the memory alone. A chip that is not quiet is not started anew: nobody knows what it does then.
+ * Both of them free their memory right behind the boot. Here the chip is made quiet once more, as at the start, for
+ * nobody says what a boot leaves on; and our addresses go, for nobody says that it takes them away. IpNetStopMost at
+ * the longest.
+ * @return NULL: the memory of the rings is the caller's again. No request is open, bus mastering and every ring are off,
+ *         and no ring has our address. Otherwise the name of what failed, one of ip_net_quiet() and ip_net_forget(), or
+ *         "NET NO ANSWER", and the chip may still read and write the rings: nobody else may use that memory until the
+ *         machine is reset. A second call says the same and touches nothing. */
 static inline const char *ip_net_stop(IpNet *n)
 {
     if (!n->registers) return n->left;
     if (IP_NET_READ(n, IpNetBoot) == ~0u) {
         (void)ip_net_command(n, 0);
-        n->left = "NET NO ANSWER";
+        n->boot = n->left = "NET NO ANSWER";
     } else {
         if (n->rings) { /* i:192. Nothing below rests on the firmware's answer: it may have crashed */
+            n->boot = "NOT STARTED";
             IP_NET_WRITE(n, IpNetOptions, 0);
             (void)ip_net_commit(n, IpNetMost);
         }
         n->left = ip_net_quiet(n);
         if (n->rings && !n->left) n->left = ip_net_forget(n);
-        if (n->rings && !n->left) (void)ip_net_boot(n);
+        if (n->rings && !n->left) {
+            n->boot = ip_net_boot(n);
+            n->left = ip_net_quiet(n);
+        }
+        if (n->rings && !n->left)
+            for (uint32_t half = 0; half < 8; half += 4) {
+                IP_NET_WRITE(n, IpNetIn + half, 0);
+                IP_NET_WRITE(n, IpNetOut + half, 0);
+            }
     }
     n->registers = 0;
     return n->left;

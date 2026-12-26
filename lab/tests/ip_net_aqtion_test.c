@@ -73,9 +73,10 @@ static struct {
     int held;       /* somebody has the right to write the table */
     int knows;      /* the chip has fetched descriptors of ring 0 */
     int cable;
+    int slow;       /* everything that has a bound of its own takes nearly as long */
     /* what is wrong with it */
     int boot_stuck, boot_endless, wants, ack_stuck, irq_stuck, pending, forget_stuck, rings_stuck, turning, command_stuck,
-        power_stuck, loses, boot_leaves;
+        power_stuck, loses, boot_leaves, boot_holds;
     uint32_t boot_failure;
     Write write[2048];
     uint8_t wire[Wires][Most];
@@ -123,7 +124,12 @@ static void boot_ends(void)
     uint32_t low, high = 0;
     chip.reg[oBoot / 4] = chip.boot_failure ? chip.boot_failure | 1 << 24 : On | 1 << 24;
     if (chip.wants) chip.reg[oAsk / 4] = 1, chip.reg[oBoot / 4] = 1 << 24;
-    if (chip.boot_leaves) chip.reg[(oIn + 0x20 * 3 + 8) / 4] |= On, chip.reg[oStoreIn / 4] |= 1;
+    if (chip.boot_leaves) { /* the ring that the driver uses, and another; the addresses stay in any case */
+        for (unsigned i = 0; i < 6; i += 3) chip.reg[(oIn + 0x20 * i + 8) / 4] |= On, chip.reg[(oOut + 0x40 * i + 8) / 4] |= On;
+        chip.reg[oStoreIn / 4] |= 1;
+        chip.reg[oStoreOut / 4] |= 1;
+    }
+    if (chip.boot_holds) chip.rings_stuck = 1;
     chip.reg[(oIn + 0xc) / 4] = chip.reg[(oOut + 0xc) / 4] = chip.first;
     chip.reg[(oIn + 0x10) / 4] = chip.reg[(oOut + 0x10) / 4] = 0;
     memcpy(&low, own, 4);
@@ -235,9 +241,10 @@ static void chip_write(uint32_t at, uint32_t value)
     RULE(command() & 2 && !(chip.config[pciPower / 4 + 1] & 3), "a register without memory decoding or outside of D0");
     if (at >= oIn && at < oIn + 0x20 * 32 && at % 0x20 == 8 && reg(at) & On && !(value & On)) {
         if (chip.rings_stuck) return;
-        chip.quiet = chip.time + 300 * Us;
+        chip.quiet = chip.time + (chip.slow ? 90 * Ms : 300 * Us);
     }
-    if (at >= oOut && at < oOut + 0x40 * 32 && at % 0x40 == 8 && reg(at) & On && !(value & On)) chip.quiet = chip.time + 300 * Us;
+    if (at >= oOut && at < oOut + 0x40 * 32 && at % 0x40 == 8 && reg(at) & On && !(value & On))
+        chip.quiet = chip.time + (chip.slow ? 90 * Ms : 300 * Us);
     if ((at == oIn || at == oIn + 4) && value != reg(at)) RULE(!(reg(oIn + 8) & On), "a ring is not moved while it runs");
     if ((at == oOut || at == oOut + 4) && value != reg(at)) RULE(!(reg(oOut + 8) & On), "a ring is not moved while it runs");
     if (at >= oRows) RULE(chip.held && at < oRows + 0x10 * 128, "a row is written only by its owner");
@@ -250,19 +257,20 @@ static void chip_write(uint32_t at, uint32_t value)
         chip.began = chip.booted = 0;
         if (chip.boot_stuck) return;
         chip.reg[at / 4] = value;
-        chip.began = chip.time + 40 * Ms;
-        if (!chip.boot_endless) chip.booted = chip.time + 900 * Ms; /* longer than iPXE waits, within the BSDs' time */
+        chip.began = chip.time + (chip.slow ? 1900 : 40) * Ms;
+        /* longer than iPXE waits, within the BSDs' time; the slow one: within OpenBSD's */
+        if (!chip.boot_endless) chip.booted = chip.time + (chip.slow ? UINT64_C(21500) : 900) * Ms;
         return;
     case oCommit:
-        chip.acked = chip.time + 2 * Ms;
+        chip.acked = chip.time + (chip.slow ? UINT64_C(9900) : 2) * Ms;
         if (!chip.ack_stuck) chip.options = (reg(oMode) & 15) == 1 ? reg(oOptions) : 0; /* o:2432 */
         return;
-    case oIrq: chip.irq = chip.time + 100 * Us; break;
+    case oIrq: chip.irq = chip.time + (chip.slow ? 90 * Ms : 100 * Us); break;
     case oSemaphore: if (value == 1) chip.held = 0; return;
     case oForget:
         RULE(!any_ring(), "the chip forgets its places only when every ring is off");
         if ((value ^ reg(at)) & 1) {
-            chip.forgot = chip.time + 20 * Us;
+            chip.forgot = chip.time + (chip.slow ? 90 * Ms : 20 * Us);
             if (!chip.forget_stuck) ++chip.forgets, chip.knows = 0;
         }
         break;
@@ -410,12 +418,15 @@ static void good_start(IpNet *n)
     started(n);
 }
 static int same(const char *a, const char *b) { return a && b ? !strcmp(a, b) : a == b; }
-/** Behind a stop that has said yes the chip can reach nobody's memory. */
+/** Behind a stop that has said yes the chip can reach nobody's memory, and does not have the address of ours. */
 static void silent(void)
 {
     CHECK(!any_ring() && !(command() & 4) && !chip.knows && chip.time >= chip.quiet);
     CHECK(!(reg(oStoreIn) & 1) && !(reg(oStoreOut) & 1));
+    if (last(oIn)) CHECK(!reg(oIn) && !reg(oIn + 4) && !reg(oOut) && !reg(oOut + 4));
 }
+/** The units of ip_clock.h, 100 ns, that have passed since then. */
+static uint64_t since(uint64_t then) { return (chip.time - then) / 100; }
 /** A frame whose bytes depend on its number. */
 static uint8_t *made(uint8_t *frame, const uint8_t *to, uint32_t bytes, uint32_t number)
 {
@@ -468,10 +479,10 @@ static void test_start(void)
     left_by_firmware(); /* an old request for firmware, from before this boot */
     chip.reg[oAsk / 4] = 1;
     CHECK(!start(&n) && !ip_net_stop(&n));
-    left_by_firmware(); /* its boot switches something on again */
+    left_by_firmware(); /* its boot switches something on again: the one of the start, and the one of the stop */
     chip.boot_leaves = 1;
-    CHECK(!start(&n) && !ip_net_stop(&n));
-    CHECK(!(command() & 4));
+    CHECK(!start(&n) && !ip_net_stop(&n) && chip.boots == 2 && !n.boot);
+    silent();
     left_by_firmware(); /* the older interface, and the versions of the logic of o:2529 */
     chip.reg[oInterface / 4] = 0x50;
     chip.reg[0xf4 / 4] = 0x01008502;
@@ -479,6 +490,47 @@ static void test_start(void)
     left_by_firmware();
     chip.reg[0xf4 / 4] = 0x01008501;
     CHECK(!start(&n) && (reg(0x7a1c) & 0xff00) == 0x400 && !ip_net_stop(&n));
+}
+
+/** A chip that is just in time everywhere: how long the caller stands still. */
+static void test_time(void)
+{
+    IpNet n;
+    left_by_firmware();
+    chip.slow = 1;
+    chip.config[pciPower / 4 + 1] = 0x8103;
+    uint64_t then = chip.time;
+    CHECK(!start(&n));
+    CHECK(since(then) > 410000000 && since(then) <= IpNetStartMost); /* 41 s */
+    then = chip.time;
+    CHECK(!ip_net_stop(&n) && !n.boot);
+    CHECK(since(then) > 210000000 && since(then) <= IpNetStopMost);
+    silent();
+}
+
+/** A stop between two starts is what the driver asks for: then the second one is like the first. */
+static void test_again(void)
+{
+    IpNet n;
+    uint8_t frame[Most];
+    uint32_t bytes = 0;
+    good_start(&n);
+    for (unsigned round = 1; round < 4; ++round) {
+        CHECK(chip_hears(made(frame, own, 80, round), 80, 0));
+        const uint8_t *got = ip_net_take(&n, &bytes);
+        CHECK(got && bytes == 80 && !memcmp(got, frame, 80));
+        CHECK(!ip_net_stop(&n) && chip.boots == 2 * round);
+        silent();
+        /* a start that fails behind it leaves nothing of ours either */
+        chip.boot_stuck = 1;
+        chip.reg[oBoot / 4] = 0;
+        CHECK(same(start(&n), "NET RESET") && same(n.boot, "NET RESET") && !ip_net_stop(&n));
+        silent();
+        chip.boot_stuck = 0;
+        started(&n);
+    }
+    CHECK(!ip_net_stop(&n));
+    silent();
 }
 
 static void test_link(void)
@@ -498,7 +550,7 @@ static void test_link(void)
         CHECK(!ip_net_stop(&n));
     }
     good_start(&n);
-    chip.cable = 0; /* down: a frame waits, and the stop does not */
+    chip.cable = 0; /* down: a frame waits, */
     CHECK(!ip_net_up(&n) && !ip_net_speed(&n));
     memset(ip_net_room(&n), 1, 100);
     ip_net_send(&n, 100);
@@ -510,6 +562,17 @@ static void test_link(void)
     CHECK(ip_net_idle(&n) && chip.wires == 1);
     chip.dies = 1;
     CHECK(!ip_net_up(&n));
+
+    good_start(&n);
+    chip.cable = 0;
+    memset(ip_net_room(&n), 1, 100);
+    ip_net_send(&n, 100);
+    chip_sends(9);
+    CHECK(!ip_net_idle(&n));
+    const uint64_t then = chip.time;
+    CHECK(!ip_net_stop(&n) && !chip.wires); /* and the stop does not: it takes the time of the boot, 900 ms here */
+    CHECK(since(then) < 10000000); /* 1 s */
+    silent();
 }
 
 static void test_filter(void)
@@ -654,8 +717,9 @@ static void test_heads(void)
     CHECK(!ip_net_stop(&n));
     left_by_firmware();
     chip.first = IpNetPlaces;
-    CHECK(same(start(&n), "NET RING HEAD"));
-    CHECK(!ip_net_stop(&n));
+    CHECK(same(start(&n), "NET RING HEAD") && chip.boots == 1 && chip.forgets == 1);
+    /* No ring was on, but the chip has our addresses: the whole stop. */
+    CHECK(!ip_net_stop(&n) && chip.boots == 2 && chip.forgets == 2);
     silent();
 }
 
@@ -729,14 +793,23 @@ static void test_stop(void)
         CHECK(same(ip_net_stop(&n), why)); \
     } while (0)
     LEFT(chip.pending = 1, "NET PENDING");
+    CHECK(chip.boots == 1 && same(n.boot, "NOT STARTED"));
     LEFT(chip.rings_stuck = 1, "NET RINGS ON");
     LEFT(chip.command_stuck = 1, "NET COMMAND");
     LEFT(chip.forget_stuck = 1, "NET CACHE");
     LEFT(chip.dies = 1, "NET NO ANSWER");
+    CHECK(same(n.boot, "NET NO ANSWER"));
+    LEFT(chip.boot_leaves = chip.boot_holds = 1, "NET RINGS ON"); /* only behind the boot of the stop */
+    CHECK(chip.boots == 2 && !n.boot);
     /* its firmware is dead, and the memory is ours all the same */
     LEFT(chip.ack_stuck = 1, 0);
+    CHECK(!n.boot);
     silent();
-    LEFT(chip.boot_stuck = 1, 0);
+    LEFT(chip.boot_stuck = 1; chip.reg[oBoot / 4] = 0, 0);
+    CHECK(same(n.boot, "NET RESET"));
+    silent();
+    LEFT(chip.boot_failure = 1u << 28, 0);
+    CHECK(same(n.boot, "NET FIRMWARE FAILED"));
     silent();
     /* a chip that stops while it runs gives no frame and takes none, and nobody waits for it */
     good_start(&n);
@@ -771,6 +844,8 @@ static void test_stop(void)
 int main(void)
 {
     test_start();
+    test_time();
+    test_again();
     test_link();
     test_filter();
     test_receive();

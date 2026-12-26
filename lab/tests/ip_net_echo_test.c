@@ -109,7 +109,9 @@ enum { Express = 0x70, Power = 0x40 };
 #define BUSY_EVENTS "EDMlARLC"
 #define WAY_LINES "HV:AQ:BRIDGE:AT=A800:COMMAND=7\r\nHV:AQ:WAY=OK:"
 #define CONNECTED ":CONNECT=0:" /* the screen has no leading zeros */
+#define FIRMWARE(name) ":FIRMWARE=" name
 #else
+#define FIRMWARE(name) ""
 #define BAR 0xfea20000u
 enum { Express = 0xe0 };
 #define BUSY "NET MASTER"
@@ -179,6 +181,7 @@ static unsigned chip_writes;
 static uint32_t chip[IpNetRegisters / 4];
 static unsigned chip_reads;
 static int chip_wants;                 /* it waits for a firmware from the host */
+static int chip_leaves, chip_fails;    /* a boot that switches ring 0 on; one behind which its firmware does not run */
 static const uint32_t partner = 0x31; /* what the firmware says of the link once that is up: 1 Gb/s */
 /** Behind a boot of its firmware. */
 static void chip_booted(void)
@@ -196,23 +199,35 @@ static void chip_booted(void)
 }
 static uint32_t chip_read(uint32_t at)
 {
+    /* What stage A may read: none of these is changed by it, as far as the three drivers show. */
+    static const uint32_t quiet[] = {0x1c, 0xf4, 0xf00, 0x3040, 0x12008, 0x1200c, 0x13000, 0x13004, 0x13010, 0x13014, 0x1377c};
     /* Without memory decoding, and below D0, nobody answers there. */
     CHECK(at < IpNetRegisters && machine[Nic].reg[1] & 2 && !(machine[Nic].reg[(Power + 4) / 4] & 3));
     ++chip_reads;
-    if (at == IpNetForgot) return 1;
-    if (at == IpNetTableOwner) {
-        CHECK(strchr(events, 'D')); /* this reading changes something */
-        return 1;
+    if (!strchr(events, 'D')) {
+        unsigned i = 0;
+        while (i < sizeof quiet / sizeof *quiet && quiet[i] != at) ++i;
+        CHECK(i < sizeof quiet / sizeof *quiet);
     }
+    if (at == IpNetForgot) return 1;
+    if (at == IpNetTableOwner) return 1;
     return chip[at / 4];
 }
 static void chip_write(uint32_t at, uint32_t value)
 {
     CHECK(at < IpNetRegisters && strchr(events, 'D'));
     ++chip_writes;
-    if (at == IpNetBoot && value & 1) {
-        if (chip[IpNetIn / 4]) event('S'); /* it had the address of our ring */
+    if (at == IpNetBoot && value & 1) { /* the addresses of ring 0 outlive it */
+        const uint32_t in[2] = {chip[IpNetIn / 4], chip[IpNetIn / 4 + 1]}, out[2] = {chip[IpNetOut / 4], chip[IpNetOut / 4 + 1]};
+        if (in[0]) event('S'); /* it had the address of our ring */
         chip_booted();
+        memcpy(&chip[IpNetIn / 4], in, sizeof in);
+        memcpy(&chip[IpNetOut / 4], out, sizeof out);
+        if (chip_leaves) {
+            chip[(IpNetIn + IpNetRing) / 4] = chip[(IpNetOut + IpNetRing) / 4] = IP_NET_ON;
+            chip[IpNetStoreIn / 4] = chip[IpNetStoreOut / 4] = 1;
+        }
+        if (chip_fails && in[0]) chip[IpNetBoot / 4] = 1 << 28 | IpNetBegun;
         return;
     }
     if (at == IpNetIn + IpNetRing && value & IP_NET_ON) event('R');
@@ -277,6 +292,8 @@ static struct {
     int silent;            /* behind that it does not say who holds the card */
     int sticky, elsewhere; /* bus mastering cannot go off; the card sees the memory at another address */
     unsigned ranges;       /* that it names of each BAR; 0: one of BAR 0 */
+    uint64_t bytes, moved; /* of each range, 0: 80000h; how far it lies from where the BAR says */
+    uint8_t kind;          /* of each range: 0 memory */
 } firmware;
 static int pool, connected;
 static EFI_PCI_IO_PROTOCOL nic_io;
@@ -372,6 +389,11 @@ static EFI_STATUS EFIAPI unmap(EFI_PCI_IO_PROTOCOL *of, VOID *token)
 static EFI_STATUS EFIAPI free_buffer(EFI_PCI_IO_PROTOCOL *of, UINTN pages, VOID *at)
 {
     CHECK(of == &nic_io && pages == sizeof ring_memory / 4096 && at == &ring_memory);
+#if HV_IP_NET == 4
+    /* The chip cannot write there now, and not either when somebody lets it start transfers again. */
+    CHECK(!((chip[(IpNetIn + IpNetRing) / 4] | chip[(IpNetOut + IpNetRing) / 4]) & IP_NET_ON) && !(machine[Nic].reg[1] & 4));
+    CHECK(!(chip[IpNetIn / 4] | chip[IpNetIn / 4 + 1] | chip[IpNetOut / 4] | chip[IpNetOut / 4 + 1]));
+#endif
     event('F');
     return EFI_SUCCESS;
 }
@@ -393,9 +415,10 @@ static EFI_STATUS EFIAPI ranges(EFI_PCI_IO_PROTOCOL *of, UINT8 bar, UINT64 *supp
     ++pool;
     *to = d;
     for (unsigned i = 0; i < count; ++i, d += 46) {
-        const uint64_t base = BAR + i * 0x80000ull, bytes = 0x80000;
+        const uint64_t base = BAR + i * 0x80000ull + firmware.moved, bytes = firmware.bytes ? firmware.bytes : 0x80000;
         d[0] = 0x8a;
         d[1] = 0x2b;
+        d[3] = firmware.kind;
         memcpy(d + 0x0e, &base, 8);
         memcpy(d + 0x26, &bytes, 8);
     }
@@ -535,7 +558,7 @@ static void fresh(void)
     static EFI_CONFIGURATION_TABLE tables = {EFI_ACPI_20_TABLE_GUID, acpi};
     memset(machine, 0, sizeof machine);
 #if HV_IP_NET == 4
-    chip_wants = 0;
+    chip_wants = chip_leaves = chip_fails = 0;
     chip_reads = 0;
     chip_booted();
     chip[IpNetLink / 4] = partner;
@@ -642,10 +665,12 @@ static void anew(void)
     CHECK(ip_look_pci(ip_card_read, 0, note, &list, &room) == 2);
 }
 static int is(const char *got, const char *want) { return got && !strcmp(got, want); }
-/** Registers as they were before, no memory of the firmware's lost, and its drivers asked back `connects` times. */
+/** Registers as they were before, no memory of the firmware's lost, and its drivers asked back `connects` times. An
+ * AQtion that no driver held any more may start no transfer until the next one lets it. */
 static void as_before(int connects)
 {
-    CHECK((machine[Nic].reg[1] & 0xffff) == before);
+    const int ours = HV_IP_NET == 4 && strchr(events, 'D') && !firmware.drivers && !firmware.silent;
+    CHECK((machine[Nic].reg[1] & 0xffff) == (ours ? before & ~4u : before));
     for (unsigned i = 2; i < 64; ++i) CHECK(machine[Nic].reg[i] == as_found[i]);
     CHECK(machine[Bridge].reg[BridgeLink / 4] == 0x10110043);
     CHECK(connected == connects && !pool);
@@ -661,7 +686,7 @@ static void check_good(void)
     CHECK(strstr(said_text, WAY_LINES));
     CHECK(!card_back());
     CHECK(happened("EDMlARSUFLC"));
-    CHECK(strstr(said_text, ":STOP=OK:L0S=OK" CONNECTED));
+    CHECK(strstr(said_text, ":STOP=OK" FIRMWARE("OK") ":L0S=OK" CONNECTED));
     as_before(1);
     for (uint32_t command = 0; command < 8; ++command) {
         anew();
@@ -751,7 +776,7 @@ static void check_stop(void)
         CHECK(!port_take());
         chip_busy = 1;
         CHECK(is(card_back(), BUSY) && happened(BUSY_EVENTS));
-        CHECK(strstr(said_text, ":STOP=" BUSY ":L0S=OK" CONNECTED));
+        CHECK(strstr(said_text, ":STOP=" BUSY FIRMWARE("NOT STARTED") ":L0S=OK" CONNECTED));
         before = command & ~4u;
         as_before(1);
     }
@@ -778,6 +803,24 @@ static const char *run(void)
     memcpy(name, stop, length);
     name[length] = 0;
     return name;
+}
+/** The chip's firmware starts anew at the stop. Whatever that leaves on, free_buffer() asks what the chip can still
+ * reach; and if it does not run again, the memory is free all the same, and the program says so. */
+static void check_boot(void)
+{
+    for (uint32_t command = 0; command < 8; ++command) {
+        anew();
+        found(command);
+        chip_leaves = 1;
+        CHECK(!port_take() && !card_back() && happened("EDMlARSUFLC"));
+        as_before(1);
+        anew();
+        found(command);
+        chip_fails = 1;
+        CHECK(!port_take() && is(card_back(), "NET FIRMWARE FAILED") && happened("EDMlARSUFLC"));
+        CHECK(strstr(said_text, ":STOP=OK:FIRMWARE=NET FIRMWARE FAILED:L0S=OK" CONNECTED));
+        as_before(1);
+    }
 }
 /** Stage A alone: nothing was asked of the firmware's driver, and nothing written to the card. What would write
  * without the events fails where it is written. */
@@ -807,6 +850,9 @@ static void check_look(void)
     untouched();
     CHECK(strstr(wire, "HV:CFG:V=") && strstr(wire, ":FIX=0000000000000095:") && strstr(wire, want) && strstr(wire, chip_want));
     CHECK(!strstr(wire, "Stage B") && !strstr(wire, "334455") && !strstr(said_text, "334455"));
+    char pc[32]; /* the address that the other PC has to have */
+    snprintf(pc, sizeof pc, " %u.%u.%u.%u,", cable.pc[0], cable.pc[1], cable.pc[2], cable.pc[3]);
+    CHECK(strstr(said_text, pc) && !strstr(said_text, "The chip is being started."));
     CHECK(strstr(said_text, "HV:AQ:START\r\n") && strstr(said_text, "HV:AQ:PORT:LINK=31:SPEED=1G:"));
 }
 /** Which key takes the port. */
@@ -825,6 +871,10 @@ static void check_keys(void)
         keys[1] = (Key){4, 'q', 0};
         CHECK(is(run(), "AQ DONE") && key_next == 2 && happened("EDMlARSUFLC"));
         CHECK(strstr(wire, "HV:AQ:SERVES\r\nHV:AQ:UP=0000000000000001:SPEED=1G\r\nHV:AQ:END=KEY:"));
+        /* The screen says before each long silence how long it can be. */
+        const char *starts = strstr(said_text, "up to 45 seconds"), *stops = strstr(said_text, "up to 25 seconds");
+        CHECK(starts && starts < strstr(said_text, "HV:AQ:START:BAR=") && stops > strstr(said_text, "HV:AQ:END=KEY:"));
+        CHECK(stops < strstr(said_text, "HV:AQ:BACK=") && !strstr(wire, "seconds"));
         as_before(1);
     }
     fresh(); /* a second letter does not come from the first one */
@@ -833,24 +883,34 @@ static void check_keys(void)
     CHECK(is(run(), "AQ LOOK DONE"));
     untouched();
 }
-/** Ports that can be named without their registers, and those whose registers are not there to read. */
+/** Ports whose registers cannot be read without a write, or are not there: nobody knows what stage B would meet, so the
+ * letter does nothing. */
 static void check_closed(void)
 {
-    for (unsigned i = 0; i < 4; ++i) { /* bit 0: memory decoding is off, bit 1: it sleeps */
+    for (unsigned i = 1; i < 4; ++i) { /* bit 0: memory decoding is off, bit 1: it sleeps */
+        const char *why = i & 1 ? "MEMORY OFF" : "ASLEEP";
+        char state[40];
         fresh();
         if (i & 1) found(0);
         if (i & 2) machine[Nic].reg[(Power + 4) / 4] = as_found[(Power + 4) / 4] = 3;
-        CHECK(is(run(), "AQ LOOK DONE") && asked_for() && !chip_reads == (i != 0));
-        CHECK(strstr(wire, i & 1 ? ":REGISTERS=MEMORY OFF\r\n" : i ? ":REGISTERS=ASLEEP\r\n" : ":REGISTERS=OK\r\n"));
-        CHECK(!strstr(wire, "HV:AQ:CHIP:") == (i != 0));
-        untouched();
-        fresh();
-        if (i & 1) found(0);
-        if (i & 2) machine[Nic].reg[(Power + 4) / 4] = 3;
         keys[0] = (Key){2, 'T', 0};
-        keys[1] = (Key){4, 'q', 0};
-        CHECK(is(run(), "AQ DONE") && happened("EDMlARSUFLC"));
-        as_before(1);
+        CHECK(is(run(), why) && !asked_for() && !chip_reads);
+        snprintf(state, sizeof state, ":REGISTERS=%s\r\n", why);
+        CHECK(strstr(wire, state) && !strstr(wire, "HV:AQ:CHIP:"));
+        untouched();
+    }
+    /* BAR 0 as the firmware knows it: just large enough, too small, elsewhere, no memory. */
+    static const struct { uint64_t bytes, moved; uint8_t kind; const char *why; } bar[] = {
+        {0x15000, 0, 0, "AQ LOOK DONE"}, {0x14fff, 0, 0, "NET RANGE"}, {0x80000, 0x80000, 0, "NET RANGE"},
+        {0x80000, 0, 1, "NET RANGE"}};
+    for (unsigned i = 0; i < sizeof bar / sizeof *bar; ++i) {
+        fresh();
+        firmware.bytes = bar[i].bytes;
+        firmware.moved = bar[i].moved;
+        firmware.kind = bar[i].kind;
+        CHECK(is(run(), bar[i].why) && asked_for() == !i && !chip_reads == (i != 0));
+        CHECK(strstr(wire, i ? ":REGISTERS=NET RANGE\r\n" : ":REGISTERS=OK\r\n"));
+        untouched();
     }
     fresh();
     machine[Nic].reg[4] = as_found[4] = 0;
@@ -914,10 +974,20 @@ static void check_chip(void)
     chip[IpNetMac / 4] = chip[IpNetMac / 4 + 1] = 0;
     CHECK(is(run(), "AQ LOOK DONE") && strstr(wire, ":MAKER=000000:ADDRESS=NET ADDRESS\r\n"));
     untouched();
-    fresh();
+    fresh(); /* it asks for a firmware already now: stage B would end with that name */
+    chip[IpNetAsk / 4] = 0xffff0001;
+    keys[0] = (Key){2, 'T', 0};
+    CHECK(is(run(), "LINK WANTS FIRMWARE") && !asked_for() && strstr(wire, ":ASKS=00000000FFFF0001\r\n"));
+    untouched();
+    fresh(); /* the other bits have no meaning that the three know */
+    chip[IpNetAsk / 4] = 0xfffffffe;
+    CHECK(is(run(), "AQ LOOK DONE") && asked_for());
+    untouched();
+    fresh(); /* it asks only behind the boot of stage B */
     chip_wants = 1;
     keys[0] = (Key){2, 'T', 0};
     CHECK(is(run(), "LINK WANTS FIRMWARE") && happened("EDMlAUFLC") && strstr(wire, "HV:AQ:START:BAR="));
+    CHECK(strstr(wire, ":STOP=OK:FIRMWARE=LINK WANTS FIRMWARE:"));
     as_before(1);
 }
 /** More lines than a screen holds: output() refuses one that pushes another out. */
@@ -964,6 +1034,7 @@ int main(void)
     check_stop();
 #endif
 #if HV_IP_NET == 4
+    check_boot();
     check_look();
     check_keys();
     check_closed();
