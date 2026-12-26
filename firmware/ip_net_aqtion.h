@@ -31,8 +31,9 @@
  * WHAT ENDS A TRANSFER. None of the three asks the chip whether a request is still open. Here ip_net_quiet() does:
  * rings off and read back, bus mastering off and read back, then Transaction Pending (DS p. 277) has to be 0. That bit
  * is about requests that wait for an answer. A write of the chip needs none; that the answer to a later read of the
- * processor cannot pass such a write is the order of PCI, from memory; UEFI 2.11 asks for such a read too, "to flush
- * all PCI write buffers" (physical p. 715). The descriptors that the chip has fetched to receive hold addresses as
+ * processor cannot pass such a write is the order of PCI, from memory. UEFI 2.11 has such a read "to flush all PCI
+ * write buffers" at the end of a bus master write operation (physical p. 715); for a common buffer, which our rings
+ * are, its steps name none (p. 715, 716). The descriptors that the chip has fetched to receive hold addresses as
  * well (fh:70); ip_net_forget() empties that store and waits for the chip's word. Whether there is one for sending,
  * none of the three says. So the stop does not rest on it: it leaves bus mastering off, every ring off, and none of
  * our addresses in the registers of the rings. All three together, for the next driver may switch bus mastering on
