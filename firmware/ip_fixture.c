@@ -641,7 +641,7 @@ static void apic_send(uint32_t id, uint32_t low)
 #endif
 
 /** What another processor does. The first one only waits until it is done, so the checks may
- * keep their static variables. But it sends the second STARTUP while this one runs already, by
+ * keep their static variables. But it sends the second STARTUP, or a later one, while this one runs already, by
  * apic_x2 and apic_base: apic_x2_on() must not write a mode there that it is about to leave
  * (trial 438, APIC PAGE IN X2APIC MODE). */
 static void other_main(void)
@@ -668,9 +668,10 @@ static void other_main(void)
 #endif
     for (;;) { ++beats[me]; _mm_pause(); }
 }
+static uint32_t others_again; /**< STARTUPs of other_again() in all starts; the end of the run says it */
 /** Behind the two STARTUPs: another one every 10 ms until the processor is here, for both can be lost
- * (HV:IP:LEAVE in ip_host.h). One that runs already does not notice. other_wait() has the bound and the stop.
- * The line is the only sign of it. */
+ * (HV:IP:LEAVE in ip_host.h). One that runs already does not notice. After 20 s it gives up, and other_wait()
+ * stops a second later. The line also comes if nothing was lost and the start took longer than 10 ms. */
 static void other_again(uint32_t id)
 {
     uint32_t times = 0;
@@ -683,6 +684,7 @@ static void other_again(uint32_t id)
         ++times;
     }
     if (!times) return;
+    others_again += times;
     field("IP:FIXTURE:STARTUP:AGAIN:ID=", id); field(":TIMES=", times); ip_say("\r\n");
 }
 /** INIT, 10 ms, STARTUP, 200 us, STARTUP for each, and then other_again(). One that ran before has to stand
@@ -890,6 +892,7 @@ static void alone(void)
 #else
     if (cpus > 1) ip_fixture_smp(&together);
 #endif
+    if (others_again) { field("IP:FIXTURE:STARTUP:AGAIN:OTHERS:ALL=", others_again); ip_say("\r\n"); }
     field("IP:FIXTURE:PASS:EXITS=", ask(IpAskExits)); ip_say("\r\n");
 #if HV_IP_LINK
     stop(link_done());

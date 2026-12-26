@@ -373,6 +373,12 @@ int main(void)
                 if (strncmp(line, want, strlen(want))) lost("a lost STARTUP without its line");
                 line += strlen(want);
             }
+            if (!i && mc.lose > 1) {
+                char want[80];
+                sprintf_s(want, sizeof want, "IP:FIXTURE:STARTUP:AGAIN:STARTS:ALL=%016X\r\n", (mc.cpus - 1) * (mc.lose - 1));
+                if (strncmp(line, want, strlen(want))) lost("lost STARTUPs without their sum");
+                line += strlen(want);
+            }
             if (strncmp(line, "IP:COPY:", 8) || strncmp(line + 8, parts[i], strlen(parts[i]))) lost(parts[i]);
             line = strchr(line, '\n') + 1;
         }

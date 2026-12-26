@@ -138,7 +138,8 @@ static inline uint32_t dl_again(const IpFixtureSmp *with, void (*send)(uint32_t 
     *sent = ask(IpAskClock); /* the hypervisor may have held the sender */
     return 1;
 }
-/** The line about it: a start that needed more than two shows here only. */
+/** The line about it. The start needed more than two, or it took longer than DlAgainMs: which of them, the
+ * line does not say. CLOSED of the HV:IP:LEAVE before it does, if it is longer than the 10 ms behind the INIT. */
 static inline void dl_again_line(uint32_t id, uint32_t times)
 {
     if (!times) return;
@@ -147,11 +148,13 @@ static inline void dl_again_line(uint32_t id, uint32_t times)
 
 /** Start each of the others in dl_main(), also out of it: its block is written between the INIT and
  * the STARTUP, when it no longer uses it. INIT, 10 ms, STARTUP, 200 us, STARTUP, as ip_fixture.c, and
- * then dl_again() until it has arrived.
+ * then dl_again() until it has arrived. Behind all of them the sum, if there is one: the end page of
+ * ip_screen.h has room for the last lines only.
  * @param lost the stop if one does not arrive within DlStartMs. */
 static inline void dl_start(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_t low), const char *lost)
 {
     int r[4];
+    uint32_t all = 0;
     uint32_t n = 0;
     __cpuid(r, 1);
     const uint32_t own = (uint32_t)r[1] >> 24;
@@ -173,6 +176,8 @@ static inline void dl_start(const IpFixtureSmp *with, void (*send)(uint32_t id, 
         while (!h->here && ask(IpAskClock) - begin <= ms(DlStartMs)) times += dl_again(with, send, id, &sent);
         dl_again_line(id, times);
         if (!h->here) stop(lost);
+        all += times;
     }
+    if (all) { field("IP:FIXTURE:STARTUP:AGAIN:STARTS:ALL=", all); ip_say("\r\n"); }
 }
 #endif
