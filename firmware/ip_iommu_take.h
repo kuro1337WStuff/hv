@@ -1,0 +1,181 @@
+/** @file The loader's part of the hypervisor's own IOMMU (HV_IP_IOMMU): find the unit, ask what a refusal may still
+ * answer, make room, fill the tables and check them, and close the registers to the guest. Included by ip_loader.c
+ * only. Nothing here writes to the unit: that is ip_unit_start() of ip_iommu_host.h, behind the entry.
+ *
+ * In its order: unit_ask() and unit_room() before memory is taken, unit_build() with the places that it got, and
+ * unit_close() on the finished nested map.
+ *
+ * The part of the block that is the unit's:
+ *   [device table, IpIommuDeviceBytes][buffers, IpIommuBufferBytes][the page IpUnit.mark][tables of the map]
+ * The look program does not count it: no image for a system has it yet.
+ *
+ * Lines:
+ *   HV:IP:IOMMU:UNITS=     capability blocks on PCI; AT, BASE and what was read of the first; IVRS=, the answer about
+ *                          that table
+ *   HV:IP:IOMMU:TABLES=    pages of the map, its ROOT and its leaves; SHUT is the page that no device reaches
+ *   HV:IP:IOMMU:REFUSED=   in front of a refusal of this name, with the value that it was found at
+ *
+ * "p." is a physical page of 48882 Rev. 3.11, "APM p." one of 24593 Rev. 3.46.
+ * Host test: lab/tests/ip_iommu_take_test.c, which gives what ip_loader.c has in front of this header. */
+#ifndef HV_IP_IOMMU_TAKE_H
+#define HV_IP_IOMMU_TAKE_H
+#include "ip_iommu_host.h"
+#include "ip_look.h"           /* ip_look_pci */
+#include "stock_memory_type.h" /* StockMemoryView */
+
+#ifndef UNIT_LOAD
+#define UNIT_LOAD(at) (*(const volatile uint64_t *)(uintptr_t)(at))
+#endif
+/** Bytes of the unit's part of the block, with so many tables. */
+#define UNIT_PART(tables) (IpIommuDeviceBytes + IpIommuBufferBytes + 0x1000 + ((uint64_t)(tables) << 12))
+
+/** What was read of the first unit. unit_build() asks once more by it, with the ranges. */
+static struct {
+    uint32_t units, at; /**< at: bus << 16 | device << 11 | function << 8 */
+    IpLinkIommu block;
+    IpIommuBlock more;
+    IpIommuRegisters registers;
+    IpIommuAsked asked;
+} unit_found;
+
+static void unit_see(void *ctx, const IpLookFunction *f)
+{
+    IpLinkIommu block;
+    (void)ctx;
+    if (f->reg[3] >> 16 & 0x7f) return; /* not the header of a device: its list starts elsewhere */
+    const uint32_t blocks = ip_link_iommus(ip_card_read, 0, f->at, &block, 1);
+    if (blocks && !unit_found.units) {
+        unit_found.at = f->at;
+        unit_found.block = block;
+    }
+    unit_found.units += blocks;
+}
+/** IpIommuRead, with the questions of ip_look.c. Each page is asked for by itself: the status register lies two behind the
+ * others, and the hypervisor uses no third one. It maps them with PAT type UC, which gives UC only where the MTRR type
+ * is UC too (APM p. 694, Table 7-11). @param ctx the StockMemoryView. */
+static const char *unit_value(void *ctx, uint32_t offset, uint64_t *value)
+{
+    const StockMemoryView *view = ctx;
+    const uint64_t at = unit_found.block.base + offset;
+    if (!unit_found.block.enabled) return "NOT ENABLED";
+    if (!unit_found.block.base || stock_memory_pat_index(view, at) < 0) return "NOT MAPPED";
+    if (stock_mtrr_type(view->mtrr, at) & 7) return "NOT UNCACHED"; /* 4:3 are no part of the type (APM p. 682) */
+    *value = UNIT_LOAD(at);
+    return 0;
+}
+/** The line of a refusal. @return its name, NULL for none. */
+static const char *unit_said(IpIommuAnswer a)
+{
+    if (!a.why) return 0;
+    ip_out("HV:IP:IOMMU:REFUSED="); ip_out(a.why);
+    if (a.name) { ip_out(":"); ip_out(a.name); ip_field("=", a.value); }
+    ip_out("\r\n");
+    return a.why;
+}
+
+/** May the hypervisor take the unit? All that can be asked without memory.
+ * @param hwcr    of this processor; bit 20 is IoCfgGpFault, with which the ports of configuration space fault.
+ * @param svm_edx CPUID Fn8000_000A_EDX; bit 7 is DecodeAssists.
+ * @param view    of this processor. That the others have the same MTRRs is asked by ask_processors().
+ * @param d       zeroed. Its first part is written.
+ * @return NULL; "CF8 FAULTS"; "ADMIT NO DECODE ASSISTS": a lost write could not be told from another (ip_mov_store.h);
+ *         "HOST PAT": the pages would not be UC; those of ip_iommu_ask(), the machine without a unit first, NO IOMMU. */
+static const char *unit_ask(uint64_t hwcr, uint32_t svm_edx, const StockMemoryView *view, uint64_t rsdp, FirmwareMap *map,
+                            IpIommuDemand *d)
+{
+    static IpLookFunction function;
+    IpIommuAsked *q = &unit_found.asked;
+    if (hwcr >> 20 & 1) return "CF8 FAULTS";
+    if (!(svm_edx >> 7 & 1)) return "ADMIT NO DECODE ASSISTS";
+    if (view->pat >> 24 & 7) return "HOST PAT";
+    (void)ip_look_pci(ip_card_read, 0, unit_see, 0, &function);
+    if (unit_found.units) {
+        unit_found.more = ip_iommu_block(ip_card_read, 0, unit_found.at, unit_found.block.capability);
+        ip_iommu_registers(unit_value, (void *)view, unit_found.more.head, &unit_found.registers);
+    }
+    q->units = unit_found.units;
+    q->id = unit_found.at >> 8;
+    q->block = unit_found.block;
+    q->head = unit_found.more.head;
+    q->registers = &unit_found.registers;
+    q->port = IP_IOMMU_NO_PORT;
+    q->ivrs = ip_acpi_find(rsdp, acpi_at, map, "IVRS", &q->table, &q->len);
+    ip_field("HV:IP:IOMMU:UNITS=", unit_found.units); ip_field(":AT=", unit_found.at); ip_field(":BASE=", unit_found.block.base);
+    ip_field(":CONTROL=", unit_found.registers.control); ip_field(":EFR=", unit_found.registers.features);
+    ip_field(":MISC=", unit_found.more.misc); ip_out(":IVRS="); ip_out(q->ivrs ? q->ivrs : "OK"); ip_out("\r\n");
+    return unit_said(ip_iommu_ask(q, &unit_found.more, d));
+}
+
+/** How many tables does the unit need, and how many the nested map? Both lie in the block and make it longer, and a
+ * longer block needs more of either, so both are asked until nothing changes. They only grow, by a table for 2 MiB.
+ * The registers are closed page by page, but lie on their size (IOMMU BASE), so within one leaf of 2 MiB: that is one
+ * place more for ip_map_leaf() to cut.
+ * @param fixed  bytes of the block without the unit's part and the nested tables.
+ * @param tables, nested receive the pages.
+ * @return NULL; a name of ip_map_pages() or ip_iommu_pages(). */
+static const char *unit_room(const IpMapCpu *memory, uint64_t fixed, const IpIommuDemand *d, uint32_t *tables, uint32_t *nested)
+{
+    const uint64_t low = 0x1000; /* the hidden page below 1 MiB */
+    uint32_t before;
+    const char *why;
+    *tables = 0;
+    do {
+        before = *tables;
+        why = ip_map_pages(memory, fixed + low + UNIT_PART(before), 2, IpMapLaterPlaces + 1, nested);
+        if (!why) why = ip_iommu_pages(d->misc, fixed + low + 0x1000 + ((uint64_t)*nested << 12), 2, 1, 0, tables);
+    } while (!why && *tables != before);
+    return why;
+}
+
+/** Fill the unit's part of the block and hold it against the demand.
+ * @param u      zeroed.
+ * @param d      of unit_ask().
+ * @param hidden the two ranges of the nested map.
+ * @param at     the unit's part, UNIT_PART(tables) bytes of the first range.
+ * @param shut   a page of ordinary memory that no device gets to.
+ * @return NULL; those of ip_iommu_ask() about the ranges, ip_iommu_build() and ip_iommu_check(). */
+static const char *unit_build(IpUnit *u, const IpIommuDemand *d, const IpMapHidden hidden[2], uint64_t at, uint32_t tables,
+                              uint64_t shut)
+{
+    IpIommuDemand *own = &u->demand;
+    __movsb((unsigned char *)own, (const unsigned char *)d, sizeof *own); /* no memcpy in the images */
+    own->hiddens = 2;
+    own->hidden[0] = hidden[0];
+    own->hidden[1] = hidden[1];
+    own->closeds = 1;
+    own->closed[0].start = shut;
+    own->closed[0].bytes = 0x1000;
+    own->devices = at;
+    own->buffers = at + IpIommuDeviceBytes;
+    u->at = at;
+    u->bytes = UNIT_PART(tables);
+    u->mark = own->buffers + IpIommuBufferBytes;
+    StockNptPool pool = {(UINT64 *)(u->mark + 0x1000), u->mark + 0x1000, tables, 0};
+    IpIommuAnswer a = ip_iommu_ask(&unit_found.asked, &unit_found.more, own);
+    if (!a.why) a = ip_iommu_no(ip_iommu_build(own, &pool, (uint64_t *)own->devices), "TABLES", tables);
+    if (!a.why) a = ip_iommu_check(own, ip_unit_page, u, &u->seen);
+    if (a.why) return unit_said(a);
+    ip_field("HV:IP:IOMMU:TABLES=", u->seen.tables); ip_field(":ROOT=", u->seen.root);
+    ip_field(":4K=", u->seen.leaves[0]); ip_field(":2M=", u->seen.leaves[1]); ip_field(":1G=", u->seen.leaves[2]);
+    ip_field(":MARK=", u->mark); ip_field(":SHUT=", shut); ip_out("\r\n");
+    return 0;
+}
+
+/** The unit's registers lead to the page of ones, as the pages of hidden devices do (hide_build()), for a guest that
+ * could write there would switch the unit off. Behind ip_map_check(), which knows nothing of this.
+ * @param ones a page of the hypervisor.
+ * @return NULL; a name of ip_map_leaf(). */
+static const char *unit_close(IpMap *map, uint8_t *ones, const IpIommuDemand *d)
+{
+    const char *why = 0;
+    __stosb(ones, 0xff, 0x1000);
+    __wbinvd(); /* the guest reads the page as UC: nothing of it may wait in a cache (APM p. 695) */
+    for (uint64_t at = 0; at < ip_iommu_bytes(d->features) && !why; at += 0x1000) {
+        UINT64 *slot;
+        BOOLEAN flush = FALSE; /* nobody has used the map yet */
+        why = ip_map_leaf(map, d->registers + at, &slot, &flush);
+        if (!why) *slot = (uint64_t)ones | 0x25 | STOCK_NPT_NX; /* P, U/S, A: read-only, no code */
+    }
+    return why;
+}
+#endif

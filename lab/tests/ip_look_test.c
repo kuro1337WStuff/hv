@@ -559,7 +559,8 @@ static void check_never(void)
         ++failures;
     }
     /* All that can be asked is asked before memory is taken, which a refusal may not undo whole. */
-    static const char *const asks[] = {"why = ask_hide(", "why = ask_state(", "why = look_steady(", "why = volumes_ask(", "why = ask_processors("};
+    static const char *const asks[] = {"why = ask_hide(", "why = ask_state(", "why = look_steady(", "why = volumes_ask(", "why = ask_processors(",
+                                       "why = unit_ask(", "why = unit_room("};
     const char *loader = source("firmware/ip_loader.c", 1);
     for (unsigned i = 0; i < sizeof asks / sizeof asks[0]; ++i) CHECK(before(loader, asks[i], "AllocatePages("));
     /* The look program names the reason that the loader would meet first. */
