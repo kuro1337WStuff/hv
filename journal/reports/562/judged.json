@@ -1,0 +1,74 @@
+{
+ "boots": {
+  "first": {
+   "wrong": [],
+   "facts": {
+    "layers": {
+     "rounds": 20,
+     "third page": {
+      "first": 1,
+      "again": 10,
+      "by a device": 10
+     },
+     "by a device, of layer 3 and 4": [
+      10,
+      0
+     ],
+     "records": 96,
+     "by a device": 10,
+     "seed": 1,
+     "read": "device",
+     "tracking": "tracking order id=1 keeps=first pages=115 open=0 records=96 copies=37 full=0 full_first=0 skipped=0 first=36 again=50 kernel=499 written=42 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=535 spent=241.515ms compared=125851 hashed=7778 device=10 gap=26.880ms gap_hashed=3672.317ms comparing=215.239ms left=0 gone=0"
+    },
+    "other": {
+     "rounds": 16,
+     "third page": {
+      "first": 1,
+      "again": 16,
+      "by a device": 0
+     },
+     "by a device, of layer 3 and 4": [
+      0,
+      0
+     ],
+     "records": 74,
+     "by a device": 0,
+     "seed": 2,
+     "read": "copy",
+     "tracking": "tracking order id=2 keeps=first pages=118 open=0 records=74 copies=27 full=0 full_first=0 skipped=0 first=26 again=48 kernel=466 written=50 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=492 spent=156.977ms compared=65499 hashed=5667 device=0 gap=16.838ms gap_hashed=2453.892ms comparing=128.013ms left=0 gone=0"
+    },
+    "save incomplete": [],
+    "seen": [
+     1,
+     29
+    ]
+   }
+  },
+  "second": {
+   "wrong": [
+    "no line '^HV:IP:WATCH:ON:ID=[0-9A-F]{16}:CPU=[0-9A-F]{16}:N=0{15}1:PROCESS=[0-9A-F]{16}:SECOND=0{16}:PAGES=[0-9A-F]{16}$' at its place",
+    "no line '^HV:IP:TRACK:ON:ID=0{15}1:CPU=[0-9A-F]{16}:N=0{15}1:RECORDS=0{16}:COPIES=0{16}:FULL=0{16}:OPENED=0{16}:DEVICE=0{16}:FRAMES=0{16}:PAGES=[0-9A-F]{16}$' at its place",
+    "no line '^HV:IP:TRACK:OFF=ORDER:ID=0{15}1:CPU=[0-9A-F]{16}:N=0{15}2:RECORDS=[0-9A-F]{16}:COPIES=[0-9A-F]{16}:FULL=0{16}:OPENED=[0-9A-F]{16}:DEVICE=[0-9A-F]{16}:FRAMES=[0-9A-F]{16}:PAGES=[0-9A-F]{16}$' at its place",
+    "no line '^HV:IP:WATCH:OFF=ORDER:ID=[0-9A-F]{16}:CPU=[0-9A-F]{16}:N=0{15}2:PROCESS=[0-9A-F]{16}:SECOND=0{16}:PAGES=[0-9A-F]{16}$' at its place",
+    "no line '^HV:IP:WATCH:ON:ID=[0-9A-F]{16}:CPU=[0-9A-F]{16}:N=0{15}3:PROCESS=[0-9A-F]{16}:SECOND=0{16}:PAGES=[0-9A-F]{16}$' at its place",
+    "no line '^HV:IP:TRACK:ON:ID=0{15}2:CPU=[0-9A-F]{16}:N=0{15}3:RECORDS=0{16}:COPIES=0{16}:FULL=0{16}:OPENED=0{16}:DEVICE=0{16}:FRAMES=0{16}:PAGES=[0-9A-F]{16}$' at its place",
+    "no line '^HV:IP:TRACK:OFF=ORDER:ID=0{15}2:CPU=[0-9A-F]{16}:N=0{15}4:RECORDS=[0-9A-F]{16}:COPIES=[0-9A-F]{16}:FULL=0{16}:OPENED=[0-9A-F]{16}:DEVICE=[0-9A-F]{16}:FRAMES=[0-9A-F]{16}:PAGES=[0-9A-F]{16}$' at its place",
+    "no line '^HV:IP:WATCH:OFF=ORDER:ID=[0-9A-F]{16}:CPU=[0-9A-F]{16}:N=0{15}4:PROCESS=[0-9A-F]{16}:SECOND=0{16}:PAGES=[0-9A-F]{16}$' at its place",
+    "0 lines '^HV:IP:WATCH:', declared 4",
+    "0 lines '^HV:IP:TRACK:', declared 4",
+    "in Windows: the two copies of hvlayers.exe were not both met",
+    "hvlayers.exe --seed 1: ['hvlayers rounds=66', 'hvlayers rounds=71']",
+    "hvlayers.exe --seed 2: ['Connection timed out during banner exchange']",
+    "hvorder.py has not done all of its commands: found 10, watched 0"
+   ],
+   "facts": {
+    "seen": [
+     0,
+     138
+    ]
+   }
+  }
+ },
+ "removed": true,
+ "settingsBack": true
+}

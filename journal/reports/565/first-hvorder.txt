@@ -1,0 +1,2 @@
+session version=6 window=15 processors=4 hz=4300058220
+quiet: from now on the hypervisor hears a knock only at an exit that comes anyway, and a quiet Windows makes next to none, so to come back let this program knock until it is heard, at the latest when that machine starts anew
