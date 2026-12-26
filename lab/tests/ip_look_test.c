@@ -683,6 +683,18 @@ static int is_distance(const uint8_t *efi, uint32_t start, uint32_t length, uint
     const int64_t target = (int64_t)i + 4 + (int32_t)le32(efi + i);
     return target >= (int64_t)start && target < (int64_t)start + length;
 }
+/** Are the bytes at `i` the displacement of a 64-bit LEA from RIP (48h to 4Fh, 8Dh, ModRM with mod 0 and rm 5)
+ * that names a place in the image? The compiler takes the image's base that way for a jump table:
+ * 4C 8D 05 0F 09 FF FF.
+ * @param rva   of the bytes at `i`.
+ * @param image SizeOfImage. */
+static int is_place(const uint8_t *efi, uint32_t start, uint32_t length, uint32_t i, uint32_t rva, uint32_t image)
+{
+    if (i < start + 3 || i + 4 > start + length || (efi[i - 3] & 0xf8) != 0x48 || efi[i - 2] != 0x8d ||
+        (efi[i - 1] & 0xc7) != 5) return 0;
+    const int64_t target = (int64_t)rva + 4 + (int32_t)le32(efi + i);
+    return target >= 0 && target < (int64_t)image;
+}
 /** The assembly that is linked in, before any distance is in it: every WRMSR of the code counts here, also
  * one that is_distance() would take for a part of a CALL. Of C code the source is checked. */
 static void check_access(void)
@@ -709,7 +721,7 @@ static void check_access(void)
  * is linked with ip_msr_read() and which the object above does not ask for. */
 static void check_image(const uint8_t *efi, size_t size)
 {
-    const uint32_t pe = le32(efi + 0x3c);
+    const uint32_t pe = le32(efi + 0x3c), image = le32(efi + pe + 24 + 56);
     const unsigned sections = efi[pe + 6] | efi[pe + 7] << 8, optional = efi[pe + 20] | efi[pe + 21] << 8;
     static const struct { const char *name; uint8_t byte[3]; unsigned length, allowed; } op[] = {
         {"WRMSR", {0x0f, 0x30}, 2, 1}, {"WBINVD", {0x0f, 0x09}, 2, 0}, {"INVD", {0x0f, 0x08}, 2, 0},
@@ -723,7 +735,8 @@ static void check_image(const uint8_t *efi, size_t size)
         ++code;
         for (uint32_t i = start; i + 3 <= start + length && i + 3 <= size; ++i)
             for (unsigned o = 0; o < sizeof op / sizeof op[0]; ++o)
-                counted[o] += !memcmp(efi + i, op[o].byte, op[o].length) && !is_distance(efi, start, length, i);
+                counted[o] += !memcmp(efi + i, op[o].byte, op[o].length) && !is_distance(efi, start, length, i) &&
+                              !is_place(efi, start, length, i, le32(h + 12) + i - start, image);
     }
     CHECK(code);
     for (unsigned o = 0; o < sizeof op / sizeof op[0]; ++o)
