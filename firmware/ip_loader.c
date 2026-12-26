@@ -27,7 +27,8 @@
  * behind CPU come two lines HV:IP:CPUS, what the other processors answered (ip_ask.h); behind
  * NPT comes HV:IP:HIDE if a device is hidden, and before it HV:IP:TRAPS if the firmware has I/O
  * accesses raise an SMI. A refusal can have a line of its own before its name: HV:IP:CPUS:REFUSED,
- * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:VOLUME, HV:IP:DIFFERS, HV:IP:PACKETS:ADDRESSES (ip_link_ask.h).
+ * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:CPUS:X2APIC (own-iommu only), HV:IP:VOLUME, HV:IP:DIFFERS,
+ * HV:IP:PACKETS:ADDRESSES (ip_link_ask.h).
  * With HV_IP_LINK HV:IP:CONNECT comes behind START, and in front of MEM the lines of ip_shut_ask.h and
  * ip_shut_start.h. Behind CFG HV:IP:LINK:FOR then says what device the image was built for: ID= on a real
  * machine, CLASS= on the bench.
@@ -588,6 +589,9 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     ivrs.view = view;
     IpAcpiLists lists;
     if (!why) why = ivrs_ask(&ivrs, rsdp, &lists);
+#if ASK_MODES
+    if (!why) why = ask_modes();
+#endif
     if (!why) why = unit_room(&memory, fixed, &unit_wants, &unit_tables, &nested);
     const uint64_t unit_bytes = UNIT_PART(unit_tables); /* between the own tables and the nested ones */
 #else

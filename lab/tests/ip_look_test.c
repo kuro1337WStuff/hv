@@ -447,6 +447,7 @@ static const struct { const char *code, *what; } stays[] = {
     {"    IpIommuAnswer a = ip_iommu_would(&q);\n    if (!a.why) a = ip_iommu_ask(&q, &unit[0].more, &demand);\n"
      "    if (!a.why) a.why = ask_unit(view, rsdp, &memory_map, unit[0].at >> 8, &hide);\n"
      "    if (!a.why) a.why = ivrs_ask(&tables, rsdp, &lists);\n"
+     "    if (!a.why) a.why = ask_modes();\n"
      "    text(\"HV:LOOK:WOULD:IOMMU=\"); text(a.why ? a.why : \"OK\");\n",
      "OK about the IOMMU stands only where nothing refused, also not what the loader asks besides"},
     {"        look_admit(p, !wanted);\n        would_iommu(p, &view);\n    }\n    if (!nets) {\n", "the IOMMU is asked about for each port that is"},
@@ -562,7 +563,7 @@ static void check_never(void)
     }
     /* All that can be asked is asked before memory is taken, which a refusal may not undo whole. */
     static const char *const asks[] = {"why = ask_hide(", "why = ask_state(", "why = look_steady(", "why = volumes_ask(", "why = ask_processors(",
-                                       "why = unit_ask(", "why = unit_room(", "why = ask_unit(", "why = ivrs_ask("};
+                                       "why = unit_ask(", "why = unit_room(", "why = ask_unit(", "why = ivrs_ask(", "why = ask_modes("};
     const char *loader = source("firmware/ip_loader.c", 1);
     for (unsigned i = 0; i < sizeof asks / sizeof asks[0]; ++i) CHECK(before(loader, asks[i], "AllocatePages("));
     /* Behind every driver that the loader has the firmware start, for each can install the table anew. */

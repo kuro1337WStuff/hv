@@ -41,6 +41,12 @@ enum { AskCpus = 255, AskTypes = 64 };
 static IpAlike ask_first, ask_other;
 static uint32_t ask_have; /* bit i: the first processor read ip_alike_msr[i] without a fault */
 static struct { uint64_t value[AskTypes]; uint32_t msr[AskTypes], count; } ask_types; /* the first one's */
+/** Only the image own-iommu refuses by the mode of the APICs (ask_modes()), and the look program says so. */
+#define ASK_MODES (HV_IP_IOMMU == 4 || HV_IP_LOOK)
+#if ASK_MODES
+static uint32_t ask_x2; /* how many of the processors that were judged are in x2APIC mode */
+static int ask_all;     /* every processor of the MADT was judged, and none refused */
+#endif
 
 /** Fill the record of the processor this runs on. On another one no IDT of ours is loaded, so it
  * makes only RDMSRs that the first one made without a fault, or that its CPUID promises. */
@@ -78,6 +84,9 @@ static VOID EFIAPI ask_tsc_there(VOID *at) { *(volatile uint64_t *)at = ask_tsc(
 /** @param hides a PCI device is to be hidden: then no access to its ports may raise an SMI. */
 static const char *ask_judge(const IpAlike *p, int several, int hides)
 {
+#if ASK_MODES
+    ask_x2 += (uint32_t)(p->msr[IpAlikeApic] >> 10 & 1); /* EXTD (APM vol. 2, 24593 Rev. 3.46, physical p. 1124) */
+#endif
     const char *why = ip_alike_alone(p, several);
     if (!why && hides) why = ip_pci_trapped(&p->msr[IpAlikeTrap]);
     if (!why && p != &ask_first) why = ip_alike_same(p, &ask_first);
@@ -109,6 +118,10 @@ static const char *ask_processors(EFI_BOOT_SERVICES *bs, const IpMapCpu *m, cons
     if (why) return why;
     ask_have = 0;
     ask_types.count = 0;
+#if ASK_MODES
+    ask_x2 = 0;
+    ask_all = 0;
+#endif
     for (unsigned i = 0; i < IpAlikeMsrs; ++i) if (!ip_msr_read(ip_alike_msr[i], &value)) ask_have |= 1u << i;
     for (unsigned i = 0; (msr = ip_map_cpu_msr(m, i)) != 0 && ask_types.count < AskTypes; ++i) {
         if (ip_msr_read(msr, &value)) continue;
@@ -167,8 +180,33 @@ static const char *ask_processors(EFI_BOOT_SERVICES *bs, const IpMapCpu *m, cons
     ASK_FIELD(ASK_HEAD "CPUS:MADT=", count); ASK_FIELD(":RAN=", ran); ASK_FIELD(":TYPES=", ask_types.count);
     ASK_FIELD(":TSCWITHIN=", longest); ASK_END();
     ASK_FIELD(ASK_HEAD "CPUS:SMMOPEN=", open); ASK_END(); /* how many of them; no refusal */
+#if ASK_MODES
+    why = ip_alike_roster(ids, count, answered, ran);
+    ask_all = !why;
+    return why;
+#else
     return ip_alike_roster(ids, count, answered, ran);
+#endif
 }
+
+#if ASK_MODES
+/** May the table IVRS go, with the APICs as the firmware has left them? Behind ask_processors().
+ *
+ * The Windows 10 of the bench ends itself with stop 5Ch before its second processor starts if it finds x2APIC mode and
+ * no IVRS, also without a hypervisor; in xAPIC mode it starts (observed on VMware). What another system does is not
+ * known, so the mode alone refuses.
+ *
+ * Every processor counts, because ip_alike_same() compares the address in MSR 1Bh and not the mode. A line CPUS:X2APIC=
+ * in front of the refusal says how many are in it. EXTD is bit 10 (APM vol. 2, 24593 Rev. 3.46, physical pp. 1124, 1149).
+ * @return NULL; "X2APIC MODE WITHOUT IVRS"; "NOT ASKED": ask_processors() has refused, so not every mode is known. */
+static const char *ask_modes(void)
+{
+    if (!ask_all) return "NOT ASKED";
+    if (!ask_x2) return 0;
+    ASK_FIELD(ASK_HEAD "CPUS:X2APIC=", ask_x2); ASK_END();
+    return "X2APIC MODE WITHOUT IVRS";
+}
+#endif
 
 /* ---- what the guest does not find ---- */
 /** Do both ways to configuration space lead to the function at this place?

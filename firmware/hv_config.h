@@ -890,7 +890,8 @@
  * and the table IVRS is taken out (ip_ivrs.h).
  *   1  iommu      beneath a fixture that looks for the unit and has a disk controller try to reach the hypervisor
  *                 (ip_fixture_iommu.h)
- *   4  own-iommu  the same for the system on the disk
+ *   4  own-iommu  the same for the system on the disk. It refuses if the firmware has set x2APIC mode (ask_modes() of
+ *                 ip_ask.h)
  * The negatives of 1 have to end in FIXTURE IOMMU MARK:
  *   2  unit-off   the unit is not switched on
  *   3  hole-open  behind the start, which checks the tables a second time, one page of the hypervisor leads to

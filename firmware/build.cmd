@@ -524,6 +524,8 @@ rem hole-open are its negatives. own-iommu is the same hypervisor alone on its
 rem medium, build\hv-inplace-own-iommu.iso, and starts the system on the disk;
 rem ivrs-left is its negative, whose system still finds the table IVRS (HV_WIRE=0).
 rem The bench needs a unit, vvtd.enable, or the loader refuses with NO IOMMU.
+rem With it VMware's firmware sets x2APIC mode, and own-iommu refuses with X2APIC
+rem MODE WITHOUT IVRS unless the VM hides that mode (CPUID 1 ECX bit 21).
 rem The word hide-<class> is for a test on a machine without the serial card: the
 rem first PCI device of this class and subclass, four hexadecimal digits, is
 rem hidden from the guest (HV_IP_HIDE_CLASS). Alone it is build\hv-inplace-hide-
