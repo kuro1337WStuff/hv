@@ -641,7 +641,7 @@ static void apic_send(uint32_t id, uint32_t low)
 #endif
 
 /** What another processor does. The first one only waits until it is done, so the checks may
- * keep their static variables. But it sends the second STARTUP while this one runs already, by
+ * keep their static variables. But it sends the second STARTUP, or a later one, while this one runs already, by
  * apic_x2 and apic_base: apic_x2_on() must not write a mode there that it is about to leave
  * (trial 438, APIC PAGE IN X2APIC MODE). */
 static void other_main(void)
@@ -668,8 +668,27 @@ static void other_main(void)
 #endif
     for (;;) { ++beats[me]; _mm_pause(); }
 }
-/** INIT, 10 ms, STARTUP, 200 us, STARTUP for each. One that ran before has to stand still
- * after its INIT, and to come back through the start page. */
+static uint32_t others_again; /**< STARTUPs of other_again() in all starts; printed in front of IP:FIXTURE:PASS */
+/** Behind the two STARTUPs: another one every 10 ms until the processor is here, for both can be lost
+ * (HV:IP:LEAVE in ip_host.h). One that runs already does not notice. After 20 s it gives up, and other_wait()
+ * stops a second later. The line also comes if nothing was lost and the start took longer than 10 ms. */
+static void other_again(uint32_t id)
+{
+    uint32_t times = 0;
+    const uint64_t begin = ask(IpAskClock);
+    for (uint64_t sent = begin; other_state == OtherAway && ask(IpAskClock) - begin < units(20000);) {
+        _mm_pause();
+        if (ask(IpAskClock) - sent < units(10)) continue;
+        apic_send(id, 0x4600 | ip_start_vector(start_page));
+        sent = ask(IpAskClock); /* the hypervisor may have held the sender */
+        ++times;
+    }
+    if (!times) return;
+    others_again += times;
+    field("IP:FIXTURE:STARTUP:AGAIN:ID=", id); field(":TIMES=", times); ip_say("\r\n");
+}
+/** INIT, 10 ms, STARTUP, 200 us, STARTUP for each, and then other_again(). One that ran before has to stand
+ * still after its INIT, and to come back through the start page. */
 static void start_others(void)
 {
     int r[4];
@@ -694,6 +713,7 @@ static void start_others(void)
         apic_send(ids[i], 0x4600 | ip_start_vector(start_page));
         for (const uint64_t begin = ask(IpAskClock); ask(IpAskClock) - begin < units(1) / 5;) _mm_pause();
         apic_send(ids[i], 0x4600 | ip_start_vector(start_page));
+        other_again(ids[i]);
         other_wait(OtherHere, 1000, "FIXTURE OTHER START");
         other_wait(OtherDone, 20000, "FIXTURE OTHER CHECKS");
         apic_find(); /* check_timer() of the other one has written what it found for itself */
@@ -872,6 +892,7 @@ static void alone(void)
 #else
     if (cpus > 1) ip_fixture_smp(&together);
 #endif
+    if (others_again) { field("IP:FIXTURE:STARTUP:AGAIN:OTHERS:ALL=", others_again); ip_say("\r\n"); }
     field("IP:FIXTURE:PASS:EXITS=", ask(IpAskExits)); ip_say("\r\n");
 #if HV_IP_LINK
     stop(link_done());

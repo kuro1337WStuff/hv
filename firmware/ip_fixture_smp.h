@@ -38,7 +38,8 @@ typedef struct {
  *
  * "SMP PARAMETERS", "SMP APIC OFF", "SMP TRAP" (an exception), "SMP ICR BUSY", "SMP BARRIER"
  * (a processor did not come), "SMP COMPUTE" (a wrong result between interrupts);
- * start: "SMP NOT STARTED", "SMP STARTED TWICE", "SMP STRANGER" (an ID the MADT lacks);
+ * start: "SMP NOT STARTED", "SMP STARTED TWICE", "SMP STRANGER" (an ID the MADT lacks). A line
+ * SMP:STARTUP:AGAIN is no failure: a processor was not there 10 ms behind its second STARTUP and got more;
  * messages: "SMP MESSAGE LOST", "SMP MESSAGE LATE" (it came when nobody sent any more), "SMP
  * MESSAGE TWICE", "SMP MESSAGE NOT HELD", "SMP NMI LOST", "SMP NMI TWICE"; a line of the first
  * two that is about one target has its IRR= and ISR=, the 32 bits with the message's vector;

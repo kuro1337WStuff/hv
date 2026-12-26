@@ -1,5 +1,6 @@
 /* Host test of firmware/ip_fixture_copy.c as it is, with the rules of its header: all parts in their order, on one,
- * two, four and eight processors, and then with a gate that does not close in one part, which has to end there.
+ * two, four and eight processors, and then with a gate that does not close in one part, which has to end there. And
+ * with STARTUPs that are lost behind each INIT: the sender has to go on, to say so, and to stop if none arrives.
  *
  * The programs run in a small interpreter over the page tables that the fixture has made. Beneath them are the real
  * ip_copy.h and ip_copying.h; the lock, the gate and the guest's memory are made here (their own test is
@@ -64,6 +65,8 @@ static struct {
     Cpu cpu[Most];
     uint64_t tsc;
     uint32_t cpus, now, words; /* words: that the copies have read */
+    uint32_t lose, left[Most]; /* STARTUPs that are lost behind each INIT; those still to be lost */
+    uint32_t spare, inits[Most]; /* the first INITs of a processor behind which none is lost; those it has had */
     int held, closed;
     const char *open, *stop; /* the part in which the gate does not close, and how that has to end; NULL: none */
     size_t used;
@@ -239,10 +242,12 @@ static void send(uint32_t id, uint32_t low)
     if (low == sg_icr(SgInit, 0, 0)) {
         if (to->fiber) DeleteFiber(to->fiber);
         memset(to, 0, sizeof *to);
+        mc.left[id] = mc.inits[id]++ < mc.spare ? 0 : mc.lose;
         return;
     }
     if (low != sg_icr(SgStartup, 0, ip_start_vector(Start))) lost("another message");
     if (to->fiber) return;
+    if (mc.left[id]) { --mc.left[id]; return; }
     to->cr3 = (uint64_t)flat;
     to->fiber = CreateFiber(0, started, (void *)dl_block((uint64_t)memory, id + 1));
     if (!to->fiber) lost("no fiber");
@@ -322,9 +327,11 @@ static void verdicts(void)
 int main(void)
 {
     static const char *const parts[] = {"SILENT:EXITS=0000000000000000", "EQUAL:", "SLEEP:", "START:", "LIST:", "FRAMES:", "PARTS:", "ENDED:", "HOLD:"};
-    static const struct { uint32_t cpus; const char *open, *stop; } machines[] = {
+    static const struct { uint32_t cpus; const char *open, *stop; uint32_t lose, spare; } machines[] = {
         {1}, {2}, {4}, {Most}, {2, "EQUAL", "COPY TORN"}, {4, "EQUAL", "COPY TORN"}, {4, "SLEEP", "COPY TORN"}, {4, "START", "COPY TORN"},
-        {2, "ENDED", "COPY HALF"}, {4, "ENDED", "COPY HALF"}};
+        {2, "ENDED", "COPY HALF"}, {4, "ENDED", "COPY HALF"},
+        {2, 0, 0, 1}, {2, 0, 0, 2}, {4, 0, 0, 5},
+        {2, "START", "COPY NOT STARTED", ~0u}, {2, "START", "COPY NOT STARTED", ~0u, 1}}; /* in dl_start(); in check_start() */
     static const uint32_t ids[Most] = {0, 1, 2, 3, 4, 5, 6, 7};
     void *const first = ConvertThreadToFiber(0);
     verdicts();
@@ -347,10 +354,13 @@ int main(void)
         mc.cpus = machines[n].cpus;
         mc.open = machines[n].open;
         mc.stop = machines[n].stop;
+        mc.lose = machines[n].lose;
+        mc.spare = machines[n].spare;
         mc.cpu[0].fiber = first;
         mc.cpu[0].cr3 = (uint64_t)flat;
         board = (IpHv){.cpus = mc.cpus, .clock = {Hz}, .map = {UINT64_C(1) << 48}, .track = store};
         if (setjmp(ended)) {
+            if (mc.lose && mc.inits[mc.cpus - 1] != mc.spare + 1) lost("an end at another start"); /* both have the same name */
             for (uint32_t i = 1; i < mc.cpus; ++i) if (mc.cpu[i].fiber) DeleteFiber(mc.cpu[i].fiber);
             continue;
         }
@@ -359,12 +369,26 @@ int main(void)
         const char *line = mc.log;
         for (unsigned i = 0; i < sizeof parts / sizeof parts[0]; ++i) {
             if (mc.cpus == 1 && (i == 2 || i == 3)) continue;
+            /* The first two of a start say nothing. Each processor is started once, and the last one again in START. */
+            for (uint32_t k = i == 0 ? mc.cpus - 1 : i == 3; mc.lose > 1 && k; --k) {
+                char want[80];
+                const uint32_t id = i ? mc.cpus - 1 : mc.cpus - k;
+                sprintf_s(want, sizeof want, "IP:FIXTURE:STARTUP:AGAIN:ID=%016X:TIMES=%016X\r\n", id, mc.lose - 1);
+                if (strncmp(line, want, strlen(want))) lost("a lost STARTUP without its line");
+                line += strlen(want);
+            }
+            if (!i && mc.lose > 1) {
+                char want[80];
+                sprintf_s(want, sizeof want, "IP:FIXTURE:STARTUP:AGAIN:STARTS:ALL=%016X\r\n", (mc.cpus - 1) * (mc.lose - 1));
+                if (strncmp(line, want, strlen(want))) lost("lost STARTUPs without their sum");
+                line += strlen(want);
+            }
             if (strncmp(line, "IP:COPY:", 8) || strncmp(line + 8, parts[i], strlen(parts[i]))) lost(parts[i]);
             line = strchr(line, '\n') + 1;
         }
         if (*line) lost("more lines than parts");
         for (uint32_t i = 1; i < mc.cpus; ++i) DeleteFiber(mc.cpu[i].fiber);
     }
-    puts("ip_fixture_copy_run: each part passes on 1, 2, 4 and 8 processors, and an open gate ends four of them");
+    puts("ip_fixture_copy_run: each part passes on 1, 2, 4 and 8 processors, an open gate ends four of them, and lost STARTUPs are sent again");
     return 0;
 }
