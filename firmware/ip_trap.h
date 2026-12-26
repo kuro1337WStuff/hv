@@ -32,6 +32,8 @@
  *   makes no fault;
  * - a frame that has to say its address (ip_trap_ask()), if the first fetch from it is one with another CR3 on a
  *   processor that has W all the same (ip_view_fault()): it has answered, and the trap does not get it;
+ * - a frame that the process has at two addresses, if a site is armed at one of them while its page is absent there
+ *   and the other one was found last: only that one is known (IpTrackFrame.linear);
  * - a site inside the page, if the program comes to it behind a MOV SS or POP SS (p. 708), or by an IRET that
  *   sets RF (p. 517). The visit is counted all the same;
  * - what a page does while its sites are paused: a processor came too often to pages with sites, all of them counted

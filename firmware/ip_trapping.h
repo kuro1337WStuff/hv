@@ -59,6 +59,7 @@ static void ip_trap_place(IpCpu *c, IpTrapPage *page, BOOLEAN *flush)
         IpTrackFrame *p = ip_track_find(t, w.at & ~UINT64_C(0xfff), 0);
         if (!p) continue;
         page->frame = p->frame;
+        p->linear = page->linear; /* it can have run by another address before, and this one can be absent at `again` */
         p->flags &= (uint8_t)~IpTrackAsk;
         ip_trap_right(&hv->map, &hv->view, t, p, 0, flush);
     }

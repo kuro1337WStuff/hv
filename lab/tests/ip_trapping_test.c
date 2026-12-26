@@ -445,6 +445,34 @@ static int check_address(void)
     return 0;
 }
 
+/** A frame has run by another address, and is found at that of a site when it is armed. The page is absent at the next
+ * order for it: the pages are set again, or the site is armed anew. */
+static int check_twice(void)
+{
+    for (unsigned anew = 0; anew < 2; ++anew) {
+        OK(fresh(2));
+        OK(begin());
+        ram[3][7] = frame_of(4) | 7;
+        CHECK(fetch(&one, frame_of(4), LINEAR + 0x7000) && runs(frame_of(4)));
+        CHECK(!order(IpTrapArm, LINEAR + 0x4010, 1) && store.traps.page[0].frame == frame_of(4) && !runs(frame_of(4)));
+        two.vmcb[0x05c] = 3;
+        CHECK(!enter(&one, 1) && !enter(&two, 1));
+        CHECK(fetch(&one, frame_of(4), LINEAR + 0x4000) && one.trap.visits[0] == 1 && !enter(&one, 1));
+        if (anew) CHECK(!order(IpTrapDisarm, 0x40, 0));
+        else ip_trap_hot(&one, "TRAP HOT");
+        two.vmcb[0x05c] = 3;
+        CHECK(!enter(&one, 1) && !enter(&two, 1) && runs(frame_of(4)));
+        ram[3][4] = 0;
+        CHECK(!order(anew ? IpTrapArm : IpTrapAgain, anew ? LINEAR + 0x4010 : 0x40, 1) && !runs(frame_of(4)));
+        two.vmcb[0x05c] = 3;
+        CHECK(!enter(&one, 1) && !enter(&two, 1));
+        ram[3][4] = frame_of(4) | 7;
+        CHECK(fetch(&one, frame_of(4), LINEAR + 0x4000) && store.traps.page[0].frame == frame_of(4) && !enter(&one, 1));
+        CHECK(fetch(&one, frame_of(4), LINEAR + 0x4000) && one.trap.code[0] == frame_of(4) && !enter(&one, 1) && !wrong);
+    }
+    return 0;
+}
+
 /** A fetch whose address is not found is made again and goes elsewhere. The next one that is not found is a first one. */
 static int check_asked(void)
 {
@@ -649,8 +677,8 @@ static int check_calls(void)
 
 int main(void)
 {
-    if (check_visit() || check_older() || check_moved() || check_absent() || check_address() || check_asked() || check_zero() || check_hot() || check_orders() ||
-        check_note() || check_silent() || check_calls()) return 1;
+    if (check_visit() || check_older() || check_moved() || check_absent() || check_address() || check_twice() ||
+        check_asked() || check_zero() || check_hot() || check_orders() || check_note() || check_silent() || check_calls()) return 1;
     puts("ip_trapping: all checks passed");
     return 0;
 }
