@@ -26,7 +26,8 @@
  * chip has to snoop: No Snoop and Relaxed Ordering are switched off in its Device Control (DS p. 276, 277). The
  * order of the processor's own accesses is as in ip_net_82574.h: reads of write-back memory stay in order, writes to
  * it too, and an uncached write does not pass them (AMD64 APM vol. 2, 24593 Rev. 3.46, physical p. 665, rules a
- * and g). So the compiler alone has to be held.
+ * and g). So the compiler alone has to be held. A register is read back behind the writes in front of it (rule f).
+ * A read of the rings may pass an uncached write (rule i): no harm, a place that is not done is looked at again.
  *
  * WHAT ENDS A TRANSFER. None of the three asks the chip whether a request is still open. Here ip_net_quiet() does:
  * rings off and read back, bus mastering off and read back, then Transaction Pending (DS p. 277) has to be 0. That bit

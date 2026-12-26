@@ -811,6 +811,7 @@ static void test_refusals(void)
         REFUSED(chip.deaf = oOut + i, "NET RING ADDRESS", i ? 0 : "NET RING ADDRESS");
     }
     REFUSED(chip.deaf = oIn + 0x18, "NET RING SIZE", 0);
+    REFUSED(chip.deaf = oIn + 0x18; chip.reg[(oIn + 0x18) / 4] = 0x12, "NET RING SIZE", 0); /* 18 KB by fi:239 */
     left_by_firmware();
     CHECK(same(ip_net_start(&n, 0xe0100000, Bar, (IpNetRings *)((uint8_t *)&rings + 16), &clock), "NET RINGS") && !ip_net_stop(&n));
     CHECK(same(ip_net_start(&n, 0xe0100000, 0, &rings, &clock), "NET BAR") && !ip_net_stop(&n));
