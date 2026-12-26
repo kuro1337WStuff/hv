@@ -81,9 +81,9 @@ static const char *ivrs_back(IvrsMemory *m, const EFI_SYSTEM_TABLE *st)
     return ivrs_there(m, st);
 }
 /** Publish lists without the table and overwrite it. The copies are in memory of the type that holds such tables, so
- * the system keeps them until it has read them (UEFI p. 237). For this type a program that knows no single machine
- * should leave the place to the firmware (UEFI p. 239), but the RSDP has 32 bits for the RSDT, so it has to be below
- * 4 GiB.
+ * the system keeps them until it has read them (UEFI p. 237). This departs from a rule: for this type a program that is
+ * made for no single machine must leave the place to the firmware, with AllocateAnyPages (UEFI p. 239). But the RSDP has
+ * 32 bits for the RSDT (ACPI 6.6 p. 175), so it has to be below 4 GiB.
  * @param m `map` is read anew.
  * @return NULL, also if there was nothing to do; "MEMORY MAP"; a name of ip_acpi_lists(); "ACPI NO MEMORY"; "ACPI NOT
  *         PUBLISHED"; "IVRS IS BACK": the firmware has answered with lists of its own that name another one. */
