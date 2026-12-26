@@ -20,7 +20,7 @@
  *  - an SMI in a window is in `out`. So is the time for which a hypervisor underneath takes the processor away
  *    behind an exit. What it takes while the guest runs is in neither.
  *
- * Page number: physical page of AMD APM vol. 2, 24593 Rev. 3.46.
+ * Page numbers: physical pages of AMD APM vol. 2, 24593 Rev. 3.46.
  *
  * Pure. Host test: lab/tests/ip_outside_test.c. */
 #ifndef HV_IP_OUTSIDE_H
@@ -29,8 +29,8 @@
 #include <stdint.h>
 
 /** Zeroed: no exit yet. A stretch is its ticks << 16 | the low 16 bits of the exit code, 0 for none: one word,
- * so the two are always of the same exit, and the longer stretch is the larger number. The one code that needs
- * more bits, -1, ends in a stop. */
+ * so the two are always of the same exit, and the longer stretch is the larger number. The codes that need more
+ * bits, F000_0000h and -1 to -6 (p. 1264), all end in a stop (ip_exit_one()), so none of them is told here. */
 typedef struct {
     uint64_t exited;            /**< the TSC at the last exit; 0: the processor has started since */
     volatile int64_t out, held; /**< written by this processor, and taken by processor 0 */
