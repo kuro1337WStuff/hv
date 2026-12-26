@@ -30,6 +30,8 @@
  * What it does not see:
  * - a frame that runs in W already through another address, and is mapped at the address of a trap later: it
  *   makes no fault;
+ * - a frame that has to say its address (ip_trap_ask()), if the first fetch from it is one with another CR3 on a
+ *   processor that has W all the same (ip_view_fault()): it has answered, and the trap does not get it;
  * - a site inside the page, if the program comes to it behind a MOV SS or POP SS (p. 708), or by an IRET that
  *   sets RF (p. 517). The visit is counted all the same;
  * - what a page does while its sites are paused: a processor came too often to pages with sites, all of them counted
@@ -489,7 +491,7 @@ static inline int ip_trap_record(IpTrapSite *site)
 typedef struct {
     uint64_t number;        /**< from IpTrapFirst on */
     uint64_t id, address;
-    uint64_t frame;         /**< 0: nothing has run there since it was armed */
+    uint64_t frame;         /**< IpTrapPage.frame. 0: the site waits for the next fetch there, or is paused */
     uint64_t cpl;
     uint64_t hot;           /**< 1: paused */
     uint64_t most, made;    /**< records */

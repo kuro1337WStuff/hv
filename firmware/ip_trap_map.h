@@ -112,7 +112,7 @@ static inline void ip_trap_ask(const IpMap *map, const IpView *view, IpTrack *t,
 
 /** The last check before VMRUN.
  * @return NULL; "TRAP OLD": the processor is in A and has another root loaded, or one that was built for other
- *         pages; "TRAP STALE": A is another one than at the last entry with it, and TLB_CONTROL (05Ch, p. 1014)
+ *         pages; "TRAP STALE": A is another one than at the last entry with it, and TLB_CONTROL (05Ch, p. 1244)
  *         leaves translations of that one. */
 static inline const char *ip_trap_gate(const uint8_t *vmcb, IpTrapCpu *c)
 {
