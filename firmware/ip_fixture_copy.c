@@ -271,10 +271,16 @@ static void check_start(const IpFixtureSmp *with, void (*send)(uint32_t id, uint
     wait_us(200);
     send(id, sg_icr(SgStartup, 0, ip_start_vector(with->start_page)));
     const uint64_t start = ask(IpAskClock);
+    uint64_t sent = start;
+    uint32_t times = 0;
     while (!h->here || copies - before < 2 * CoStarts) {
-        if (!h->here && ask(IpAskClock) - start > ms(1000)) fail(cpus - 1, "COPY NOT STARTED", id, 0);
+        if (!h->here) {
+            if (ask(IpAskClock) - start > ms(DlStartMs)) fail(cpus - 1, "COPY NOT STARTED", id, times);
+            times += dl_again(with, send, id, &sent);
+        }
         changed += changes(&last);
     }
+    dl_again_line(id, times);
     made = copies - before;
     field("IP:COPY:START:COPIES=", made); field(":CHANGED=", changed); ip_say("\r\n");
     if (cpus > 2) judge(co_busy(changed, made), changed, made);

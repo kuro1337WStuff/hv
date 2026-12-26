@@ -103,6 +103,8 @@ extern void sg_halt_at(void), sg_halt_out(void);
 enum {
     SgRounds = 1000,
     SgMessageMs = 2000,  /**< a message that takes longer is lost, a fixed one overdue */
+    SgAgainMs = 10,      /**< start(): between two STARTUPs behind the first two */
+    SgStartMs = 20000,   /**< start(): for all of them together. Not measured; a good start does not wait for it */
     SgEachUs = 50,       /**< check_restart(): the target gets one message in this time */
     SgBarrierMs = 10000, /**< longer: the one that misses a message names it first */
     SgSettleUs = 20      /**< for a message that must not come, and until a HLT is reached */
@@ -875,7 +877,8 @@ static void start_one(SgCpu *me, SgType type, SgStart how, uint32_t i, uint32_t 
 }
 /** INIT, 10 ms, STARTUP, 200 us, STARTUP (MP p. 77) for the processors `from` to `to`. Each
  * has to come through the start page once: a STARTUP counts "only one time after RESET or
- * after an INIT" (MP p. 79). */
+ * after an INIT" (MP p. 79). Both can be lost (HV:IP:LEAVE in ip_host.h), so one that is not here gets
+ * another every SgAgainMs, by its ID, and a line says so. */
 static void start(SgCpu *me, SgStart how, uint32_t from, uint32_t to, uint32_t times, const uint64_t *idt)
 {
     const uint32_t vector = ip_start_vector(board.with->start_page);
@@ -887,8 +890,21 @@ static void start(SgCpu *me, SgStart how, uint32_t from, uint32_t to, uint32_t t
         spin_us(200);
     }
     const uint64_t begin = __rdtsc();
-    for (uint32_t i = from; i < to; ++i)
-        while (!cpu_of(i)->here) patience(me, begin, SgMessageMs, "SMP NOT STARTED", i, times, cpu_of(i)->arrived);
+    for (uint32_t i = from; i < to; ++i) {
+        uint32_t again = 0;
+        for (uint64_t sent = __rdtsc(); !cpu_of(i)->here;) {
+            patience(me, begin, SgStartMs, "SMP NOT STARTED", i, times, cpu_of(i)->arrived);
+            if (since(sent) < SgAgainMs * board.tsc_ms) continue;
+            start_one(me, SgStartup, SgOneByOne, i, vector);
+            sent = __rdtsc();
+            ++again;
+        }
+        if (!again) continue;
+        SgLine l;
+        l.used = 0;
+        sg_text(&l, "SMP:STARTUP:AGAIN"); sg_field(&l, ":CPU=", i); sg_field(&l, ":TIMES=", again);
+        board.with->say(sg_end(&l));
+    }
     spin_us(1000);
     for (uint32_t i = from; i < to; ++i)
         if (cpu_of(i)->arrived != times) fail(me, "SMP STARTED TWICE", i, times, cpu_of(i)->arrived);
