@@ -785,12 +785,14 @@
 /** The program for the network port alone (`build.cmd inplace net`, ip_net_echo.c): no hypervisor. It takes
  * the port from the firmware, answers ARP and UDP for a time and gives it back. 1: as it is. 2: the
  * negative `net-in-use`: nobody asks the firmware's driver to go, and it has to stop with LINK IN USE.
- * 3: the negative `net-spoilt`: now and then an echo has a wrong byte, and lab/net_echo.py has to say so. */
+ * 3: the negative `net-spoilt`: now and then an echo has a wrong byte, and lab/net_echo.py has to say so.
+ * 4: `inplace aq-look`: the same for a Marvell AQtion port; it reads and prints first, and takes the port only
+ * when it is told to. */
 #ifndef HV_IP_NET
 #define HV_IP_NET 0
 #endif
-#if HV_IP_NET < 0 || HV_IP_NET > 3
-#error hv_config.h: HV_IP_NET is 0 to 3
+#if HV_IP_NET < 0 || HV_IP_NET > 4
+#error hv_config.h: HV_IP_NET is 0 to 4
 #endif
 #if HV_IP_NET && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                   HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
@@ -1029,7 +1031,8 @@ enum {
  * with a second nested root, CDh to CFh and C2h its negatives (HV_IP_VIEW 1 to 5); B9h the one that
  * copies written pages, BAh to BCh its negatives (HV_IP_TRACK 1 to 4); B6h the one that copies a
  * process, B7h and B8h its negatives (HV_IP_COPY 1 to 3);
- * C0h the program for the network port alone, C1h and BFh its negatives (HV_IP_NET 1 to 3);
+ * C0h the program for the network port alone, C1h and BFh its negatives, 95h the one for an AQtion port
+ * (HV_IP_NET 1 to 4);
  * A3h the in-place hypervisor that closes everything around its device, A4h the same beneath its
  * fixture, A5h to A9h the negatives and AAh to ADh the guests that do what is forbidden
  * (HV_IP_LINK 1 to 11); AEh and AFh A3h and ADh with HV_FAULT_IP 19; BDh and BEh A3h with
@@ -1121,6 +1124,8 @@ enum {
 #define HV_CFG_FIXTURE (0xb8 + HV_IP_TRACK)
 #elif HV_IP_COPY
 #define HV_CFG_FIXTURE (0xb5 + HV_IP_COPY)
+#elif HV_IP_NET == 4
+#define HV_CFG_FIXTURE 0x95
 #elif HV_IP_NET == 3
 #define HV_CFG_FIXTURE 0xbf
 #elif HV_IP_NET

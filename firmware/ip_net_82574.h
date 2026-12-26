@@ -58,19 +58,7 @@
  * and a virtual card cannot show: the PHY and its negotiation, ASPM and the errata, an NVM's contents. */
 #ifndef HV_IP_NET_82574_H
 #define HV_IP_NET_82574_H
-#include <stdint.h>
-#include <intrin.h>
-#include "ip_clock.h"
-
-/* The accesses are macros, so that a host test can be the chip. */
-#ifndef IP_NET_READ
-uint32_t ip_mmcfg_read(uint64_t at); /* ip_pci_access.asm */
-void ip_mmcfg_write16(uint64_t at, uint32_t value);
-#define IP_NET_READ(n, at) (*(const volatile uint32_t *)(uintptr_t)((n)->registers + (at)))
-#define IP_NET_WRITE(n, at, value) (*(volatile uint32_t *)(uintptr_t)((n)->registers + (at)) = (value))
-#define IP_NET_PCI_READ(config, at) ip_mmcfg_read((config) + (at))
-#define IP_NET_PCI_WRITE16(config, at, value) ip_mmcfg_write16((config) + (at), value)
-#endif
+#include "ip_net_chip.h"
 
 enum {
     IpNetPlaces = 16,       /**< descriptors of a ring: a multiple of 8 (p. 147). One stays empty (p. 146) */
@@ -80,37 +68,20 @@ enum {
     IpNetRegisters = 0x6000 /**< bytes behind BAR 0 that are used here; the BAR has 128 KiB (p. 266) */
 };
 
-/** A legacy descriptor (receive p. 134, send p. 166). `rest` when receiving: length 15:0, status 39:32,
- * errors 47:40; when sending: length 15:0, command 31:24, status 35:32. */
-typedef struct { volatile uint64_t at, rest; } IpNetPlace;
+/* An IpNetPlace is a legacy descriptor (receive p. 134, send p. 166). `rest` when receiving: length 15:0, status
+ * 39:32, errors 47:40; when sending: length 15:0, command 31:24, status 35:32. */
 #define IP_NET_DONE (UINT64_C(1) << 32) /**< DD in both */
 #define IP_NET_LAST (UINT64_C(1) << 33) /**< EOP of a received one */
 /** CE, SE, SEQ, CXE and RXE (p. 135, 136). The two for checksums of IP and TCP belong to an offload. */
 #define IP_NET_BAD (UINT64_C(0x97) << 40)
 
 /** What the chip reads and writes, and nothing else: on a page boundary. */
-typedef struct {
+struct IpNetRings {
     IpNetPlace in[IpNetPlaces], out[IpNetPlaces]; /**< each on a multiple of 16 and 128 bytes long, or more */
     uint8_t page[4096 - 2 * IpNetPlaces * sizeof(IpNetPlace)];
     uint8_t get[IpNetPlaces][IpNetBuffer], put[IpNetPlaces][IpNetBuffer];
-} IpNetRings;
+};
 _Static_assert(sizeof(IpNetPlace) == 16 && !(IpNetPlaces * sizeof(IpNetPlace) % 128), "p. 147 and p. 161");
-
-typedef struct {
-    uint64_t registers; /**< 0: nothing was touched, and ip_net_stop() does nothing */
-    uint64_t config;
-    IpNetRings *rings;
-    const IpClock *clock;
-    uint32_t in;       /**< the next place to look at */
-    uint32_t out;      /**< the next place to fill */
-    uint32_t sent;     /**< the oldest place that the chip may still read; `out`: none */
-    uint32_t inside;   /**< 1: the rest of a frame that spans places is still to be dropped */
-    uint32_t errors;   /**< frames dropped with a bit of IP_NET_BAD */
-    uint32_t spans;    /**< dropped, as they did not fit into one place */
-    uint32_t lengths;  /**< dropped: empty, or longer than IpNetFrame */
-    const char *left;  /**< what the last ip_net_stop() has said */
-    uint8_t mac[6];    /**< the card's own address, from its NVM; valid behind a start that succeeded */
-} IpNet;
 
 /* Registers, with their pages. */
 enum {
@@ -173,45 +144,6 @@ static inline uint64_t ip_net_registers(uint64_t config)
 {
     const uint32_t bar = IP_NET_PCI_READ(config, 0x10);
     return bar & 0xf ? 0 : bar;
-}
-
-static inline void ip_net_rest(const IpNet *n, uint32_t units)
-{
-    const uint64_t end = ip_clock_deadline(n->clock, units);
-    while (!ip_clock_due(end)) _mm_pause();
-}
-/** Wait until the bits of a register have a value. All ones is a card that does not answer.
- * @return 0: they did not get it in `units`. */
-static inline int ip_net_wait(const IpNet *n, uint32_t at, uint32_t bits, uint32_t value, uint32_t units)
-{
-    const uint64_t end = ip_clock_deadline(n->clock, units);
-    for (;;) {
-        const int late = ip_clock_due(end); /* before the reading: one that came after a hold still counts */
-        const uint32_t now = IP_NET_READ(n, at);
-        if (now != ~0u && (now & bits) == value) return 1;
-        if (late) return 0;
-        _mm_pause();
-    }
-}
-/** The place of a capability in configuration space, 0 for none. */
-static inline uint32_t ip_net_capability(const IpNet *n, uint32_t id)
-{
-    uint32_t at = IP_NET_PCI_READ(n->config, 0x34) & 0xfc;
-    for (unsigned left = 48; left && at >= 0x40; --left) {
-        const uint32_t head = IP_NET_PCI_READ(n->config, at);
-        if ((head & 0xff) == id) return at;
-        at = head >> 8 & 0xfc;
-    }
-    return 0;
-}
-/** Set the function's command register: memory on, I/O off, the legacy interrupt off (p. 264), and
- * transfers of its own on or off. The two bits for reporting errors stay.
- * @return 0: it does not read back so. */
-static inline int ip_net_command(const IpNet *n, uint32_t master)
-{
-    const uint32_t old = IP_NET_PCI_READ(n->config, 4), set = 0x402 | (master ? 4 : 0);
-    IP_NET_PCI_WRITE16(n->config, 4, (old & 0x140) | set);
-    return (IP_NET_PCI_READ(n->config, 4) & 0x407) == set;
 }
 
 /** End every transfer, then reset the chip (p. 299). Configuration space stays (p. 64), the PHY too (p. 65).
