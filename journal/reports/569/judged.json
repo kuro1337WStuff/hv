@@ -1,0 +1,120 @@
+{
+ "boots": {
+  "first": {
+   "wrong": [],
+   "facts": {
+    "layers": {
+     "rounds": 21,
+     "third page": {
+      "first": 1,
+      "again": 11,
+      "by a device": 11
+     },
+     "by a device, of layer 3 and 4": [
+      7,
+      4
+     ],
+     "records": 100,
+     "by a device": 11,
+     "seed": 1,
+     "read": "device",
+     "tracking": "tracking order id=1 keeps=first pages=103 open=0 records=100 copies=37 full=0 full_first=0 skipped=0 first=36 again=53 kernel=345 written=44 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=381 spent=209.738ms compared=107839 hashed=6744 device=11 gap=16.675ms gap_hashed=2594.275ms comparing=189.537ms left=0 gone=0"
+    },
+    "other": {
+     "rounds": 23,
+     "third page": {
+      "first": 1,
+      "again": 23,
+      "by a device": 0
+     },
+     "by a device, of layer 3 and 4": [
+      0,
+      0
+     ],
+     "records": 95,
+     "by a device": 0,
+     "seed": 2,
+     "read": "copy",
+     "tracking": "tracking order id=2 keeps=first pages=111 open=0 records=95 copies=27 full=0 full_first=0 skipped=0 first=26 again=69 kernel=431 written=71 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=457 spent=192.887ms compared=84863 hashed=6956 device=0 gap=16.904ms gap_hashed=3094.673ms comparing=164.679ms left=0 gone=0"
+    },
+    "save incomplete": [],
+    "seen": [
+     1,
+     37
+    ],
+    "ssh of the copies": [],
+    "connections": [
+     [
+      "19:26:01",
+      "19:26:01",
+      0
+     ],
+     [
+      "19:26:11",
+      null,
+      "stays open"
+     ]
+    ]
+   }
+  },
+  "second": {
+   "wrong": [],
+   "facts": {
+    "layers": {
+     "rounds": 21,
+     "third page": {
+      "first": 1,
+      "again": 21,
+      "by a device": 0
+     },
+     "by a device, of layer 3 and 4": [
+      0,
+      0
+     ],
+     "records": 89,
+     "by a device": 0,
+     "seed": 2,
+     "read": "copy",
+     "tracking": "tracking order id=1 keeps=first pages=71 open=0 records=89 copies=27 full=0 full_first=0 skipped=0 first=26 again=63 kernel=285 written=65 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=311 spent=164.105ms compared=73121 hashed=6698 device=0 gap=17.591ms gap_hashed=2063.353ms comparing=144.975ms left=0 gone=0"
+    },
+    "other": {
+     "rounds": 23,
+     "third page": {
+      "first": 1,
+      "again": 11,
+      "by a device": 12
+     },
+     "by a device, of layer 3 and 4": [
+      12,
+      0
+     ],
+     "records": 105,
+     "by a device": 12,
+     "seed": 1,
+     "read": "device",
+     "tracking": "tracking order id=2 keeps=first pages=90 open=0 records=105 copies=37 full=0 full_first=0 skipped=0 first=36 again=57 kernel=443 written=48 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=479 spent=220.358ms compared=111913 hashed=7128 device=12 gap=31.343ms gap_hashed=3266.003ms comparing=193.261ms left=0 gone=0"
+    },
+    "save incomplete": [],
+    "seen": [
+     1,
+     31
+    ],
+    "ssh of the copies": [],
+    "connections": [
+     [
+      "19:35:31",
+      "19:35:31",
+      0
+     ],
+     [
+      "19:35:41",
+      null,
+      "stays open"
+     ]
+    ]
+   }
+  }
+ },
+ "removed": true,
+ "settingsBack": true
+}

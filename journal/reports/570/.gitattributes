@@ -1,0 +1,3 @@
+# A capture is stored as it was received.
+*-serial.txt -text
+*-log.txt -text

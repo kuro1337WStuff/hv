@@ -1,6 +1,5 @@
 /** @file What the look program (ip_look.c) needs to be read from a screen: which text mode shows the
- * most, how many rows its lines take, and so when it has to stop. Where the serial card takes the
- * log, it does not stop.
+ * most, how many rows its lines take, and so when it has to stop.
  *
  * "p." is a physical page of UEFI 2.11. Pure. Host test: lab/tests/ip_look_page_test.c. */
 #ifndef HV_IP_LOOK_PAGE_H

@@ -13,6 +13,9 @@
  * HV_IP_TRACK that of ip_fixture_track.h and with HV_IP_COPY that of ip_fixture_copy.h, which also run on
  * a single processor.
  *
+ * With HV_IP_IOMMU the machine's disks try to write to the hypervisor's memory while the firmware's
+ * drivers are still there (ip_fixture_iommu.h), and everything behind that is the same.
+ *
  * With HV_IP_X2APIC each processor switches its APIC to x2APIC mode first, and everything
  * behind that is the same.
  *
@@ -408,12 +411,20 @@ static void check_firmware_timer(void)
     ip_say("IP:FIXTURE:FIRMWARETIMER:PASS\r\n");
 }
 
+#if HV_IP_IOMMU
+#include "ip_fixture_iommu.h"
+#endif
+
 /** The log port is the model of ip_uart.h: the scratch register keeps two values, a byte
  * comes back in loopback, LSR is 60h outside of it (PC16550D data sheet SNLS378C, pp. 22-24).
  * The last line goes to THR and must not be in the log of a run: nothing is attached to
  * the guest's port. LCR, MCR and the scratch register are put back. */
 static void check_log_port(void)
 {
+#if HV_IP_SCREEN
+    /* The log is on a card or nowhere: what answers here is the machine's own, and not the model. */
+    if (ask(IpAskLogPort) != 0x3f8) { ip_say("IP:FIXTURE:LOGPORT:NONE\r\n"); return; }
+#endif
     const uint8_t lcr = __inbyte(0x3fb), mcr = __inbyte(0x3fc), scratch = __inbyte(0x3ff);
     for (unsigned i = 0; i < 2; ++i) {
         const uint8_t value = i ? 0x55 : 0xaa;
@@ -918,6 +929,9 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE handle, EFI_SYSTEM_TABLE *st)
     check_bank();
     check_clock();
     check_firmware_timer();
+#if HV_IP_IOMMU
+    check_unit();
+#endif
 
     if (!read_map(&key)) stop("FIXTURE MEMORY MAP");
     for (UINTN i = 0; i + map_stride <= map_bytes; i += map_stride) {

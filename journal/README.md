@@ -8,6 +8,28 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[569 · Code that the disk writes into a program, tracked in Windows](trials/569.md) — `feature/track-device` at `aa5508f8`.** Every content of a page that the disk or a processor rewrites arrives byte for byte. Both boots as declared.
+
+**[573 · The look program asks what the loader asks about the IOMMU](trials/573.md) — `feature/own-iommu-start` at `6fac2874`.** The lines of trial 558 again. As declared.
+
+**[570 · No device writes into the hypervisor](trials/570.md) — `feature/own-iommu-start` at `6fac2874`.** The hypervisor takes an emulated IOMMU, and two disk controllers are held back. Two negatives. Five boots as declared.
+
+**[565 · Code that the disk writes, tracked in Windows: an ssh service that does not answer](trials/565.md) — `feature/track-device` at `aa5508f8`.** One boot as declared, one not: a test program never started.
+
+**[562 · Code that the disk writes, tracked in Windows: one of two boots says nothing](trials/562.md) — `feature/track-device` at `21d69b76`.** One boot as declared, one not, for the same reason as in 565.
+
+**[561 · The benchmark without the hypervisor and above it in place](trials/561.md) — `main` at `babfb7ec`.** Ten boots, 32 rows: 16 slower, none faster, 16 unresolved. Seven rows that enter the Windows kernel take 4 to 14 times as long on this bench; reading the clock, CPUID, computing and access to mapped memory lie between 0.98 and 1.04. As declared.
+
+**[556 · Does an interrupted event arrive once, with the answer on the screen](trials/556.md) — `feature/real-pc-steps` at `6f078afe`.** Ten kinds of events, up to eight processors, three negatives, and one machine without a serial port. As declared.
+
+**[559 · Code that a device writes into a page that has run](trials/559.md) — `feature/track-device` at `241f47ef`.** Found by comparing, on one and four processors; each page in a copy of a process is read twice. Thirteen boots as declared.
+
+**[558 · The look program behind the network link](trials/558.md) — `feature/look-stops` joined with main, at `285445a1`.** The same image as in 557, with the right lines. As declared.
+
+**[557 · The look program behind the network link: my declaration was wrong](trials/557.md) — `feature/look-stops` joined with main, at `285445a1`.** A port with I/O ports is no refusal any more. Not as declared; the program was right.
+
+**[552 · The look program waits at its stops with the serial card too](trials/552.md) — `feature/look-stops` at `38484e77`.** The lines of trial 528 again, without and with an emulated IOMMU. As declared; this machine has no serial card.
+
 **[550 · Orders over a network port that Windows does not see](trials/550.md) — `feature/link-seam` at `e8a22e3e`.** Windows runs above the hypervisor while another PC gives orders over a card that is not in Windows' list. As declared.
 
 **[549 · The first Windows above the hypervisor, rehearsed again](trials/549.md) — `main` at `babfb7ec`.** Four sessions in the order of a real PC, with the refusal among them. As declared.

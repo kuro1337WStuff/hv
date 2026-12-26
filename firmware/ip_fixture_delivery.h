@@ -60,18 +60,28 @@ typedef struct {
  * p. 1529). STEP is a NOP with TF: a real #DB, which must be told from that of INT1. SHADOW is an
  * INT3 behind an STI that has set IF, so inside an interrupt shadow (p. 1019). The two with TF
  * have no trap behind them, for these instructions clear it (p. 872). With RF there is a
- * breakpoint at the first instruction, which must not hit, the second time neither (p. 713). */
+ * breakpoint at the first instruction, which must not hit, the second time neither (p. 713).
+ *
+ * INT1 may be lost on a processor (ip_event.h, note (d)), and the first loss ends the run. So with
+ * HV_IP_SCREEN, for such a machine, it is the last kind, and begins when all processors are through with
+ * the others and the counts of those are right. The other images keep the order that they have run with. */
 static const DlKind dl_kind[] = {
     {"INTN",    {0xcd, DlVector},   2, DlVector, 1, 0, 7, 0},
     {"INT3",    {0xcc},             1, 3,        1, 0, 7, 0},
+#if !HV_IP_SCREEN
     {"INT1",    {0xf1},             1, 1,        1, 0, 7, 0},
+#endif
     {"INTO",    {0xce},             1, 4,        1, 0, 1 << DlCompat, DlOf},
     {"UD",      {0x0f, 0x0b},       2, 6,        0, 1, 7, 0},
     {"STEP",    {0x90},             1, 1,        1, 1, 7, DlTf},
     {"SHADOW",  {0xfa, 0xfb, 0xcc}, 3, 3,        1, 0, 1 << DlKernel, 0},
     {"INTN:TF", {0xcd, DlVector},   2, DlVector, 1, 0, 7, DlTf},
     {"INT3:TF", {0xcc},             1, 3,        1, 0, 7, DlTf},
-    {"INTN:RF", {0xcd, DlVector},   2, DlVector, 1, 0, 7, DlRf}};
+    {"INTN:RF", {0xcd, DlVector},   2, DlVector, 1, 0, 7, DlRf},
+#if HV_IP_SCREEN
+    {"INT1",    {0xf1},             1, 1,        1, 0, 7, 0},
+#endif
+};
 enum { DlKinds = sizeof dl_kind / sizeof dl_kind[0] };
 
 /** All chains, one after the other, each with INT DlEnd behind it.
@@ -106,6 +116,22 @@ static inline const char *dl_verdict(uint32_t count, uint32_t wrong)
 {
     return count < DlChain ? "DELIVERY LOST" : count > DlChain ? "DELIVERY TWICE" : wrong ? "DELIVERY FRAME" : 0;
 }
+#if HV_IP_SCREEN
+/** For the picture: what a failure leaves open and what not. Only INT1, the last kind, has something to say,
+ * and only if every processor is through with the others.
+ * @param through 1: all processors have run all kinds but the last one.
+ * @param vector  that arrived, or that of the kind if one is missing.
+ * @param line    from 0 on.
+ * @return a line with its end; NULL: there is no such line. */
+static inline const char *dl_fail_says(uint32_t kind, int through, uint32_t count, uint64_t vector, unsigned line)
+{
+    if (kind != DlKinds - 1 || !through) return 0;
+    if (line == 0) return "IP:DELIVERY:THE OTHER 9 KINDS ARRIVED ONCE ON EVERY PROCESSOR. ONLY INT1 FAILED.\r\n";
+    if (line == 1 && count < DlChain && vector == 1)
+        return "IP:DELIVERY:A LOST INT1 IS KNOWN TO BE POSSIBLE: APM 24593 REV. 3.46, PAGES 712 AND 1004.\r\n";
+    return 0;
+}
+#endif
 
 /* ---- memory ---- */
 /** The block of a processor. It is aligned to its size, so a handler finds it by its stack. */

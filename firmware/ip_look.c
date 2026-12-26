@@ -16,12 +16,13 @@
  *
  * Lines: HV:CFG, then HV:LOOK:<group>: LOG, CPUID, MSR, FW, MAP, ACPI, PCI, NET, then IOMMU with
  * SLEEP and SMBIOS, BOOT, CPU, CLOCK, WOULD, LINK, LOG once more, END, and
- * HV:STOCK:STOP:LOOK DONE. Unless the card takes the log, the program waits for a key, 20 seconds
- * at most, behind each group. HASH, NET, IOMMU, BOOT, WOULD and LINK decide something: they stop
- * wherever the screen is full (ip_look_page.h), and behind such a stop the screen, and only it, says
- * HV:LOOK:PART=02 and so on. Of the long dumps the screen keeps the end. HV:LOOK:LOG:SCREEN names
- * the text mode, the one before it (WAS, FF: none) and the STOPS so far; with the card, those that
- * there would have been.
+ * HV:STOCK:STOP:LOOK DONE. The program waits for a key or some 20 seconds behind each group (Stall()
+ * waits at least as long as it is asked to, UEFI 2.11 p. 290), also where the card takes the log:
+ * nothing here notices a cable that is dead. HASH, NET, IOMMU, BOOT,
+ * WOULD and LINK decide something: they stop wherever the screen is full (ip_look_page.h), and behind
+ * such a stop the screen, and only it, says HV:LOOK:PART=02 and so on. Of the long dumps the screen
+ * keeps the end. HV:LOOK:LOG:SCREEN names the text mode, the one before it (WAS, FF: none) and the
+ * STOPS so far.
  *
  * Numbers are 16 hexadecimal digits, on the screen without leading zeros; small ones two. LINES of
  * HV:LOOK:END counts the lines before it, LOST the characters that did not reach the serial port
@@ -93,6 +94,7 @@
 #include "ip_admit.h"
 #include "ip_clock.h"
 #include "ip_firmware.h"
+#include "ip_iommu_ask.h"
 #include "ip_log.h"
 #include "ip_log_card.h"
 #include "ip_log_pci.h"
@@ -157,107 +159,8 @@ static const char *port_stop; /* NULL: a serial port is open */
 static IpLookPort choice;     /* and which */
 
 /* ---- output ---- */
-static void screen(const char *text)
-{
-    static CHAR16 wide[IpLookLineMost + 3];
-    unsigned n = 0;
-    if (!system_table->ConOut) return;
-    for (; text[n]; ++n) wide[n] = (CHAR16)(uint8_t)text[n];
-    wide[n] = 0;
-    system_table->ConOut->OutputString(system_table->ConOut, wide);
-}
-enum { LookModes = 64 /**< text modes that are asked for */ };
-static INT32 mode_before = -1; /* the console's text mode at the start; -1: it was in none (p. 497) */
-/** Take the text mode with the most characters; one that cannot be set is passed over, and if none
- * can, the present one stays. SetMode() clears the screen (p. 503). */
-static void console_open(void)
-{
-    static uint32_t size[LookModes];
-    EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out = system_table->ConOut;
-    UINTN columns = 0, rows = 0;
-    ip_look_page_size(&page, 0, 0);
-    if (!out) return;
-    mode_before = out->Mode->Mode;
-    const INT32 count = out->Mode->MaxMode < LookModes ? out->Mode->MaxMode : LookModes;
-    for (INT32 i = 0; i < count; ++i)
-        if (out->QueryMode(out, (UINTN)i, &columns, &rows) == EFI_SUCCESS && columns <= 0xffff && rows <= 0xffff)
-            size[i] = (uint32_t)(columns * rows);
-    INT32 best;
-    while ((best = ip_look_page_largest(size, count, mode_before)) != mode_before) {
-        if (out->SetMode(out, (UINTN)best) == EFI_SUCCESS) break;
-        size[best] = 0;
-    }
-    if (out->Mode->Mode >= 0 && out->QueryMode(out, (UINTN)out->Mode->Mode, &columns, &rows) == EFI_SUCCESS)
-        ip_look_page_size(&page, columns, rows);
-}
-/** Set the old text mode again, where there was one. */
-static void console_back(void)
-{
-    EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *out = system_table->ConOut;
-    if (out && mode_before >= 0 && out->Mode->Mode != mode_before) (void)out->SetMode(out, (UINTN)mode_before);
-}
-/** The watchdog that the boot manager armed for 5 minutes (UEFI 2.11 p. 289), armed
- * again from here; the codes up to FFFFh are the firmware's own. */
-static void watchdog(void) { (void)bs->SetWatchdogTimer(300, 0x10000, 0, 0); }
-/** Stop until the screen has been read, unless the card takes the log: 3F8h may answer with
- * nobody on its wire. The question has no LF, which would take one row more. */
-static void pause(const char *question)
-{
-    if (!port_stop && choice.on_card) return;
-    screen(question);
-    watchdog();
-    wait_for_key(system_table);
-    screen("\r\n");
-}
-/** Every line comes to the screen through here. @param length without CR and LF. */
-static void show(const char *t, uint32_t length)
-{
-    static char shorter[IpLookLineMost + 3];
-    length = ip_look_page_short(t, length, shorter);
-    if (ip_look_page_full(&page, length)) {
-        static IpLookLine head;
-        pause("Screen full. A key, or 20 seconds, for more of this group.");
-        ip_look_page_stop(&page);
-        const uint8_t part = page.part > 0xff ? 0xff : (uint8_t)page.part;
-        ip_look_text(&head, "HV:LOOK:PART=");
-        ip_look_bytes(&head, &part, 1);
-        ip_look_page_line(&page, head.used);
-        const char *said_part = ip_look_end(&head);
-        if (port_stop || !choice.on_card) screen(said_part);
-    }
-    ip_look_page_line(&page, length);
-    screen(shorter);
-}
-static void text(const char *s) { ip_look_text(&line, s); }
-static void field(const char *name, uint64_t value) { ip_look_field(&line, name, value); }
-/** A name and a small number, two hexadecimal digits. */
-static void small(const char *name, uint32_t value)
-{
-    const uint8_t byte = value > 0xff ? 0xff : (uint8_t)value;
-    text(name);
-    ip_look_bytes(&line, &byte, 1);
-}
-static void end(void)
-{
-    const uint32_t length = line.used;
-    const char *t = ip_look_end(&line);
-    show(t, length);
-    ip_log_text(&port, t);
-}
-/** End the line, which goes to the serial port only; the screen gets `brief`. */
-static void end_brief(void)
-{
-    const uint32_t length = brief.used;
-    show(ip_look_end(&brief), length);
-    ip_log_text(&port, ip_look_end(&line));
-}
-/** A whole line: a head and a name. */
-static void said(const char *head, const char *name)
-{
-    text(head);
-    text(name ? name : "OK");
-    end();
-}
+#define SCREEN_HEAD "HV:LOOK:"
+#include "ip_look_screen.h"
 /* ---- MSRs that may fault ---- */
 /** A #GP that is none of ip_msr_read(): nothing can go on. The processor halts with
  * interrupts off and the machine stands until it is reset from outside. */
@@ -849,9 +752,12 @@ static void look_iommu(void)
     look_ivrs();
 }
 static uint64_t own_at, own_bytes; /* the memory that the loader would ask for, from look_would(); 0: none */
-/** Could the hypervisor take the unit as it is? @param p its own port, NULL for none. */
+/** Could the hypervisor take the unit as it is? First with the whole piece of memory that the loader would ask for,
+ * then what the loader asks besides (ip_iommu_ask.h). Its ranges are not known here: that IVRS names no memory in
+ * them is answered by the first question. @param p its own port, NULL for none. */
 static void would_iommu(const NetPort *p)
 {
+    static IpIommuDemand demand; /* no ranges; what is written there nobody reads */
     IpIommuAsked q;
     const char *unread = cf8_stop();
     if (unread) { said("HV:LOOK:WOULD:IOMMU=", unread); return; }
@@ -866,7 +772,8 @@ static void would_iommu(const NetPort *p)
     q.len = ivrs_bytes;
     q.own = own_at;
     q.own_bytes = own_bytes;
-    const IpIommuAnswer a = ip_iommu_would(&q);
+    IpIommuAnswer a = ip_iommu_would(&q);
+    if (!a.why) a = ip_iommu_ask(&q, &unit[0].more, &demand);
     text("HV:LOOK:WOULD:IOMMU="); text(a.why ? a.why : "OK");
     if (p) field(":PORT=", p->f->at);
     if (a.name) { text(":"); text(a.name); field("=", a.value); }
