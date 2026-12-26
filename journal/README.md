@@ -8,6 +8,14 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[573 · The look program asks what the loader asks about the IOMMU](trials/573.md) — `feature/own-iommu-start` at `6fac2874`.** The lines of trial 558 again. As declared.
+
+**[570 · No device writes into the hypervisor](trials/570.md) — `feature/own-iommu-start` at `6fac2874`.** The hypervisor takes an emulated IOMMU, and two disk controllers are held back. Two negatives. Five boots as declared.
+
+**[565 · Code that the disk writes, tracked in Windows: an ssh service that does not answer](trials/565.md) — `feature/track-device` at `aa5508f8`.** One boot as declared, one not: a test program never started.
+
+**[562 · Code that the disk writes, tracked in Windows: one of two boots says nothing](trials/562.md) — `feature/track-device` at `21d69b76`.** One boot as declared, one not, for the same reason as in 565.
+
 **[561 · The benchmark without the hypervisor and above it in place](trials/561.md) — `main` at `babfb7ec`.** Ten boots, 32 rows: 16 slower, none faster, 16 unresolved. Seven rows that enter the Windows kernel take 4 to 14 times as long on this bench; reading the clock, CPUID, computing and access to mapped memory lie between 0.98 and 1.04. As declared.
 
 **[556 · Does an interrupted event arrive once, with the answer on the screen](trials/556.md) — `feature/real-pc-steps` at `6f078afe`.** Ten kinds of events, up to eight processors, three negatives, and one machine without a serial port. As declared.
