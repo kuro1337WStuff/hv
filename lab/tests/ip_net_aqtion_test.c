@@ -74,6 +74,7 @@ static struct {
     int held;       /* somebody has the right to write the table */
     int knows;      /* the chip has fetched descriptors of ring 0 */
     int cable;
+    int unasked;    /* a write that asks for a boot was lost */
     int slow;       /* everything that has a bound of its own takes nearly as long: see late() */
     /* what is wrong with it */
     int boot_stuck, boot_endless, wants, ack_stuck, irq_stuck, pending, forget_stuck, rings_stuck, turning, command_stuck,
@@ -255,7 +256,10 @@ static void chip_write(uint32_t at, uint32_t value)
     RULE(!(at & 3) && at < sizeof chip.reg, "registers are written as aligned 32 bits");
     note(at, value);
     clock_moves();
-    if (gone()) return;
+    if (gone()) {
+        chip.unasked |= at == oBoot;
+        return;
+    }
     RULE(command() & 2 && !(chip.config[pciPower / 4 + 1] & 3), "a register without memory decoding or outside of D0");
     if (at >= oIn && at < oIn + 0x20 * 32 && at % 0x20 == 8 && reg(at) & On && !(value & On)) {
         if (chip.rings_stuck) return;
@@ -841,51 +845,52 @@ static void test_stop(void)
     unsigned put = 0;
     while (ip_net_room(&n) && put < 1000) ip_net_send(&n, 60), ++put;
     CHECK(put == IpNetPlaces - 1 && !ip_net_idle(&n));
-
-    /* and one that stops at each access of a start: no yes without a chip behind it, and an end to every wait */
-    good_start(&n);
-    const unsigned most = chip.accesses;
-    CHECK(most > 500);
-    for (unsigned at = 1; at <= most; ++at) {
-        left_by_firmware();
-        chip.dies = at;
-        const char *why = start(&n);
-        if (!why) { /* died where only a "done" was read that a dead chip cannot give */
-            printf("line %d: failed: a start succeeds with a chip that stopped at access %u of %u\n", __LINE__, at, most);
-            failed = 1;
-        }
-        const char *left = ip_net_stop(&n);
-        if (!left && first(oIn)) {
-            printf("line %d: failed: the memory is free with a chip that stopped at access %u of %u\n", __LINE__, at, most);
-            failed = 1;
-        }
-        CHECK(chip.time < UINT64_C(60) * 1000 * Ms);
-        if (failed) return;
-    }
 }
 
-/** The chip is silent from each access of a stop on, for good or for a while: if the stop says yes all the same, no
- * ring and no transfer is on, and the chip does not have our addresses. */
+/** A ring runs that is not ours, or places of another size. */
+static int strange_ring(void)
+{
+    const uint64_t in = (uint64_t)reg(oIn + 4) << 32 | reg(oIn), out = (uint64_t)reg(oOut + 4) << 32 | reg(oOut);
+    for (unsigned i = 1; i < 32; ++i)
+        if ((reg(oIn + 0x20 * i + 8) | reg(oOut + 0x40 * i + 8)) & On) return 1;
+    return (reg(oIn + 8) & On && (in != (uint64_t)(uintptr_t)rings.in || (reg(oIn + 8) & 0x1ff8) != sizeof rings.in / 16 ||
+                                 (reg(oIn + 0x18) & 15) * 1024 != IpNetBuffer)) ||
+           (reg(oOut + 8) & On && (out != (uint64_t)(uintptr_t)rings.out || (reg(oOut + 8) & 0x1ff8) != sizeof rings.out / 16));
+}
+/** The chip is silent from each access of a start and a stop on, for good or for a while; then what was written in
+ * between is lost, and it answers again. A start that says yes all the same has a chip behind it that knows our memory
+ * and no other. A stop that says yes has no ring, no transfer and none of our addresses in the chip, and if it says
+ * that the firmware was started anew, none of our settings: but for a boot whose request was lost, see ip_net_boot().
+ * And every wait has an end. */
 static void test_silence(void)
 {
-    static const unsigned whiles[] = {0, 1, 16};
+    static const unsigned whiles[] = {0, 1, 2, 4, 16, 300};
     IpNet n;
     good_start(&n);
-    const unsigned from = chip.accesses;
+    const unsigned starts = chip.accesses;
     CHECK(!ip_net_stop(&n));
-    const unsigned most = chip.accesses - from;
-    CHECK(most > 500);
+    const unsigned most = chip.accesses;
+    CHECK(starts > 500 && most - starts > 500);
     for (unsigned at = 1; at <= most && !failed; ++at)
         for (unsigned i = 0; i < sizeof whiles / sizeof *whiles; ++i) {
-            good_start(&n);
-            chip.dies = from + at;
-            chip.revives = whiles[i] ? chip.dies + whiles[i] : 0;
-            if (ip_net_stop(&n)) continue;
-            if (any_ring() || command() & 4 || reg(oIn) || reg(oIn + 4) || reg(oOut) || reg(oOut + 4)) {
-                printf("line %d: failed: the stop says yes to a chip that was silent at access %u of %u, for %u\n",
-                       __LINE__, at, most, whiles[i]);
-                failed = 1;
+            const char *what = 0;
+            left_by_firmware();
+            chip.dies = at;
+            chip.revives = whiles[i] ? at + whiles[i] : 0;
+            if (!start(&n)) {
+                if (at <= starts && !whiles[i]) what = "the start says yes without a chip";
+                else if (command() & 4 && strange_ring()) what = "a ring that is not ours runs behind a start";
             }
+            if (!ip_net_stop(&n)) {
+                if (!whiles[i] && first(oIn)) what = "the memory is free without a chip";
+                if (first(oIrqMaskClear) && (any_ring() || command() & 4)) what = "a transfer is on behind a stop";
+                if (first(oIn) && (reg(oIn) || reg(oIn + 4) || reg(oOut) || reg(oOut + 4))) what = "an address stays";
+                if (!n.boot && !chip.unasked && ((reg(oMode) & 15) == 1 || reg(oMtu) == 2048 + 14)) what = "a setting stays";
+            }
+            if (chip.time >= UINT64_C(80) * 1000 * Ms) what = "a wait without an end";
+            if (!what) continue;
+            printf("line %d: failed: %s: silent at access %u of %u and %u, for %u\n", __LINE__, what, at, starts, most, whiles[i]);
+            failed = 1;
         }
 }
 

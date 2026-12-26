@@ -341,10 +341,16 @@ static inline const char *ip_net_quiet(const IpNet *n)
 /** Let the chip forget the descriptors that it has fetched; every ring is off. Each change of the bit asks for it, and
  * another one says that it is done (fh:62, fl:1721). Whether that one falls in between nobody says: if it stays from
  * the time before, the wait is empty, as it is in FreeBSD. OpenBSD does not wait (o:3650), iPXE does not do it.
+ * So the bit is read back: if the chip has lost the change, the "done" is an old one. Both BSDs rely on it that the
+ * bit can be read, for they turn over what they read.
  * @return NULL or "NET CACHE". */
 static inline const char *ip_net_forget(const IpNet *n)
 {
-    IP_NET_WRITE(n, IpNetForget, IP_NET_READ(n, IpNetForget) ^ 1);
+    const uint32_t before = IP_NET_READ(n, IpNetForget);
+    if (before == ~0u) return "NET CACHE";
+    IP_NET_WRITE(n, IpNetForget, before ^ 1);
+    const uint32_t after = IP_NET_READ(n, IpNetForget);
+    if (after == ~0u || !((before ^ after) & 1)) return "NET CACHE";
     return ip_net_wait(n, IpNetForgot, 1, 1, IpNetMost) ? 0 : "NET CACHE";
 }
 
@@ -352,6 +358,8 @@ static inline const char *ip_net_forget(const IpNet *n)
  * The drivers differ in what is a failure: bits 27 to 29 (i:160, f2:127) or 29 alone (o:2013). All three count.
  * Bus mastering is off here, and none of the three takes care to have it so. If the chip's firmware needs it to boot,
  * the start ends in one of these names, and nobody's memory was written.
+ * If the chip loses the write that asks for the boot, the bits of the boot before may count for this one: nobody says
+ * that they go away at once.
  * @return NULL; "NET RESET": it does not begin; "NET FIRMWARE FAILED"; "LINK WANTS FIRMWARE": the board has none for
  *         the chip, the host would have to load one, and there is none here (i:168, o:2019); "NET FIRMWARE TIME";
  *         "NET NO ANSWER". */
@@ -465,6 +473,15 @@ static inline uint32_t ip_net_ring(const IpNet *n, uint32_t ring, const IpNetPla
     if (head < IpNetPlaces) IP_NET_WRITE(n, ring + IpNetTail, head);
     return head;
 }
+/** Has a ring that is off kept its address and length? A chip that was silent for a moment has lost what was written
+ * then, and the ring would run in memory that is not ours. None of the three asks; the length is 12:3 (fi:351, 2358).
+ * @param ring, places as for ip_net_ring(). */
+static inline int ip_net_ring_kept(const IpNet *n, uint32_t ring, const IpNetPlace *places)
+{
+    const uint64_t at = (uint64_t)(uintptr_t)places;
+    return IP_NET_READ(n, ring) == (uint32_t)at && IP_NET_READ(n, ring + 4) == (uint32_t)(at >> 32) &&
+           (IP_NET_READ(n, ring + IpNetRing) & (IP_NET_ON | 0x1ff8)) == IpNetPlaces / 8 << 3;
+}
 
 /** Take the chip over and start it. IpNetStartMost at the longest.
  * @param n         written whole. After a failure only ip_net_stop() may get it. Not a second time without
@@ -489,6 +506,7 @@ static inline uint32_t ip_net_ring(const IpNet *n, uint32_t ring, const IpNetPla
  *         "NET SETTINGS"   the firmware does not take what was written;
  *         "NET ADDRESS"    it has no address of its own;
  *         "NET RING HEAD"  a ring that is off does not begin at one of its places;
+ *         "NET RING ADDRESS" a ring does not give back the address, the length or the size of its places that it got;
  *         and those of ip_net_quiet(), ip_net_forget(), ip_net_boot() and ip_net_row(). */
 static inline const char *ip_net_start(IpNet *n, uint64_t config, uint64_t registers, IpNetRings *rings,
                                        const IpClock *clock)
@@ -587,10 +605,14 @@ static inline const char *ip_net_start(IpNet *n, uint64_t config, uint64_t regis
     IP_NET_WRITE(n, IpNetIn + IpNetSize, IpNetBuffer / 1024); /* and no header apart; o:3036 */
     IP_NET_WRITE(n, IpNetOut + IpNetSize, 0);                 /* each place is written back at once; o:3003 */
 
-    /* Our addresses are in place: from here on the chip may start transfers. */
+    /* Our addresses are in place: from here on the chip may start transfers. The rings go on with their whole value:
+     * a silent chip reads as ones, and those would be a length. A larger size would let it write behind a place; the
+     * size is 4:0, that of a header apart 12:8 (fi:239, 296). */
+    if (!ip_net_ring_kept(n, IpNetIn, rings->in) || !ip_net_ring_kept(n, IpNetOut, rings->out) ||
+        (IP_NET_READ(n, IpNetIn + IpNetSize) & 0x1f1f) != IpNetBuffer / 1024) return "NET RING ADDRESS";
     if (!ip_net_command(n, 1)) return "NET COMMAND";
-    ip_net_bits(n, IpNetOut + IpNetRing, IP_NET_ON, IP_NET_ON);
-    ip_net_bits(n, IpNetIn + IpNetRing, IP_NET_ON, IP_NET_ON);
+    IP_NET_WRITE(n, IpNetOut + IpNetRing, IP_NET_ON | IpNetPlaces / 8 << 3);
+    IP_NET_WRITE(n, IpNetIn + IpNetRing, IP_NET_ON | IpNetPlaces / 8 << 3);
     ip_net_bits(n, IpNetStoreOut, 1, 1);
     ip_net_bits(n, IpNetStoreIn, 1, 1);
     IP_NET_WRITE(n, IpNetIn + IpNetTail, (n->in + IpNetPlaces - 1) % IpNetPlaces);
