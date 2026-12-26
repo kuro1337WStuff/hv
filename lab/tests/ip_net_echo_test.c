@@ -293,7 +293,7 @@ static struct {
     int sticky, elsewhere; /* bus mastering cannot go off; the card sees the memory at another address */
     unsigned ranges;       /* that it names of each BAR; 0: one of BAR 0 */
     uint64_t bytes, moved; /* of each range, 0: 80000h; how far it lies from where the BAR says */
-    uint8_t kind;          /* of each range: 0 memory */
+    uint8_t kind, bar;     /* of each range: 0 memory; the BAR that has the one range */
 } firmware;
 static int pool, connected;
 static EFI_PCI_IO_PROTOCOL nic_io;
@@ -408,7 +408,7 @@ static EFI_STATUS EFIAPI allocate_pool(EFI_MEMORY_TYPE kind, UINTN bytes, VOID *
 static EFI_STATUS EFIAPI ranges(EFI_PCI_IO_PROTOCOL *of, UINT8 bar, UINT64 *supports, VOID **to)
 {
     CHECK(of == &nic_io && !supports && to);
-    const unsigned count = firmware.ranges ? firmware.ranges : !bar;
+    const unsigned count = firmware.ranges ? firmware.ranges : bar == firmware.bar;
     if (!count) return EFI_UNSUPPORTED;
     uint8_t *d = calloc(count, 46 + 1);
     CHECK(d);
@@ -672,6 +672,9 @@ static void as_before(int connects)
     const int ours = HV_IP_NET == 4 && strchr(events, 'D') && !firmware.drivers && !firmware.silent;
     CHECK((machine[Nic].reg[1] & 0xffff) == (ours ? before & ~4u : before));
     for (unsigned i = 2; i < 64; ++i) CHECK(machine[Nic].reg[i] == as_found[i]);
+#if HV_IP_NET == 4
+    CHECK(!strstr(said_text, "up to 25 seconds") == !chip_writes); /* the screen announces only a wait that comes */
+#endif
     CHECK(machine[Bridge].reg[BridgeLink / 4] == 0x10110043);
     CHECK(connected == connects && !pool);
 }
@@ -899,15 +902,16 @@ static void check_closed(void)
         CHECK(strstr(wire, state) && !strstr(wire, "HV:AQ:CHIP:"));
         untouched();
     }
-    /* BAR 0 as the firmware knows it: just large enough, too small, elsewhere, no memory. */
-    static const struct { uint64_t bytes, moved; uint8_t kind; const char *why; } bar[] = {
-        {0x15000, 0, 0, "AQ LOOK DONE"}, {0x14fff, 0, 0, "NET RANGE"}, {0x80000, 0x80000, 0, "NET RANGE"},
-        {0x80000, 0, 1, "NET RANGE"}};
+    /* BAR 0 as the firmware knows it: just large enough, too small, elsewhere, no memory; and the range of another BAR. */
+    static const struct { uint64_t bytes, moved; uint8_t kind, bar; const char *why; } bar[] = {
+        {0x15000, 0, 0, 0, "AQ LOOK DONE"}, {0x14fff, 0, 0, 0, "NET RANGE"}, {0x80000, 0x80000, 0, 0, "NET RANGE"},
+        {0x80000, 0, 1, 0, "NET RANGE"}, {0x80000, 0, 0, 2, "NET RANGE"}};
     for (unsigned i = 0; i < sizeof bar / sizeof *bar; ++i) {
         fresh();
         firmware.bytes = bar[i].bytes;
         firmware.moved = bar[i].moved;
         firmware.kind = bar[i].kind;
+        firmware.bar = bar[i].bar;
         CHECK(is(run(), bar[i].why) && asked_for() == !i && !chip_reads == (i != 0));
         CHECK(strstr(wire, i ? ":REGISTERS=NET RANGE\r\n" : ":REGISTERS=OK\r\n"));
         untouched();

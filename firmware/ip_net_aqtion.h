@@ -497,7 +497,7 @@ static inline const char *ip_net_start(IpNet *n, uint64_t config, uint64_t regis
     IpNetFirmware firmware;
     n->registers = 0;
     n->config = config;
-    n->rings = 0; /* until the chip gets their addresses: ip_net_stop() asks */
+    n->rings = 0; /* until the chip's firmware gets the first setting of ours: ip_net_stop() asks */
     n->clock = clock;
     n->in = n->out = n->sent = n->inside = n->errors = n->spans = n->lengths = 0;
     n->left = 0;
@@ -546,6 +546,7 @@ static inline const char *ip_net_start(IpNet *n, uint64_t config, uint64_t regis
      * other two allow 16352. The policy is FreeBSD's (f2:217): what the firmware lets through is accepted and goes by
      * class, to class 0, and nobody asks for all. OpenBSD has it too, with a `~` missing in o:2332; iPXE leaves it.
      * Bit 13 of the mode, which iPXE sets without a name, stays as it is. */
+    n->rings = rings;
     ip_net_bits(n, IpNetMode, 0xf, IpNetModeActive);
     IP_NET_WRITE(n, IpNetMtu, 2048 + 14);
     ip_net_bits(n, IpNetPolicy, 0x007c0000 | 0x00007c00 | 0x0000007c | 3,
@@ -574,7 +575,6 @@ static inline const char *ip_net_start(IpNet *n, uint64_t config, uint64_t regis
 
     /* The rings. The write-back is switched on as in iPXE, which looks at the descriptors too (ia:185, 188, and
      * fh:613, 722); in OpenBSD it is an interrupt that is off (o:1525). */
-    n->rings = rings;
     for (uint32_t i = 0; i < IpNetPlaces; ++i) {
         ip_net_give(n, i);
         rings->out[i].at = rings->out[i].rest = 0;
@@ -679,16 +679,17 @@ static inline void ip_net_send(IpNet *n, uint32_t bytes)
 }
 
 /** Stop the chip: link down, no transfer, no ring. Frames that it has not sent yet are lost; nobody waits for a cable.
- * If it had our rings its firmware is started anew behind that, as iPXE and FreeBSD do (ia:282, fm:855), so that the
- * next driver finds the settings of a boot. If that fails the next driver has to do it: n->boot has the name, and the
- * answer here is about the memory alone. A chip that is not quiet is not started anew: nobody knows what it does then.
+ * If its firmware got any setting of ours it is started anew behind that, as iPXE and FreeBSD do (ia:282, fm:855), so
+ * that the next driver finds the settings of a boot. If that fails the next driver has to do it: n->boot has the name,
+ * and the answer here is about the memory alone. A chip that is not quiet is not started anew: nobody knows what it
+ * does then.
  * Both of them free their memory right behind the boot. Here the chip is made quiet once more, as at the start, for
- * nobody says what a boot leaves on; and our addresses go, for nobody says that it takes them away. IpNetStopMost at
- * the longest.
+ * nobody says what a boot leaves on; and our addresses go, for nobody says that it takes them away. None of the three
+ * reads those registers: if a chip does not give back the 0, the answer is no. IpNetStopMost at the longest.
  * @return NULL: the memory of the rings is the caller's again. No request is open, bus mastering and every ring are off,
- *         and no ring has our address. Otherwise the name of what failed, one of ip_net_quiet() and ip_net_forget(), or
- *         "NET NO ANSWER", and the chip may still read and write the rings: nobody else may use that memory until the
- *         machine is reset. A second call says the same and touches nothing. */
+ *         and no ring has our address. Otherwise the name of what failed, one of ip_net_quiet() and ip_net_forget(),
+ *         "NET RING ADDRESS" or "NET NO ANSWER", and the chip may still read and write the rings: nobody else may use
+ *         that memory until the machine is reset. A second call says the same and touches nothing. */
 static inline const char *ip_net_stop(IpNet *n)
 {
     if (!n->registers) return n->left;
@@ -707,11 +708,15 @@ static inline const char *ip_net_stop(IpNet *n)
             n->boot = ip_net_boot(n);
             n->left = ip_net_quiet(n);
         }
-        if (n->rings && !n->left)
+        if (n->rings && !n->left) {
+            uint32_t rest = 0;
             for (uint32_t half = 0; half < 8; half += 4) {
                 IP_NET_WRITE(n, IpNetIn + half, 0);
                 IP_NET_WRITE(n, IpNetOut + half, 0);
+                rest |= IP_NET_READ(n, IpNetIn + half) | IP_NET_READ(n, IpNetOut + half);
             }
+            if (rest) n->left = "NET RING ADDRESS";
+        }
     }
     n->registers = 0;
     return n->left;

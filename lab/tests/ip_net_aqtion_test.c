@@ -69,14 +69,16 @@ static struct {
     uint64_t time, began, booted, acked, irq, forgot, quiet, awake;
     uint32_t options, idle, partner; /* what the firmware has taken; readings since a write; speeds of the other end */
     uint32_t first;                  /* where the heads of ring 0 stand behind a boot */
-    unsigned accesses, dies, boots, forgets, count, wires, turns;
+    uint64_t whole, granted;         /* the slow one: when the window is quiet, when it gives the right to the table */
+    unsigned accesses, dies, revives, boots, forgets, count, wires, turns;
     int held;       /* somebody has the right to write the table */
     int knows;      /* the chip has fetched descriptors of ring 0 */
     int cable;
-    int slow;       /* everything that has a bound of its own takes nearly as long */
+    int slow;       /* everything that has a bound of its own takes nearly as long: see late() */
     /* what is wrong with it */
     int boot_stuck, boot_endless, wants, ack_stuck, irq_stuck, pending, forget_stuck, rings_stuck, turning, command_stuck,
         power_stuck, loses, boot_leaves, boot_holds;
+    unsigned keeps; /* bits: which half of an address of ring 0 does not go to 0, two to receive, two to send */
     uint32_t boot_failure;
     Write write[2048];
     uint8_t wire[Wires][Most];
@@ -105,7 +107,13 @@ static void note(uint32_t at, uint32_t value)
     chip.idle = 0;
     if (chip.count < sizeof chip.write / sizeof *chip.write) chip.write[chip.count++] = (Write){at, value};
 }
-static int gone(void) { return chip.dies && chip.accesses >= chip.dies; }
+/** It answers no more: for good, or until the access `revives`. */
+static int gone(void)
+{
+    return chip.dies && chip.accesses >= chip.dies && (!chip.revives || chip.accesses < chip.revives);
+}
+/** When something is done that takes `usual`: the slow chip needs all but 1 ms of the driver's 100 ms. */
+static uint64_t late(uint64_t usual) { return chip.time + (chip.slow ? 99 * Ms : usual); }
 static int any_ring(void)
 {
     for (unsigned i = 0; i < 32; ++i)
@@ -137,6 +145,7 @@ static void boot_ends(void)
     if (!chip.reg[oMac / 4]) chip.reg[oMac / 4] = low, chip.reg[(oMac + 4) / 4] = high | 0xabcd0000;
     chip.reg[oOptions / 4] = 0x0100ff01; /* its own idea of a link */
     chip.reg[oMode / 4] = 0x30;
+    chip.reg[oMtu / 4] = 1518;
     chip.reg[oPolicy / 4] = 0x007c7c7f;
     ++chip.boots;
 }
@@ -206,9 +215,17 @@ static uint32_t chip_read(uint32_t at)
     case oIrq:
         if (!chip.irq_stuck && chip.time >= chip.irq) chip.reg[at / 4] &= ~On;
         break;
-    case oSemaphore: return chip.held ? 0 : (chip.held = 1); /* o:3955 */
+    case oSemaphore: /* o:3955 */
+        if (!chip.granted) chip.granted = late(0);
+        return chip.held || chip.time < chip.granted ? 0 : (chip.held = 1);
     case oForgot: return !chip.forget_stuck && chip.time >= chip.forgot;
     case oTurn: { /* o:1947: now and then the window changes while somebody reads it */
+        if (chip.slow) { /* each word has to be waited for; then two equal readings, with the word between them */
+            if (!chip.whole) chip.whole = late(0);
+            if (chip.time < chip.whole) return 0x00070006;
+            if (!(++chip.turns & 1)) chip.whole = 0;
+            return 0x00070007;
+        }
         const uint32_t turn = ++chip.turns;
         if (chip.turning) return turn;            /* it is never whole */
         if (turn % 7 == 1 || turn % 7 == 2) return 0x00070006; /* the firmware writes, for two readings */
@@ -216,7 +233,8 @@ static uint32_t chip_read(uint32_t at)
         return 0x00070007;                        /* and this one behind the same reading */
     }
     /* The words of the window as they are while the count moves: only a reading between two equal counts is good. */
-    case oVersion: case oInterface: case oLimits: return chip.turns % 7 - 1 < 3 ? 0xeeeeeeee : reg(at);
+    case oVersion: case oInterface: case oLimits:
+        return (chip.slow ? !(chip.turns & 1) : chip.turns % 7 - 1 < 3) ? 0xeeeeeeee : reg(at);
     case oLink: {
         uint32_t best = 0;
         const uint32_t speeds = chip.options >> 8 & chip.partner & 0xff;
@@ -241,13 +259,14 @@ static void chip_write(uint32_t at, uint32_t value)
     RULE(command() & 2 && !(chip.config[pciPower / 4 + 1] & 3), "a register without memory decoding or outside of D0");
     if (at >= oIn && at < oIn + 0x20 * 32 && at % 0x20 == 8 && reg(at) & On && !(value & On)) {
         if (chip.rings_stuck) return;
-        chip.quiet = chip.time + (chip.slow ? 90 * Ms : 300 * Us);
+        chip.quiet = late(300 * Us);
     }
-    if (at >= oOut && at < oOut + 0x40 * 32 && at % 0x40 == 8 && reg(at) & On && !(value & On))
-        chip.quiet = chip.time + (chip.slow ? 90 * Ms : 300 * Us);
+    if (at >= oOut && at < oOut + 0x40 * 32 && at % 0x40 == 8 && reg(at) & On && !(value & On)) chip.quiet = late(300 * Us);
     if ((at == oIn || at == oIn + 4) && value != reg(at)) RULE(!(reg(oIn + 8) & On), "a ring is not moved while it runs");
     if ((at == oOut || at == oOut + 4) && value != reg(at)) RULE(!(reg(oOut + 8) & On), "a ring is not moved while it runs");
     if (at >= oRows) RULE(chip.held && at < oRows + 0x10 * 128, "a row is written only by its owner");
+    if (!value && ((chip.keeps & 1 && at == oIn) || (chip.keeps & 2 && at == oIn + 4) || (chip.keeps & 4 && at == oOut) ||
+                   (chip.keeps & 8 && at == oOut + 4))) return;
     switch (at) {
     case oAskClear: if (value & 1) chip.reg[oAsk / 4] &= ~1u; return;
     case oAck: case oAsk: case oForgot: case oLink: case oVersion: case oInterface: case oTurn: case oLimits:
@@ -257,20 +276,20 @@ static void chip_write(uint32_t at, uint32_t value)
         chip.began = chip.booted = 0;
         if (chip.boot_stuck) return;
         chip.reg[at / 4] = value;
-        chip.began = chip.time + (chip.slow ? 1900 : 40) * Ms;
-        /* longer than iPXE waits, within the BSDs' time; the slow one: within OpenBSD's */
-        if (!chip.boot_endless) chip.booted = chip.time + (chip.slow ? UINT64_C(21500) : 900) * Ms;
+        chip.began = chip.time + (chip.slow ? 1990 : 40) * Ms;
+        /* longer than iPXE waits, within the BSDs' time; the slow one: just within OpenBSD's 2 s and 20 s */
+        if (!chip.boot_endless) chip.booted = chip.time + (chip.slow ? UINT64_C(21980) : 900) * Ms;
         return;
     case oCommit:
-        chip.acked = chip.time + (chip.slow ? UINT64_C(9900) : 2) * Ms;
+        chip.acked = chip.time + (chip.slow ? UINT64_C(9990) : 2) * Ms;
         if (!chip.ack_stuck) chip.options = (reg(oMode) & 15) == 1 ? reg(oOptions) : 0; /* o:2432 */
         return;
-    case oIrq: chip.irq = chip.time + (chip.slow ? 90 * Ms : 100 * Us); break;
-    case oSemaphore: if (value == 1) chip.held = 0; return;
+    case oIrq: chip.irq = late(100 * Us); break;
+    case oSemaphore: if (value == 1) chip.held = 0, chip.granted = 0; return;
     case oForget:
         RULE(!any_ring(), "the chip forgets its places only when every ring is off");
         if ((value ^ reg(at)) & 1) {
-            chip.forgot = chip.time + (chip.slow ? 90 * Ms : 20 * Us);
+            chip.forgot = late(20 * Us);
             if (!chip.forget_stuck) ++chip.forgets, chip.knows = 0;
         }
         break;
@@ -492,19 +511,20 @@ static void test_start(void)
     CHECK(!start(&n) && (reg(0x7a1c) & 0xff00) == 0x400 && !ip_net_stop(&n));
 }
 
-/** A chip that is just in time everywhere: how long the caller stands still. */
+/** A chip that is just in time everywhere, and whose boots leave rings on, so that every wait is needed: how long the
+ * caller stands still. A bound that leaves out one wait of IpNetMost or longer would be too short. */
 static void test_time(void)
 {
     IpNet n;
     left_by_firmware();
-    chip.slow = 1;
+    chip.slow = chip.boot_leaves = 1;
     chip.config[pciPower / 4 + 1] = 0x8103;
     uint64_t then = chip.time;
     CHECK(!start(&n));
-    CHECK(since(then) > 410000000 && since(then) <= IpNetStartMost); /* 41 s */
+    CHECK(since(then) <= IpNetStartMost && since(then) + IpNetMost > IpNetStartMost);
     then = chip.time;
     CHECK(!ip_net_stop(&n) && !n.boot);
-    CHECK(since(then) > 210000000 && since(then) <= IpNetStopMost);
+    CHECK(since(then) <= IpNetStopMost && since(then) + IpNetMost > IpNetStopMost);
     silent();
 }
 
@@ -733,8 +753,10 @@ static void refuse(const char *why, const char *left, int line)
     if (!same(said_left, left)) printf("line %d: failed: the stop says %s\n", line, said_left ? said_left : "yes"), failed = 1;
     const unsigned accesses = chip.accesses;
     CHECK(same(ip_net_stop(&n), left) && chip.accesses == accesses);
-    /* A refusal in front of the first register leaves the chip as it was found; behind it, it is silent. */
+    /* A refusal in front of the first register leaves the chip as it was found; behind it, it is silent. If it had a
+     * setting of ours, it has those of a boot again. */
     if (!left) CHECK(!(command() & 4) || !first(oIrqMaskClear));
+    if (!left && first(oMode)) CHECK(chip.boots == 2 && !n.boot && reg(oMode) == 0x30 && reg(oMtu) == 1518);
 }
 #define REFUSED(change, why, left) do { left_by_firmware(); change; refuse(why, left, __LINE__); } while (0)
 static void test_refusals(void)
@@ -801,6 +823,7 @@ static void test_stop(void)
     CHECK(same(n.boot, "NET NO ANSWER"));
     LEFT(chip.boot_leaves = chip.boot_holds = 1, "NET RINGS ON"); /* only behind the boot of the stop */
     CHECK(chip.boots == 2 && !n.boot);
+    for (unsigned i = 0; i < 4; ++i) LEFT(chip.keeps = 1u << i, "NET RING ADDRESS");
     /* its firmware is dead, and the memory is ours all the same */
     LEFT(chip.ack_stuck = 1, 0);
     CHECK(!n.boot);
@@ -841,6 +864,31 @@ static void test_stop(void)
     }
 }
 
+/** The chip is silent from each access of a stop on, for good or for a while: if the stop says yes all the same, no
+ * ring and no transfer is on, and the chip does not have our addresses. */
+static void test_silence(void)
+{
+    static const unsigned whiles[] = {0, 1, 16};
+    IpNet n;
+    good_start(&n);
+    const unsigned from = chip.accesses;
+    CHECK(!ip_net_stop(&n));
+    const unsigned most = chip.accesses - from;
+    CHECK(most > 500);
+    for (unsigned at = 1; at <= most && !failed; ++at)
+        for (unsigned i = 0; i < sizeof whiles / sizeof *whiles; ++i) {
+            good_start(&n);
+            chip.dies = from + at;
+            chip.revives = whiles[i] ? chip.dies + whiles[i] : 0;
+            if (ip_net_stop(&n)) continue;
+            if (any_ring() || command() & 4 || reg(oIn) || reg(oIn + 4) || reg(oOut) || reg(oOut + 4)) {
+                printf("line %d: failed: the stop says yes to a chip that was silent at access %u of %u, for %u\n",
+                       __LINE__, at, most, whiles[i]);
+                failed = 1;
+            }
+        }
+}
+
 int main(void)
 {
     test_start();
@@ -853,6 +901,7 @@ int main(void)
     test_heads();
     test_refusals();
     test_stop();
+    test_silence();
     if (!failed) printf("ip_net_aqtion_test: all checks passed\n");
     return failed;
 }
