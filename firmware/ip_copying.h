@@ -62,6 +62,28 @@ static IpCopyEnd ip_copy_take(IpCpu *c, IpCopy *s, IpCopyRecord *r)
     r->what = i < 512 ? IpCopyRefused : any ? IpCopyKept : IpCopyZero;
     return ip_copy_note(s, r) ? IpCopyDone : IpCopyListFull;
 }
+/** When the first read has to be over, so that the second one has as much time.
+ * @param due that of ip_copy_starts(). */
+static uint64_t ip_copy_half_time(uint64_t due) { return due - ip_clock_ticks(&ip_hv->clock, IP_COPY_HOLD / 2); }
+/** Read all pages of the list again, while still nobody of the guest can write: what is another one now was
+ * written by a device. The store has it as it is now. */
+static void ip_copy_again(IpCpu *c, IpCopy *s, uint64_t due)
+{
+    for (uint64_t n = 0; n < s->told.records && !ip_clock_due(due); ++n) {
+        IpCopyRecord *r = &s->record[n];
+        volatile uint64_t *page = r->copy ? (volatile uint64_t *)s->page[r->copy - 1] : 0;
+        uint64_t word;
+        int other = 0;
+        if (r->what != IpCopyKept && r->what != IpCopyZero) continue;
+        for (unsigned i = 0; i < 512 && ip_guest_word(c, r->frame + 8ull * i, &word); ++i) {
+            if (word == (page ? page[i] : 0)) continue;
+            other = 1;
+            if (!page) break;
+            page[i] = word;
+        }
+        ip_copy_compared(s, r, other);
+    }
+}
 
 /** Copy one part of a process, as much of [from, to) as one hold takes.
  * @param process its top page table, in the paging mode that this processor is in.
@@ -80,7 +102,7 @@ static const char *ip_copy_process(IpCpu *c, uint64_t process, uint64_t from, ui
     if (!why && !ip_clock_due(s->again)) why = ip_copy_soon;
     if (why || !ip_copy_hold(c, &asked)) return why;
     ip_copy_begin(s, c->vmcb, process, from, to);
-    const uint64_t due = ip_copy_starts(c, s, asked), root = w.level[0].at.at;
+    const uint64_t due = ip_copy_starts(c, s, asked), half = ip_copy_half_time(due), root = w.level[0].at.at;
     for (unsigned i = 0; i < ip_copy_tops(s); ++i) ip_copy_top(s, i, ip_guest_word(c, root + 8ull * i, &word) ? word : 0);
     while (w.left) {
         if (!ip_guest_word(c, ip_copy_slot(&w), &word)) {
@@ -94,8 +116,9 @@ static const char *ip_copy_process(IpCpu *c, uint64_t process, uint64_t from, ui
             if (end != IpCopyDone) break;
         }
         ip_copy_pass(&w, r.pages);
-        if (w.left && ip_clock_due(due)) { end = IpCopyTime; break; }
+        if (w.left && ip_clock_due(half)) { end = IpCopyTime; break; }
     }
+    ip_copy_again(c, s, due);
     ip_copy_end(s, end, w.linear);
     ip_copy_release(c, s, asked);
     return 0;
@@ -112,14 +135,15 @@ static const char *ip_copy_frames(IpCpu *c, uint64_t at, uint64_t pages)
     if (!ip_clock_due(s->again)) return ip_copy_soon;
     if (!ip_copy_hold(c, &asked)) return 0;
     ip_copy_begin(s, c->vmcb, 0, at, at + (pages << 12));
-    const uint64_t due = ip_copy_starts(c, s, asked);
+    const uint64_t due = ip_copy_starts(c, s, asked), half = ip_copy_half_time(due);
     while (pages) {
         IpCopyRecord r = {.linear = at, .frame = at, .pages = 1, .shift = 12};
         end = ip_copy_take(c, s, &r);
         if (end != IpCopyDone) break;
         at += 0x1000;
-        if (--pages && ip_clock_due(due)) { end = IpCopyTime; break; }
+        if (--pages && ip_clock_due(half)) { end = IpCopyTime; break; }
     }
+    ip_copy_again(c, s, due);
     ip_copy_end(s, end, at);
     ip_copy_release(c, s, asked);
     return 0;

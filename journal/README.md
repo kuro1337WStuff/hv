@@ -8,6 +8,8 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[569 · Code that the disk writes into a program, tracked in Windows](trials/569.md) — `feature/track-device` at `aa5508f8`.** Every content of a page that the disk or a processor rewrites arrives byte for byte. Both boots as declared.
+
 **[573 · The look program asks what the loader asks about the IOMMU](trials/573.md) — `feature/own-iommu-start` at `6fac2874`.** The lines of trial 558 again. As declared.
 
 **[570 · No device writes into the hypervisor](trials/570.md) — `feature/own-iommu-start` at `6fac2874`.** The hypervisor takes an emulated IOMMU, and two disk controllers are held back. Two negatives. Five boots as declared.

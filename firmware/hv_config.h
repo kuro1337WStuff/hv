@@ -718,15 +718,17 @@
 /** The in-place hypervisor that copies the pages which a watched process has written and then runs
  * (ip_track.h), beneath the guest of ip_fixture_track.h, a packer with three layers. 1: as it is. The
  * negatives, each with the stop that it has to end in:
- *   2  track-one-root  a page that has run stays writable for all others: WRITE MISSED
+ *   2  track-one-root  a page that has run stays writable for all others, and what comparing finds is
+ *                      not acted on: WRITE MISSED
  *   3  track-no-open   a page never has both rights, so code that writes into its own page gets nowhere:
  *                      FRAME FLIP LIMIT
- *   4  track-no-flush  no flush when a right is taken away: TRACK STALE */
+ *   4  track-no-flush  no flush when a right is taken away: TRACK STALE
+ *   5  track-no-compare  what a device has written into a page that has run is not acted on: WRITE MISSED */
 #ifndef HV_IP_TRACK
 #define HV_IP_TRACK 0
 #endif
-#if HV_IP_TRACK < 0 || HV_IP_TRACK > 4
-#error hv_config.h: HV_IP_TRACK is 0 to 4
+#if HV_IP_TRACK < 0 || HV_IP_TRACK > 5
+#error hv_config.h: HV_IP_TRACK is 0 to 5
 #endif
 #if HV_IP_TRACK && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                     HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
@@ -785,12 +787,14 @@
 /** The program for the network port alone (`build.cmd inplace net`, ip_net_echo.c): no hypervisor. It takes
  * the port from the firmware, answers ARP and UDP for a time and gives it back. 1: as it is. 2: the
  * negative `net-in-use`: nobody asks the firmware's driver to go, and it has to stop with LINK IN USE.
- * 3: the negative `net-spoilt`: now and then an echo has a wrong byte, and lab/net_echo.py has to say so. */
+ * 3: the negative `net-spoilt`: now and then an echo has a wrong byte, and lab/net_echo.py has to say so.
+ * 4: `inplace aq-look`: the same for a Marvell AQtion port; it reads and prints first, and takes the port only
+ * when it is told to. */
 #ifndef HV_IP_NET
 #define HV_IP_NET 0
 #endif
-#if HV_IP_NET < 0 || HV_IP_NET > 3
-#error hv_config.h: HV_IP_NET is 0 to 3
+#if HV_IP_NET < 0 || HV_IP_NET > 4
+#error hv_config.h: HV_IP_NET is 0 to 4
 #endif
 #if HV_IP_NET && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                   HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
@@ -1035,9 +1039,10 @@ enum {
  * to C7h its negatives (HV_IP_BREAKPOINT 1 to 5); C8h the one that takes orders by the serial port,
  * C9h the same beneath its fixture, CAh and CBh the negatives (HV_IP_ORDERS 1 to 4); CCh the one
  * with a second nested root, CDh to CFh and C2h its negatives (HV_IP_VIEW 1 to 5); B9h the one that
- * copies written pages, BAh to BCh its negatives (HV_IP_TRACK 1 to 4); B6h the one that copies a
+ * copies written pages, BAh to BCh and 9Fh its negatives (HV_IP_TRACK 1 to 5); B6h the one that copies a
  * process, B7h and B8h its negatives (HV_IP_COPY 1 to 3);
- * C0h the program for the network port alone, C1h and BFh its negatives (HV_IP_NET 1 to 3);
+ * C0h the program for the network port alone, C1h and BFh its negatives, 95h the one for an AQtion port
+ * (HV_IP_NET 1 to 4);
  * A3h the in-place hypervisor that closes everything around its device, A4h the same beneath its
  * fixture, A5h to A9h the negatives and AAh to ADh the guests that do what is forbidden
  * (HV_IP_LINK 1 to 11); AEh and AFh A3h and ADh with HV_FAULT_IP 19; BDh and BEh A3h with
@@ -1045,8 +1050,8 @@ enum {
  * 81h the in-place hypervisor that takes orders as packets over a chip that is not closed, 82h the one whose
  * guest is the cable, 83h to 85h the negatives (HV_IP_PACKETS 1 to 5); 87h the one for real use, with its port
  * closed, 88h the same beneath its fixture (HV_IP_PACKETS 1 with HV_IP_LINK 1 and 2);
- * 8Dh the one with an IOMMU of its own beneath its fixture, 8Eh and 8Fh the negatives (HV_IP_IOMMU 1 to 3), 95h the one
- * for the system on the disk, 96h its negative (HV_IP_IOMMU 4 and 5). */
+ * 8Dh the one with an IOMMU of its own beneath its fixture, 8Eh and 8Fh the negatives (HV_IP_IOMMU 1 to 3), 97h the one
+ * for the system on the disk, 98h its negative (HV_IP_IOMMU 4 and 5). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -1126,16 +1131,20 @@ enum {
 #define HV_CFG_FIXTURE 0xc2
 #elif HV_IP_VIEW
 #define HV_CFG_FIXTURE (0xcb + HV_IP_VIEW)
+#elif HV_IP_TRACK == 5
+#define HV_CFG_FIXTURE 0x9f
 #elif HV_IP_TRACK
 #define HV_CFG_FIXTURE (0xb8 + HV_IP_TRACK)
 #elif HV_IP_COPY
 #define HV_CFG_FIXTURE (0xb5 + HV_IP_COPY)
+#elif HV_IP_NET == 4
+#define HV_CFG_FIXTURE 0x95
 #elif HV_IP_NET == 3
 #define HV_CFG_FIXTURE 0xbf
 #elif HV_IP_NET
 #define HV_CFG_FIXTURE (0xbf + HV_IP_NET)
 #elif HV_IP_IOMMU > 3
-#define HV_CFG_FIXTURE (0x91 + HV_IP_IOMMU)
+#define HV_CFG_FIXTURE (0x93 + HV_IP_IOMMU)
 #elif HV_IP_IOMMU
 #define HV_CFG_FIXTURE (0x8c + HV_IP_IOMMU)
 #elif HV_IP_COST

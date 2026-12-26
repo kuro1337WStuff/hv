@@ -5,7 +5,8 @@
  * until it opens. Nothing of the guest runs then, so all that one hold reads was there at the same moment:
  *
  *   it runs guest code       a kick gets it out between two instructions, or between two steps of a repeated
- *                            string instruction, which can be interrupted there (p. 713)
+ *                            string instruction. Such a one can be interrupted (p. 713); that this is between
+ *                            two steps is an inference
  *   it is in a delivery      the exit interrupts it (p. 993), and behind the hold it is made again (ip_event.h).
  *                            A part of its frame can be on the stack by then: an inference, no page says it
  *   an interrupt is pending  it stays so: an exit clears GIF (p. 991), which holds it (p. 1015). A wait sets GIF
@@ -15,7 +16,8 @@
  *   it was never started     it is where the firmware left it (IpSmpForeign), and is not held. It runs no code
  *                            of the guest's, but it has the memory
  *
- * How long. IP_COPY_HOLD for the work, looked at behind every entry and every page, whatever was asked for.
+ * How long. IP_COPY_HOLD for the work, looked at behind every entry and every page, whatever was asked for. The
+ * list and the first read of its pages have half of that, so that there is time for the second one.
  * Before it comes the time until all are out, most often far less; it has the bound of every closing
  * (IP_WAIT_KICK, KICK LOST). Each copy tells both. Nothing here runs, and nothing exits, unless it is ordered.
  *
@@ -32,10 +34,13 @@
  *           two parts are of two. It costs nothing between the holds and changes no nested table.
  *   a log   the machine runs while the parts are fetched, and what was written since is copied again in a
  *           last hold. That would be one moment for all, if the log had every write. The D bit of a nested
- *           entry is set by a processor's write (pp. 619, 621). A device's write sets none, so a page that a
- *           disk has filled since would pass as unchanged, and nobody could tell. The walk of a guest's table
- *           sets it without a write of the guest (p. 1036). It needs leaves of 4 KiB for each page of the
- *           process, and a last hold that grows with what the process writes in the hours of a serial line.
+ *           entry is set by a processor's write (pp. 619, 621). A device's write sets none there: an IOMMU
+ *           that can set one does it in its own host table, if the device's entry asks for it (HDSup and
+ *           HAD, 48882 Rev. 3.11, physical p. 88), and none is set up here. So a page that a disk has
+ *           filled since would pass as unchanged, unless all are read once more, and that takes what the
+ *           log was to save. The walk of a guest's table sets it without a write of the guest (p. 1036).
+ *           It needs leaves of 4 KiB for each page of the process, and a last hold that grows with what the
+ *           process writes in the hours of a serial line.
  *
  * Parts it is: they say less, and what they say is true. The store is large enough for a small program in one
  * hold, and with a range the analyst decides what has to be in one part.
@@ -45,9 +50,16 @@
  *
  * What the analyst can conclude: two pages of the same part were in memory together. What he cannot: anything
  * about two pages of different parts; that a page was not there because it is missing from the list (an entry
- * of zero says nothing and is not listed); that one with IpCopyAbsent was not in memory. DMA goes on during a hold,
- * so a page that a device was writing can be half old. So does the firmware's SMM: an SMI is let in while a processor
- * waits, and what its handler writes is not seen here. The clocks run on, so the guest can notice a hold.
+ * of zero says nothing and is not listed); that one with IpCopyAbsent was not in memory. The clocks run on, so the
+ * guest can notice a hold.
+ *
+ * Devices. DMA goes on during a hold, and so does the firmware's SMM: an external SMI is held while GIF is 0
+ * (p. 1015), and a wait sets it. So behind the last page all are read once more. What is the same both times was in
+ * memory together at the moment between the two reads, unless a device has put the old bytes back meanwhile. A page
+ * that is not the same has the mark `changing`: the store has it as the second read has found it, and parts of it can
+ * be older than others. One that was all zeros before has the mark alone. There is no third read, for a device that
+ * goes on would need a fourth. `compared` tells whether the time was enough for all. Not found is what has the old
+ * bytes again by the second read. Who has written cannot be told, only that no processor of the guest did.
  *
  * Absent means that the entry is not present in the page tables, and no more. The page can still be in memory:
  * Windows keeps one that it has taken from a process in RAM until it is used again or the frame is needed
@@ -99,7 +111,7 @@ typedef struct {
     uint8_t what;    /**< IpCopyWhat */
     uint8_t rights;  /**< IpCopyW and so on; 0 for IpCopyAbsent */
     uint8_t shift;   /**< the entry covers 1 << shift bytes: 12, or more for a large page */
-    uint8_t spare;
+    uint8_t changing; /**< 1: the second read has found another content */
 } IpCopyRecord;
 _Static_assert(sizeof(IpCopyRecord) == 40, "goes to the PC as it is");
 
@@ -127,6 +139,8 @@ typedef struct {
     uint64_t hold;    /**< ticks from the order to close until the gate opens, with `closing` */
     uint64_t cr0, cr4, efer; /**< of the processor whose paging mode was used; without EFER.SVME, which is the
                               *   hypervisor's */
+    uint64_t compared; /**< pages that were read twice: `kept` and `zero` together, unless the time was over */
+    uint64_t changing; /**< of these, with another content the second time */
 } IpCopyTold;
 enum { IpCopyWords = sizeof(IpCopyTold) / 8 };
 
@@ -236,7 +250,7 @@ static inline IpWalkStep ip_copy_step(IpCopyWalk *w, const uint8_t *vmcb, uint64
     r->what = step == IpWalkAbsent ? IpCopyAbsent : IpCopyRefused;
     r->rights = step == IpWalkAbsent ? 0 : rights;
     r->shift = (uint8_t)l->at.shift;
-    r->spare = 0;
+    r->changing = 0;
     return step;
 }
 /** The table itself cannot be read: a record for all that it would have decided. */
@@ -252,7 +266,7 @@ static inline void ip_copy_shut(const IpCopyWalk *w, IpCopyRecord *r)
     r->what = IpCopyRefused;
     r->rights = l->rights;
     r->shift = (uint8_t)span;
-    r->spare = 0;
+    r->changing = 0;
 }
 
 /* ---- the store ---- */
@@ -314,6 +328,13 @@ static inline int ip_copy_note(IpCopy *s, IpCopyRecord *r)
     if (r->what == IpCopyAbsent) t->absent += r->pages;
     if (r->what == IpCopyRefused) t->refused += r->pages;
     return 1;
+}
+/** A page on the list was read again. @param other 1: with another content. */
+static inline void ip_copy_compared(IpCopy *s, IpCopyRecord *r, int other)
+{
+    ++s->told.compared;
+    s->told.changing += other != 0;
+    r->changing = other != 0;
 }
 /** @param next where the next part goes on. */
 static inline void ip_copy_end(IpCopy *s, IpCopyEnd end, uint64_t next)

@@ -6,9 +6,12 @@
  * Beneath them are the rules of ip_track.h with their store; what ip_tracking.h does with them, the lock, the
  * tables and the flush, is replaced by a few lines (its own test is ip_tracking_test.c). Each processor is a fiber,
  * and the next one goes on every few instructions and at each call. The time is made here and says nothing about a
- * machine.
+ * machine. The NVMe controller is a model that knows Identify and refuses what its specification forbids: the page
+ * numbers there are those of ip_fixture_nvme.h. At last one processor runs without the comparison, as in the image
+ * track-no-compare, and the fixture has to end in WRITE MISSED.
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_fixture_track_run_test.c */
 #include <intrin.h>
+#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +31,8 @@ __declspec(dllimport) void __stdcall SwitchToFiber(void *fiber);
 /* ---- what the processor gives to the fixture ---- */
 static uint64_t cr3_read(void), tsc_now(void);
 static void cr3_write(uint64_t value), others(void), stored(const uint8_t *page);
+static uint32_t port_in(uint16_t port), nv_read(uint64_t at);
+static void port_out(uint16_t port, uint32_t value), nv_write(uint64_t at, uint64_t value, unsigned bytes);
 static uint64_t msr_read(void) { return 0xfee00c00; } /* 1Bh: on, x2APIC mode */
 static void id_read(int r[4]) { r[0] = r[1] = r[2] = r[3] = 0; } /* APIC ID 0 */
 #define __readcr3() cr3_read()
@@ -42,19 +47,28 @@ static void id_read(int r[4]) { r[0] = r[1] = r[2] = r[3] = 0; } /* APIC ID 0 */
 #define __sidt(at) ((void)(at))
 #define __halt() exit(1)
 #define _mm_pause() others()
+#define __indword(port) port_in(port)
+#define __outdword(port, value) port_out(port, value)
+#define NV_READ32(n, at) nv_read((n)->registers + (at))
+#define NV_READ64(n, at) (nv_read((n)->registers + (at)) | (uint64_t)nv_read((n)->registers + (at) + 4) << 32)
+#define NV_WRITE32(n, at, value) nv_write((n)->registers + (at), value, 4)
+#define NV_WRITE64(n, at, value) nv_write((n)->registers + (at), value, 8)
 #define ip_start_build(page, at, root, entry, argument) ((void)(entry), (void)(argument), (const char *)0)
 /* The fixture itself writes into tracked pages with these. */
 #define tr_content(page, what, cpu, in) (stored(page), tr_content(page, what, cpu, in))
 #define tr_loop(page, writes, until) (stored(page), tr_loop(page, writes, until))
+#define tr_brought(page, operand, cpu, in) (stored(page), tr_brought(page, operand, cpu, in))
 #include "../../firmware/ip_fixture_track.c"
 #undef tr_content
 #undef tr_loop
+#undef tr_brought
 #include "ip_fixture_track_cpu.h"
 
 /* ---- the machine ---- */
 enum {
     Most = 8, Hz = 10000000,
-    FaultTicks = 10000, CallTicks = 100, ReadTicks = 400, /* of a fault, a call and an RDTSC. All else is one */
+    FaultTicks = 10000, CallTicks = 100, ReadTicks = 400, /* of a fault, a call and an RDTSC. All else is one, */
+    LookTicks = 10,                                       /* but for a page that is compared */
     Between = 97,                                         /* instructions from one interrupt to the next */
     Start = 0x8000
 };
@@ -73,9 +87,17 @@ static struct {
     Cpu cpu[Most];
     uint64_t tsc, watched;
     uint32_t cpus, now;
+    struct {
+        uint32_t address, command, config, ready, wait; /* RDY follows EN when it was read so often */
+        uint32_t sizes, tail, head, posted, phase, commands;
+        uint64_t submission, completion;
+    } nv;
+    int blind;         /* no difference is acted on: HV_IP_TRACK == 5 */
     size_t used;
     char log[0x2000];
 } mc;
+static jmp_buf stopped; /* with `blind`, and one processor only: its fiber is that of main() */
+static char stop_name[33];
 static __declspec(align(4096)) uint64_t root[512], below_root[512]; /* one to one, in pages of 1 GiB */
 static __declspec(align(4096)) uint8_t memory[24 << 20];
 
@@ -113,10 +135,27 @@ static void cr3_write(uint64_t value)
 /* ---- tracking ---- */
 static void note(IpTrackFrame *p, IpTrackRecord *r)
 {
-    if (r->cpl != 3) return;
+    if (r->cpl != 3 && p->state != IpTrackRun) return;
     memcpy(mc.track.stage, (const void *)r->frame, sizeof mc.track.stage);
     hv_sha256(mc.track.stage, sizeof mc.track.stage, r->hash);
-    (void)ip_track_keep(&mc.track, p, r);
+    if (r->cpl == 3) (void)ip_track_keep(&mc.track, p, r);
+    else ip_track_below(p, r);
+}
+/** Compare a page in state Run. @return 0: a device has written it, and it has its record. */
+static int compare(IpTrackFrame *p)
+{
+    IpTrack *t = &mc.track;
+    const uint8_t *copy = ip_track_copy(t, p->copy);
+    uint8_t hash[32];
+    if (!copy) hv_sha256((const void *)p->frame, 0x1000, hash);
+    const int same = mc.blind || (copy ? !memcmp(copy, (const void *)p->frame, 0x1000) : ip_track_same(p->hash, hash));
+    ip_track_compared(t, p, !copy, same ? IpTrackSame : IpTrackOther, mc.tsc);
+    mc.tsc += LookTicks;
+    if (same) return 1;
+    IpTrackRecord r = {.tsc = mc.tsc, .since = p->checked, .process = mc.watched, .linear = p->linear, .frame = p->frame,
+                       .cpu = mc.now, .cpl = 3, .why = IpTrackDevice};
+    note(p, &r);
+    return 0;
 }
 static void shut(IpTrackOpening *o)
 {
@@ -125,12 +164,30 @@ static void shut(IpTrackOpening *o)
     r.why = IpTrackClosed;
     note(p, &r);
 }
-/** An exit: close what is due. */
+/** An exit: close what is due, and in W compare some pages in turn. */
 static void look(uint64_t rip, uint64_t rcx)
 {
+    IpTrack *t = &mc.track;
     ++mc.cpu[mc.now].exits;
     for (unsigned i = 0; i < IpTrackOpenings; ++i)
-        if (ip_track_due(&mc.track.opening[i], mc.now, rip, rcx, mc.tsc)) shut(&mc.track.opening[i]);
+        if (ip_track_due(&t->opening[i], mc.now, rip, rcx, mc.tsc)) shut(&t->opening[i]);
+    if (!mc.cpu[mc.now].in || !ip_track_rested(t, mc.tsc)) return;
+    const uint64_t begin = mc.tsc;
+    for (int hashed = 0; hashed < 2; ++hashed) {
+        uint64_t frames = t->seen.frames < IpTrackSearch ? t->seen.frames : IpTrackSearch;
+        IpTrackFrame *p;
+        for (unsigned n = hashed ? IpTrackHashes : IpTrackLooks; n && (p = ip_track_turn(t, hashed, &frames)) != 0; --n) (void)compare(p);
+    }
+    ip_track_rest(t, mc.tsc, mc.tsc - begin);
+}
+/** The end of a tracking: all pages in state Run once more. */
+static void finish(IpTrackOver over)
+{
+    for (int hashed = 0; hashed < 2; ++hashed) {
+        uint64_t frames = mc.track.seen.frames;
+        for (IpTrackFrame *p; (p = ip_track_turn(&mc.track, hashed, &frames)) != 0;) (void)compare(p);
+    }
+    ip_track_finish(&mc.track, over);
 }
 static void fault(uint64_t frame, uint64_t linear, IpTrackKind kind, uint64_t rip)
 {
@@ -144,6 +201,8 @@ static void fault(uint64_t frame, uint64_t linear, IpTrackKind kind, uint64_t ri
     IpTrackOver end = IpTrackOn;
     IpTrackOpening *o;
     ++me->exits;
+    p = kind == IpTrackWrite ? ip_track_find(t, frame, 0) : 0;
+    if (p && p->state == IpTrackRun && !compare(p)) return; /* it can be written by now */
     const IpTrackStep next = ip_track_fault(t, &me->track, &f, mc.tsc, &p, &why, &end);
     if (next == IpTrackStale) lost("a fault without a reason");
     while (next == IpTrackOpens && (o = ip_track_crowded(t, mc.now)) != 0) shut(o);
@@ -154,7 +213,7 @@ static void fault(uint64_t frame, uint64_t linear, IpTrackKind kind, uint64_t ri
     mc.tsc += FaultTicks;
     if (next == IpTrackOpens) ip_track_open(t, p, mc.now, f.cpl, rip, 0, mc.tsc)->from = r;
     if (ip_track_spent(t, mc.tsc, FaultTicks) && end == IpTrackOn) end = IpTrackOverBusy;
-    if (end != IpTrackOn) ip_track_finish(t, end);
+    if (end != IpTrackOn) finish(end);
 }
 /** An access. In O a page can always run, and in both a write to one that runs is seen.
  * @return 1: there was a fault. */
@@ -217,6 +276,112 @@ void dl_enter(void) {}
 void fx_gates(void) {}
 void sg_load(const uint8_t *gdtr, const uint8_t *idtr, uint64_t tss) { (void)gdtr; (void)idtr; (void)tss; }
 
+/* ---- an NVMe controller, as the firmware has left it: enabled, with queues of its own ---- */
+enum { NvPlace = 0x0308, NvStride = 8, NvReads = 3 };
+static const uint64_t nv_at = UINT64_C(0x1fd5fc000); /* above 4 GiB */
+static uint32_t port_in(uint16_t port)
+{
+    const uint32_t place = mc.nv.address >> 8 & 0xffff, offset = mc.nv.address & 0xff;
+    if (port != 0xcfc || !(mc.nv.address >> 31)) lost("a port that nobody knows");
+    if (place == NvPlace) switch (offset) {
+        case 0: return 0x12345678;
+        case 4: return mc.nv.command | 0x00100000;
+        case 8: return 0x01080200;
+        case 0xc: return 0;
+        case 0x10: return (uint32_t)nv_at | 4;
+        case 0x14: return nv_at >> 32;
+        default: lost("a configuration register that nobody needs");
+    }
+    if (place == 0 || place == 2) return offset == 0xc ? 0x00800000 : offset == 8 ? 0x06000000 : 0x11111111; /* two functions */
+    if (place == 0x0300) return offset == 0xc ? 0 : offset == 8 ? 0x01060100 : 0x22222222;                    /* AHCI */
+    return 0xffffffff;
+}
+static void port_out(uint16_t port, uint32_t value)
+{
+    if (port == 0xcf8) mc.nv.address = value;
+    else if (port == 0xcfc && mc.nv.address == (0x80000000u | NvPlace << 8 | 4) && !(value >> 16)) {
+        if ((value & ~mc.nv.command & 4) && (mc.nv.config & 1 || mc.nv.ready)) lost("NVMe: a bus master with the queues of the firmware");
+        mc.nv.command = value;
+    } else lost("a store into a configuration register");
+}
+static uint32_t nv_read(uint64_t at)
+{
+    const uint64_t offset = at - ((uint64_t)TrRegisters << 39);
+    if (!(mc.nv.command & 2)) lost("NVMe: its registers do not answer");
+    if (offset == NvStatus && mc.nv.wait && !--mc.nv.wait) mc.nv.ready = mc.nv.config & 1;
+    switch (offset) {
+    case NvCapabilities: return 2u << 24 | 0xff;
+    case NvCapabilities + 4: return 1 | 1u << 5; /* doorbells with a stride of 8, the NVM command set */
+    case NvVersion: return 0x00010300;
+    case NvConfiguration: return mc.nv.config;
+    case NvStatus: return mc.nv.ready;
+    default: lost("NVMe: a register that nobody needs");
+    }
+}
+static void nv_dma(uint64_t at, const uint8_t *from, unsigned bytes)
+{
+    if (at - (uint64_t)memory >= sizeof memory) lost("NVMe: data beside the memory");
+    memcpy((void *)at, from, bytes); /* no fault: it is no processor */
+}
+static void nv_command(void)
+{
+    static uint8_t data[0x1000]; /* the last four bytes are 0, as those of a controller are that has nothing to say there */
+    uint32_t c[16];
+    for (unsigned i = 0; i < sizeof data; ++i) data[i] = i < 0xc00 ? (uint8_t)(i * 3 + 1) : 0;
+    memcpy(c, (const void *)(mc.nv.submission + 64 * mc.nv.head), sizeof c);
+    mc.nv.head = (mc.nv.head + 1) % ((mc.nv.sizes & 0xfff) + 1);
+    ++mc.nv.commands;
+    const uint64_t first = c[6] | (uint64_t)c[7] << 32, second = c[8] | (uint64_t)c[9] << 32;
+    const unsigned room = 0x1000 - (first & 0xfff);
+    if ((c[0] & 0xffff) != 6 || c[1] || c[10] != 1) lost("NVMe: another command than Identify Controller");
+    if (first & 3 || (room < sizeof data && (!second || second & 0xfff))) lost("NVMe: PRP (pp. 147, 148)");
+    nv_dma(first, data, room);
+    if (room < sizeof data) nv_dma(second, data + room, sizeof data - room);
+    volatile uint32_t *e = (volatile uint32_t *)(mc.nv.completion + 16 * mc.nv.posted);
+    e[2] = mc.nv.head;
+    e[3] = c[0] >> 16 | mc.nv.phase << 16;
+    if (++mc.nv.posted > mc.nv.sizes >> 16) {
+        mc.nv.posted = 0;
+        mc.nv.phase ^= 1;
+    }
+}
+static void nv_write(uint64_t at, uint64_t value, unsigned bytes)
+{
+    const uint64_t offset = at - ((uint64_t)TrRegisters << 39);
+    const int off = !(mc.nv.config & 1) && !mc.nv.ready;
+    if (!(mc.nv.command & 2)) lost("NVMe: its registers do not answer");
+    if ((offset == NvSubmission || offset == NvCompletion) != (bytes == 8)) lost("NVMe: another width (1.0e, p. 32)");
+    switch (offset) {
+    case NvConfiguration:
+        if ((value ^ mc.nv.config) & 1) {
+            if (mc.nv.wait || (value & 1) == mc.nv.ready) lost("NVMe: EN against RDY (p. 68)");
+            mc.nv.wait = NvReads;
+            mc.nv.tail = mc.nv.head = mc.nv.posted = 0;
+            mc.nv.phase = 1;
+            if (value & 1) {
+                if (!(mc.nv.command & 4) || !(mc.nv.command >> 10 & 1)) lost("NVMe: no bus master, or INTx");
+                if (!(mc.nv.sizes & 0xfff) || !(mc.nv.sizes >> 16) || (mc.nv.submission | mc.nv.completion) & 0xfff) lost("NVMe: its queues");
+                for (unsigned i = 0; i < 0x1000; ++i) if (((const uint8_t *)mc.nv.completion)[i]) lost("NVMe: an old entry (p. 118)");
+            }
+        }
+        if (value >> 1 & 0x3ffff7) lost("NVMe: a configuration that it does not have");
+        mc.nv.config = (uint32_t)value;
+        return;
+    case NvSizes: mc.nv.sizes = (uint32_t)value; break;
+    case NvSubmission: mc.nv.submission = value; break;
+    case NvCompletion: mc.nv.completion = value; break;
+    case NvDoorbells:
+        if (!mc.nv.ready || value > (mc.nv.sizes & 0xfff)) lost("NVMe: a doorbell before RDY, or a wrong one");
+        for (mc.nv.tail = (uint32_t)value; mc.nv.head != mc.nv.tail;) nv_command();
+        return;
+    case NvDoorbells + NvStride:
+        if (value != mc.nv.posted) lost("NVMe: the head of the completions");
+        return;
+    default: lost("NVMe: a register that nobody needs");
+    }
+    if (!off) lost("NVMe: a queue of a controller that is enabled (p. 68)");
+}
+
 static void __stdcall started(void *head) { dl_main((DlHead *)head); }
 static void send(uint32_t id, uint32_t low)
 {
@@ -241,17 +406,20 @@ uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
         strcpy_s(mc.log + mc.used, sizeof mc.log - mc.used, (const char *)text);
         mc.used += strlen(mc.log + mc.used);
         break;
-    case IpCallStop: lost((const char *)text);
+    case IpCallStop:
+        if (!mc.blind) lost((const char *)text);
+        strcpy_s(stop_name, sizeof stop_name, (const char *)text);
+        longjmp(stopped, 1);
     case IpCallAsk: value = a == IpAskClock ? mc.tsc : me->exits; break; /* the clock has 10 MHz too */
     case IpCallWatch:
         mc.watched = a;
-        if (!a && mc.track.on) ip_track_finish(&mc.track, IpTrackOverWatch);
+        if (!a && mc.track.on) finish(IpTrackOverWatch);
         break;
     case IpCallSeen: value = ((const uint64_t *)&me->seen)[a]; break;
     case IpCallTrack:
         if (!a == !mc.track.on) lost(a ? "TRACK TWICE" : "TRACK NONE");
         if (a) ip_track_begin(&mc.track, (IpTrackKeep)a, Hz, mc.tsc);
-        else ip_track_finish(&mc.track, IpTrackOverOrder);
+        else finish(IpTrackOverOrder);
         break;
     case IpCallTold: if (!ip_track_word(&mc.track, (IpTrackTell)a, b, c, &value)) value = ~UINT64_C(0); break;
     default: lost("a call that nobody knows");
@@ -260,9 +428,20 @@ uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
     return value;
 }
 
+/** The machine as the firmware leaves it to the fixture. */
+static void anew(uint32_t processors, void *fiber)
+{
+    memset(&mc, 0, sizeof mc);
+    mc.cpus = processors;
+    mc.cpu[0].fiber = fiber;
+    mc.cpu[0].cr3 = (uint64_t)root;
+    root[TrRegisters] = 0;
+    mc.nv.command = processors == 1 ? 3 : 7; /* the firmware can have left it without bus mastering, and enabled */
+    mc.nv.config = mc.nv.ready = 1;
+}
 int main(void)
 {
-    static const char *const parts[] = {"NONE:", "WATCH:", "LAYERS:", "ALIAS:", "OUTSIDE:", "SELF:", "LATER:", "SHUT:", "OFF:",
+    static const char *const parts[] = {"NONE:", "WATCH:", "LAYERS:", "ALIAS:", "OUTSIDE:", "SELF:", "LATER:", "SHUT:", "DEVICE:", "OFF:",
                                         "FULL:KEEP=0000000000000001:", "FULL:KEEP=0000000000000002:",
                                         "HOT:OVER=0000000000000005:", /* BUSY: a fault takes 1 ms here */
                                         "END:OVER=0000000000000002", "AFTER:"};
@@ -277,10 +456,7 @@ int main(void)
     for (unsigned n = 0; n < sizeof machines / sizeof machines[0]; ++n) {
         const IpFixtureSmp with = {.start_page = Start, .memory = (uint64_t)memory, .memory_bytes = sizeof memory,
                                    .ids = ids, .cpus = machines[n]};
-        memset(&mc, 0, sizeof mc);
-        mc.cpus = machines[n];
-        mc.cpu[0].fiber = first;
-        mc.cpu[0].cr3 = (uint64_t)root;
+        anew(machines[n], first);
         ip_fixture_track(&with, send);
         const char *line = mc.log;
         for (unsigned i = 0; i < sizeof parts / sizeof parts[0]; ++i) {
@@ -288,11 +464,20 @@ int main(void)
             line = strchr(line, '\n') + 1;
         }
         if (*line) lost("more lines than parts");
+        if (mc.nv.commands != 1 + 3 * mc.cpus || mc.nv.config & 1 || mc.nv.ready || mc.nv.command & 4) lost("NVMe: not left as it should be");
         /* The first layer of LATER was written while its page was open, or the part shows less than it says. */
         const char *inside = strstr(mc.log, ":INSIDE=");
         if (!inside || strtoull(inside + 8, 0, 16) != mc.cpus) lost("LATER has no layer from an opening");
         for (uint32_t i = 1; i < mc.cpus; ++i) DeleteFiber(mc.cpu[i].fiber);
     }
+    const IpFixtureSmp alone = {.start_page = Start, .memory = (uint64_t)memory, .memory_bytes = sizeof memory, .ids = ids, .cpus = 1};
+    anew(1, first);
+    mc.blind = 1;
+    if (!setjmp(stopped)) {
+        ip_fixture_track(&alone, send);
+        lost("without the comparison all is as with it");
+    }
+    if (strcmp(stop_name, "WRITE MISSED") || !strstr(mc.log, "IP:TRACK:FAIL:PART=DEVICE:")) lost(stop_name);
     puts("ip_fixture_track_run: each part finds the pages that it needs, on 1, 4 and 8 processors");
     return 0;
 }

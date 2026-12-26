@@ -295,6 +295,8 @@ static void check_list(void)
     copy(CoTopBare, 0, CoListEnd);
     const uint64_t records = TOLD(records);
     if (TOLD(end) != IpCopyDone || TOLD(next) || records != co_number(CoListEnd) - 1) fail(0, "COPY LIST", records, co_number(CoListEnd) - 1);
+    const uint64_t pages = TOLD(kept) + TOLD(zero);
+    if (TOLD(compared) != pages) fail(0, "COPY LIST", TOLD(compared), pages); /* each has to be read twice */
     for (unsigned w = 0; w < CoWants; ++w) for (unsigned i = 0; i < co_records(&co_want[w]); ++i) {
         const unsigned at = co_want[w].at + i;
         ++n;
@@ -306,7 +308,8 @@ static void check_list(void)
     same_page(co_number(CoAtFarNext - 1), co_frame(&where, CoData));
     same_page(co_number(CoAtLarge + 1), where.large + 0x1000);
     field("IP:COPY:LIST:RECORDS=", records); field(":KEPT=", TOLD(kept)); field(":ZERO=", TOLD(zero));
-    field(":ABSENT=", TOLD(absent)); field(":REFUSED=", TOLD(refused)); ip_say("\r\n");
+    field(":ABSENT=", TOLD(absent)); field(":REFUSED=", TOLD(refused)); field(":COMPARED=", TOLD(compared));
+    field(":CHANGING=", TOLD(changing)); ip_say("\r\n");
 }
 
 /** Copy frames. @return how many are in the store. */

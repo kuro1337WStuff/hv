@@ -465,7 +465,9 @@ rem machine, prints and returns: build\hv-inplace-look.iso (HV_IP_LOOK=1).
 rem With net it is ip_net_echo.c: no hypervisor, only the driver of the network
 rem port, which answers ARP and UDP for a time: build\hv-inplace-net.iso. With
 rem net-in-use nobody asks the firmware's driver to go (HV_IP_NET=2), with
-rem net-spoilt now and then an echo has a wrong byte (HV_IP_NET=3).
+rem net-spoilt now and then an echo has a wrong byte (HV_IP_NET=3). aq-look is
+rem the same program for a Marvell AQtion port (HV_IP_NET=4): it reads and prints,
+rem and takes the port only behind a key: build\hv-inplace-aq-look.iso.
 rem With guest-alone it is the guest for all processors (ip_fixture_smp.c) without
 rem a hypervisor, started by ip_guest_alone.c: build\hv-inplace-guest-alone.iso.
 rem guest-alone-no-start, guest-alone-no-message, guest-alone-old-page,
@@ -510,8 +512,8 @@ rem with a second nested root: ip_fixture_view.c, HV_IP_VIEW. view-open,
 rem view-no-flush, view-kept and view-old are its negatives.
 rem track is a fixture on its own medium whose watched process unpacks three
 rem layers, each of which has to be copied before it runs: ip_fixture_track.c,
-rem HV_IP_TRACK. track-one-root, track-no-open and track-no-flush are its
-rem negatives.
+rem HV_IP_TRACK. track-one-root, track-no-open, track-no-flush and
+rem track-no-compare are its negatives.
 rem copy is a fixture on its own medium whose processors keep pages of a process
 rem equal while it is copied: ip_fixture_copy.c, HV_IP_COPY. copy-open and
 rem copy-held are its negatives; the last one needs two processors.
@@ -589,6 +591,7 @@ if /i "%~2"=="look" (
 if /i "%~2"=="net" set "IP_NET=1"
 if /i "%~2"=="net-in-use" set "IP_NET=2"
 if /i "%~2"=="net-spoilt" set "IP_NET=3"
+if /i "%~2"=="aq-look" set "IP_NET=4"
 if defined IP_NET (
   set "EFI=IPNET%IP_NET%"
   set "ISO=hv-inplace-%~2"
@@ -747,6 +750,7 @@ if /i "%~2"=="track" set "TRACK=1"
 if /i "%~2"=="track-one-root" set "TRACK=2"
 if /i "%~2"=="track-no-open" set "TRACK=3"
 if /i "%~2"=="track-no-flush" set "TRACK=4"
+if /i "%~2"=="track-no-compare" set "TRACK=5"
 if defined TRACK (
   set "IP_FAULT=0"
   set "IP_TAG=T%TRACK%"

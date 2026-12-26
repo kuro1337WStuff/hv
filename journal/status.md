@@ -56,7 +56,7 @@
 
 **[Trial 570 · No device writes into the hypervisor](trials/570.md).** The hypervisor takes the machine's IOMMU, and a disk controller can no longer reach its memory. On the bench only, with an emulated unit and without an operating system.
 
-**[Trial 565 · Code that the disk writes, tracked in Windows](trials/565.md).** The tracking did what was declared in each boot in which the course ran, but a hang of Windows' ssh service above the hypervisor stopped two of four. Its cause is open.
+**[Trial 569 · Code that the disk writes into a program, tracked in Windows](trials/569.md).** Unpacked code is caught also when the disk writes it past every processor. Two earlier courses, [562](trials/562.md) and [565](trials/565.md), were stopped by a defect of Windows' ssh service that needs no hypervisor.
 
 **[Trial 559 · Code that a device writes into a page that has run](trials/559.md).** Written-then-executed code is caught also when the disk writes it, and not a processor. In the fixture; the declared course under Windows follows.
 

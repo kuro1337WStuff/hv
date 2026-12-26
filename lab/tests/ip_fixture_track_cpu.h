@@ -53,7 +53,11 @@ static uint64_t tr_run(uint64_t top, uint64_t rip)
         else if (!memcmp(p, "\x48\x8b\x93", 3)) { rdx = *word(disp); rip = next3; }
         else if (!memcmp(p, "\x48\x89\x17", 3)) { uint8_t *d = mem(top, rdi, TrWrites, rip); if (!d) return 0; memcpy(d, &rdx, 8); rip += 3; }
         else if (p[0] == 0xff && p[1] == 0xd7) { if (!sp) return 0; stack[--sp] = rip + 2; rip = rdi; }
-        else if (p[0] == 0xb8) { rax = get(p + 1, 4); rip += 5; }
+        else if (p[0] == 0xb8) { /* its operand can be in the next page, which whoever includes this has behind this one */
+            if ((rip & 0xfff) > 0xffb && !mem(top, (rip | 0xfff) + 1, TrFetches, rip)) return 0;
+            rax = get(p + 1, 4);
+            rip += 5;
+        }
         else if (p[0] == 0xc3) { if (sp == 8) return 0; rip = stack[sp++]; }
         else if (!memcmp(p, "\x48\x01\x83", 3)) { *word(disp) += rax; rip = next3; }
         else if (!memcmp(p, "\x48\x81\xc2", 3)) { rdx += disp; rip = next3; }

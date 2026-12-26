@@ -138,6 +138,44 @@ static int check_programs(void)
     CHECK(full[0] == tr_return(1) && full[511 * 512] == tr_return(512));
     *word(at.count) = 128; *word(at.code) = tr_return(513); *word(at.sum) = 0;
     CHECK(run(top(0), tr_linear(0, TrFill)) && *word(at.sum) == 128 * (513 + 640) / 2 && full[127 * 512] == tr_return(640));
+
+    /* Whatever the device writes over the first four bytes runs, and nothing else of the page changes the program. */
+    static const uint8_t brought[] = {TrLead, TrBrought};
+    static const uint32_t operands[] = {0, 0xffffffff, 0x00c3f4cd};
+    for (unsigned i = 0; i < sizeof operands / sizeof operands[0]; ++i) {
+        tr_lead(page(0, 2, TrLead), &at);
+        tr_brought(page(0, 2, TrBrought), ~operands[i], 2, &at);
+        memcpy(page(0, 2, TrBrought), &operands[i], 4);
+        *word(at.passes) = *word(at.mark) = *word(at.sum) = 0;
+        CHECK(run(top(0), tr_linear(2, TrLead)) && path(2, brought, 2));
+        CHECK(*word(at.passes) == 1 && *word(at.mark) == TrBroughtRan && *word(at.sum) == operands[i]);
+    }
+    return 0;
+}
+
+static int check_devices(void)
+{
+    const uint64_t frame = 0x7000, top_table = 0x5000;
+    const IpTrackRecord ran = {.number = 1, .tsc = 900, .process = top_table, .linear = tr_linear(2, TrBrought), .frame = frame,
+                               .rip = tr_linear(2, TrLead) + 0xfff, .efer = 0x500, .cs = 0x29b, .copy = 9, .why = IpTrackFirst,
+                               .stored = IpTrackKept, .cpl = 3};
+    const IpTrackRecord wrote = {.number = 2, .tsc = 900, .since = 800, .process = top_table, .linear = tr_linear(2, TrBrought),
+                                 .frame = frame, .copy = 10, .why = IpTrackDevice, .stored = IpTrackKept, .cpl = 3};
+    uint64_t copies[2] = {0};
+    IpTrackRecord r = ran;
+    CHECK(!tr_device(&r, &tr_devices[0], 2, frame, top_table, copies) && copies[0] == 9);
+    r = wrote;
+    CHECK(!tr_device(&r, &tr_devices[1], 2, frame, top_table, copies) && copies[1] == 10);
+    r.stored = IpTrackKnown;
+    CHECK(!tr_device(&r, &tr_devices[TrDevicesEnd - 1], 2, frame, top_table, copies));
+    r.copy = 9; /* the content that the device has replaced */
+    CHECK(is(tr_device(&r, &tr_devices[TrDevicesEnd - 1], 2, frame, top_table, copies), "TRACK RECORD"));
+#define WRONG(from, n, field, value) do { r = from; r.field = value; \
+        CHECK(is(tr_device(&r, &tr_devices[n], 2, frame, top_table, copies), "TRACK RECORD")); } while (0)
+    WRONG(wrote, 1, rip, ran.rip); WRONG(wrote, 1, since, 0); WRONG(wrote, 1, since, 901); WRONG(wrote, 1, why, IpTrackAgain);
+    WRONG(wrote, 1, cs, 0x29b); WRONG(wrote, 1, efer, 0x500); WRONG(wrote, 1, linear, 0); WRONG(wrote, 1, process, 0x6000);
+    WRONG(ran, 0, since, 800); WRONG(ran, 0, rip, tr_linear(2, TrBrought)); WRONG(ran, 0, cs, 0x9b); WRONG(ran, 0, why, IpTrackDevice);
+#undef WRONG
     return 0;
 }
 
@@ -245,7 +283,7 @@ static int check_full(void)
 
 int main(void)
 {
-    if (check_packer() || check_programs() || check_records() || check_verdicts() || check_full()) return 1;
+    if (check_packer() || check_programs() || check_devices() || check_records() || check_verdicts() || check_full()) return 1;
     puts("ip_fixture_track: the packer unpacks, and each verdict has its name");
     return 0;
 }
