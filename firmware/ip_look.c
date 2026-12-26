@@ -67,7 +67,9 @@
  * there are its units, memory ranges and aliases, a bounded number of each, and TABLE counts them all;
  * PARSER is the answer of the hypervisor's own parser, which is stricter. HV:LOOK:PCI:ACS has ACS and ATS
  * of the port and of each bridge above it. HV:LOOK:WOULD:IOMMU is OK or the first reason why the
- * hypervisor could not take the unit as it is. No loader asks that yet, so it changes neither GO nor LINK.
+ * hypervisor could not take the unit as it is, or not hide it (ask_unit() of ip_ask.h, ip_ivrs.h). Only an image with
+ * HV_IP_IOMMU asks that, so it changes neither GO nor LINK. Such an image also refuses with CF8 TRAPS, of which GO
+ * says nothing on a machine without a serial card.
  *
  * Left out, because it would be a write or no manual at hand describes it for every machine: the size
  * of an expansion ROM by its register; the processor's internal registers behind 60h and 64h; PM1
@@ -95,6 +97,7 @@
 #include "ip_clock.h"
 #include "ip_firmware.h"
 #include "ip_iommu_ask.h"
+#include "ip_ivrs.h"
 #include "ip_log.h"
 #include "ip_log_card.h"
 #include "ip_log_pci.h"
@@ -850,11 +853,14 @@ static void look_iommu(void)
 }
 static uint64_t own_at, own_bytes; /* the memory that the loader would ask for, from look_would(); 0: none */
 /** Could the hypervisor take the unit as it is? First with the whole piece of memory that the loader would ask for,
- * then what the loader asks besides (ip_iommu_ask.h). Its ranges are not known here: that IVRS names no memory in
- * them is answered by the first question. @param p its own port, NULL for none. */
-static void would_iommu(const NetPort *p)
+ * then what the loader asks besides (ip_iommu_ask.h), and whether the unit could be hidden. Its ranges are not known
+ * here: that IVRS names no memory in them is answered by the first question. @param p its own port, NULL for none. */
+static void would_iommu(const NetPort *p, const StockMemoryView *view)
 {
     static IpIommuDemand demand; /* no ranges; what is written there nobody reads */
+    static IpPciHide hide;       /* the unit alone: what else is hidden changes no answer but PCI MCFG BUS */
+    IvrsMemory tables = {&memory_map, *view};
+    IpAcpiLists lists;
     IpIommuAsked q;
     const char *unread = cf8_stop();
     if (unread) { said("HV:LOOK:WOULD:IOMMU=", unread); return; }
@@ -871,6 +877,8 @@ static void would_iommu(const NetPort *p)
     q.own_bytes = own_bytes;
     IpIommuAnswer a = ip_iommu_would(&q);
     if (!a.why) a = ip_iommu_ask(&q, &unit[0].more, &demand);
+    if (!a.why) a.why = ask_unit(view, rsdp, &memory_map, unit[0].at >> 8, &hide);
+    if (!a.why) a.why = ivrs_ask(&tables, rsdp, &lists);
     text("HV:LOOK:WOULD:IOMMU="); text(a.why ? a.why : "OK");
     if (p) field(":PORT=", p->f->at);
     if (a.name) { text(":"); text(a.name); field("=", a.value); }
@@ -1476,6 +1484,7 @@ static void look_link(void)
     static IpPciHide config; /* only for ip_pci_mcfg(): no device, so the first entry of segment 0 */
     uint64_t value = 0;
     const char *unread = cf8_stop();
+    const StockMemoryView view = view_of(&memory);
     if (unread) said("HV:LOOK:LINK:PORTS=NOT READ:", unread);
     else {
         small("HV:LOOK:LINK:PORTS=", nets); small(":1D6A=", nets_1d6a);
@@ -1491,11 +1500,11 @@ static void look_link(void)
         if (wanted) look_port("HV:LOOK:LINK:1D6A:", p);
         if (!wanted && (nets_1d6a || i)) continue;
         look_admit(p, !wanted);
-        would_iommu(p);
+        would_iommu(p, &view);
     }
     if (!nets) {
         said("HV:LOOK:WOULD:LINK=", unread ? unread : "NO NETWORK CONTROLLER");
-        would_iommu(0);
+        would_iommu(0, &view);
     }
     text("HV:LOOK:LINK:IOMMU:IVRS="); text(ivrs_stop ? ivrs_stop : "OK");
     if (unread) text(":UNITS=NOT READ");

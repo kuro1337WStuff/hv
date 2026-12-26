@@ -445,10 +445,12 @@ static const struct { const char *code, *what; } stays[] = {
      "    said(\"HV:LOOK:WOULD:LINK:NOT ASKED=\", \"GAP,TABLES,WINDOWS,TWO DEVICES,IN USE,NET,IOMMU\");\n}",
      "each answer about `link` is the one that was given, and what was not asked stands below"},
     {"    IpIommuAnswer a = ip_iommu_would(&q);\n    if (!a.why) a = ip_iommu_ask(&q, &unit[0].more, &demand);\n"
+     "    if (!a.why) a.why = ask_unit(view, rsdp, &memory_map, unit[0].at >> 8, &hide);\n"
+     "    if (!a.why) a.why = ivrs_ask(&tables, rsdp, &lists);\n"
      "    text(\"HV:LOOK:WOULD:IOMMU=\"); text(a.why ? a.why : \"OK\");\n",
      "OK about the IOMMU stands only where nothing refused, also not what the loader asks besides"},
-    {"        look_admit(p, !wanted);\n        would_iommu(p);\n    }\n    if (!nets) {\n", "the IOMMU is asked about for each port that is"},
-    {"        would_iommu(0);\n    }\n", "and without any port too"},
+    {"        look_admit(p, !wanted);\n        would_iommu(p, &view);\n    }\n    if (!nets) {\n", "the IOMMU is asked about for each port that is"},
+    {"        would_iommu(0, &view);\n    }\n", "and without any port too"},
     {"    q.units = units;\n    q.id = unit[0].at >> 8;\n    q.block = unit[0].block;\n    q.head = unit[0].more.head;\n"
      "    q.registers = &unit[0].registers;\n    q.port = p ? p->f->at >> 8 : IP_IOMMU_NO_PORT;\n    q.ivrs = ivrs_stop;\n"
      "    q.table = ivrs;\n    q.len = ivrs_bytes;\n    q.own = own_at;\n    q.own_bytes = own_bytes;\n"
@@ -560,9 +562,11 @@ static void check_never(void)
     }
     /* All that can be asked is asked before memory is taken, which a refusal may not undo whole. */
     static const char *const asks[] = {"why = ask_hide(", "why = ask_state(", "why = look_steady(", "why = volumes_ask(", "why = ask_processors(",
-                                       "why = unit_ask(", "why = unit_room("};
+                                       "why = unit_ask(", "why = unit_room(", "why = ask_unit(", "why = ivrs_ask("};
     const char *loader = source("firmware/ip_loader.c", 1);
     for (unsigned i = 0; i < sizeof asks / sizeof asks[0]; ++i) CHECK(before(loader, asks[i], "AllocatePages("));
+    /* Behind every driver that the loader has the firmware start, for each can install the table anew. */
+    CHECK(before(loader, "    (void)connect_all();\n", "why = ivrs_out(") && before(loader, "why = ivrs_out(", "bs->StartImage("));
     /* The look program names the reason that the loader would meet first. */
     const char *look = source("firmware/ip_look.c", 1);
     CHECK(before(look, "why = ask_hide(", "would_state();") && before(look, "would_state();", "look_steady()") &&
@@ -577,8 +581,8 @@ static void check_never(void)
     check_ask();
     /* The headers it takes code from: inline functions there write no register either. */
     static const char *const headers[] = {
-        "firmware/amd_vi_ivrs.h", "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_alike.h", "firmware/ip_ask.h", "firmware/ip_clock.h",
-        "firmware/ip_firmware.h", "firmware/ip_iommu_ask.h", "firmware/ip_iommu_map.h", "firmware/ip_iommu_walk.h",
+        "firmware/amd_vi_ivrs.h", "firmware/ip_acpi.h", "firmware/ip_acpi_without.h", "firmware/ip_admit.h", "firmware/ip_alike.h", "firmware/ip_ask.h", "firmware/ip_clock.h",
+        "firmware/ip_firmware.h", "firmware/ip_iommu_ask.h", "firmware/ip_iommu_map.h", "firmware/ip_iommu_walk.h", "firmware/ip_ivrs.h",
         "firmware/ip_log_pci.h", "firmware/ip_look_boot.h", "firmware/ip_look_iommu.h", "firmware/ip_look_link.h",
         "firmware/ip_look_net.h", "firmware/ip_look_page.h", "firmware/ip_look_shut.h", "firmware/ip_look_smbios.h", "firmware/ip_map.h",
         "firmware/ip_msr.h", "firmware/ip_same.h", "firmware/ip_shut.h", "firmware/ip_shut_ask.h", "firmware/ip_shut_moves.h",
