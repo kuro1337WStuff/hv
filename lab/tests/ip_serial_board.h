@@ -96,9 +96,14 @@ static const char *ip_watch(IpCpu *c, const uint64_t *top, IpViewOver over)
     return 0;
 }
 static const char *ip_track_order(IpCpu *c, uint64_t keep) { (void)c; (void)keep; shut(); return 0; }
+static struct { IpTrapOrder what; uint64_t first; unsigned cpl; uint64_t most; } trapped; /* the last one that was asked for */
 static const char *ip_trap_order(IpCpu *c, IpTrapOrder what, uint64_t first, unsigned cpl, uint64_t most, uint64_t answer[2])
 {
-    (void)c; (void)what; (void)first; (void)cpl; (void)most; (void)answer;
+    (void)c; (void)answer;
+    trapped.what = what;
+    trapped.first = first;
+    trapped.cpl = cpl;
+    trapped.most = most;
     shut();
     return 0;
 }

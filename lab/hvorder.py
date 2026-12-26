@@ -123,8 +123,14 @@ standard input, one in a line, and the session is kept until its end.
                                Each has a record too, one of the N, marked `silent`. The program can have a
                                breakpoint of its own there, which hides this one, or the page was not present
                                and that system has brought it: the hypervisor does not know which. They end with
-                               the tracking. A page that a processor comes to 50,000 times in a second is paused,
-                               which `traps` says and `records` does not; `again SITE` sets its sites again.
+                               the tracking. When a processor has made 50,000 visits and hits in a second, in all
+                               pages with sites together, the page that it is in at that moment is paused. So is
+                               one from which the program goes on in the first page of physical memory. `traps`
+                               says so and `records` does not; `again SITE` sets its sites again, and until then
+                               another `trap` in that page is refused as TRAP PAUSED.
+                               `registers` shows lstar= and cstar=, where a SYSCALL enters from 64-bit code and
+                               from compatibility mode: with CPL 0 a site there hits at those of the watched
+                               process. In its records rcx is the return address and r11 the flags.
                                No hit, and only the visit is counted: at an instruction that the program comes
                                to inside the page behind a MOV SS or POP SS, or by an IRET that sets RF. Not
                                even a visit: in a frame that ran through another address first and was mapped
@@ -583,7 +589,7 @@ class Session:
 # ---- answers ----
 # Bytes of a body: so many, and then any number of pieces of the second size.
 FORMS = {HELLO: (48, 0), RESUME: (48, 0), BYE: (0, 0), STATE: (72, 0), PROCESSORS: (0, 24), PROCESSES: (8, 32),
-         REGISTERS: (392, 0), ARM: (16, 0), DISARM: (16, 0), AGAIN: (16, 0), SITE: (40, 48), RECORD: (16, 208),
+         REGISTERS: (408, 0), ARM: (16, 0), DISARM: (16, 0), AGAIN: (16, 0), SITE: (40, 48), RECORD: (16, 208),
          WATCH: (8, 0), UNWATCH: (8, 0), WATCHING: (40, 72), TRACK: (8, 0), UNTRACK: (8, 0), TRACKING: (48 + 8 * len(SEEN), 0),
          CAUGHT: (8, 136), COPY: (PAGE, 0), OPENED: (8, 104), PART: (8 * len(TOLD), 0), FRAMES: (8 * len(TOLD), 0),
          PART_NOW: (8 * len(TOLD), 0), PART_LIST: (0, 40), PART_PAGE: (PAGE, 0), TRAP: (16, 0), UNTRAP: (16, 0),
@@ -682,9 +688,10 @@ def trapped(body):
 
 
 def trap_line(t):
-    return (f'trap site={t.number} id={t.id} address={t.address:#x} frame={f"{t.frame:#x}" if t.frame else "none so far"} cpl={t.cpl} '
+    return (f'trap site={t.number} id={t.id} address={t.address:#x} frame={f"{t.frame:#x}" if t.frame else "none"} cpl={t.cpl} '
             f'hits={t.hits} interrupted={t.interrupted} records={t.made} of {t.most} visits={t.visits} resumed={t.resumed} '
-            f'waits={t.waits} silent={t.silent}' + (' paused' if t.hot else '') + (f': {BEHIND}' if t.silent else ''))
+            f'waits={t.waits} silent={t.silent}' + (' paused' if t.hot else '' if t.frame else ' waits until its page runs') +
+            (f': {BEHIND}' if t.silent else ''))
 
 
 Page = collections.namedtuple('Page', 'linear frame entry pages copy what rights shift changing')
@@ -806,7 +813,7 @@ def show(kind, body, address=0, since=None, hz=None, window=1):
         for i, name in enumerate(SEGMENTS):
             low, base = w[28 + 2 * i:30 + 2 * i]
             yield f'{name} selector={low & 0xffff:04x} attributes={low >> 16 & 0xffff:04x} limit={low >> 32:08x} base={base:016x}'
-        yield f'kernelgsbase={w[48]:016x}'
+        yield f'kernelgsbase={w[48]:016x} lstar={w[49]:016x} cstar={w[50]:016x}'
     elif kind == PROCESSES:
         for process, first, last, times, _ in sorted(processes(body), key=lambda p: -p[4]):
             yield f'process {process:#x} first={first:#x} last={last:#x} times={times}'

@@ -38,10 +38,12 @@
  * many exits. */
 #define IP_SERIAL_LOOK UINT64_C(10000)
 
-/** What a processor has in its registers, 49 words: exit code; the guest's TSC now; privilege level;
+/** What a processor has in its registers, 51 words: exit code; the guest's TSC now; privilege level;
  * the sixteen general registers by their numbers; RIP; RFLAGS; CR0; CR2; CR3; CR4; EFER; DR6; DR7; for
  * ES, CS, SS, DS, FS, GS, GDTR, LDTR, IDTR and TR two words each, selector, attributes and limit as they
- * are in the VMCB (pp. 1247-1248), then the base; KernelGsBase (p. 1249).
+ * are in the VMCB (pp. 1247-1248), then the base; KernelGsBase, LSTAR and CSTAR (p. 1249), as VMSAVE has
+ * stored them at the exit (p. 990). A SYSCALL enters at LSTAR from 64-bit code and at CSTAR from compatibility
+ * mode (p. 639), so a page trap at CPL 0 there sees those of the watched process.
  *
  * The processor is outside the guest. If it was there already, and not for a kick (61h), it may be in
  * the middle of its exit: then a register can have a result while RIP is still at the instruction. */
@@ -63,6 +65,8 @@ static void ip_serial_registers(IpSerialAnswer *a, const IpCpu *of)
         ip_answer_word(a, ip_vmcb64(v, at + 8));
     }
     ip_answer_word(a, ip_vmcb64(v, 0x620));
+    ip_answer_word(a, ip_vmcb64(v, 0x608));
+    ip_answer_word(a, ip_vmcb64(v, 0x610));
 }
 
 /** A processor that is outside the guest: note its process, if it was at CPL 3. */

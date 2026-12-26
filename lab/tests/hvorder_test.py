@@ -113,6 +113,8 @@ class Board:
             return struct.pack('<9Q', self.on, len(self.done), 0, 9, 10, 11, 12, 13, 14)
         if kind == h.PROCESSES:
             return struct.pack('<Q', 0) + struct.pack('<QQQII', 0x5000, 0x10, 0x20, 3, 1) + struct.pack('<QQQII', PROCESS, BASE + 0x1090, BASE + 0x1005, 9, 2)
+        if kind == h.REGISTERS:
+            return struct.pack('<51Q', *range(51))
         if kind == h.MEMORY:
             process, address, size = words
             if process != PROCESS:
@@ -403,18 +405,25 @@ class HvOrderTest(unittest.TestCase):
 
     def test_traps(self):
         board = Board()
-        board.traps = [trap_told(64, 0x401000), trap_told(69, 0x402010, frame=0, hot=1, silent=2)]
+        board.traps = [trap_told(64, 0x401000), trap_told(69, 0x402010, frame=0, hot=1, silent=2), trap_told(72, 0x403000, frame=0)]
         code, out = self.main(board, 'trap --records 3 0x401000', 'trap 0x402010 0', 'traps', 'again 69', 'untrap 64')
         self.assertEqual(code, 0)
         orders = [order for order in board.done if order[0] in (h.TRAP, h.UNTRAP, h.TRAP_AGAIN, h.TRAPS, h.AGAIN)]
         self.assertEqual(orders, [(h.TRAP, 0x401000, 3, 3), (h.TRAP, 0x402010, 0, h.TRAP_RECORDS), (h.TRAPS, 0), (h.TRAPS, 1),
-                                  (h.TRAP_AGAIN, 69), (h.UNTRAP, 64)])
-        for line in ('trap site=64 id=8', 'trap again site=69 id=8', 'untrap site=64 id=8', 'traps on sites=2',
+                                  (h.TRAPS, 2), (h.TRAP_AGAIN, 69), (h.UNTRAP, 64)])
+        for line in ('trap site=64 id=8', 'trap again site=69 id=8', 'untrap site=64 id=8', 'traps on sites=3',
                      'trap site=64 id=7 address=0x401000 frame=0x7000 cpl=3 hits=5 interrupted=1 records=2 of 16 visits=9 resumed=4 '
                      'waits=0 silent=0',
-                     'trap site=69 id=7 address=0x402010 frame=none so far cpl=3 hits=5 interrupted=1 records=2 of 16 visits=9 resumed=4 '
-                     'waits=0 silent=2 paused: it ran without a hit, behind a breakpoint of the program itself or a page fault there'):
+                     'trap site=69 id=7 address=0x402010 frame=none cpl=3 hits=5 interrupted=1 records=2 of 16 visits=9 resumed=4 '
+                     'waits=0 silent=2 paused: it ran without a hit, behind a breakpoint of the program itself or a page fault there',
+                     'trap site=72 id=7 address=0x403000 frame=none cpl=3 hits=5 interrupted=1 records=2 of 16 visits=9 resumed=4 '
+                     'waits=0 silent=0 waits until its page runs'):
             self.assertIn(line, out)
+
+    def test_registers(self):
+        code, out = self.main(Board(), 'registers 1')
+        self.assertEqual(code, 0)
+        self.assertIn('kernelgsbase=0000000000000030 lstar=0000000000000031 cstar=0000000000000032', out)
 
     def test_traps_that_have_ended(self):
         board = Board()
@@ -1352,6 +1361,7 @@ class HvOrderTest(unittest.TestCase):
         for short, command, length in ((h.HELLO, 'state', 0), (h.STATE, 'state', 0), (h.ARM, 'arm 1 2', 0), (h.SITE, 'site 0', 0),
                                        (h.RECORD, 'records', 0), (h.WATCH, 'watch 1', 0), (h.WATCHING, 'watching', 0),
                                        (h.WATCHING, 'watching', 48),  # cut in the middle of a processor
+                                       (h.REGISTERS, 'registers 0', 392),  # without lstar and cstar
                                        (h.TRACK, 'track', 0), (h.TRACKING, 'tracking', 200), (h.OPENED, 'tracking', 90),
                                        (h.CAUGHT, 'caught', 100), (h.TRAP, 'trap 0x401000', 0), (h.TRAP_AGAIN, 'again 64', 8),
                                        (h.UNTRAP, 'untrap 64', 8), (h.TRAPS, 'traps', 0),
