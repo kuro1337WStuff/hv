@@ -60,8 +60,8 @@
  *                pages that are written and then run are copied from here on, or no longer: ip_tracking.h
  *   HV:IP:TRAP:ARM, HV:IP:TRAP:DISARM, HV:IP:TRAP:AGAIN, HV:IP:TRAP:PAUSED
  *                an order has armed a site of a page trap, taken one down, or set those of a paused page
- *                again; a processor came to a page too often, or a hit there made no progress, and WHY says
- *                which: ip_trapping.h
+ *                again; or the hypervisor has paused a page, and WHY says for what: a processor came to its
+ *                pages with sites too often, a hit made no progress, or frame 0 ran: ip_trapping.h
  *   HV:IP:SESSION:ON, HV:IP:SESSION:OFF=<why>
  *                the PC has begun a session by the serial port (ip_order.h), and it is over. The
  *                number is that of the knock; the first 32, then each power of two. OFF alone:
