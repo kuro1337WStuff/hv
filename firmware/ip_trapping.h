@@ -9,7 +9,9 @@
  * The time of a visit counts as that of any other fault of the tracking does: ip_track_spent(). So visits that
  * hold the lock for five seconds in all, within one or two of its windows, end the tracking as BUSY, and the traps
  * with it. ip_trap_many() is meant to come before that. It counts what a processor does in all pages with sites
- * together, and the page that the processor is in at the last of these visits is paused.
+ * together, and the page that the processor is in at the last of these visits is paused. It does not count the fetch
+ * that says by which address a frame runs (ip_trap_asked()), and that one takes every processor out. So a system
+ * that keeps changing the frame behind the address of a trap can end the tracking before the page is paused.
  *
  * Nothing that the guest does ends in a stop here. Its lines:
  *
