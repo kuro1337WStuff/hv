@@ -30,6 +30,8 @@
  * "ORDERS NOT LISTENED" (none where there have to be some), "ORDERS NO ANSWER", "ORDERS ANSWER"
  * (another one than there should be), "ORDERS REFUSED", "ORDERS MEMORY" (other bytes, or a page table
  * was written), "ORDERS REGISTERS", "ORDERS PROCESSES", "ORDERS SITE", "ORDERS RECORD", "ORDERS PAUSE",
+ * "ORDERS OUTSIDE" (the longest stretch of a processor outside the guest is missing, longer than it can have
+ * been, of another exit, or not begun anew by the question before),
  * "ORDERS WATCH" (its state, its sites or its end are not what ip_order.h says),
  * "ORDERS TRACK" (a run of the second process has no record or another one, or its copy other bytes),
  * "ORDERS COPY" (a copy of its memory has other numbers, another list or other bytes),

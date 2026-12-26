@@ -18,6 +18,13 @@ Each COMMAND is one argument, "arm calls.exe!target" for example. Without any th
 standard input, one in a line, and the session is kept until its end.
 
     state | processors | processes | registers CPU
+                               `processors` has for each the longest time outside that machine's system since
+                               the last `processors`, in one piece: out=, in which nothing of that system ran
+                               there, and held=, the longest part of it that held back NMI, INIT and SMI too.
+                               Behind each is the code of the exit (AMD APM vol. 2, Table C-1). A stop of that
+                               system that is longer than out= was not made by one exit; many short ones in a
+                               row show in exits= only. The time that this question itself takes is in the
+                               next answer
     physical ADDRESS BYTES | memory PROCESS ADDRESS BYTES
     find FILE [SECONDS]        the process that executes this program; looks again until it is met.
                                Of several it takes the one met last, and names the others
@@ -175,7 +182,7 @@ REFUSED = 0xFF
 KEEP, SILENCE = 1, 2  # of Bye
 VIEW = 0x100  # beside the privilege level of a site
 KEEP_FIRST, KEEP_LAST = 1, 2  # of Track
-VERSION, PAGE = 6, 0x1000
+VERSION, PAGE = 8, 0x1000
 LONGEST = 8 * (PAGE + 8) // 6  # six-bit values of the longest answer: a page of memory
 NAMES = {HELLO: 'hello', BYE: 'bye', STATE: 'state', PROCESSORS: 'processors', REGISTERS: 'registers', PHYSICAL: 'physical',
          MEMORY: 'memory', PROCESSES: 'processes', RESUME: 'resume', ARM: 'arm', DISARM: 'disarm', AGAIN: 'again', SITE: 'site', RECORD: 'record',
@@ -554,7 +561,7 @@ class Session:
 
 # ---- answers ----
 # Bytes of a body: so many, and then any number of pieces of the second size.
-FORMS = {HELLO: (48, 0), RESUME: (48, 0), BYE: (0, 0), STATE: (72, 0), PROCESSORS: (0, 24), PROCESSES: (8, 32),
+FORMS = {HELLO: (48, 0), RESUME: (48, 0), BYE: (0, 0), STATE: (72, 0), PROCESSORS: (0, 56), PROCESSES: (8, 32),
          REGISTERS: (392, 0), ARM: (16, 0), DISARM: (16, 0), AGAIN: (16, 0), SITE: (40, 48), RECORD: (16, 208),
          WATCH: (8, 0), UNWATCH: (8, 0), WATCHING: (40, 72), TRACK: (8, 0), UNTRACK: (8, 0), TRACKING: (48 + 8 * len(SEEN), 0),
          CAUGHT: (8, 136), COPY: (PAGE, 0), OPENED: (8, 104), PART: (8 * len(TOLD), 0), FRAMES: (8 * len(TOLD), 0),
@@ -753,8 +760,11 @@ def show(kind, body, address=0, since=None, hz=None, window=1):
     elif kind == STATE:
         yield 'state ' + ' '.join(f'{name}={value}' for name, value in zip(COUNTS + (BYTES if window else PACKETS), w))
     elif kind == PROCESSORS:
-        for i in range(0, len(w), 3):
-            yield f'processor {i // 3} id={w[i]} state={STATES[w[i + 1]] if w[i + 1] < len(STATES) else w[i + 1]} exits={w[i + 2]}'
+        for i in range(0, len(w), 7):
+            ident, state, exits, out, out_exit, held, held_exit = w[i:i + 7]
+            yield (f'processor {i // 7} id={ident} state={STATES[state] if state < len(STATES) else state} exits={exits} ' +
+                   (f'out={time_text(out, hz)} out_exit={out_exit:x} ' if out else 'out=none ') +
+                   (f'held={time_text(held, hz)} held_exit={held_exit:x}' if held else 'held=none'))
     elif kind == REGISTERS:
         yield f'exit={w[0]:x} tsc={w[1]} cpl={w[2]}'
         named = [f'{name}={value:016x}' for name, value in zip(GENERAL + OTHERS, w[3:28])]

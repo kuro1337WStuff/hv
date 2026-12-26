@@ -104,12 +104,14 @@ class Board:
     def _answer(self, kind, words):
         if kind in (h.HELLO, h.RESUME):
             self.on, self.room = True, self.window
-            return struct.pack('<6Q', 6, self.window, 2, 1000, 5000, 77)
+            return struct.pack('<6Q', h.VERSION, self.window, 2, 1000, 5000, 77)
         if kind == h.BYE:
             self.on = False
             return b''
         if kind == h.STATE:
             return struct.pack('<9Q', self.on, len(self.done), 0, 9, 10, 11, 12, 13, 14)
+        if kind == h.PROCESSORS:
+            return struct.pack('<14Q', 0, 3, 77, 306, 0x400, 2, 0x60, 5, 4, 8, 0, 0, 0, 0)
         if kind == h.PROCESSES:
             return struct.pack('<Q', 0) + struct.pack('<QQQII', 0x5000, 0x10, 0x20, 3, 1) + struct.pack('<QQQII', PROCESS, BASE + 0x1090, BASE + 0x1005, 9, 2)
         if kind == h.MEMORY:
@@ -1187,7 +1189,7 @@ class HvOrderTest(unittest.TestCase):
     def test_replay(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, 'raw')
-            hello = h.frame(h.HELLO | 0x80, 1, struct.pack('<6Q', 6, 15, 2, 1000, 5000, 77))
+            hello = h.frame(h.HELLO | 0x80, 1, struct.pack('<6Q', h.VERSION, 15, 2, 1000, 5000, 77))
             hit = h.frame(h.RECORD | 0x80, 2, struct.pack('<2Q', 0, 0) + record())
             for damage, code in ((0, 0), (4, 1)):
                 with open(path, 'wb') as file:
@@ -1197,6 +1199,14 @@ class HvOrderTest(unittest.TestCase):
                 self.assertEqual([line for line in out if line.startswith('HV:')], ['HV:IP:HOST', 'HV:IP:EXITS=1'])
                 self.assertEqual(any('record site=0 id=4 cpu=1' in line for line in out), not code)
                 self.assertEqual('frames damaged=1' in out, bool(code))
+
+    def test_processors(self):
+        code, lines = self.main(Board(), 'processors')
+        self.assertEqual((code, lines[-2:]), (0, [
+            'processor 0 id=0 state=guest exits=77 out=306.000ms out_exit=400 held=2.000ms held_exit=60',
+            'processor 1 id=5 state=leaving exits=8 out=none held=none']))
+        with self.assertRaises(h.Refused):  # three words for each, as versions before had it
+            h.checked(h.PROCESSORS, bytes(24 * 2))
 
     @unittest.skipUnless(os.name == 'nt', 'a named pipe of Windows')
     def test_named_pipe(self):

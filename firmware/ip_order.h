@@ -82,7 +82,7 @@
 
 enum { IpSerialBegin = 0xc0, IpSerialEnd = 0xc1, IpSerialTaken = 0xe0 };
 enum {
-    IpSerialVersion = 6,
+    IpSerialVersion = 8,
     IpSerialWindow = 15,       /**< the 16 bytes of a FIFO, less one: 16 would look like 0 */
     IpSerialWords = 3,         /**< of an order at most */
     IpSerialFrame = 4 + 4,     /**< what a frame has beside its body */
@@ -116,7 +116,10 @@ typedef enum {
                          *   cost; looks at the port without a session; looks left out for another
                          *   processor's line; looks at a port that did not answer; bytes that have
                          *   come; C0h among them */
-    IpSerialProcessors, /**< -: for each: APIC ID; IpSmpState; exits */
+    IpSerialProcessors, /**< -: for each: APIC ID; IpSmpState; exits; then the longest stretch outside the guest
+                         *   and the longest one with GIF = 0 (ip_outside.h), each as ticks of the TSC and the
+                         *   code of its exit, both 0 for none. They are since the last order of this kind,
+                         *   which begins them anew, also for a PC that never gets the answer */
     IpSerialRegisters,  /**< processor: ip_serial_registers() in ip_serial.h */
     IpSerialPhysical,   /**< address, bytes: the bytes, up to the end of the page */
     IpSerialMemory,     /**< process, address, bytes: the same for a linear address */

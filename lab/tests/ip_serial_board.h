@@ -15,6 +15,7 @@
 #include "../../firmware/ip_debug.h"
 #include "../../firmware/ip_mov_store.h"
 #include "../../firmware/ip_order.h"
+#include "../../firmware/ip_outside.h"
 #include "../../firmware/ip_smp.h"
 #include "../../firmware/ip_track.h"
 #include "../../firmware/ip_view.h"
@@ -37,6 +38,7 @@ typedef struct {
     volatile uint8_t sx;
     IpDebugCpu debug;
     IpViewCpu view;
+    IpOutside outside;
 } IpCpu;
 typedef struct {
     IpSmpCpu *smp;
@@ -62,7 +64,7 @@ typedef struct {
 #endif
 } IpHv;
 static IpHv board, *ip_hv = &board;
-static IpCpu one;
+static IpCpu one, other; /* processor 0, which looks, and processor 1 */
 static IpSmpCpu smp[2];
 static IpCopy store;
 static IpTrack track;
@@ -75,7 +77,7 @@ static int map_fails;                /* an INIT for processor 0 has come while i
 #define ip_clock_ticks(clock, units) (units)
 
 static void shut(void) { ticks += slow; stood += slow; }
-static IpCpu *ip_cpu_at(const IpHv *hv, uint32_t index) { (void)hv; (void)index; return &one; }
+static IpCpu *ip_cpu_at(const IpHv *hv, uint32_t index) { (void)hv; return index ? &other : &one; }
 static int ip_map_take(IpCpu *c, int quit) { (void)c; (void)quit; return !map_fails; }
 static void ip_map_close(IpCpu *c) { (void)c; shut(); }
 static void ip_map_give(int changed) { (void)changed; }
@@ -124,6 +126,7 @@ static void board_new(uint64_t closing)
 {
     memset(&board, 0, sizeof board);
     memset(&one, 0, sizeof one);
+    memset(&other, 0, sizeof other);
     memset(&ip_log, 0, sizeof ip_log);
     board.cpus = 2;
     board.smp = smp;

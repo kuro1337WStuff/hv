@@ -65,6 +65,14 @@ static void ip_serial_registers(IpSerialAnswer *a, const IpCpu *of)
     ip_answer_word(a, ip_vmcb64(v, 0x620));
 }
 
+/** One of the two longest stretches of a processor, for the answer: ticks and exit code. It begins anew. */
+static void ip_serial_stretch(IpSerialAnswer *a, volatile int64_t *longest)
+{
+    const uint64_t stretch = ip_outside_take(longest);
+    ip_answer_word(a, ip_outside_ticks(stretch));
+    ip_answer_word(a, ip_outside_code(stretch));
+}
+
 /** A processor that is outside the guest: note its process, if it was at CPL 3. */
 static void ip_serial_met(const IpCpu *of)
 {
@@ -148,9 +156,12 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
         break;
     case IpSerialProcessors:
         for (uint32_t i = 0; i < hv->cpus; ++i) {
+            IpCpu *of = ip_cpu_at(hv, i);
             ip_answer_word(a, hv->smp[i].id);
             ip_answer_word(a, (uint64_t)hv->smp[i].state);
-            ip_answer_word(a, ip_cpu_at(hv, i)->exits);
+            ip_answer_word(a, of->exits);
+            ip_serial_stretch(a, &of->outside.out);
+            ip_serial_stretch(a, &of->outside.held);
         }
         break;
     case IpSerialRegisters:

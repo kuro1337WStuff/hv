@@ -352,12 +352,31 @@ static void check_frames(void)
 
 static void check_processors(const IpFixtureSmp *with)
 {
-    order(IpSerialProcessors, 0, 0, 0, (int)(24 * cpus));
+    enum { Out = 3, OutCode, Held, HeldCode, Row }; /* words for a processor, behind its first three */
+    static uint64_t out[IpSerialBodyMost / (8 * Row)];
+    const uint64_t begin = __rdtsc();
+    order(IpSerialProcessors, 0, 0, 0, (int)(8 * Row * cpus));
     for (uint32_t i = 0; i < cpus; ++i) {
         int known = 0;
-        for (uint32_t n = 0; n < cpus; ++n) known += with->ids[n] == sf_word(&heard, 3 * i);
-        if (known != 1 || sf_word(&heard, 3 * i + 1) != IpSmpGuest || !sf_word(&heard, 3 * i + 2)) fail("ORDERS ANSWER");
+        for (uint32_t n = 0; n < cpus; ++n) known += with->ids[n] == sf_word(&heard, Row * i);
+        if (known != 1 || sf_word(&heard, Row * i + 1) != IpSmpGuest || !sf_word(&heard, Row * i + 2)) fail("ORDERS ANSWER");
     }
+    /* That has begun the longest stretches anew. This order closes the gate: the others, which only spin, leave
+     * the guest for its NMI (61h, p. 1262) and for nothing else. A stretch is told when it has ended, so each of
+     * them has to have run in the guest again before the next question. */
+    order(IpSerialRegisters, 0, 0, 0, 8 * SfRegisterWords);
+    run_all(1);
+    order(IpSerialProcessors, 0, 0, 0, (int)(8 * Row * cpus));
+    const uint64_t most = __rdtsc() - begin;
+    for (uint32_t i = 0; i < cpus; ++i) {
+        const uint64_t held = sf_word(&heard, Row * i + Held);
+        out[i] = sf_word(&heard, Row * i + Out);
+        if (!out[i] || !held || out[i] > most || held > most) fail("ORDERS OUTSIDE");
+        if (i && (held > out[i] || sf_word(&heard, Row * i + OutCode) != 0x61 || sf_word(&heard, Row * i + HeldCode) != 0x61))
+            fail("ORDERS OUTSIDE");
+    }
+    order(IpSerialProcessors, 0, 0, 0, (int)(8 * Row * cpus));
+    for (uint32_t i = 1; i < cpus; ++i) if (sf_word(&heard, Row * i + Out) == out[i]) fail("ORDERS OUTSIDE");
     /* Each processor has tables of its own, and all of them are found. */
     uint64_t found = 0;
     for (uint32_t i = 0; i < cpus; ++i) {
