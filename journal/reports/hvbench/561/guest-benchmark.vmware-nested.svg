@@ -751,6 +751,6 @@
   <text class="cap" x="20" y="1136">Ratio = median of the hv per-run p50s ÷ median of the no-hv per-run p50s, one process per boot. Values are batch-average time per named unit (QPC).</text>
   <text class="cap" x="20" y="1151">Dash = no comparison; see workload CSV for unsupported rows. Row order follows the Intel figure.</text>
   <text class="cap" x="20" y="1166">Both arms ran as VMware Workstation guests on one host: nested-bench numbers, not bare metal. The hv arm adds a second virtualization layer and a model of its log port.</text>
-  <text class="cap" x="20" y="1181">Timing pass: no exit profiling. Exit attribution requires a separate profile pass.</text>
-  <text class="cap" x="20" y="1196">AMD exit sources behind these workloads are keyed in Figure 9 (guest-exit-cost): CPUID 72h, MSR 7Ch, INTR 60h, VMMCALL 81h, VINTR 64h.</text>
+  <text class="cap" x="20" y="1181">Timing pass: no exit profiling. The exits behind a row are not known.</text>
+  <text class="cap" x="20" y="1196">In place CPUID, RDTSC and maskable interrupts are not intercepted. This image has no exit profile, so there is no Figure 9.</text>
 </svg>

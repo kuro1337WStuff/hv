@@ -777,7 +777,7 @@
   <text class="cap" x="20" y="1024">Ratio = median of the hv per-run p50s ÷ median of the no-hv per-run p50s; EXCESS = hv − no-hv median p50 per unit.</text>
   <text class="cap" x="20" y="1039">Bootstrap: runs resampled per arm, fixed seed (same logs, same classes). Run spread = the larger min–max of the two arms’ per-run p50s. Dash = no comparison.</text>
   <text class="cap" x="20" y="1054">Row order follows the Intel figure for side-by-side reading; it is not an AMD ranking.</text>
-  <text class="cap" x="20" y="1069">AMD exit sources behind these workloads are keyed in Figure 9 (guest-exit-cost): CPUID 72h, MSR 7Ch, INTR 60h, VMMCALL 81h, VINTR 64h.</text>
+  <text class="cap" x="20" y="1069">In place CPUID, RDTSC and maskable interrupts are not intercepted. This image has no exit profile, so there is no Figure 9.</text>
   <text class="cap" x="20" y="1084">hv is a type-1 hypervisor: a cohort of record would be bare metal. These runs are nested beneath VMware Workstation: a development check.</text>
   <text class="cap" x="20" y="1099">Rows without a native counterpart (hypercall_ping, idle_exit_profile) cannot form a ratio on any vendor.</text>
   <text class="cap" x="20" y="1114">Method: <tspan class="m">lab/guest/hvbench.c</tspan>; data: <tspan class="m">hvbench-ratios.*.csv</tspan> beside this file.</text>
