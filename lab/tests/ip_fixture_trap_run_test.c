@@ -6,8 +6,10 @@
  * instructions and at each call. The time is made here and says nothing about a machine.
  *
  * Which comes first at one instruction, the guest's breakpoint or the fetch fault, is not known, so the machine is
- * made both ways, and the part ORDER has to name the right one. At last one processor runs as the images trap-late
- * and trap-kept do, and the fixture has to end in TRAP MISSED and TRAP NOT LEFT.
+ * made both ways, and the part ORDER has to name the right one. Nor is it known whether a processor goes on with a
+ * translation whose entry has changed, so there is one that does and one that does not, and OLDER has to say so. At
+ * last one processor runs as the images trap-late and trap-kept do, and the fixture has to end in TRAP MISSED and TRAP
+ * NOT LEFT.
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_fixture_trap_run_test.c */
 #include <intrin.h>
 #include <setjmp.h>
@@ -33,9 +35,8 @@ __declspec(dllimport) void __stdcall DeleteFiber(void *fiber);
 __declspec(dllimport) void __stdcall SwitchToFiber(void *fiber);
 
 /* ---- what the processor gives to the fixture ---- */
-static uint64_t cr2_read(void), cr3_read(void), dr_read(unsigned n);
+static uint64_t cr2_read(void), cr3_read(void), dr_read(unsigned n), msr_read(uint32_t msr);
 static void cr3_write(uint64_t value), dr_write(unsigned n, uint64_t value), msr_write(uint32_t msr, uint64_t value), others(void);
-static uint64_t msr_read(void) { return 0xfee00c00; } /* 1Bh: on, x2APIC mode */
 static void id_read(int r[4]) { r[0] = r[1] = r[2] = r[3] = 0; } /* APIC ID 0 */
 #define __readcr2() cr2_read()
 #define __readcr3() cr3_read()
@@ -44,7 +45,7 @@ static void id_read(int r[4]) { r[0] = r[1] = r[2] = r[3] = 0; } /* APIC ID 0 */
 #define __writecr4(value) ((void)(value))
 #define __readdr(n) dr_read(n)
 #define __writedr(n, value) dr_write(n, value)
-#define __readmsr(msr) msr_read()
+#define __readmsr(msr) msr_read(msr)
 #define __writemsr(msr, value) msr_write(msr, value)
 #define __cpuid(r, leaf) id_read(r)
 #define _sgdt(at) ((void)(at))
@@ -66,6 +67,8 @@ enum {
 };
 typedef struct {
     uint64_t cr2, cr3, dr6, dr7, exits, flags, due, late;
+    uint64_t syscall[5];                        /* MSRs C000_0080h to C000_0084h */
+    uint64_t page, frame;                       /* the translation that it has of a page of code; page 0: none */
     DlHead *head;
     const uint64_t *from;                       /* the frame that the program was entered with */
     uint64_t rip, rsp, word[IpDebugWords];      /* of the fetch; the top of the stack of a handler */
@@ -87,6 +90,7 @@ static struct {
     uint32_t cpus, now;
     int on;              /* tracking */
     int first;           /* the guest's #DB comes before the fetch fault */
+    int older;           /* a processor uses the translation that it has, whatever the tables say by now */
     int late, kept;      /* HV_IP_TRAP == 2 and 3 */
     size_t used;
     char log[0x2000];
@@ -95,11 +99,11 @@ static jmp_buf stopped; /* with one processor only: its fiber is that of main() 
 static char stop_name[33];
 static __declspec(align(4096)) uint64_t root[512], below_root[512]; /* one to one, in pages of 1 GiB */
 static __declspec(align(4096)) uint8_t memory[24 << 20];
-static uint8_t ran[sizeof memory >> 12]; /* the tracking lets this frame run */
+static uint8_t ran[sizeof memory >> 12]; /* 1: the tracking lets this frame run; 2: it asks before by which address (IpTrackAsk) */
 
 __declspec(noreturn) static void lost(const char *why)
 {
-    printf("%.*sfailed: on %u processors, first %d: %s\n", (int)mc.used, mc.log, mc.cpus, mc.first, why);
+    printf("%.*sfailed: on %u processors, first %d, older %d: %s\n", (int)mc.used, mc.log, mc.cpus, mc.first, mc.older, why);
     exit(1);
 }
 /** Let the next processor go on. */
@@ -156,10 +160,11 @@ static int fetch(Cpu *me, uint64_t frame, uint64_t linear, uint64_t other)
     const uint64_t *code = me->trap.code;
     if (!mc.on || !me->in) return 0;
     uint8_t *may = frame == Kernel ? 0 : ran_at(frame);
-    if (!may || *may) {
+    if (!may || *may == 1) {
         const int sites = ip_trap_has(&mc.traps, frame);
         if (code[0] ? frame == code[0] || frame == code[1] || (mc.kept && !sites) : !sites) return 0;
-        if (me->trap.at) ip_trap_left(&mc.traps, &me->trap, me->rip, me->cpl, me->rsp, me->word, me->cpl ? 0 : IpDebugWords);
+        const unsigned words = me->cpl || me->rip == me->syscall[2] ? 0 : IpDebugWords;
+        if (me->trap.at) ip_trap_left(&mc.traps, &me->trap, me->rip, me->cpl, me->rsp, me->word, words);
         if (!ip_trap_go(&mc.traps, &me->trap, frame, other, me->cr3, me->flags)) lost("a fault without a reason");
         const unsigned silent = ip_trap_silent(&mc.traps, &me->trap, me->rip, me->cpl, me->rsp, me->flags);
         if (silent) records(silent - 1);
@@ -167,11 +172,13 @@ static int fetch(Cpu *me, uint64_t frame, uint64_t linear, uint64_t other)
     } else {
         IpTrapPage *page = ip_trap_wants(&mc.traps, linear, frame);
         *may = 1;
-        if (page) {
+        if (page) { /* ip_trap_found() */
+            if (page->frame) *ran_at(page->frame) = 2;
             page->frame = frame;
             ip_debug_change(&mc.list);
         }
     }
+    me->page = 0; /* the access is made again with an empty TLB */
     exits(me);
     enters(me);
     return 1;
@@ -196,6 +203,7 @@ static void cr3_write(uint64_t value)
     Cpu *me = &mc.cpu[mc.now];
     const int in = mc.watched && value == mc.watched;
     me->cr3 = value;
+    me->page = 0;
     if (in == me->in) return;
     me->in = in;
     exits(me);
@@ -214,11 +222,16 @@ static void dr_write(unsigned n, uint64_t value)
     else if (n == 7) { me->dr7 = value; enters(me); }
     else *(me->debug.held >> n & 1 ? &me->debug.own.dr[n] : &me->real.dr[n]) = value;
 }
+static uint64_t msr_read(uint32_t msr)
+{
+    return msr - 0xc0000080u < 5 ? mc.cpu[mc.now].syscall[msr - 0xc0000080u] : 0xfee00c00; /* 1Bh: on, x2APIC mode */
+}
 static void msr_write(uint32_t msr, uint64_t value)
 {
     Cpu *me = &mc.cpu[mc.now];
     if (msr == 0x838) me->due = value ? mc.tsc + value / PtCount * Period : 0; /* the initial count */
     else if (msr == 0x832) me->masked = value >> 16 & 1;     /* its LVT */
+    else if (msr - 0xc0000080u < 5) me->syscall[msr - 0xc0000080u] = value;
 }
 
 /* ---- a program ---- */
@@ -236,6 +249,12 @@ static void event(Cpu *me, uint64_t vector, uint64_t rip)
     if (t->rip != rip) lost("a handler has moved RIP");
     me->flags = t->rflags;
 }
+/** Is this site in a register, and does the instruction at `rip` hit it? */
+static int hits_at(const Cpu *me, unsigned s, uint64_t rip)
+{
+    const IpDebugCpu *d = &me->debug;
+    return d->slot[s] && d->site[s].address == rip && d->site[s].cpl == me->cpl;
+}
 /** Breakpoints at an instruction. @return 1: there was a #DB, and all begins again. */
 static int breaks(Cpu *me, uint64_t rip)
 {
@@ -243,11 +262,11 @@ static int breaks(Cpu *me, uint64_t rip)
     int mine = 0;
     if (me->flags & DlRf) return 0;
     const int guest = (me->dr7 & 3) && (d->held & 1 ? d->own.dr[0] : me->real.dr[0]) == rip; /* it uses DR0 only */
-    for (unsigned s = 0; s < IpDebugSites; ++s) mine |= d->slot[s] && d->site[s].address == rip;
+    for (unsigned s = 0; s < IpDebugSites; ++s) mine |= hits_at(me, s, rip);
     if (!mine && !guest) return 0;
     if (d->held) exits(me);
     me->trap.hit = 0;
-    for (unsigned s = 0; s < IpDebugSites; ++s) if (d->slot[s] && d->site[s].address == rip) {
+    for (unsigned s = 0; s < IpDebugSites; ++s) if (hits_at(me, s, rip)) {
         if (s < IpDebugPlain || d->site[s].process != me->cr3) lost("a hit of a site that is not of this process");
         records(ip_trap_hit(&me->trap, s, d->site[s].id, me->rsp, guest));
         many(me);
@@ -278,7 +297,8 @@ static uint64_t jump(uint64_t next, const uint8_t *rel)
 void dl_go(DlHead *cpu, const uint64_t frame[5])
 {
     Cpu *me = &mc.cpu[mc.now];
-    uint64_t rip = frame[0], rax = 0, back = 0;
+    uint64_t rip = frame[0], rax = 0, back = 0, rcx = 0, r11 = 0;
+    unsigned cpl = 3;
     int zero = 0;
     me->head = cpu;
     me->from = frame;
@@ -301,31 +321,51 @@ void dl_go(DlHead *cpu, const uint64_t frame[5])
             event(me, DlVector, rip);
             continue;
         }
-        const uint8_t *first = mem(me->cr3, rip);
+        const uint8_t *first = mc.older && me->page == (rip & ~UINT64_C(0xfff)) ? (const uint8_t *)(me->frame | (rip & 0xfff))
+                                                                               : mem(me->cr3, rip);
         uint8_t i[8];
         if (!first) lost("a program left its way");
         for (unsigned b = 0; b < sizeof i; ++b) {
             const uint8_t *p = mem(me->cr3, rip + b);
             i[b] = p ? *p : 0;
         }
-        const unsigned size = i[0] == 0x90 || i[0] == 0xc3 ? 1 : i[0] == 0xcd ? 2 : i[0] == 0xe8 || i[0] == 0xe9 ? 5 : i[0] == 0x0f ? 6
+        const int calls = i[0] == 0x0f && i[1] == 5, returns = i[0] == 0x48 && i[1] == 0x0f && i[2] == 7; /* SYSCALL, SYSRET */
+        const unsigned size = calls ? 2 : returns ? 3
+                              : i[0] == 0x90 || i[0] == 0xc3 ? 1 : i[0] == 0xcd ? 2 : i[0] == 0xe8 || i[0] == 0xe9 ? 5 : i[0] == 0x0f ? 6
                               : i[0] == 0x48 && i[1] == 0xff && !i[2] ? 3 : 7;
         const uint64_t here = (uint64_t)first & ~UINT64_C(0xfff), next = rip + size;
         me->rip = rip;
         me->rsp = frame[3];
-        me->cpl = 3;
+        me->cpl = cpl;
         if (mc.first && breaks(me, rip)) continue;
         if (fetch(me, here, rip, here)) continue;
+        me->page = rip & ~UINT64_C(0xfff);
+        me->frame = here;
         if ((next - 1) >> 12 != rip >> 12) {
             const uint8_t *behind = mem(me->cr3, (rip | 0xfff) + 1);
             if (!behind) lost("a program left its way");
-            if (fetch(me, (uint64_t)behind & ~UINT64_C(0xfff), (rip | 0xfff) + 1, here)) continue;
+            /* What ip_trap_fault() finds for RIP: by the tables of now, and only a frame that may run. */
+            const uint64_t now = (uint64_t)mem(me->cr3, rip) & ~UINT64_C(0xfff);
+            if (fetch(me, (uint64_t)behind & ~UINT64_C(0xfff), (rip | 0xfff) + 1, now && *ran_at(now) ? now : 0)) continue;
         }
         if (!mc.first && breaks(me, rip)) continue;
 
         ++mc.tsc;
         if (i[0] == 0xcd && i[1] == DlEnd) break;
-        if (i[0] == 0x90) rip = next;
+        const uint64_t star = me->syscall[1];
+        if (calls) { /* vol. 3 pp. 1814-1815 */
+            if (cpl != 3 || !(me->syscall[0] & 1) || (star >> 32 & 0xffff) != IpSelCode) lost("a SYSCALL without its registers");
+            rcx = next;
+            r11 = me->flags & ~(uint64_t)DlRf;
+            me->flags &= ~me->syscall[4];
+            rip = me->syscall[2];
+            cpl = 0;
+        } else if (returns) { /* p. 1823 */
+            if (cpl || (star >> 48) + 16 != DlSelCode || (star >> 48) + 8 != DlSelData) lost("a SYSRET to other selectors");
+            rip = rcx;
+            me->flags = r11;
+            cpl = 3;
+        } else if (i[0] == 0x90) rip = next;
         else if (i[0] == 0xc3) rip = back;
         else if (i[0] == 0xe8) { back = next; rip = jump(next, i + 1); }
         else if (i[0] == 0xe9) rip = jump(next, i + 1);
@@ -432,13 +472,14 @@ uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
 }
 
 /** The machine as the firmware leaves it to the fixture. */
-static void anew(uint32_t processors, int first, void *fiber)
+static void anew(uint32_t processors, int first, int older, void *fiber)
 {
     memset(&mc, 0, sizeof mc);
     memset(ran, 0, sizeof ran);
     memset(number, 0, sizeof number); /* the fixture runs once in a machine */
     mc.cpus = processors;
     mc.first = first;
+    mc.older = older;
     for (unsigned i = 0; i < Most; ++i) mc.cpu[i].dr7 = 0x400;
     mc.cpu[0].fiber = fiber;
     mc.cpu[0].cr3 = (uint64_t)root;
@@ -451,8 +492,8 @@ static uint64_t value_of(const char *name, const char *what)
 }
 int main(void)
 {
-    static const char *const parts[] = {"HALF:", "RING:", "LOOP:", "CALL:", "EDGE:", "TIMER:", "BETWEEN:", "MOVED:", "OTHER:", "LESS:",
-                                        "FAULT:", "ORDER:", "END:"};
+    static const char *const parts[] = {"HALF:", "RING:", "LOOP:", "CALL:", "EDGE:", "TIMER:", "BETWEEN:", "MOVED:", "BACK:", "OTHER:",
+                                        "LESS:", "FAULT:", "ORDER:", "OLDER:", "SYSCALL:", "END:"};
     static const uint32_t machines[] = {1, 4, Most};
     static const uint32_t ids[Most] = {0, 1, 2, 3, 4, 5, 6, 7};
     static const struct { const char *part, *stop; } wrong[2] = {{"HALF:", "TRAP MISSED"}, {"CALL:", "TRAP NOT LEFT"}};
@@ -463,9 +504,9 @@ int main(void)
         below_root[i] = 0x87;
     }
     root[PtEntry] = 0;
-    for (unsigned n = 0; n < 2 * sizeof machines / sizeof machines[0]; ++n) {
-        with.cpus = machines[n / 2];
-        anew(with.cpus, n & 1, fiber);
+    for (unsigned n = 0; n < 4 * sizeof machines / sizeof machines[0]; ++n) {
+        with.cpus = machines[n / 4];
+        anew(with.cpus, n & 1, n >> 1 & 1, fiber);
         ip_fixture_trap(&with, send);
         const char *line = mc.log;
         for (unsigned i = 0; i < sizeof parts / sizeof parts[0]; ++i) {
@@ -474,13 +515,16 @@ int main(void)
         }
         if (*line) lost("more lines than parts");
         if (value_of("IP:TRAP:ORDER:", ":FIRST=") != (uint64_t)mc.first) lost("ORDER names the wrong one");
+        if (value_of("IP:TRAP:OLDER:", ":MET=") != (mc.older ? PtOlders : 0u)) lost("OLDER counts what was not there");
+        for (uint32_t i = 0; i < mc.cpus; ++i)
+            for (unsigned m = 0; m < 5; ++m) if (mc.cpu[i].syscall[m]) lost("an MSR of SYSCALL is not as it was");
         if (value_of("IP:TRAP:OTHER:", ":HITS=") || value_of("IP:TRAP:OTHER:", ":VISITS=")) lost("the other process has counts");
         for (uint32_t i = 1; i < mc.cpus; ++i) DeleteFiber(mc.cpu[i].fiber);
     }
 
     with.cpus = 1;
     for (volatile int n = 0; n < 2; ++n) {
-        anew(1, 0, fiber);
+        anew(1, 0, 0, fiber);
         mc.late = !n;
         mc.kept = n;
         if (!setjmp(stopped)) {
@@ -490,6 +534,6 @@ int main(void)
         const char *line = strstr(mc.log, "IP:TRAP:FAIL:PART=");
         if (!line || strncmp(line + 18, wrong[n].part, strlen(wrong[n].part)) || strcmp(stop_name, wrong[n].stop)) lost(stop_name);
     }
-    puts("ip_fixture_trap_run: all parts on 1, 4 and 8 processors, in both orders, and both defects");
+    puts("ip_fixture_trap_run: all parts on 1, 4 and 8 processors, in both orders, with and without older translations, and both defects");
     return 0;
 }

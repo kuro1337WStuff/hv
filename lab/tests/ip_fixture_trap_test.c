@@ -16,7 +16,8 @@ static int is(const char *got, const char *want) { return got && !strcmp(got, wa
 enum { Region = 0x40000000 };
 static uint64_t region[PtRegion * 512], from[512];
 static uint8_t block[0x1000];
-static const PtPlaces at = {0x1f8, 0x2a0, 0x2a8}; /* the last places of `passes` have another second byte than the first */
+static const PtPlaces at = {0x1f8, 0x2b0, 0x2b8}; /* the last places of `passes` have another second byte than the first */
+enum { SiteFaulty = PtSites - 3, SiteOlder, SiteKernel };
 static uint64_t hits[PtSites], visits[PtEach], code[2];
 
 static uint64_t top(unsigned process) { return Region + 0x1000ull * PtTables * process; }
@@ -33,19 +34,22 @@ static uint8_t *mem(uint64_t table, uint64_t linear)
         table = phys;
     }
 }
+static int comes(uint64_t page) { return page != code[0] && page != code[1]; }
 /** The rules of ip_trap_go() for the pages of one instruction. */
 static void meet(uint64_t rip, unsigned bytes)
 {
     const uint64_t first = rip >> 12, last = (rip + bytes - 1) >> 12;
     for (unsigned n = 0; n < PtSites; ++n) hits[n] += rip == pt_linear(pt_site(n).page) + pt_site(n).at;
-    if (first != code[0] && first != code[1])
-        for (unsigned p = 0; p < PtEach; ++p) visits[p] += pt_linear(p) >> 12 == first;
-    if (last != code[0] && last != code[1]) { code[0] = last; code[1] = first; }
+    for (unsigned p = 0; p < PtEach; ++p) {
+        const uint64_t page = pt_linear(p) >> 12;
+        visits[p] += (page == first || page == last) && comes(page);
+    }
+    if (comes(last)) { code[0] = last; code[1] = first; }
 }
 /** @return the RIP of INT DlEnd, or of an instruction that is not known, or whose memory is not there. */
 static uint64_t run(uint64_t table, uint64_t rip)
 {
-    uint64_t rax = 0, back = 0;
+    uint64_t rax = 0, back = 0, user = 0;
     int zero = 0;
     for (unsigned n = 0; n < 1000000; ++n) {
         uint8_t i[16];
@@ -56,14 +60,18 @@ static uint64_t run(uint64_t table, uint64_t rip)
         int32_t near4, far4;
         memcpy(&near4, i + 1, 4);
         memcpy(&far4, i + 3, 4);
-        const unsigned size = i[0] == 0x90 || i[0] == 0xc3 ? 1 : i[0] == 0xcd ? 2 : i[0] == 0xe8 || i[0] == 0xe9 ? 5 : i[0] == 0x0f ? 6
+        const int calls = i[0] == 0x0f && i[1] == 5, returns = i[0] == 0x48 && i[1] == 0x0f && i[2] == 7; /* SYSCALL, SYSRET */
+        const unsigned size = calls ? 2 : returns ? 3
+                              : i[0] == 0x90 || i[0] == 0xc3 ? 1 : i[0] == 0xcd ? 2 : i[0] == 0xe8 || i[0] == 0xe9 ? 5 : i[0] == 0x0f ? 6
                               : i[0] == 0x48 && i[1] == 0xff && !i[2] ? 3 : 7;
         if (i[0] == 0xcd) return rip;
-        if (size == 3 && !mem(table, rax)) return rip;
+        if (size == 3 && !returns && !mem(table, rax)) return rip;
         meet(rip, size);
         rip += size;
         if (i[0] == 0x90) continue;
-        if (i[0] == 0xc3) rip = back;
+        if (calls) { user = rip; rip = pt_linear(PtKernel); }
+        else if (returns) rip = user;
+        else if (i[0] == 0xc3) rip = back;
         else if (i[0] == 0xe8) { back = rip; rip += near4; }
         else if (i[0] == 0xe9) rip += near4;
         else if (i[0] == 0x0f && (i[1] == 0x84 || i[1] == 0x85)) { memcpy(&near4, i + 2, 4); if (zero == (i[1] == 0x84)) rip += near4; }
@@ -122,7 +130,7 @@ static int check_memory(void)
         }
         CHECK(!mem(top(process), pt_hole(0)));
     }
-    CHECK(pt_linear(PtEdgeEnd) == pt_linear(PtEdge) + 0x1000);
+    CHECK(pt_linear(PtEdgeEnd) == pt_linear(PtEdge) + 0x1000 && pt_linear(PtOlderEnd) == pt_linear(PtOlder) + 0x1000);
     for (unsigned a = 0; a < PtEach; ++a) for (unsigned b = 0; b < a; ++b) CHECK(pt_place(a) != pt_place(b));
     return 0;
 }
@@ -131,11 +139,12 @@ static int check_sites(void)
     unsigned each[PtEach] = {0};
     for (unsigned n = 0; n < PtSites; ++n) {
         const PtSite s = pt_site(n);
-        CHECK(s.page < PtTraps && s.at < 0x1000 && ++each[s.page] <= IpTrapEach);
+        CHECK(s.page < PtEach && s.at < 0x1000 && ++each[s.page] <= IpTrapEach);
         for (unsigned k = 0; k < n; ++k) CHECK(pt_site(k).page != s.page || pt_site(k).at != s.at);
     }
     for (unsigned p = 0; p < PtTraps; ++p) CHECK(each[p] == pt_sites_of(p) && each[p]);
     CHECK(pt_site(PtRingSites - 1).page == PtRing - 1 && pt_site(PtRingSites).page == PtLoop);
+    CHECK(pt_site(SiteFaulty).page == PtFaulty && pt_site(SiteOlder).page == PtOlderEnd && pt_site(SiteKernel).page == PtKernel);
     return 0;
 }
 static int check_programs(void)
@@ -146,16 +155,23 @@ static int check_programs(void)
     CHECK(go(0, PtLoop, PtLoops) && as_wanted(PtGoLoop));
     CHECK(go(0, PtCall, PtCalls) && as_wanted(PtGoCall));
     CHECK(go(0, PtEdge, PtEdges) && as_wanted(PtGoEdge));
+    CHECK(go(0, PtUser, PtSyscalls) && as_wanted(PtGoSyscall));
     /* The hole: the instruction of the site raises the fault, and nothing has been counted by then. */
     memset(block, 0, sizeof block);
     memset(hits, 0, sizeof hits);
     *word(at.left) = 1;
     *word(at.hole) = pt_hole(3);
     const uint64_t rip = run(top(0), pt_linear(PtFaulty));
-    CHECK(rip == pt_linear(PtFaulty) + pt_site(PtSites - 1).at && !passes(PtFaulty) && *word(at.left) == 1);
+    CHECK(rip == pt_linear(PtFaulty) + pt_site(SiteFaulty).at && !passes(PtFaulty) && *word(at.left) == 1);
     region[512 * 3 + PtHoleAt + 3] = (Region + 0x1000 * (PtHoles + 3)) | 7;
-    CHECK(mem(top(0), run(top(0), pt_linear(PtFaulty)))[0] == 0xcd && passes(PtFaulty) == 1 && hits[PtSites - 1] == 1);
+    CHECK(mem(top(0), run(top(0), pt_linear(PtFaulty)))[0] == 0xcd && passes(PtFaulty) == 1 && hits[SiteFaulty] == 1);
     CHECK(region[512 * (PtHoles + 3)] == 1);
+    /* OLDER, with the hole there: the page is reached by the instruction before the site, and that is the one visit. */
+    memset(visits, 0, sizeof visits);
+    code[0] = code[1] = 0;
+    *word(at.left) = 1;
+    CHECK(mem(top(0), run(top(0), pt_linear(PtOlder)))[0] == 0xcd && !*word(at.left) && region[512 * (PtHoles + 3)] == 2);
+    CHECK(passes(PtOlderEnd) == 1 && hits[SiteOlder] == 1 && visits[PtOlderEnd] == 1);
     return 0;
 }
 static int check_verdicts(void)
@@ -183,6 +199,12 @@ static int check_verdicts(void)
     const uint64_t m = PtLoops;
     CHECK(between.passes == m && !pt_verdict(&between, &(PtSeen){m, m + 2, 2, 4, 0, 0}));
     CHECK(is(pt_verdict(&between, &(PtSeen){m, m, 0, 201, 0, 0}), "TRAP NOT INTERRUPTED")); /* trial 574 */
+    const PtWant older = pt_want(PtGoOlder, PtOlderEnd, 4);
+    const uint64_t o = PtOlders + 1;
+    CHECK(older.passes == o && !pt_verdict(&older, &(PtSeen){o, o, 0, o, 0, 0}));
+    CHECK(!pt_verdict(&older, &(PtSeen){o, o, 0, o + PtOlders, 0, 0}));
+    CHECK(is(pt_verdict(&older, &(PtSeen){o, o, 0, o + PtOlders + 1, 0, 0}), "TRAP VISITS"));
+    CHECK(is(pt_verdict(&older, &(PtSeen){o, o, 0, o - 1, 0, 0}), "TRAP NOT LEFT"));
 
     int first = 7;
     CHECK(!pt_order(8, 8, &(PtSeen){8, 8, 0, 8, 0, 0}, &first) && !first);

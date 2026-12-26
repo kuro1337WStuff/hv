@@ -2,7 +2,7 @@
  * beneath the in-place hypervisor only.
  *
  * Processor 0 gives the orders, compares the hypervisor's counts with those of the programs, and prints; another
- * one prints only when it fails. Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46. */
+ * one prints only when it fails. Page numbers are those of ip_fixture_trap.h. */
 #ifndef HV_NPT_HOST_TYPES /* its host test has no EDK II */
 #include <Uefi.h>
 #endif
@@ -18,6 +18,7 @@ typedef struct {
     uint64_t stack[8];                 /**< of the programs: PtCall calls */
     volatile uint64_t passes[PtEach];  /**< PtPlaces */
     volatile uint64_t left, hole;
+    volatile uint64_t next;            /**< the frame that pt_fault() puts behind PtOlder, or 0 */
     volatile uint64_t own, ticks;      /**< its #DB, its timer interrupts */
     uint64_t exits, changes;           /**< of its last part: all, and those that the watch makes */
     volatile uint32_t again;           /**< the timer goes on */
@@ -25,6 +26,7 @@ typedef struct {
 } PtCpu;
 _Static_assert(sizeof(PtCpu) <= DlIdtAt, "the IDT has a page of its own");
 _Static_assert(offsetof(PtCpu, head) == 0, "ip_fixture_delivery.asm finds the head at the start of the block");
+_Static_assert(PtOlders + 2 <= SgRegions, "each try has a region of its own behind the one of PtFrames");
 
 /** The stack of pt_gate, from the error code up. */
 typedef struct { uint64_t error, rip, cs, rflags, rsp, ss; } PtFault;
@@ -78,13 +80,15 @@ void dl_trap(DlTrap *t)
     ++me->own;
     t->rflags |= DlRf; /* the instruction runs now (p. 713) */
 }
-/** A write from CPL 3 to the hole of this processor, which is there from now on. */
+/** A write from CPL 3 to the hole of this processor, which is there from now on. In OLDER the page of the program gets
+ * another frame too. There is no INVLPG for it: whether the processor goes on in the old one is what the part asks. */
 void pt_fault(PtFault *f)
 {
     PtCpu *me = (PtCpu *)((uint64_t)f & ~(uint64_t)(DlCpuBytes - 1));
     const uint32_t index = me->head.index;
     if ((f->error & 7) != 6 || __readcr2() != pt_hole(index)) fail(index, "TRAP VECTOR", 0, 14, f->rip);
     *entry_of(PtWatched, PtHoleAt + index) = page_at(PtHoles + index) | 7;
+    if (me->next) *entry_of(PtWatched, pt_place(PtOlder)) = me->next | 7;
 }
 
 /** Run a page of a process at CPL 3 until `left` is used up. Each CR3 here empties the TLB of these pages: CR4.PGE
@@ -114,6 +118,33 @@ static void timer(PtCpu *me, unsigned page, uint64_t left)
     --me->passes[PtLoop];
     me->again = 0;
 }
+/** The first pass changes nothing: it lets every page run once, as a first run is an exit that empties the TLB. */
+static void older(PtCpu *me)
+{
+    const uint64_t frame = page_at(pt_frame(PtWatched, PtOlder));
+    me->hole = pt_hole(0);
+    for (uint32_t n = 0; n <= PtOlders; ++n) {
+        *entry_of(PtWatched, PtHoleAt) = 0;
+        *entry_of(PtWatched, pt_place(PtOlder)) = frame | 7;
+        me->next = n ? sg_region_at(base, cpus, n + 1) : frame;
+        enter(me, PtWatched, PtOlder, 1);
+    }
+    me->next = 0;
+}
+/** SYSCALL and SYSRET with EFER.SCE (p. 519). STAR has the selectors: SYSRET makes CS its bits 63:48 + 16 and SS + 8
+ * (p. 639), which are those of dl_enter_frame(). SFMASK clears IF (p. 640): the entry has no stack. */
+static void syscalls(PtCpu *me)
+{
+    static const uint32_t msr[] = {0xc0000080u, 0xc0000081u, 0xc0000082u, 0xc0000084u};
+    uint64_t was[4];
+    for (unsigned i = 0; i < 4; ++i) was[i] = __readmsr(msr[i]);
+    __writemsr(msr[0], was[0] | 1);
+    __writemsr(msr[1], (uint64_t)(DlSelData - 8) << 48 | (uint64_t)IpSelCode << 32);
+    __writemsr(msr[2], pt_linear(PtKernel));
+    __writemsr(msr[3], DlIf);
+    enter(me, PtWatched, PtUser, PtSyscalls);
+    for (unsigned i = 4; i--;) __writemsr(msr[i], was[i]);
+}
 static void step(PtCpu *me, PtGo what)
 {
     const uint32_t index = me->head.index;
@@ -140,6 +171,8 @@ static void step(PtCpu *me, PtGo what)
         for (unsigned n = 0; n < PtOrders; ++n) enter(me, PtWatched, PtLoop, 1);
         __writedr(7, 0x400);
         break;
+    case PtGoOlder: if (!index) older(me); break;
+    case PtGoSyscall: syscalls(me); break;
     }
 }
 static uint64_t changes(void)
@@ -208,7 +241,16 @@ static void arm(unsigned from, unsigned to)
 {
     for (unsigned n = 0; n < PtSites; ++n) {
         const PtSite s = pt_site(n);
-        if (s.page >= from && s.page < to) number[n] = ip_call(IpCallTrap, IpTrapArm, pt_linear(s.page) + s.at, 3 | 1 << 8, 0);
+        if (s.page >= from && s.page < to)
+            number[n] = ip_call(IpCallTrap, IpTrapArm, pt_linear(s.page) + s.at, (s.page == PtKernel ? 0 : 3) | 1 << 8, 0);
+    }
+}
+static void disarm(unsigned page)
+{
+    for (unsigned n = 0; n < PtSites; ++n) {
+        if (pt_site(n).page != page) continue;
+        ip_call(IpCallTrap, IpTrapDisarm, number[n], 0, 0);
+        number[n] = 0;
     }
 }
 static void check(const char *name, PtGo go)
@@ -225,7 +267,7 @@ static void check(const char *name, PtGo go)
         exits += cpu_of(i)->exits;
         breaks += cpu_of(i)->own;
     }
-    for (unsigned p = 0; p < PtTraps; ++p) {
+    for (unsigned p = 0; p < PtEach; ++p) {
         const uint64_t ran = passes_of(p);
         if (ran != pt_want(go, p, cpus).passes) fail(0, "TRAP PASSES", 0, p, ran);
         passes += ran;
@@ -257,6 +299,7 @@ static void check(const char *name, PtGo go)
     field(":VISITS=", visits); field(":RESUMED=", resumed); field(":SILENT=", silent); field(":WAITS=", waits);
     field(":EXITS=", exits);
     if (go == PtGoOrder) field(":FIRST=", (uint64_t)first);
+    if (go == PtGoOlder) field(":MET=", visits - passes);
     ip_say("\r\n");
 }
 /** The tracking ends while the sites are armed: none is left, and the ring costs what the watch costs. */
@@ -284,7 +327,7 @@ void ip_fixture_trap(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_
     cpus = with->cpus;
     part = "START";
     region = sg_region_at(base, cpus, 1); /* region 0 may begin inside the last block */
-    if (!pt_fits(cpus) || dl_block(base, cpus + 1) > region || region + PtRegion * 0x1000 > base + with->memory_bytes)
+    if (!pt_fits(cpus) || dl_block(base, cpus + 1) > region || sg_region_at(base, cpus, PtOlders + 2) > base + with->memory_bytes)
         stop("TRAP MEMORY");
     dl_prepare(&cpu_of(0)->head, 0);
     dl_user_pages(dl_block(base, 0), (uint64_t)(cpus + 1) * DlCpuBytes);
@@ -295,6 +338,7 @@ void ip_fixture_trap(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_
         for (unsigned p = 0; p < PtEach; ++p) pt_program((uint8_t *)page_at(pt_frame(process, p)), p, &places);
     }
     pt_program((uint8_t *)page_at(PtMoved), 0, &places);
+    for (uint32_t n = 0; n < PtOlders; ++n) pt_program((uint8_t *)sg_region_at(base, cpus, n + 2), PtOlder, &places);
     dl_start(with, send, "TRAP NOT STARTED");
     _sgdt(gdtr);
     __sidt(idtr);
@@ -314,19 +358,23 @@ void ip_fixture_trap(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_
     *entry_of(PtWatched, pt_place(0)) = page_at(PtMoved) | 7; /* no processor is in this process */
     check("MOVED", PtGoRing);
     if (TOLD(0, frame) != page_at(PtMoved)) fail(0, "TRAP TOLD", 0, TOLD(0, frame), page_at(PtMoved));
+    *entry_of(PtWatched, pt_place(0)) = page_at(pt_frame(PtWatched, 0)) | 7;
+    check("BACK", PtGoRing);
+    if (TOLD(0, frame) != page_at(pt_frame(PtWatched, 0))) fail(0, "TRAP TOLD", 0, TOLD(0, frame), page_at(pt_frame(PtWatched, 0)));
     check("OTHER", PtGoOther);
-    for (unsigned n = 0; n < PtSites; ++n)
-        if (pt_site(n).page == 1) {
-            ip_call(IpCallTrap, IpTrapDisarm, number[n], 0, 0);
-            number[n] = 0;
-        }
+    disarm(1);
     check("LESS", PtGoRing);
     check("FAULT", PtGoFault);
-    for (unsigned n = 0; n < PtSites; ++n) if (pt_site(n).page == PtLoop) ip_call(IpCallTrap, IpTrapDisarm, number[n], 0, 0);
+    disarm(PtLoop);
     arm(PtLoop, PtLoop + 1); /* it has its record again, whether it hits or not */
     check("ORDER", PtGoOrder);
     for (unsigned n = 0; n < PtSites; ++n)
         if (pt_site(n).page == PtLoop && TOLD(n, made) != 1) fail(0, "TRAP TOLD", 0, n, TOLD(n, made));
+    arm(PtOlderEnd, PtOlderEnd + 1); /* in the place that page 1 has left */
+    check("OLDER", PtGoOlder);
+    disarm(PtOlderEnd);
+    arm(PtKernel, PtKernel + 1);
+    check("SYSCALL", PtGoSyscall);
     check_end();
     ip_call(IpCallWatch, 0, 0, 0, 0);
     sg_load(gdtr, idtr, 0);
