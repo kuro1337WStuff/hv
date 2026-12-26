@@ -328,6 +328,32 @@ static int check_visit(void)
     return 0;
 }
 
+/** The instruction reaches from page 1 into the page with the site, and by now the address of page 1 leads to a frame
+ * that has never run: the processor has used an older translation. */
+static int check_older(void)
+{
+    enum { Far = 0x600000 }; /* W has no table of 4 KiB there */
+    OK(visiting());
+    const uint64_t to[] = {frame_of(1), Far, board.map.reach};
+    ram[3][2] = frame_of(0) | 7;
+    for (unsigned n = 0; n < sizeof to / sizeof to[0]; ++n) {
+        ram[3][1] = to[n] | 7;
+        ip_trap_leave(&one.trap);
+        CHECK(!enter(&one, 1) && root_of(&one) == board.view.table[0]);
+        CHECK(fetch(&one, frame_of(0), LINEAR + 0x1ffe) && one.trap.code[0] == frame_of(0) && !one.trap.code[1]);
+        CHECK(!enter(&one, 1) && root_of(&one) == one.trap.table[0] && store.seen.records == 1 && !wrong);
+    }
+    /* The program gets on: the first run of page 1, the way out, and then both. */
+    ram[3][1] = frame_of(1) | 7;
+    CHECK(fetch(&one, frame_of(1), LINEAR + 0x1ffe) && store.seen.records == 2);
+    two.vmcb[0x05c] = 3;
+    CHECK(!enter(&one, 1) && !enter(&two, 1));
+    CHECK(fetch(&one, frame_of(1), LINEAR + 0x1ffe) && !one.trap.code[0] && !enter(&one, 1));
+    CHECK(fetch(&one, frame_of(0), LINEAR + 0x1ffe) && one.trap.code[0] == frame_of(0) && one.trap.code[1] == frame_of(1));
+    CHECK(!enter(&one, 1) && !wrong);
+    return 0;
+}
+
 static int check_moved(void)
 {
     OK(visiting());
@@ -362,6 +388,16 @@ static int check_hot(void)
     leaves = 1;
     ip_trap_hot(&one, "TRAP HOT");
     CHECK(!store.traps.page[0].hot && !wrong);
+    /* The line names a site that is armed. */
+    OK(visiting());
+    CHECK(!order(IpTrapArm, LINEAR + 0x20, 1) && answer[0] == 0x41);
+    const unsigned long long id = answer[1];
+    char line[64];
+    CHECK(!order(IpTrapDisarm, 0x40, 0) && one.trap.code[0] == frame_of(0));
+    told[0] = 0;
+    ip_trap_hot(&one, "TRAP HOT");
+    snprintf(line, sizeof line, "HV:IP:TRAP:PAUSED=41:ID=%llX:", id);
+    CHECK(!strncmp(told, line, strlen(line)) && !order(IpTrapAgain, 0x41, 0) && !wrong);
     return 0;
 }
 
@@ -463,12 +499,19 @@ static int check_silent(void)
     memcpy(top_words, ((uint64_t[IpDebugWords]){6, LINEAR + 0x10, 0x33, 0x10202}), sizeof top_words);
     CHECK(goes(0, 0x5000) && comes() && n->silent == 3 && !n->hits && one.trap.resumed[0] == 4);
     CHECK(goes(3, 0x9000) && comes() && n->silent == 4 && !wrong);
+    /* The same words at the entry of a SYSCALL are the program's (LSTAR and CSTAR, p. 1249). */
+    for (unsigned at = 0x608; at <= 0x610; at += 8) {
+        put(&one, at, LINEAR + 0x1000);
+        CHECK(goes(0, 0x5000) && comes() && n->silent == 5 + (at - 0x608) / 8);
+        put(&one, at, 0);
+    }
+    CHECK(goes(0, 0x5000) && comes() && n->silent == 6 && !wrong);
     return 0;
 }
 
 int main(void)
 {
-    if (check_visit() || check_moved() || check_hot() || check_orders() || check_note() || check_silent()) return 1;
+    if (check_visit() || check_older() || check_moved() || check_hot() || check_orders() || check_note() || check_silent()) return 1;
     puts("ip_trapping: all checks passed");
     return 0;
 }

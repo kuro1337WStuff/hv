@@ -82,6 +82,7 @@ static int check_frames(void)
 
     /* Paused, it runs in W, until somebody sets it again. Then its frame has to be found anew. */
     CHECK(!ip_trap_pause(&traps, &list, B) && ip_trap_pause(&traps, &list, A) && !ip_trap_has(&traps, A) && !ip_trap_wants(&traps, CODE, A));
+    CHECK(is(arm(CODE + 0x20, 3, 1), "TRAP PAUSED") && is(arm(CODE + 0x10, 3, 1), "SITE TWICE") && traps.page[0].sites == 1);
     CHECK(is(ip_trap_again(&traps, &list, 4), "TRAP NOT PAUSED") && is(ip_trap_again(&traps, &list, 1), "TRAP NOT PAUSED"));
     const long id = traps.page[0].id;
     CHECK(!ip_trap_again(&traps, &list, 0) && traps.page[0].id == id && ip_trap_wants(&traps, CODE, A) == &traps.page[0]);
@@ -243,6 +244,13 @@ static int check_silent(void)
     /* its second page: the instruction is still to run */
     ip_trap_left(&traps, &cpu, CODE, 3, Stack, forged, 0);
     CHECK(cpu.at == 1);
+    /* A handler that returns with RF = 0: the site hits again, so this thread is in no handler any more. */
+    (void)ip_trap_hit(&cpu, 4, site->id, Stack, 0);
+    handler(&cpu, 1, CODE, Rf);
+    CHECK(site->open[0] == Stack && !back(&cpu, CODE, Stack, 0));
+    (void)ip_trap_hit(&cpu, 4, site->id, Stack, 0);
+    handler(&cpu, 0, CODE + 7, Rf);
+    CHECK(!site->open[0] && back(&cpu, CODE, Stack, Rf) == 1);
     /* a place that is free again is taken before that of a thread that is still away */
     for (unsigned n = 0; n < IpTrapOpen; ++n) {
         (void)ip_trap_hit(&cpu, 4, site->id, Stack + 0x100 * n, 0);

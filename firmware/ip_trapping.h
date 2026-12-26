@@ -102,10 +102,17 @@ static int ip_trap_fault(IpCpu *c, const IpTrackFault *f)
         IpWalk w;
         if (ip_guest_walk(c, ip_walk_begin(v, at, &w), &w) == IpWalkDone) other = w.at & ~UINT64_C(0xfff);
         ip_guest_done(c);
+        /* The walk reads the tables of now, and the processor may have used an older translation (p. 624). So this
+         * can be a frame that has never run: W has no table of 4 KiB for it, or it is beyond the map. Without it the
+         * fetch at RIP is the next fault, and the tracking's. */
+        const IpTrackFrame *o = other ? ip_track_find(t, other, 0) : 0;
+        if (!o || !ip_track_may(o->state, IpTrackFetch)) other = 0;
     }
     if (own->at) {
         uint64_t word[IpDebugWords];
-        ip_trap_left(&t->traps, own, at, f->cpl, ip_vmcb64(v, 0x5d8), word, f->cpl ? 0 : ip_guest_stack(c, word));
+        /* LSTAR and CSTAR (p. 1249): behind a SYSCALL the top of the stack is no frame. */
+        const int no_frame = f->cpl || at == ip_vmcb64(v, 0x608) || at == ip_vmcb64(v, 0x610);
+        ip_trap_left(&t->traps, own, at, f->cpl, ip_vmcb64(v, 0x5d8), word, no_frame ? 0 : ip_guest_stack(c, word));
     }
     const uint64_t flags = ip_vmcb64(v, 0x570);
     if (!ip_trap_go(&t->traps, own, f->frame, other, ip_view_watched(v, &c->view) ? f->process : 0, flags)) return 0;
@@ -126,10 +133,12 @@ static void ip_trap_hot(IpCpu *c, const char *why)
     for (unsigned k = 0; k < IpTrapCode; ++k) {
         const uint64_t code = c->trap.code[k];
         for (unsigned p = 0; p < IpTrapPages; ++p) if (ip_trap_has(t, code) && t->page[p].sites && t->page[p].frame == code) {
+            unsigned s = 0; /* the first one that is armed: `again` takes its number */
+            while (!(t->page[p].sites >> s & 1)) ++s;
             frame = code;
             linear = t->page[p].linear;
-            id = (uint64_t)t->page[p].id;
-            number = IpTrapFirst + p * IpTrapEach;
+            id = (uint64_t)t->page[p].site[s].id;
+            number = IpTrapFirst + p * IpTrapEach + s;
         }
         if (ip_trap_pause(t, &hv->sites, code)) ip_trap_free(code, &flush);
     }

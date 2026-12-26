@@ -50,7 +50,8 @@ enum {
     IpTrapSites = IpTrapPages * IpTrapEach,
     IpTrapCode = 2,         /**< pages that run in A at the same time: an instruction lies in two at most */
     IpTrapTables = 1 + 3 * IpTrapCode, /**< pages of tables for the A of one processor */
-    IpTrapHotMost = 50000,  /**< visits and hits of one processor in a second, after which a page is paused */
+    IpTrapHotMost = 50000,  /**< visits and hits of one processor in a second, in all its pages together. The one that
+                             *   it has in A at the last of them is paused */
     IpTrapFirst = 0x40,     /**< the number of site 0 for whoever asks. Those of ip_debug_arm() are below */
     IpTrapOpen = 8,         /**< threads of a site that are in a handler and have not run its instruction yet */
     IpTrapLongest = 15      /**< bytes of an instruction at most: a longer one is a #GP (p. 720) */
@@ -165,8 +166,9 @@ static inline const char *ip_trap_beside(const IpTraps *t, const IpDebugList *li
  * @param which  written on success: the number of the site.
  * @return NULL; "SITE ADDRESS": not canonical with 48 bits, or in the first page; "SITE PRIVILEGE"; "TRAP
  *         RECORDS": more than the ring holds; "SITE TWICE": also if an ordinary one has this address, as in
- *         ip_trap_beside(); "TRAP NO REGISTER": this page has as many sites as the ordinary ones leave registers;
- *         "TRAP PAGES": IpTrapPages are in use. */
+ *         ip_trap_beside(); "TRAP PAUSED": its page is, so the site would not hit before ip_trap_again(); "TRAP NO
+ *         REGISTER": this page has as many sites as the ordinary ones leave registers; "TRAP PAGES": IpTrapPages
+ *         are in use. */
 static inline const char *ip_trap_arm(IpTraps *t, IpDebugList *list, uint64_t address, unsigned cpl, uint64_t most,
                                       unsigned *which)
 {
@@ -184,6 +186,7 @@ static inline const char *ip_trap_arm(IpTraps *t, IpDebugList *list, uint64_t ad
     }
     for (unsigned i = 0; page && i < IpTrapEach; ++i)
         if ((page->sites >> i & 1) && page->site[i].address == address && page->site[i].cpl == cpl) return "SITE TWICE";
+    if (page && page->hot) return "TRAP PAUSED";
     if ((page ? ip_trap_bits(page->sites) : 0u) + ip_trap_plain(list) >= IpTrapEach) return "TRAP NO REGISTER";
     if (!page) {
         if (!free) return "TRAP PAGES";
@@ -386,9 +389,9 @@ static inline void ip_trap_interrupted(IpTrapCpu *c)
  * instruction of a handler, and the frame on the stack has the address of the site. The thread will be back.
  * @param linear address of the instruction that was to be fetched.
  * @param cpl    of it. A handler that the program could write itself counts for nothing.
- * @param stack  RSP. The same as at the site: no frame was written. A SYSCALL comes to CPL 0 like that, and the
- *               words are the program's.
- * @param word   the top of the stack, `words` of them. */
+ * @param stack  RSP. The same as at the site: no frame was written.
+ * @param word   the top of the stack, `words` of them. None at the entry of a SYSCALL: it writes no frame
+ *               (24594 Rev. 3.39, physical pp. 1814-1815), and RSP and the words are the program's. */
 static inline void ip_trap_left(IpTraps *t, IpTrapCpu *c, uint64_t linear, unsigned cpl, uint64_t stack,
                                 const uint64_t word[IpDebugWords], unsigned words)
 {
@@ -397,15 +400,15 @@ static inline void ip_trap_left(IpTraps *t, IpTrapCpu *c, uint64_t linear, unsig
     const int same = site->id == c->at_id;
     if (same && site->address == linear) return; /* its second page */
     c->at = 0;
-    if (!same || cpl || stack == c->stack) return;
+    if (!same) return;
+    /* This thread was here, so it is in no handler from before: one that returned with RF = 0 has left its entry. */
+    for (unsigned i = 0; i < IpTrapOpen; ++i) if (site->open[i] == c->stack) site->open[i] = 0;
+    if (cpl || stack == c->stack) return;
     for (unsigned e = 0; e < 2; ++e) { /* without an error code, and with one */
         if (words < e + 3 || word[e] != site->address || (word[e + 1] & 3) != site->cpl) continue;
         if (!(word[e + 2] & IP_FLAG_RF) && !c->given) continue;
-        unsigned place = IpTrapOpen;
-        for (unsigned i = 0; i < IpTrapOpen; ++i) {
-            if (site->open[i] == c->stack) return;
-            if (!site->open[i] && place == IpTrapOpen) place = i;
-        }
+        unsigned place = 0;
+        while (place < IpTrapOpen && site->open[place]) ++place;
         if (place == IpTrapOpen) place = site->next++ % IpTrapOpen;
         site->open[place] = c->stack;
         return;
