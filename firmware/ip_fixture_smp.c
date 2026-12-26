@@ -927,7 +927,7 @@ static void start_all(SgCpu *me, const uint64_t *idt)
  * messages, each the next one when the last has arrived and a pause is over. Without the pause
  * six senders filled the first one's time in trial 438 (VMware nested SVM, eight processors):
  * a restart took 4 to 20 s, and the lowest vector came to its bound. HV_IP_STARVE is that way of
- * sending. First with the waits of MP p. 77; start() says so if two STARTUPs were not enough. Then with none
+ * sending. First with the waits of MP p. 77; start() says so if the target was not here 10 ms behind the second STARTUP. Then with none
  * between the INIT and a single STARTUP: nothing promises that this works, so it is counted
  * only, and a processor that did not come is started with the waits. */
 static void check_restart(SgCpu *me)

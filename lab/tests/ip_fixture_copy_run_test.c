@@ -66,6 +66,7 @@ static struct {
     uint64_t tsc;
     uint32_t cpus, now, words; /* words: that the copies have read */
     uint32_t lose, left[Most]; /* STARTUPs that are lost behind each INIT; those still to be lost */
+    uint32_t spare, inits[Most]; /* the first INITs of a processor behind which none is lost; those it has had */
     int held, closed;
     const char *open, *stop; /* the part in which the gate does not close, and how that has to end; NULL: none */
     size_t used;
@@ -241,7 +242,7 @@ static void send(uint32_t id, uint32_t low)
     if (low == sg_icr(SgInit, 0, 0)) {
         if (to->fiber) DeleteFiber(to->fiber);
         memset(to, 0, sizeof *to);
-        mc.left[id] = mc.lose;
+        mc.left[id] = mc.inits[id]++ < mc.spare ? 0 : mc.lose;
         return;
     }
     if (low != sg_icr(SgStartup, 0, ip_start_vector(Start))) lost("another message");
@@ -326,10 +327,11 @@ static void verdicts(void)
 int main(void)
 {
     static const char *const parts[] = {"SILENT:EXITS=0000000000000000", "EQUAL:", "SLEEP:", "START:", "LIST:", "FRAMES:", "PARTS:", "ENDED:", "HOLD:"};
-    static const struct { uint32_t cpus; const char *open, *stop; uint32_t lose; } machines[] = {
+    static const struct { uint32_t cpus; const char *open, *stop; uint32_t lose, spare; } machines[] = {
         {1}, {2}, {4}, {Most}, {2, "EQUAL", "COPY TORN"}, {4, "EQUAL", "COPY TORN"}, {4, "SLEEP", "COPY TORN"}, {4, "START", "COPY TORN"},
         {2, "ENDED", "COPY HALF"}, {4, "ENDED", "COPY HALF"},
-        {2, 0, 0, 1}, {2, 0, 0, 2}, {4, 0, 0, 5}, {2, "START", "COPY NOT STARTED", ~0u}};
+        {2, 0, 0, 1}, {2, 0, 0, 2}, {4, 0, 0, 5},
+        {2, "START", "COPY NOT STARTED", ~0u}, {2, "START", "COPY NOT STARTED", ~0u, 1}}; /* in dl_start(); in check_start() */
     static const uint32_t ids[Most] = {0, 1, 2, 3, 4, 5, 6, 7};
     void *const first = ConvertThreadToFiber(0);
     verdicts();
@@ -353,6 +355,7 @@ int main(void)
         mc.open = machines[n].open;
         mc.stop = machines[n].stop;
         mc.lose = machines[n].lose;
+        mc.spare = machines[n].spare;
         mc.cpu[0].fiber = first;
         mc.cpu[0].cr3 = (uint64_t)flat;
         board = (IpHv){.cpus = mc.cpus, .clock = {Hz}, .map = {UINT64_C(1) << 48}, .track = store};
