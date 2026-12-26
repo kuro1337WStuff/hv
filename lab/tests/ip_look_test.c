@@ -451,6 +451,10 @@ static const struct { const char *code, *what; } stays[] = {
      "    if (!a.why) a.why = ask_modes();\n"
      "    text(\"HV:LOOK:WOULD:IOMMU=\"); text(a.why ? a.why : \"OK\");\n",
      "OK about the IOMMU stands only where nothing refused, also not what the loader asks besides"},
+    {"        why = link_processors = ask_processors(bs, &memory, ids, census.count, 1);\n"
+     "        if (why && ip_look_same(why, \"CF8 TRAPS\") && !(choice.on_card && !port_stop))\n"
+     "            why = ask_processors(bs, &memory, ids, census.count, 0);\n",
+     "the answer with the I/O traps is kept for `link` and the IOMMU, also where the plain loader is asked for again"},
     {"        look_admit(p, !wanted);\n        would_iommu(p, &view);\n    }\n    if (!nets) {\n", "the IOMMU is asked about for each port that is"},
     {"        would_iommu(0, &view);\n    }\n", "and without any port too"},
     {"    q.units = units;\n    q.id = unit[0].at >> 8;\n    q.block = unit[0].block;\n    q.head = unit[0].more.head;\n"
