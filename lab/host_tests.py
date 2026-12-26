@@ -59,14 +59,15 @@ sys.path.insert(0, str(TESTS))
 from stock_image_strings_test import HOST_CASES, INVALID_CASES, refused_cases  # noqa: E402  (--matrix runs these too)
 
 # cl /std:c11 /O2 /W4 /WX, one program, run without arguments.
-C_O2 = """amd_vi_dte amd_vi_enable amd_vi_ivrs amd_vi_pt com_pm1_scalar_io exit_budget fexit_fixture fp_cold
+C_O2 = """amd_vi_ivrs com_pm1_scalar_io exit_budget fexit_fixture fp_cold
 ip_acpi ip_admit ip_alike ip_apic_store ip_clock ip_cost ip_cost_run ip_event ip_exit ip_fixture_delivery ip_fixture_smp ip_gate ip_image ip_log ip_log_pci ip_look ip_look_boot ip_look_iommu ip_look_link ip_look_net ip_look_page ip_look_shut ip_look_smbios ip_mov_store ip_pci_hide ip_pci_way ip_port ip_reset ip_screen ip_smp ip_start_page
 ip_debug ip_fixture_breakpoint ip_fixture_serial ip_fixture_track ip_fixture_track_run ip_fixture_view ip_listen ip_order ip_orders ip_state ip_tables ip_uart
  ip_copy ip_copying ip_fixture_copy_run ip_serial ip_track ip_tracking ip_view ip_volume ip_walk ip_watch
  ip_fixture_aml ip_shut ip_shut_moves ip_shut_port ip_shut_record
  ip_shut_alone
 linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_discovery optical_read10
-ip_fixture_packets ip_hmac ip_link ip_link_card ip_link_file ip_link_port ip_net_82574 ip_net_above ip_net_aqtion ip_net_guest ip_packets ip_random ip_udp
+ip_fixture_packets ip_hmac ip_link ip_link_card ip_link_file ip_link_port ip_iommu_map ip_iommu_start
+ip_net_82574 ip_net_above ip_net_aqtion ip_net_guest ip_packets ip_random ip_udp
 optical_select page_fixture_entry pit_channel2 pit_quick pit_shared pit_uart_pic platform_clock platform_s5 platform_s5_tx
 power_event power_request power_sci power_tables q35_rtc shared_sci_pic stock_apstart stock_board_lock stock_clock
 stock_clock_fault stock_cpu_exit
