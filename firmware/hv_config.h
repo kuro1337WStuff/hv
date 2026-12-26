@@ -561,6 +561,21 @@
 #error hv_config.h: HV_IP_DELIVERY is built with HV_INPLACE = 1 and no other variant
 #endif
 
+/** 1 in the images of `build.cmd inplace delivery-screen` and its negatives, the same as those of
+ * HV_IP_DELIVERY for a machine without a serial line: the hypervisor draws its log and the end on the
+ * screen (ip_screen.h). They run without a port for the log, and let the firmware connect no further
+ * drivers, for one of them could change the mode of the screen. They start the test guest of their own
+ * medium or refuse before the entry (ip_volume_guest()), and test INT1 last (ip_fixture_delivery.h). */
+#ifndef HV_IP_SCREEN
+#define HV_IP_SCREEN 0
+#endif
+#if HV_IP_SCREEN != 0 && HV_IP_SCREEN != 1
+#error hv_config.h: HV_IP_SCREEN is 0 or 1
+#endif
+#if HV_IP_SCREEN && !HV_IP_DELIVERY
+#error hv_config.h: HV_IP_SCREEN is built with HV_IP_DELIVERY = 1 to 4
+#endif
+
 /** 1 in the look program of the same machine (`build.cmd inplace look`, ip_look.c),
  * which takes nothing: it reads, prints and returns. */
 #ifndef HV_IP_LOOK
@@ -772,12 +787,14 @@
 /** The program for the network port alone (`build.cmd inplace net`, ip_net_echo.c): no hypervisor. It takes
  * the port from the firmware, answers ARP and UDP for a time and gives it back. 1: as it is. 2: the
  * negative `net-in-use`: nobody asks the firmware's driver to go, and it has to stop with LINK IN USE.
- * 3: the negative `net-spoilt`: now and then an echo has a wrong byte, and lab/net_echo.py has to say so. */
+ * 3: the negative `net-spoilt`: now and then an echo has a wrong byte, and lab/net_echo.py has to say so.
+ * 4: `inplace aq-look`: the same for a Marvell AQtion port; it reads and prints first, and takes the port only
+ * when it is told to. */
 #ifndef HV_IP_NET
 #define HV_IP_NET 0
 #endif
-#if HV_IP_NET < 0 || HV_IP_NET > 3
-#error hv_config.h: HV_IP_NET is 0 to 3
+#if HV_IP_NET < 0 || HV_IP_NET > 4
+#error hv_config.h: HV_IP_NET is 0 to 4
 #endif
 #if HV_IP_NET && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                   HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
@@ -867,6 +884,25 @@
 /* The only driver is that of ip_net_82574.h. For another chip the loader could only refuse, with NET CARD. */
 #if HV_IP_PACKETS && HV_IP_PORT_ID && HV_IP_PORT_ID != 0x10d38086
 #error hv_config.h: HV_IP_PACKETS has a driver for HV_IP_PORT_ID = 0x10d38086 only, the Intel 82574L
+#endif
+/** The in-place hypervisor that takes the machine's IOMMU for itself, so that no device reaches its memory
+ * (ip_iommu_start.h), beneath a fixture that has a disk controller try it (ip_fixture_iommu.h). For the bench: the
+ * unit's registers are closed to the guest, but its function and the table IVRS are still there to be found, so this
+ * is no image for a system. 1: as it is. The negatives, both of which have to end in FIXTURE IOMMU MARK:
+ *   2  unit-off   the unit is not switched on
+ *   3  hole-open  behind the start, which checks the tables a second time, one page of the hypervisor leads to
+ *                 itself */
+#ifndef HV_IP_IOMMU
+#define HV_IP_IOMMU 0
+#endif
+#if HV_IP_IOMMU < 0 || HV_IP_IOMMU > 3
+#error hv_config.h: HV_IP_IOMMU is 0 to 3
+#endif
+#if HV_IP_IOMMU && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
+                    HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
+                    HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_COST || HV_IP_NET || HV_IP_PACKETS || \
+                    HV_IP_LINK || HV_IP_PORT_ID)
+#error hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1 and no other variant
 #endif
 
 /** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
@@ -985,7 +1021,8 @@ enum {
  * processors alone (HV_GUEST_ALONE), E3h to E7h its negatives (HV_FAULT_GUEST 1 to 5); E8h the
  * in-place hypervisor with a hidden PCI device (HV_IP_HIDE_CLASS), E9h and EAh its negatives
  * (HV_IP_HIDE_OPEN 1 and 2); EBh the in-place hypervisor that interrupts deliveries, ECh to EEh
- * its negatives (HV_IP_DELIVERY 1 to 4); EFh the image that times instructions (HV_IP_COST);
+ * its negatives (HV_IP_DELIVERY 1 to 4), 89h to 8Ch the same four with HV_IP_SCREEN; EFh the image
+ * that times instructions (HV_IP_COST);
  * F1h to F7h the loader that refuses (HV_IP_REFUSE 1 to
  * 7); F8h the in-place fixture in x2APIC mode (HV_IP_X2APIC), F9h and FAh the negatives of the
  * xAPIC page (HV_IP_PAGE_FAULT 1 and 2); FBh and FCh the in-place hypervisor with HV_FAULT_IP 17
@@ -996,14 +1033,16 @@ enum {
  * with a second nested root, CDh to CFh and C2h its negatives (HV_IP_VIEW 1 to 5); B9h the one that
  * copies written pages, BAh to BCh and 9Fh its negatives (HV_IP_TRACK 1 to 5); B6h the one that copies a
  * process, B7h and B8h its negatives (HV_IP_COPY 1 to 3);
- * C0h the program for the network port alone, C1h and BFh its negatives (HV_IP_NET 1 to 3);
+ * C0h the program for the network port alone, C1h and BFh its negatives, 95h the one for an AQtion port
+ * (HV_IP_NET 1 to 4);
  * A3h the in-place hypervisor that closes everything around its device, A4h the same beneath its
  * fixture, A5h to A9h the negatives and AAh to ADh the guests that do what is forbidden
  * (HV_IP_LINK 1 to 11); AEh and AFh A3h and ADh with HV_FAULT_IP 19; BDh and BEh A3h with
  * HV_IP_LINK_START 1 and 2, 86h A4h with HV_IP_LINK_START 3;
  * 81h the in-place hypervisor that takes orders as packets over a chip that is not closed, 82h the one whose
  * guest is the cable, 83h to 85h the negatives (HV_IP_PACKETS 1 to 5); 87h the one for real use, with its port
- * closed, 88h the same beneath its fixture (HV_IP_PACKETS 1 with HV_IP_LINK 1 and 2). */
+ * closed, 88h the same beneath its fixture (HV_IP_PACKETS 1 with HV_IP_LINK 1 and 2);
+ * 8Dh the one with an IOMMU of its own, 8Eh and 8Fh its negatives (HV_IP_IOMMU 1 to 3). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -1071,6 +1110,8 @@ enum {
 #define HV_CFG_FIXTURE (0xe8 + HV_IP_HIDE_OPEN)
 #elif HV_FAULT_IP > 16
 #define HV_CFG_FIXTURE (0xea + HV_FAULT_IP)
+#elif HV_IP_SCREEN
+#define HV_CFG_FIXTURE (0x88 + HV_IP_DELIVERY)
 #elif HV_IP_DELIVERY
 #define HV_CFG_FIXTURE (0xea + HV_IP_DELIVERY)
 #elif HV_IP_BREAKPOINT
@@ -1087,10 +1128,14 @@ enum {
 #define HV_CFG_FIXTURE (0xb8 + HV_IP_TRACK)
 #elif HV_IP_COPY
 #define HV_CFG_FIXTURE (0xb5 + HV_IP_COPY)
+#elif HV_IP_NET == 4
+#define HV_CFG_FIXTURE 0x95
 #elif HV_IP_NET == 3
 #define HV_CFG_FIXTURE 0xbf
 #elif HV_IP_NET
 #define HV_CFG_FIXTURE (0xbf + HV_IP_NET)
+#elif HV_IP_IOMMU
+#define HV_CFG_FIXTURE (0x8c + HV_IP_IOMMU)
 #elif HV_IP_COST
 #define HV_CFG_FIXTURE 0xef
 #elif HV_INPLACE

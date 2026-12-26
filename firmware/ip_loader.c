@@ -32,11 +32,19 @@
  * ip_shut_start.h. Behind CFG HV:IP:LINK:FOR then says what device the image was built for: ID= on a real
  * machine, CLASS= on the bench.
  *
+ * With HV_IP_IOMMU the hypervisor takes the machine's IOMMU: HV:IP:IOMMU:UNITS comes in front of MEM and
+ * HV:IP:IOMMU:TABLES behind NPT (ip_iommu_take.h), and the hypervisor's own lines behind ENTER (ip_iommu_host.h).
+ *
  * With HV_IP_COST nothing is started: behind HV:IP:SAME come the lines of ip_cost_run.h
  * and the stop COST DONE, with the answer on the screen as well. So it also runs without a port
  * for the log, where the other images refuse with NO LOG PORT, and does not ask for the boot
  * manager's volume. The hypervisor does not leave the machine again, so what follows is the
- * reset of every stop, a minute later. */
+ * reset of every stop, a minute later.
+ *
+ * With HV_IP_SCREEN the fixture runs as without it, but the log and the end are drawn on the screen
+ * (ip_screen.h), so it also runs without a port for the log. HV:IP:SCREEN, one line for each frame
+ * buffer, comes in front of MEM, and HV:IP:CONNECT is missing: a driver that starts now could change
+ * the mode. "NO SCREEN": the firmware has no frame buffer that can be drawn on. */
 #include <Uefi.h>
 #include <Guid/Acpi.h>
 #include <Pi/PiMultiPhase.h> /* EFI_AP_PROCEDURE, which MpService.h does not include */
@@ -46,6 +54,9 @@
 #include <Protocol/SimpleFileSystem.h>
 #include <intrin.h>
 #include "hv_config.h"
+#if HV_IP_SCREEN
+#include <Protocol/GraphicsOutput.h>
+#endif
 #include "ip_firmware.h"
 #include "ip_host.h"
 #include "ip_image.h"
@@ -61,6 +72,9 @@
 #include "ip_same.h"
 #if HV_IP_PACKETS
 #include "ip_link_ask.h"
+#endif
+#if HV_IP_IOMMU
+#include "ip_iommu_take.h"
 #endif
 /** The hypervisor has a device of its own, which the firmware's driver has to leave. */
 #define PORT_TAKES (HV_IP_PACKETS == 1 || HV_IP_LINK)
@@ -118,6 +132,9 @@ static void screen(const char *text)
 static FirmwareMap memory_map;
 /* What refuse() gives back; 0 pages: not allocated. */
 static struct { EFI_PHYSICAL_ADDRESS at; UINTN pages; } own_block, own_low;
+#if HV_IP_IOMMU
+static struct { EFI_PHYSICAL_ADDRESS at; UINTN pages; } own_shut; /* the page that no device reaches */
+#endif
 
 /* ---- the log's port ---- */
 static IpLogPci card; /* zeros stay where the finder writes nothing */
@@ -175,6 +192,36 @@ static const char *memory_checked(uint64_t at, uint64_t bytes, uint32_t *type)
     }
     return 0;
 }
+
+#if HV_IP_SCREEN
+/** Write down every frame buffer of 32 bits per pixel that the firmware shows.
+ * @param s   zeroed.
+ * @param say a line for each.
+ * @return NULL; "NO SCREEN"; "HOST PAT": the pages would not be UC (ip_host_map()). */
+static const char *screens_find(uint64_t pat, IpScreen *s, int say)
+{
+    static EFI_GUID guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
+    EFI_HANDLE *handles = 0;
+    UINTN count = 0;
+    if (pat >> 24 & 7) return "HOST PAT";
+    if (bs->LocateHandleBuffer(ByProtocol, &guid, 0, &count, &handles) != EFI_SUCCESS) count = 0;
+    for (UINTN i = 0; i < count; ++i) {
+        EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = 0;
+        IpDisplay display;
+        if (bs->HandleProtocol(handles[i], &guid, (void **)&gop) != EFI_SUCCESS || !gop || !gop->Mode || !gop->Mode->Info) continue;
+        const EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *mode = gop->Mode;
+        const EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info = mode->Info;
+        if (mode->SizeOfInfo < sizeof *info || info->Version || (info->PixelFormat != PixelBlueGreenRedReserved8BitPerColor &&
+            info->PixelFormat != PixelRedGreenBlueReserved8BitPerColor)) continue;
+        if (!ip_display_set(&display, mode->FrameBufferBase, mode->FrameBufferSize, info->HorizontalResolution,
+                            info->VerticalResolution, info->PixelsPerScanLine) || !ip_screen_add(s, &display) || !say) continue;
+        ip_field("HV:IP:SCREEN:AT=", display.at); ip_field(":WIDE=", info->HorizontalResolution);
+        ip_field(":HIGH=", info->VerticalResolution); ip_field(":PITCH=", display.pitch); ip_out("\r\n");
+    }
+    if (count) bs->FreePool(handles);
+    return s->count ? 0 : "NO SCREEN";
+}
+#endif
 
 static uint64_t table_entry(void *ctx, uint64_t table_pa, unsigned index)
 {
@@ -333,6 +380,13 @@ static const char *host_build(IpHv *hv, const uint8_t *image, const IpImage *im,
 #endif
     if (!why) why = ip_host_map(&hv->pool, root, pool_at, IpHostPool * 0x1000, IpMapWrite);
     if (!why) why = ip_host_map(&hv->pool, root, nested_at, nested_bytes, IpMapWrite);
+#if HV_IP_SCREEN
+    for (uint32_t i = 0; i < hv->screen.count && !why; ++i) {
+        uint64_t from;
+        const uint64_t bytes = ip_display_pages(&hv->screen.display[i], &from);
+        why = ip_host_map(&hv->pool, root, from, bytes, IpMapWrite | IpMapUncached);
+    }
+#endif
     hv->bridge = (uint64_t)IpTakeOver & ~UINT64_C(0xfff);
     hv->bridge_bytes = (((uint64_t)IpArrive - 1) & ~UINT64_C(0xfff)) + 0x1000 - hv->bridge;
     if (!why) why = ip_host_map(&hv->pool, root, hv->bridge, hv->bridge_bytes, IpMapExec);
@@ -341,6 +395,12 @@ static const char *host_build(IpHv *hv, const uint8_t *image, const IpImage *im,
         why = ip_host_map(&hv->pool, root, ip_pci_page(&hv->hide, at), 0x1000, IpMapWrite | IpMapUncached);
 #if HV_IP_LINK
     if (!why) why = shut_host(hv, root);
+#endif
+#if HV_IP_IOMMU
+    const IpIommuDemand *unit_is = &hv->unit.demand;
+    if (!why) why = ip_host_map(&hv->pool, root, hv->unit.at, hv->unit.bytes, IpMapWrite);
+    if (!why) why = ip_host_map(&hv->pool, root, unit_is->registers, ip_iommu_bytes(unit_is->features),
+                                IpMapWrite | IpMapUncached);
 #endif
 #if HV_IP_PACKETS == 1
     if (!why) why = ip_host_map(&hv->pool, root, hv->chip.config, 0x1000, IpMapWrite | IpMapUncached);
@@ -495,8 +555,8 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     ip_field(":PM=", timer.address); ip_field(":MEMORY=", timer.memory); ip_field(":BITS=", timer.bits);
     ip_field(":RESET=", reset_port); ip_out("\r\n");
 
-    /* [block: image, IpHv, IpCpu of each processor, IpSmpCpu of each, IpTrack, own tables, nested
-     * tables][shown for it][shown for the low page] */
+    /* [block: image, IpHv, IpCpu of each processor, IpSmpCpu of each, IpTrack, own tables, with HV_IP_IOMMU
+     * the part of ip_iommu_take.h, nested tables][shown for it][shown for the low page] */
     const uint64_t fixed = im.bytes + IP_HV_BYTES + cpus * IP_CPU_BYTES + IP_SMP_BYTES(cpus) + IP_TRACK_BYTES + IpHostPool * 0x1000;
     /* The tables of the tracking are hidden as well, and are no part of the answer. */
     why = ip_map_pages(&memory, fixed + 0x1000 + IP_TRACK_TABLES * UINT64_C(0x1000), 2, IpMapLaterPlaces, &nested);
@@ -516,6 +576,15 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     /* LINK GAP and LINK TABLES belong here: ip_shut_start.h says from what file. */
     if (!why) why = alone_ask(system_table, loaded);
 #endif
+#if HV_IP_IOMMU
+    static IpIommuDemand unit_wants;
+    uint32_t unit_tables = 0;
+    if (!why) why = unit_ask(guest.hwcr, admit.svm_edx, &view, rsdp, &memory_map, &unit_wants);
+    if (!why) why = unit_room(&memory, fixed, &unit_wants, &unit_tables, &nested);
+    const uint64_t unit_bytes = UNIT_PART(unit_tables); /* between the own tables and the nested ones */
+#else
+    enum { unit_bytes = 0 }; /* no variable: the images without the unit stay what they were, byte for byte */
+#endif
 #if PORT_TAKES
 #if HV_IP_LINK
     const uint32_t port = hide.shut.place[0].at;
@@ -532,10 +601,17 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #endif
     if (!why) why = ask_state(&live);
     if (!why) why = look_steady();
+#if HV_IP_SCREEN
+    /* The program's first text through the firmware. Nothing says that it leaves the mode of the screen
+     * alone (UEFI p. 500), so it comes before the first look and not between the two. */
+    screen("HV:IP: looking for the screen\r\n");
+    static IpScreen screens;
+    if (!why) why = screens_find(memory.pat, &screens, 1);
+#endif
     if (why) return why;
 
     /* Nothing was allocated so far but pool, and from here on a refusal may cost a reset more. */
-    const uint64_t bytes = fixed + ((uint64_t)nested << 12);
+    const uint64_t bytes = fixed + unit_bytes + ((uint64_t)nested << 12);
     EFI_PHYSICAL_ADDRESS block = 0xffffffffu, low = 0xfffff;
     const EFI_MEMORY_TYPE want = HV_FAULT_IP == 1 ? EfiLoaderData : EfiRuntimeServicesData;
     const UINTN pages = (UINTN)((2 * bytes + 0x1000) >> 12);
@@ -546,8 +622,18 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     own_low.at = low;
     own_low.pages = 1;
     if (!low) return "NO PAGE BELOW 1 MIB"; /* page 0: an address of 0 means none here */
+#if HV_IP_IOMMU /* below 4 GiB, so that every disk controller can be given its address */
+    EFI_PHYSICAL_ADDRESS shut = 0xffffffffu;
+    if (bs->AllocatePages(AllocateMaxAddress, EfiRuntimeServicesData, 1, &shut) != EFI_SUCCESS)
+        return "NO MEMORY BELOW 4 GIB";
+    own_shut.at = shut;
+    own_shut.pages = 1;
+#endif
     why = map_read(bs, &memory_map);
     if (!why) why = memory_checked(low, 0x1000, &type);
+#if HV_IP_IOMMU
+    if (!why) why = memory_checked(shut, 0x1000, &type);
+#endif
     if (!why) why = memory_checked(block, 2 * bytes + 0x1000, &type);
     ip_field("HV:IP:MEM:BLOCK=", block); ip_field(":BYTES=", bytes); ip_field(":SHOWN=", block + bytes);
     ip_field(":LOW=", low); ip_field(":TYPE=", type); ip_field(":IMAGE=", im.bytes);
@@ -566,7 +652,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     hv->first = (uint64_t)hv + IP_HV_BYTES;
     hv->smp = (IpSmpCpu *)(hv->first + cpus * IP_CPU_BYTES);
     const uint64_t track_at = (uint64_t)hv->smp + IP_SMP_BYTES(cpus), pool_at = track_at + IP_TRACK_BYTES;
-    const uint64_t nested_at = pool_at + IpHostPool * 0x1000;
+    const uint64_t nested_at = pool_at + IpHostPool * 0x1000 + unit_bytes;
 #if HV_TRACKS
     hv->track = (IpTrack *)track_at;
 #endif
@@ -608,6 +694,9 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #endif
     copy_bytes(&hv->hide, &hide, sizeof hide);
     copy_bytes(&hv->way, &way, sizeof way);
+#if HV_IP_SCREEN
+    copy_bytes(&hv->screen, &screens, sizeof screens);
+#endif
     hv->reset_port = reset_port;
     hv->reset_value = reset_value;
     hv->cpus = cpus;
@@ -632,6 +721,10 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #if HV_IP_LINK
     if (!why) why = shut_build(hv);
 #endif
+#if HV_IP_IOMMU
+    if (!why) why = unit_build(&hv->unit, &unit_wants, hidden, nested_at - unit_bytes, unit_tables, shut);
+    if (!why) why = unit_close(&hv->map, hv->ones, &hv->unit.demand);
+#endif
     if (why) return why;
 #if HV_FAULT_IP == 2
     {   /* the block's first page leads to itself again */
@@ -652,6 +745,12 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     screen("HV:IP: taking over the machine\r\n");
 #if HV_IP_PACKETS == 1
     screen(link_wait_text);
+#endif
+#if HV_IP_SCREEN /* that was the firmware's last text: no other one can change the mode behind this */
+    static IpScreen now;
+    why = screens_find(memory.pat, &now, 0);
+    if (!why && !ip_screen_alike(&screens, &now)) why = "SCREEN CHANGED";
+    if (why) return why;
 #endif
     ip_field("HV:IP:ENTER:RIP=", (uint64_t)IpTakeOver); ip_field(":ARRIVE=", c->start.arrive); ip_out("\r\n");
     ip_hv = hv;
@@ -740,7 +839,9 @@ static const char *boot(EFI_HANDLE image, EFI_LOADED_IMAGE_PROTOCOL *loaded)
     static Volumes volumes;
     EFI_HANDLE child = 0;
     EFI_EVENT event = 0;
-#if !HV_IP_LINK
+#if HV_IP_SCREEN
+    (void)connect_all; /* a driver that starts now could change the mode of the screen */
+#elif !HV_IP_LINK
     (void)connect_all();
 #endif
 #if PORT_TAKES
@@ -797,6 +898,9 @@ static EFI_STATUS refuse(const char *name)
     ip_log_drain(&ip_log);
     if (own_low.pages) bs->FreePages(own_low.at, own_low.pages);
     if (own_block.pages) bs->FreePages(own_block.at, own_block.pages);
+#if HV_IP_IOMMU
+    if (own_shut.pages) bs->FreePages(own_shut.at, own_shut.pages);
+#endif
 #if HV_IP_LINK && HV_IP_LINK_START != 1
     map_drop(bs, &memory_map);
     (void)wait_for_key; (void)ip_card_back; (void)port_back; /* for a loader that returns */
@@ -822,7 +926,7 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     bs = st->BootServices;
     const char *found = 0;
     const char *why = log_open(&found);
-#if HV_IP_COST || HV_IP_PACKETS
+#if HV_IP_COST || HV_IP_SCREEN || HV_IP_PACKETS
     /* The text goes to the ring only (ip_log.h), no port is hidden, and the screen has the answer; with
      * HV_IP_PACKETS the PC gets it from the ring. */
     if (why && ip_look_same(why, "NO LOG PORT")) why = 0;
@@ -851,12 +955,16 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         if (!why) why = cost();
 #else
         if (!why) {
+#if !HV_IP_SCREEN /* the firmware writes no text over that of the hypervisor, and Windows does not start */
             screen("HV:IP: the hypervisor runs, Windows starts next\r\n");
+#endif
             why = boot(image, loaded);
         }
 #endif
     }
     if (!ip_inside) return refuse(why);
+#if !HV_IP_SCREEN
     screen_stop(why);
+#endif
     ip_stop(why);
 }

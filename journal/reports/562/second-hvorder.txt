@@ -1,0 +1,82 @@
+session version=6 window=15 processors=4 hz=4300055366
+found hvlayers.exe process=0x19dd75000 base=0x7ff6cf000000
+found hvlayers.exe process=0x19dd75000 base=0x7ff6cf000000
+found hvlayers.exe process=0x19dd75000 base=0x7ff6cf000000
+found hvlayers.exe process=0x19dd75000 base=0x7ff6cf000000
+found hvlayers.exe process=0x19dd75000 base=0x7ff6cf000000
+found hvlayers.exe process=0x19dd75000 base=0x7ff6cf000000
+found hvlayers.exe process=0x19dd75000 base=0x7ff6cf000000
+found hvlayers.exe process=0x19dd75000 base=0x7ff6cf000000
+found hvlayers.exe process=0x19dd75000 base=0x7ff6cf000000
+found hvlayers.exe process=0x19dd75000 base=0x7ff6cf000000
+process 0x19dd75000 first=0x7ff6cf0017c9 last=0x7ff6cf0017c9 times=6696
+process 0x194f0c000 first=0x7ffd5c3fa8cd last=0x7ffd5c3fa8cd times=1
+process 0x19d090000 first=0x7ffd5e015715 last=0x7ffd45483d14 times=46
+process 0x1a2b92000 first=0x7ffd5cd35b20 last=0x7ffd5cd35b20 times=1
+process 0x1add27000 first=0x7ffd5b9d5f24 last=0x7ffd5e014859 times=110
+process 0x209a8e000 first=0x7ffd5b996742 last=0x7ffd5b9f75fc times=7
+process 0x20d58b000 first=0x7ffd5c68dbc4 last=0x7ffd5e07c782 times=2
+process 0x2162a5000 first=0x7ffd5b98cf50 last=0x7ffd551ca1c3 times=464
+process 0x2171d0000 first=0x7ffd4fe533a0 last=0x7ffd5e0189b3 times=64
+process 0x21ae77000 first=0x7ffd52f03963 last=0x7ffd52f03963 times=1
+process 0x2272c0000 first=0x7ffd5c64abd7 last=0x7ffd5cd48183 times=3
+process 0x14edce000 first=0x7ffd5b9f75fc last=0x7ffd5b9f75fc times=1
+process 0x22c7bc000 first=0x7ffd5e04d9a5 last=0x7ffd5e04d9a5 times=1
+process 0x22a3d0000 first=0x7ffd5e022714 last=0x7ffd5e013182 times=16
+process 0x20f1c1000 first=0x7ffd5e0226f3 last=0x7ffd5e0189b3 times=2
+process 0x214d75000 first=0x7ffd5e008b80 last=0x7ffd5b999712 times=1057
+process 0x14c678000 first=0x7ffd5e0226b7 last=0x7ffd5d9caa75 times=13
+process 0x1803cb000 first=0x7ffd5e00803e last=0x7ffd4c17846c times=8
+process 0x2004e5000 first=0x7ffd5e02279b last=0x7ffd572834f5 times=4
+process 0x1b19c1000 first=0x7ffd5e09737b last=0x7ffd5e0226c6 times=2
+process 0x449f000 first=0x7ffd5e01505c last=0x7ff6160bc0ab times=46
+process 0x1abc09000 first=0x7ffd5e0226d5 last=0x7ffd5e0226b7 times=5
+process 0x14cc9b000 first=0x7ff645915d85 last=0x7ff645769ce3 times=12
+process 0x2309e6000 first=0x7ffd5e0226c6 last=0x7ffd5b80bb08 times=46
+process 0x1476f9000 first=0x7ffd5b7281a9 last=0x7ffd5e0226b7 times=2
+process 0x211d2b000 first=0x7ffd4c4ee6a1 last=0x7ffd4c1a2bac times=11
+process 0x14bbf7000 first=0x7ffd5e0226c6 last=0x7ffd5e0226c6 times=1
+process 0x1b0e7c000 first=0x7ffd5e01af69 last=0x7ffd5e01af69 times=1
+process 0x18eba5000 first=0x7ffd5e0226c6 last=0x7ffd5e0226c6 times=1
+process 0x20f1e7000 first=0x7ffd5e094143 last=0x7ffd5e0077ec times=23
+process 0x185c35000 first=0x7ffd5e0227c0 last=0x7ffd5e02268f times=2
+process 0x19f9ae000 first=0x7ffd5e0226c6 last=0x7ffd5dd40ec5 times=5
+process 0x211d86000 first=0x7ffd5b232fa0 last=0x7ffd5b232fa0 times=1
+process 0xfd97000 first=0x7ffd5e022714 last=0x7ffd4bf09a96 times=38
+process 0x184956000 first=0x7ffd5e0226b7 last=0x7ffd4c182450 times=205
+process 0x22b26f000 first=0x7ffd5e0443d6 last=0x7ffd5e015715 times=253
+process 0x148d78000 first=0x7ffd5e0226c3 last=0x7ffd5e02263d times=3
+process 0x14bf17000 first=0x7ffd5e02279b last=0x7ffd5e0226c6 times=2
+process 0x1b738c000 first=0x7ffd5e0226d7 last=0x7ffd5b993b01 times=19
+process 0x14bf24000 first=0x7ffd5e0226c6 last=0x7ffd5e0226c6 times=1
+process 0x1aac19000 first=0x7ffd5c3e888a last=0x7ffd5e022f5f times=13
+process 0x22dad5000 first=0x7ffd5c67a0e9 last=0x7ffd59773413 times=107
+process 0x14c7a2000 first=0x7ffd5b996742 last=0x7ffd5b996742 times=1
+process 0x22a458000 first=0x7ffd5e01addf last=0x7ffd5e01af69 times=98
+process 0x14aca4000 first=0x7ffd5e022736 last=0x7ffd5e0226c6 times=4
+process 0x1922d6000 first=0x7ffd5e094210 last=0x7ffd58cc4d45 times=3
+process 0x1bfc26000 first=0x7ffd5e0158d4 last=0x7ffd5c671f4e times=26
+process 0x14bee7000 first=0x7ffd5e02279b last=0x7ffd5e0440e1 times=13
+process 0x149be2000 first=0x7ffd5c671200 last=0x7ffd5c671200 times=1
+process 0x199f42000 first=0x7ffd54111deb last=0x7ffd5c6840c4 times=2
+process 0x14b97f000 first=0x7ffd5e0226b7 last=0x7ffd5e0226c6 times=6
+process 0x22c369000 first=0x7ffd5c667d02 last=0x7ffd5c667d02 times=1
+process 0x221d79000 first=0x7ffd5da44b57 last=0x7ffd5c711105 times=5
+process 0x22f71d000 first=0x7ffd5e05a4c0 last=0x7ffd5e05a4c0 times=1
+process 0x2248c6000 first=0x7ffd545e1cc1 last=0x7ffd545e1cc1 times=1
+process 0x21f760000 first=0x7ffd5e07c782 last=0x7ffd5e07c782 times=1
+process 0x1812b3000 first=0x7ffd5e0226b7 last=0x7ffd5e0226c0 times=4
+process 0x20d1e8000 first=0x7ffd5e018d98 last=0x7ffd5e018d98 times=1
+process 0x198b54000 first=0x7ffd5e07c770 last=0x7ffd5e008270 times=3
+process 0x18a9d5000 first=0x7ffd5e01f25f last=0x7ffd5e01f25f times=1
+process 0x22d6cc000 first=0x7ffd5e0226c6 last=0x7ffd5c6719c0 times=65
+process 0xf1cb000 first=0x7ffd5e0226c6 last=0x7ffd5d97a63b times=4
+process 0x20639f000 first=0x7ffd49b37a04 last=0x7ffd5e0190a2 times=89
+process 0x213d92000 first=0x7ffd5e02279b last=0x7ffd5e02279b times=1
+processes replaced=103
+processor 0 id=0 state=guest exits=283655
+processor 1 id=1 state=guest exits=1112
+processor 2 id=2 state=guest exits=1202
+processor 3 id=3 state=guest exits=1127
+state session=1 orders=1171 damaged=0 listened=263713 looks=233 busy=31 gone=0 bytes=51674 begun=1173
+quiet: from now on the hypervisor hears a knock only at an exit that comes anyway, and a quiet Windows makes next to none, so to come back let this program knock until it is heard, at the latest when that machine starts anew

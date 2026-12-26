@@ -54,6 +54,14 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 570 · No device writes into the hypervisor](trials/570.md).** The hypervisor takes the machine's IOMMU, and a disk controller can no longer reach its memory. On the bench only, with an emulated unit and without an operating system.
+
+**[Trial 569 · Code that the disk writes into a program, tracked in Windows](trials/569.md).** Unpacked code is caught also when the disk writes it past every processor. Two earlier courses, [562](trials/562.md) and [565](trials/565.md), were stopped by a defect of Windows' ssh service that needs no hypervisor.
+
+**[Trial 559 · Code that a device writes into a page that has run](trials/559.md).** Written-then-executed code is caught also when the disk writes it, and not a processor. In the fixture; the declared course under Windows follows.
+
+**[Trial 556 · Does an interrupted event arrive once, with the answer on the screen](trials/556.md).** The step between the measuring image and the first Windows on a real PC. On the bench only.
+
 **[Trial 504 · Would the loader take this machine's network port?](trials/504.md)** The program that only reads a machine now runs the loader's own check on its network port and prints the answer with the reason. [505](trials/505.md) has Windows behind it. It is what a real machine runs first.
 
 **[Trial 550 · Orders over a network port that Windows does not see](trials/550.md).** Another PC looks at Windows, copies a process and sets breakpoints over a card that belongs to the hypervisor. On the bench only, with an emulated card.
@@ -64,7 +72,7 @@
 
 **[Trial 534 · A Windows that starts only from our write-protected medium](trials/534.md).** Its start files are on one ISO behind our loader, and the PC's disk has no system partition. It runs on when the ISO is taken out, and without the ISO nothing starts.
 
-**[Trial 528 · The look program asks about the IOMMU](trials/528.md).** The program that only reads a machine now says what the hypervisor could do with its IOMMU. [Trial 529](trials/529.md) is the rehearsal with Windows behind it.
+**[Trial 528 · The look program asks about the IOMMU](trials/528.md).** The program that only reads a machine now says what the hypervisor could do with its IOMMU. [Trial 529](trials/529.md) is the rehearsal with Windows behind it. Since [552](trials/552.md) it waits at its stops with the serial card too. Joined with the network link it is trial [558](trials/558.md).
 
 **[Trial 527 · A refusal that never starts Windows](trials/527.md).** With a port that is the hypervisor's alone, the loader looks for everything that could start another system. If it finds something it refuses, says why and stays, for ten minutes in one of the boots.
 
@@ -92,6 +100,8 @@
 
 **[Trial 454 · Windows on four processors writes the interrupt page itself](trials/454.md).** With several processors nearly all exits were writes to one page. It is now open while every processor is in the guest: about 1,100 exits on three of the processors from the start to a minute behind the logon, and some 19,900 on the one that starts the machine. Ten starts ([456](trials/456.md)), and half an hour of load with 5,825 exits where it was 5.9 million ([457](trials/457.md)). The first try, [438](trials/438.md), had faults of the fixture.
 
+**[Trial 561 · The benchmark without the hypervisor and above it in place](trials/561.md).** Five boots per arm on four processors. Reading the clock, CPUID, computing and access to mapped memory take 0.98 to 1.04 times as long as without a hypervisor. Seven rows that enter the kernel take 4 to 14 times as long, as in [458](trials/458.md); two others that call it, the `yield` rows, do not. VMware is below both arms. The measuring image can show whether the single instructions cost more on the owner's PC; only a benchmark there can show how much Windows loses.
+
 **[Trial 458 · What the open interrupt page changes, a cohort on four processors](trials/458.md).** The times change little on this bench. Entries into the Windows kernel take 13.6 times as long as without the hypervisor, although it has no exit there; earlier trials point to VMware. Only a real processor can tell.
 
 **[Trial 441 · An exit in the middle of a software interrupt](trials/441.md).** A program could have stopped the machine with a loop over INT3. The instruction now runs again. Final state: [442](trials/442.md), Windows [443](trials/443.md).
@@ -116,7 +126,7 @@
 
 **[Trial 382 · Three looks before a running machine is taken in place](trials/382.md).** The first boots of the next form: interrupts go straight to the guest without a loss, and an INIT to a processor that runs a guest can be caught. No operating system yet.
 
-**[Trial 381 · The benchmark on four virtual processors before the change of form](trials/381.md).** The starting value: 8,291,407 exits of a whole run. The next form of the hypervisor starts beneath the machine's own Windows, and the clock, the ports and CPUID no longer leave the guest there. It is in work and has not been booted.
+**[Trial 381 · The benchmark on four virtual processors before the change of form](trials/381.md).** The starting value: 8,291,407 exits of a whole run. The next form of the hypervisor starts beneath the machine's own Windows, and the clock and CPUID no longer leave the guest there. Its benchmark is trial [561](trials/561.md).
 
 **[Trial 380 · A guest may change the mode of a running APIC timer](trials/380.md).** The repair of the stop in [trial 378](trials/378.md).
 

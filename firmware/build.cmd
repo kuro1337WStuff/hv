@@ -32,12 +32,14 @@ set "IP_NET="
 set "GUEST_FAULT="
 set "IP_REFUSE="
 set "DELIVERY="
+set "IP_SCREEN="
 set "BREAKPOINT="
 set "ORDERS="
 set "PACKETS="
 set "VIEW="
 set "TRACK="
 set "COPY="
+set "IOMMU="
 set "IP_COST="
 set "BOOT_MANAGER="
 set "BOOT_NAME=bootmgfw.efi"
@@ -463,7 +465,9 @@ rem machine, prints and returns: build\hv-inplace-look.iso (HV_IP_LOOK=1).
 rem With net it is ip_net_echo.c: no hypervisor, only the driver of the network
 rem port, which answers ARP and UDP for a time: build\hv-inplace-net.iso. With
 rem net-in-use nobody asks the firmware's driver to go (HV_IP_NET=2), with
-rem net-spoilt now and then an echo has a wrong byte (HV_IP_NET=3).
+rem net-spoilt now and then an echo has a wrong byte (HV_IP_NET=3). aq-look is
+rem the same program for a Marvell AQtion port (HV_IP_NET=4): it reads and prints,
+rem and takes the port only behind a key: build\hv-inplace-aq-look.iso.
 rem With guest-alone it is the guest for all processors (ip_fixture_smp.c) without
 rem a hypervisor, started by ip_guest_alone.c: build\hv-inplace-guest-alone.iso.
 rem guest-alone-no-start, guest-alone-no-message, guest-alone-old-page,
@@ -480,7 +484,9 @@ rem page-kept and page-early are the negatives of the xAPIC page (HV_IP_PAGE_FAU
 rem starve is the fixture whose processors send without a pause (HV_IP_STARVE).
 rem delivery is a fixture on its own medium, which interrupts the delivery of
 rem events: ip_fixture_delivery.c, HV_IP_DELIVERY. delivery-stop, delivery-twice
-rem and delivery-lost are its negatives.
+rem and delivery-lost are its negatives. delivery-screen, delivery-screen-stop,
+rem delivery-screen-twice and delivery-screen-lost are the same four for a
+rem machine without a serial line: log and end are on the screen (HV_IP_SCREEN).
 rem breakpoint is a fixture on its own medium too, which arms hidden breakpoints
 rem and counts its own passes: ip_fixture_breakpoint.c, HV_IP_BREAKPOINT.
 rem dbg-hit-norf, dbg-b-intr, dbg-shadow-raw and dbg-smp-init are its negatives;
@@ -511,6 +517,10 @@ rem track-no-compare are its negatives.
 rem copy is a fixture on its own medium whose processors keep pages of a process
 rem equal while it is copied: ip_fixture_copy.c, HV_IP_COPY. copy-open and
 rem copy-held are its negatives; the last one needs two processors.
+rem iommu is a fixture on its own medium whose hypervisor takes the machine's
+rem IOMMU for itself: a disk controller tries to write to a page of it
+rem (ip_fixture_iommu.h, HV_IP_IOMMU). unit-off and hole-open are its negatives.
+rem The bench needs a unit, vvtd.enable, or the loader refuses with NO IOMMU.
 rem The word hide-<class> is for a test on a machine without the serial card: the
 rem first PCI device of this class and subclass, four hexadecimal digits, is
 rem hidden from the guest (HV_IP_HIDE_CLASS). Alone it is build\hv-inplace-hide-
@@ -578,6 +588,7 @@ if /i "%~2"=="look" (
 if /i "%~2"=="net" set "IP_NET=1"
 if /i "%~2"=="net-in-use" set "IP_NET=2"
 if /i "%~2"=="net-spoilt" set "IP_NET=3"
+if /i "%~2"=="aq-look" set "IP_NET=4"
 if defined IP_NET (
   set "EFI=IPNET%IP_NET%"
   set "ISO=hv-inplace-%~2"
@@ -648,6 +659,19 @@ if /i "%~2"=="delivery" set "DELIVERY=1"
 if /i "%~2"=="delivery-stop" set "DELIVERY=2"
 if /i "%~2"=="delivery-twice" set "DELIVERY=3"
 if /i "%~2"=="delivery-lost" set "DELIVERY=4"
+if /i "%~2"=="delivery-screen" set "DELIVERY=1" & set "IP_SCREEN=1"
+if /i "%~2"=="delivery-screen-stop" set "DELIVERY=2" & set "IP_SCREEN=1"
+if /i "%~2"=="delivery-screen-twice" set "DELIVERY=3" & set "IP_SCREEN=1"
+if /i "%~2"=="delivery-screen-lost" set "DELIVERY=4" & set "IP_SCREEN=1"
+if defined IP_SCREEN (
+  set "IP_FAULT=0"
+  set "IP_TAG=E%DELIVERY%"
+  set "EFI=IPLOADE%DELIVERY%"
+  set "ISO=hv-inplace-fixture-%~2"
+  set "BOOT_MANAGER=build\IPFIXE%DELIVERY%.EFI"
+  set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_DELIVERY=%DELIVERY% /DHV_IP_SCREEN=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+  exit /b 0
+)
 if defined DELIVERY (
   set "IP_FAULT=0"
   set "IP_TAG=D%DELIVERY%"
@@ -743,6 +767,18 @@ if defined COPY (
   set "ISO=hv-inplace-fixture-%~2"
   set "BOOT_MANAGER=build\IPFIXC%COPY%.EFI"
   set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_COPY=%COPY% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+  exit /b 0
+)
+if /i "%~2"=="iommu" set "IOMMU=1"
+if /i "%~2"=="unit-off" set "IOMMU=2"
+if /i "%~2"=="hole-open" set "IOMMU=3"
+if defined IOMMU (
+  set "IP_FAULT=0"
+  set "IP_TAG=I%IOMMU%"
+  set "EFI=IPLOADI%IOMMU%"
+  set "ISO=hv-inplace-fixture-%~2"
+  set "BOOT_MANAGER=build\IPFIXI%IOMMU%.EFI"
+  set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_IOMMU=%IOMMU% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
   exit /b 0
 )
 if not defined IP_FAULT (echo Unexpected inplace firmware build argument: %2 & exit /b 1)

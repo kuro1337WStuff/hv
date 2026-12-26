@@ -407,8 +407,10 @@ static const struct { const char *code, *what; } stays[] = {
     {"bs->SetWatchdogTimer(300, 0x10000, 0, 0)", "the watchdog gets 5 minutes"},
     {"    watchdog();\n    look();\n    pause(\"A key, or 20 seconds, for the next group.\");\n    ip_look_page_stop(&page);\n",
      "each group starts the watchdog and ends with a stop"},
-    {"    if (!port_stop && choice.on_card) return;\n    screen(question);\n    watchdog();\n    wait_for_key(system_table);\n",
-     "a stop starts the watchdog and waits, unless the card takes the log"},
+    {"static void pause(const char *question)\n{\n    screen(question);\n    watchdog();\n    wait_for_key(system_table);\n",
+     "a stop starts the watchdog and waits, also where the card takes the log"},
+    {"        ip_look_page_line(&page, head.used);\n        screen(ip_look_end(&head));\n    }\n",
+     "the screen says its part behind each such stop"},
     {"    if (ip_look_page_full(&page, length)) {\n        static IpLookLine head;\n        pause(", "a full screen stops"},
     {"    console_open();\n    show(start, sizeof start - 3);\n    watchdog();\n    msr_read_all();", "the text mode is chosen before the first line"},
     {"        if (out->SetMode(out, (UINTN)best) == EFI_SUCCESS) break;\n        size[best] = 0;\n",
@@ -442,14 +444,15 @@ static const struct { const char *code, *what; } stays[] = {
      "        link_said(\"HV:LOOK:WOULD:LINK:SHARED=\", at, stand_in, why);\n    }\n"
      "    said(\"HV:LOOK:WOULD:LINK:NOT ASKED=\", \"GAP,TABLES,WINDOWS,TWO DEVICES,IN USE,NET,IOMMU\");\n}",
      "each answer about `link` is the one that was given, and what was not asked stands below"},
-    {"    const IpIommuAnswer a = ip_iommu_would(&q);\n    text(\"HV:LOOK:WOULD:IOMMU=\"); text(a.why ? a.why : \"OK\");\n",
-     "OK about the IOMMU stands only where nothing refused"},
+    {"    IpIommuAnswer a = ip_iommu_would(&q);\n    if (!a.why) a = ip_iommu_ask(&q, &unit[0].more, &demand);\n"
+     "    text(\"HV:LOOK:WOULD:IOMMU=\"); text(a.why ? a.why : \"OK\");\n",
+     "OK about the IOMMU stands only where nothing refused, also not what the loader asks besides"},
     {"        look_admit(p, !wanted);\n        would_iommu(p);\n    }\n    if (!nets) {\n", "the IOMMU is asked about for each port that is"},
     {"        would_iommu(0);\n    }\n", "and without any port too"},
     {"    q.units = units;\n    q.id = unit[0].at >> 8;\n    q.block = unit[0].block;\n    q.head = unit[0].more.head;\n"
      "    q.registers = &unit[0].registers;\n    q.port = p ? p->f->at >> 8 : IP_IOMMU_NO_PORT;\n    q.ivrs = ivrs_stop;\n"
      "    q.table = ivrs;\n    q.len = ivrs_bytes;\n    q.own = own_at;\n    q.own_bytes = own_bytes;\n"
-     "    const IpIommuAnswer a = ip_iommu_would(&q);\n",
+     "    IpIommuAnswer a = ip_iommu_would(&q);\n",
      "the IOMMU is judged by what was read of it, with its place and the port's as DeviceIDs"},
     {"block = free_below(UINT64_C(1) << 32, (2 * bytes + 0x1000) >> 12), low = free_below(0x100000, 1);\n"
      "    own_at = block;\n    own_bytes = block ? 2 * bytes + 0x1000 : 0;\n",
@@ -516,6 +519,12 @@ static const struct { const char *code, *what; } stays[] = {
      "no guest runs without a network port and a PC that has the key"},
     {"    screen(\"HV:IP: taking over the machine\\r\\n\");\n#if HV_IP_PACKETS == 1\n    screen(link_wait_text);\n#endif\n",
      "what to do if no PC answers is on the screen before the entry"},
+    {"    screen(\"HV:IP: looking for the screen\\r\\n\");\n    static IpScreen screens;\n    if (!why) why = screens_find(memory.pat, &screens, 1);\n",
+     "the first look at the screen is behind the loader's first text"},
+    {"    screen(link_wait_text);\n#endif\n#if HV_IP_SCREEN \n    static IpScreen now;\n    why = screens_find(memory.pat, &now, 0);\n"
+     "    if (!why && !ip_screen_alike(&screens, &now)) why = \"SCREEN CHANGED\";\n    if (why) return why;\n#endif\n"
+     "    ip_field(\"HV:IP:ENTER:RIP=\"",
+     "and the second one behind its last, with a refusal before the entry"},
     {"#if HV_IP_LINK && HV_IP_LINK_START != 1\n    map_drop(bs, &memory_map);\n"
      "    (void)wait_for_key; (void)ip_card_back; (void)port_back; \n    link_stays(system_table, name);\n}\n#else\n",
      "a refusal with a closed port does not go back to the firmware, which would start the next entry"},
@@ -540,7 +549,7 @@ static void check_never(void)
 {
     static const char *const holds[] = {"firmware/ip_look.c", "firmware/ip_log_card.h", "firmware/ip_firmware.h", "firmware/ip_ask.h",
                                         "firmware/ip_same.h", "firmware/ip_loader.c", "firmware/ip_host.h", "firmware/ip_processors.h",
-                                        "firmware/ip_shut_ask.h", "firmware/ip_shut_host.h"};
+                                        "firmware/ip_shut_ask.h", "firmware/ip_shut_host.h", "firmware/ip_look_screen.h"};
     enum { Holds = sizeof holds / sizeof holds[0] };
     for (unsigned i = 0; i < sizeof stays / sizeof stays[0]; ++i) {
         unsigned h = 0;
@@ -550,7 +559,8 @@ static void check_never(void)
         ++failures;
     }
     /* All that can be asked is asked before memory is taken, which a refusal may not undo whole. */
-    static const char *const asks[] = {"why = ask_hide(", "why = ask_state(", "why = look_steady(", "why = volumes_ask(", "why = ask_processors("};
+    static const char *const asks[] = {"why = ask_hide(", "why = ask_state(", "why = look_steady(", "why = volumes_ask(", "why = ask_processors(",
+                                       "why = unit_ask(", "why = unit_room("};
     const char *loader = source("firmware/ip_loader.c", 1);
     for (unsigned i = 0; i < sizeof asks / sizeof asks[0]; ++i) CHECK(before(loader, asks[i], "AllocatePages("));
     /* The look program names the reason that the loader would meet first. */
@@ -559,6 +569,7 @@ static void check_never(void)
           before(look, "look_steady()", "\"NO MEMORY BELOW 4 GIB\""));
     check_source("firmware/ip_look.c", 0);
     check_source("firmware/ip_look.h", 0);
+    check_source("firmware/ip_look_screen.h", 0);
     check_source("firmware/ip_log_card.h", 0); /* shared with ip_loader.c, as the next three */
     check_source("firmware/ip_firmware.h", 0);
     check_source("firmware/ip_same.h", 0);
@@ -568,8 +579,10 @@ static void check_never(void)
     /* The headers it takes code from: inline functions there write no register either. */
     static const char *const headers[] = {
         "firmware/amd_vi_ivrs.h", "firmware/ip_acpi.h", "firmware/ip_admit.h", "firmware/ip_alike.h", "firmware/ip_ask.h", "firmware/ip_clock.h",
-        "firmware/ip_firmware.h", "firmware/ip_log_pci.h", "firmware/ip_look_boot.h", "firmware/ip_look_iommu.h", "firmware/ip_look_link.h",
-        "firmware/ip_look_net.h", "firmware/ip_look_page.h", "firmware/ip_look_shut.h", "firmware/ip_look_smbios.h", "firmware/ip_map.h",
+        "firmware/ip_firmware.h", "firmware/ip_iommu_ask.h", "firmware/ip_iommu_map.h", "firmware/ip_iommu_walk.h",
+        "firmware/ip_log_pci.h", "firmware/ip_look_boot.h", "firmware/ip_look_iommu.h", "firmware/ip_look_link.h",
+        "firmware/ip_look_net.h", "firmware/ip_look_page.h", "firmware/ip_look_screen.h", "firmware/ip_look_shut.h",
+        "firmware/ip_look_smbios.h", "firmware/ip_map.h",
         "firmware/ip_msr.h", "firmware/ip_same.h", "firmware/ip_shut.h", "firmware/ip_shut_ask.h", "firmware/ip_shut_moves.h",
         "firmware/ip_shut_record.h", "firmware/ip_state.h", "firmware/ip_tables.h", "firmware/ip_volume.h", "firmware/stock_memory_type.h"};
     static const char *const writes[] = {"__writemsr", "__writecr", "__wbinvd", "__invd", "__svm_", "__out"};
@@ -604,10 +617,11 @@ static void check_never(void)
               strstr(body, "GetVariable(name, guid, 0, &size, value)"));
     }
     /* Nothing comes to the screen past the count of its rows but the questions and PART. */
-    CHECK(times(c, "OutputString(") == 1 && times(c, "screen(") == 6);
+    const char *shows = source("firmware/ip_look_screen.h", 1);
+    CHECK(times(shows, "OutputString(") == 1 && times(shows, "screen(") == 5 && !strstr(c, "OutputString(") && times(c, "screen(") == 1);
     /* One way back to the firmware, so the text mode is set again on each. */
     const char *entered = strstr(c, "EFI_STATUS EFIAPI EfiMain(");
-    CHECK(entered && times(entered, "return ") == 1 && times(c, "SetMode(") == 2 && times(c, "->Exit(") == 0);
+    CHECK(entered && times(entered, "return ") == 1 && times(shows, "SetMode(") == 2 && !strstr(c, "SetMode(") && times(c, "->Exit(") == 0);
     /* One place reads the IOMMU's registers, behind three questions about that very address: Enable, mapped
      * to itself, uncached. The other read is of the firmware's page tables. */
     CHECK(times(c, "(const volatile uint64_t *)") == 2 && times(c, "ip_iommu_registers(unit_read, ") == 1 &&
