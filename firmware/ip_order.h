@@ -35,7 +35,8 @@
  *
  * Listening. The hypervisor listens from the start: processor 0 exits at its interrupts (ip_listen.h)
  * and looks at the port. That costs at most two exits for each interrupt of processor 0, all the time,
- * with a session or without one. What it costs Windows in time has not been measured.
+ * with a session or without one. What it costs Windows in time has not been measured. While written pages are
+ * tracked, every processor does the same as long as it is in the watched process (ip_track_listens()).
  *
  * A session. Hello within IP_SERIAL_KNOCK behind the knock begins it. It ends by Bye, or when for
  * IP_SERIAL_QUIET no good order has come and no byte of an answer has gone out: the PC is gone. A PC
@@ -81,7 +82,7 @@
 
 enum { IpSerialBegin = 0xc0, IpSerialEnd = 0xc1, IpSerialTaken = 0xe0 };
 enum {
-    IpSerialVersion = 5,
+    IpSerialVersion = 6,
     IpSerialWindow = 15,       /**< the 16 bytes of a FIFO, less one: 16 would look like 0 */
     IpSerialWords = 3,         /**< of an order at most */
     IpSerialFrame = 4 + 4,     /**< what a frame has beside its body */

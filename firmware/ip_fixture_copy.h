@@ -10,7 +10,8 @@
  * An open gate shows in EQUAL, in SLEEP and START if there are more than two processors, and in ENDED if there are
  * two. The other parts, and every part on one processor, show what is copied and nothing of the hold.
  *
- * What it cannot show: a page that a device writes. ip_copy.h says that DMA goes on.
+ * What it cannot show: a page that a device writes during a hold, and so the mark `changing` of ip_copy.h. The host
+ * test of ip_copying.h has such a page.
  *
  * This header has the call and the parts without a machine: the programs, the tables, the list that has to come
  * out, the verdicts. Host test: lab/tests/ip_fixture_copy_run_test.c, for these and for ip_fixture_copy.c from its
@@ -36,8 +37,10 @@
  *                                 copies behind the INIT of a processor, and behind its STARTUP until it runs and
  *                                 CoStarts at least, while another one runs the program. With two processors nobody
  *                                 does, and CHANGED is 1 as in SLEEP
- *   IP:COPY:LIST:RECORDS=:KEPT=:ZERO=:ABSENT=:REFUSED=
- *                                 pages of every kind, compared with what the tables say
+ *   IP:COPY:LIST:RECORDS=:KEPT=:ZERO=:ABSENT=:REFUSED=:COMPARED=:CHANGING=
+ *                                 pages of every kind, compared with what the tables say. COMPARED: how many were
+ *                                 read twice, which has to be all of KEPT and ZERO. CHANGING: of them, with another
+ *                                 content the second time
  *   IP:COPY:FRAMES:KEPT=:REFUSED= physical pages, and those of the hypervisor and the APIC
  *   IP:COPY:PARTS:PARTS=:KEPT=    a process that is larger than the store
  *   IP:COPY:ENDED:BOTH=:FIRST=:NONE=

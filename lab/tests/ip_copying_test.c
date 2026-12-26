@@ -55,12 +55,13 @@ enum { Ram = 0x200000, Pages = 16, Plain = 0x10000000, Device = 0x30000000 };
 #define PAGE(n) (TOP + 0x1000ull * (n))
 #define CODE UINT64_C(0x400000)
 static uint64_t ram[Pages][512];
+static struct { uint64_t at, value; unsigned page, word; } device; /* it writes a word before this read, from 1; 0: never */
 static int ip_guest_word(IpCpu *c, uint64_t at, uint64_t *value)
 {
     (void)c;
     wrong += !held || closed != (board.cpus > 1) || (at & 7);
     ticks += each;
-    ++reads;
+    if (++reads == device.at) ram[device.page][device.word] = device.value;
     if (at >= Ram && at < PAGE(Pages)) *value = ram[(at - Ram) >> 12][at >> 3 & 511];
     else if (at >= Plain && at < Device) *value = at;
     else return 0;
@@ -77,6 +78,7 @@ static const IpCopyTold *fresh(uint32_t cpus)
     memset(&one, 0, sizeof one);
     memset(ram, 0, sizeof ram);
     memset(steps, 0, sizeof steps);
+    memset(&device, 0, sizeof device);
     board = (IpHv){.cpus = cpus, .clock = {Hz}, .map = {UINT64_C(1) << 32}, .track = block.track};
     ticks = 5000;
     each = slow = reads = 0;
@@ -110,6 +112,7 @@ static int check_process(void)
         CHECK(!ip_copy_process(&one, TOP, 0, 0) && !one.sx && !wrong && !held && !shown && !strcmp(steps, cpus > 1 ? "tcg" : "tg"));
         CHECK(t->number == 1 && t->end == IpCopyDone && !t->next && !t->from && t->to == UINT64_C(1) << 47);
         CHECK(t->records == 5 && t->kept == 2 && t->zero == 1 && t->absent == 1 && t->refused == 1);
+        CHECK(t->compared == 3 && !t->changing); /* what is not in memory, or no memory, is not read again */
         CHECK(!memcmp(ip_copy_page(&block.copy, 1), ram[8], 0x1000) && !memcmp(ip_copy_page(&block.copy, 2), ram[8], 0x1000));
         CHECK(record(1)->linear == CODE && record(1)->frame == PAGE(8) && record(1)->what == IpCopyKept);
         CHECK(record(2)->frame == PAGE(9) && record(2)->what == IpCopyZero && !record(2)->copy);
@@ -192,7 +195,7 @@ static int check_time(void)
         kept += t->kept;
         from = t->next;
     } while (from && ++parts < 10000);
-    CHECK(!from && parts && parts < 5 && kept == 2); /* few: each had the whole time for its work */
+    CHECK(!from && parts && parts < 8 && kept == 2); /* few: each had half of the time for its first read */
     /* 2^27 empty entries by three tables */
     for (unsigned i = 0; i < 512; ++i) {
         ram[4][i] = PAGE(5) | 7;
@@ -225,6 +228,47 @@ static int check_list(void)
     }
     return 0;
 }
+/** A device writes during the hold. Two pages, the second one all zeros: reads 1 to 1024, and once more up to 2048. */
+static int check_devices(void)
+{
+    /* into a page behind its first read: it has the mark, and the store has what is there now */
+    const IpCopyTold *t = fresh(2);
+    device.at = 600; device.page = 8; device.word = 5; device.value = 4711;
+    CHECK(!ip_copy_frames(&one, PAGE(8), 2) && t->end == IpCopyDone && t->compared == 2 && t->changing == 1 && reads == 2048);
+    CHECK(record(1)->changing == 1 && !record(2)->changing && record(1)->copy == 1 && t->kept == 1 && t->zero == 1);
+    CHECK(((const uint64_t *)ip_copy_page(&block.copy, 1))[5] == 4711 && !memcmp(ip_copy_page(&block.copy, 1), ram[8], 0x1000));
+    /* the next copy has no mark of this one */
+    later();
+    CHECK(!ip_copy_frames(&one, PAGE(8), 2) && t->compared == 2 && !t->changing && !record(1)->changing && !wrong && !held);
+
+    /* into one that was all zeros, which is not in the store: the mark alone */
+    t = fresh(2);
+    device.at = 1030; device.page = 9; device.word = 511; device.value = 1;
+    CHECK(!ip_copy_frames(&one, PAGE(8), 2) && t->compared == 2 && t->changing == 1 && !record(1)->changing);
+    CHECK(record(2)->changing == 1 && record(2)->what == IpCopyZero && !record(2)->copy && t->kept == 1);
+
+    /* behind the second read of this word: the copy is the page as it was between the two reads, and that is true */
+    t = fresh(2);
+    device.at = 1030; device.page = 8; device.word = 3; device.value = 4711;
+    CHECK(!ip_copy_frames(&one, PAGE(8), 2) && t->compared == 2 && !t->changing && !record(1)->changing);
+    CHECK(((const uint64_t *)ip_copy_page(&block.copy, 1))[3] == 21 && ram[8][3] == 4711);
+
+    /* also in a copy of a process, whose first page is there by two addresses: both have the mark */
+    t = fresh(1);
+    CHECK(!ip_copy_process(&one, TOP, CODE, CODE + 0x5000) && t->compared == 3 && !t->changing);
+    const uint64_t first = reads - 3 * 512;
+    t = fresh(1);
+    device.at = first + 1; device.page = 8; device.word = 9; device.value = 4711;
+    CHECK(!ip_copy_process(&one, TOP, CODE, CODE + 0x5000) && t->compared == 3 && t->changing == 2 && t->records == 5);
+    CHECK(record(1)->changing && !record(2)->changing && !record(3)->changing && !record(4)->changing && record(5)->changing && !wrong);
+
+    /* Each page takes a fifth of the time: three are read in the first half, and two of them again. The header tells. */
+    t = fresh(2);
+    each = IP_COPY_HOLD / 5 / 512 + 1;
+    CHECK(!ip_copy_frames(&one, Plain, 9) && t->end == IpCopyTime && t->kept == 3 && t->next == Plain + 0x3000);
+    CHECK(t->compared == 2 && !t->changing && t->hold < IP_COPY_HOLD + 600 * each && !wrong);
+    return 0;
+}
 static int check_frames(void)
 {
     const IpCopyTold *t = fresh(2);
@@ -247,7 +291,7 @@ static int check_frames(void)
 
 int main(void)
 {
-    if (check_process() || check_refused() || check_pause() || check_time() || check_list() || check_frames()) return 1;
+    if (check_process() || check_refused() || check_pause() || check_time() || check_list() || check_devices() || check_frames()) return 1;
     puts("ip_copying_test: ok");
     return 0;
 }

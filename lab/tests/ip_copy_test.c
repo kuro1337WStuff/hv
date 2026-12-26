@@ -84,7 +84,7 @@ static int same(uint64_t n, uint64_t linear, uint64_t frame, uint64_t entry, uin
     uint64_t first = 0;
     if (r && r->copy) memcpy(&first, ip_copy_page(&store, r->copy), 8);
     return r && r->linear == linear && r->frame == frame && r->entry == entry && r->pages == pages && r->copy == kept &&
-           r->what == what && r->rights == rights && r->shift == shift && !r->spare && first == (kept ? frame : 0);
+           r->what == what && r->rights == rights && r->shift == shift && !r->changing && first == (kept ? frame : 0);
 }
 
 static int check_long(void)
@@ -320,7 +320,7 @@ static int check_full(void)
     CHECK(!copy(0x1000, store.told.next, LOWER, ALL) && store.told.end == IpCopyDone && store.told.kept == 9 * 512 - 1 - IpCopyPages);
     CHECK(ip_copy_record(&store, 1)->linear == 0x1001000);
     /* word by word */
-    CHECK(ip_copy_word(&store, IpCopyTellTold, 0, 7, &value) && value == store.told.kept && !ip_copy_word(&store, IpCopyTellTold, 0, 18, &value));
+    CHECK(ip_copy_word(&store, IpCopyTellTold, 0, 7, &value) && value == store.told.kept && !ip_copy_word(&store, IpCopyTellTold, 0, 20, &value));
     CHECK(ip_copy_word(&store, IpCopyTellRecord, 1, 0, &value) && value == 0x1001000 && !ip_copy_word(&store, IpCopyTellRecord, 1, 5, &value));
     CHECK(ip_copy_word(&store, IpCopyTellPage, 1, 0, &value) && value == 0x41001000 && !ip_copy_word(&store, IpCopyTellPage, 1, 512, &value));
     CHECK(!ip_copy_word(&store, IpCopyTellRecord, 0, 0, &value) && !ip_copy_word(&store, IpCopyTellPage, 9999, 0, &value) &&

@@ -7,7 +7,12 @@
  * unpack at the same time and each knows what has to be caught from it. A second process has the same
  * programs at the same addresses in other pages, and nothing of it may be caught.
  *
- * What it cannot show: a page that a device writes. ip_track.h says that such a write is not seen.
+ * A device writes too: an NVMe controller, over the first four bytes of a page that has run (ip_fixture_nvme.h).
+ * They are the operand of an instruction that begins in the page before, so they run whatever they are, and the
+ * program says which ones it has met. The device's own bytes are all that it can write without its medium.
+ *
+ * What it cannot show: a content that a device brings and another one replaces before the next look, a device that
+ * does not snoop, and anything of real hardware as long as it runs in a virtual machine.
  *
  * This header has the call and the parts without a machine: the programs, the layers, the tables, what has
  * to be caught, the verdicts. Host tests: lab/tests/ip_fixture_track_test.c for these, and
@@ -37,6 +42,11 @@
  *       it; and another one is written while it is closed. Both have to be caught from each. INSIDE counts
  *       those that the end of an opening has shown: one from each, but for a processor that stood still
  *   IP:TRACK:SHUT:... SELF on processor 0 at CPL 0 with IF = 0, while the others take interrupts
+ *   IP:TRACK:DEVICE:RECORDS=:FOUND=:COMPARED=:LEFT=:GAP=:VERSION=
+ *       a device writes into a page of each processor that has run, three times. Each has to be found: by the looks
+ *       in turn, while the processors run something else in the watched process; at the next write of a processor;
+ *       and at the end of the tracking. RECORDS is the sum for these pages. FOUND, COMPARED, LEFT and GAP are
+ *       IpTrackSeen, GAP in units of 100 ns, and VERSION is that of the controller
  *   IP:TRACK:FULL:KEEP=:RECORDS=:COPIES=:FULL=:FIRST=
  *       TrFullRuns different pages, more than the store has room for: with each IpTrackKeep
  *   IP:TRACK:HOT:OVER=:RUNS=:SPENT=:TIME=
@@ -51,7 +61,9 @@
  * tracking makes while it is off); "TRACK NOT OPENED"; "TRACK OPEN LONG" (ip_track_due() says how long at
  * most); "TRACK FULL" (the store does not keep or count what it should); "TRACK TOO BUSY";
  * "TRACK PROGRAM" (the wrong layer ran); "TRACK TRAP"; "TRACK STUCK"; "TRACK NOT STARTED"; "TRACK MEMORY";
- * or a name of ip_watch(), ip_track_order() or ip_start_build().
+ * "TRACK NO CONTROLLER" (this machine has none for DEVICE); "TRACK LEFT" (the end had no time for all pages);
+ * "TRACK DEVICE" (it has not written what it should, or the page is not in state Run behind that); or a name of
+ * ip_fixture_nvme.h, ip_watch(), ip_track_order() or ip_start_build().
  * @param send one message: the APIC ID and the low half of the ICR. */
 void ip_fixture_track(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_t low));
 
@@ -70,6 +82,8 @@ typedef enum {
     TrFill,                  /**< tr_fill() */
     TrIdle,                  /**< tr_loop() that does not */
     TrOften,                 /**< as TrSelf, until TrLater takes its place: no other part can run it behind that */
+    TrLead,                  /**< tr_lead() */
+    TrBrought,               /**< tr_brought(), into which the device writes. Behind TrLead */
     TrEach = 16
 } TrPage;
 /** What can be in a page. 1 to 3 are the layers. */
@@ -86,11 +100,23 @@ enum {
     TrTables = 4,                          /**< of a process: top, and one on each level below */
     TrPages = TrTables * TrProcesses,      /**< where the pages of the processors begin in the region */
     TrRegion = 512,
+    TrSpare = TrRegion - 8,                /**< and where they end: TrSpares */
     TrEntry = 254,                         /**< of the top table. The fixture's map leaves it empty */
+    TrRegisters = 253,                     /**< the same, and for the device's registers in the fixture's own process */
+    TrBroughtRan = 0x100,                  /**< the mark of tr_brought(), which no content has */
     TrCounterAt = 0x800                    /**< of a page with tr_loop(): what it writes to */
 };
 #define TR_AT ((uint64_t)TrEntry << 39)    /**< the pages of processor 0 */
 #define TR_FULL (TR_AT + 0x200000)         /**< one page of 2 MiB for tr_fill() */
+/** Pages of the region behind those of the processors, for the device. */
+typedef enum {
+    TrQueues,                /**< two */
+    TrPlain = TrQueues + 2,  /**< where its data go once as a whole, */
+    TrHead,                  /**< and all but the last four bytes of them behind that */
+    TrMaps,                  /**< three tables for its registers */
+    TrSpares = TrMaps + 3
+} TrSparePage;
+_Static_assert(TrSpare + TrSpares <= TrRegion && TrBrought < TrEach, "the region has room for all");
 
 /** The page of the region with a page of a processor. */
 static inline unsigned tr_page(unsigned process, uint32_t cpu, unsigned page)
@@ -100,7 +126,7 @@ static inline unsigned tr_page(unsigned process, uint32_t cpu, unsigned page)
 }
 static inline uint64_t tr_linear(uint32_t cpu, unsigned page) { return TR_AT + 0x1000 * ((uint64_t)cpu * TrEach + page); }
 /** Have so many processors room in the region, and their addresses in one page table? */
-static inline int tr_fits(uint32_t cpus) { return cpus && cpus <= 512 / TrEach && cpus <= (TrRegion - TrPages) / (TrEach * TrProcesses); }
+static inline int tr_fits(uint32_t cpus) { return cpus && cpus <= 512 / TrEach && cpus <= (TrSpare - TrPages) / (TrEach * TrProcesses); }
 
 /** Fill in the tables of a process.
  * @param at   the zeroed region, `phys` its address.
@@ -204,6 +230,26 @@ static inline void tr_fill(uint8_t *page, const TrPlaces *in)
     (void)tr_put(to, 0xcd | DlEnd << 8, 2);
 }
 
+/** jmp last; and at the end of the page last: inc qword [rbx+passes]; and the first byte of mov eax, imm32, whose
+ * operand is in the next page. */
+static inline void tr_lead(uint8_t *page, const TrPlaces *in)
+{
+    (void)tr_put(page, 0xe9 | (uint64_t)(0xff8 - 5) << 8, 5);
+    volatile uint8_t *to = tr_put(page + 0xff8, 0x83ff48, 3);
+    to = tr_put(to, in->passes, 4);
+    (void)tr_put(to, 0xb8, 1);
+}
+/** That operand; add [rbx+sum], rax; mov qword [rbx+mark], TrBroughtRan; int DlEnd. Behind it bytes that no other
+ * processor has. */
+static inline void tr_brought(uint8_t *page, uint32_t operand, uint32_t cpu, const TrPlaces *in)
+{
+    volatile uint8_t *to = tr_put(page, operand, 4);
+    to = tr_put(to, 0x830148, 3); to = tr_put(to, in->sum, 4);
+    to = tr_put(to, 0x83c748, 3); to = tr_put(to, in->mark, 4); to = tr_put(to, TrBroughtRan, 4);
+    to = tr_put(to, 0xcd | DlEnd << 8, 2);
+    for (uint32_t i = (uint32_t)(to - page); i < 0x1000; ++i) page[i] = (uint8_t)(i * 5 + (i >> 8) + cpu + 1);
+}
+
 /* ---- what has to be caught ---- */
 typedef struct { uint8_t page, why, stored, content; } TrCaught;
 /** From each processor, in this order. The parts follow each other in one tracking. */
@@ -246,6 +292,39 @@ static inline const char *tr_count(uint64_t got, uint64_t want)
     return got < want ? "WRITE MISSED" : got > want ? "TRACK RECORDS" : 0;
 }
 
+/** The part DEVICE: from the page TrBrought of each processor, in this order. `content` is 1 with the operand that
+ * the device has written, and 0 with the other one. */
+static const TrCaught tr_devices[] = {
+    {TrBrought, IpTrackFirst, IpTrackKept, 0},
+    {TrBrought, IpTrackDevice, IpTrackKept, 1},  /* found in turn, */
+    {TrBrought, IpTrackAgain, IpTrackKnown, 1},  /* and then it runs */
+    {TrBrought, IpTrackAgain, IpTrackKnown, 0},
+    {TrBrought, IpTrackDevice, IpTrackKnown, 1}, /* found at the write of a processor, which brings the other one. That
+                                                  * is certain for the first one that goes back: for the others a look
+                                                  * in turn can come before their write */
+    {TrBrought, IpTrackAgain, IpTrackKnown, 0},
+    {TrBrought, IpTrackDevice, IpTrackKnown, 1}}; /* found at the end */
+enum {
+    TrDevicesEnd = sizeof tr_devices / sizeof tr_devices[0],
+    TrDevicesFound = 3 /**< of them by comparing, and nothing else in the whole tracking */
+};
+/** Compare one of them, but for its content. Nothing is known to have run what a device has written: no RIP and no
+ * mode, but since when the page may have been another one.
+ * @param copies the numbers of the copies of both contents so far, as for tr_record(). */
+static inline const char *tr_device(const IpTrackRecord *r, const TrCaught *want, uint32_t cpu, uint64_t frame, uint64_t process,
+                                    uint64_t copies[2])
+{
+    const int device = want->why == IpTrackDevice;
+    if (r->frame != frame || r->linear != tr_linear(cpu, TrBrought) || r->process != process || r->why != want->why ||
+        r->stored != want->stored || r->cpl != 3 || r->marks || r->opens || r->cs_base ||
+        r->rip != (device ? 0 : tr_linear(cpu, TrLead) + 0xfff) ||
+        (r->cs >> 9 & 1) == (unsigned)device || (r->efer >> 10 & 1) == (unsigned)device ||
+        (device ? !r->since || r->since > r->tsc : r->since != 0))
+        return "TRACK RECORD";
+    if (want->stored == IpTrackKept) copies[want->content] = r->copy;
+    return r->copy && copies[want->content] == r->copy ? 0 : "TRACK RECORD";
+}
+
 /** Exits of one processor while tracking is off: only those of the watch. */
 static inline const char *tr_exits(int watch, uint64_t exits, uint64_t in, uint64_t out, uint64_t rounds)
 {
@@ -261,7 +340,9 @@ enum {
     TrShutMs = 3000,
     TrLateMs = 900,   /**< how late an opening may end behind what ip_track_due() says: a virtual processor
                        *   can stand still that long */
-    TrRounds = 50
+    TrRounds = 50,
+    TrLookMs = 50,    /**< in the watched process, so that what a device wrote is found in turn, */
+    TrLookRounds = 20 /**< and so often at most */
 };
 /** One page that writes into itself, in units of 100 ns.
  * @param alone 1: the code has IF = 0 and there is no other processor, so nobody can close the page before

@@ -8,6 +8,7 @@
 #endif
 #include "hv_config.h"
 #include "ip_fixture_blocks.h"
+#include "ip_fixture_nvme.h"
 #include "ip_fixture_track.h"
 #include "ip_view.h" /* IpViewSeen */
 
@@ -22,6 +23,8 @@ typedef enum {
     TrGoLater,     /**< two layers into another page with that loop, behind more than TrManyOpens openings */
     TrGoShut,      /**< the loop at CPL 0 without interrupts */
     TrGoTicks,     /**< take interrupts in the process of the fixture for TrShutMs */
+    TrGoBack,      /**< write the page TrBrought with an operand that is not the device's, and run it */
+    TrGoFound,     /**< run something else in the watched process until the device's write is found, then that page */
     TrGoHot        /**< write and run until tracking ends, for TrHotMs at most */
 } TrGo;
 /** One processor, at the start of its block. */
@@ -44,11 +47,13 @@ static const TrPlaces places = {offsetof(TrCpu, passes), offsetof(TrCpu, mark), 
 static const DlKind tr_flags[2] = {{.flags = 0}, {.flags = DlIf}};
 static uint64_t base, region, own, hz; /* the blocks; the region of TrPages; the fixture's top table */
 static uint32_t cpus;
+static uint32_t brought; /* the operand that the device writes: the last bytes of its data */
 static const char *part;
 
 static TrCpu *cpu_of(uint32_t index) { return (TrCpu *)dl_block(base, index + 1); }
 static uint64_t frame_of(unsigned process, uint32_t cpu, unsigned page) { return region + 0x1000 * (uint64_t)tr_page(process, cpu, page); }
 static uint64_t top_of(unsigned process) { return region + 0x1000 * (uint64_t)TrTables * process; }
+static uint64_t spare(TrSparePage page) { return region + 0x1000 * (uint64_t)(TrSpare + page); }
 
 static uint64_t told(IpTrackTell what, uint64_t which, uint64_t word) { return ip_call(IpCallTold, what, which, word, 0); }
 #define SEEN(field) told(IpTrackTellSeen, 0, offsetof(IpTrackSeen, field) / 8)
@@ -167,6 +172,26 @@ static void later(TrCpu *me)
     tr_content((uint8_t *)frame, TrLater, index, &places);
     visit(me, TrWatched, TrOften, 1, TrLater);
 }
+/** Run the page TrBrought: it has to meet this operand. */
+static void meet(TrCpu *me, uint32_t operand)
+{
+    me->sum = 0;
+    visit(me, TrWatched, TrLead, 1, TrBroughtRan);
+    if (me->sum != operand) fail(me->head.index, "TRACK PROGRAM", me->sum, operand);
+}
+static void back(TrCpu *me)
+{
+    tr_brought((uint8_t *)frame_of(TrWatched, me->head.index, TrBrought), ~brought, me->head.index, &places);
+    meet(me, ~brought);
+}
+static void found(TrCpu *me)
+{
+    const uint32_t index = me->head.index;
+    const uint64_t frame = frame_of(TrWatched, index, TrBrought);
+    for (unsigned n = 0; state_of(frame) == IpTrackRun && n < TrLookRounds; ++n)
+        loop(me, top_of(TrWatched), tr_linear(index, TrIdle), 0, 1, TrLookMs);
+    meet(me, brought); /* if it was not found, that shows in the records */
+}
 /** This processor runs so many pages in the watched process, and they return code and so on. CR3 has that one.
  * @param page the first one, of TR_FULL. */
 static void fill(TrCpu *me, uint64_t page, uint64_t number, uint64_t pages)
@@ -203,6 +228,8 @@ static void step(TrCpu *me, TrGo what)
     case TrGoHot: hot(me); break;
     case TrGoShut: loop(me, top_of(TrWatched), tr_linear(index, TrSelf), 1, 0, TrShutMs); break;
     case TrGoTicks: loop(me, own, frame_of(TrUnwatched, index, TrIdle), 1, 1, TrShutMs + 500); break;
+    case TrGoBack: back(me); break;
+    case TrGoFound: found(me); break;
     }
 }
 void dl_main(DlHead *head)
@@ -253,6 +280,11 @@ static unsigned differs(uint32_t cpu, uint64_t number, unsigned content)
     while (i < 512 && told(IpTrackTellCopy, number, i) == want[i]) ++i;
     return i;
 }
+/** One record, a quadword at a time. */
+static void get_record(uint64_t number, IpTrackRecord *r)
+{
+    for (unsigned i = 0; i < sizeof *r / 8; ++i) ((volatile uint64_t *)r)[i] = told(IpTrackTellRecord, number, i);
+}
 static void check_copy(uint32_t cpu, uint64_t number, unsigned content)
 {
     const unsigned at = differs(cpu, number, content);
@@ -272,7 +304,7 @@ static void check_caught(const char *name, unsigned count)
         unsigned got = 0;
         for (unsigned i = 0; i <= TrWriterCode; ++i) ((volatile uint64_t *)copies)[i] = 0;
         for (uint64_t n = 1; n <= records; ++n) {
-            for (unsigned i = 0; i < sizeof r / 8; ++i) ((volatile uint64_t *)&r)[i] = told(IpTrackTellRecord, n, i);
+            get_record(n, &r);
             if (r.frame < frame_of(TrWatched, cpu, 0) || r.frame > frame_of(TrWatched, cpu, TrEach - 1)) continue;
             if (got < count) {
                 const TrCaught *want = &tr_caught[got];
@@ -339,6 +371,87 @@ static void check_later(void)
         opens += opens_of(frame);
     }
     field("IP:TRACK:LATER:LAYERS=", layers); field(":INSIDE=", inside); field(":OPENED=", opens); ip_say("\r\n");
+}
+/** The device writes over the operand of each processor. All others are in the process of the fixture, where nobody
+ * compares pages. So the page is in state Run still, which no write of a processor leaves behind. */
+static void bring(NvController *n)
+{
+    for (uint32_t i = 0; i < cpus; ++i) {
+        const uint64_t frame = frame_of(TrWatched, i, TrBrought);
+        const char *why = nv_identify(n, spare(TrHead) + 4, frame);
+        if (why) fail(i, why, NV_READ32(n, NvStatus), 0);
+        const uint32_t got = *(const volatile uint32_t *)frame;
+        if (got != brought || state_of(frame) != IpTrackRun) fail(i, "TRACK DEVICE", got, state_of(frame));
+    }
+}
+static void check_device(void)
+{
+    static NvController n;
+    static IpTrackRecord r;
+    static uint64_t want[512];
+    part = "DEVICE";
+    const uint32_t place = nv_find();
+    const uint64_t registers = place == NV_NOWHERE ? 0 : nv_registers(place);
+    if (!registers) fail(0, "TRACK NO CONTROLLER", place, 0);
+    /* PWT and PCD select PA3, which is UC after a reset (24593 Rev. 3.46, physical p. 693) unless the firmware has
+     * written another type there (p. 692). With nested paging that stays UC whatever the nested entry says, and is
+     * CD where an MTRR has another type (tables 15-19 and 15-20, p. 1040). Neither is cacheable (pp. 660, 661). */
+    volatile uint64_t *table = (volatile uint64_t *)spare(TrMaps);
+    table[0] = (spare(TrMaps) + 0x1000) | 3;
+    table[512] = (spare(TrMaps) + 0x2000) | 3;
+    for (unsigned i = 0; i < NvPages; ++i) table[1024 + i] = (registers + 0x1000 * (uint64_t)i) | 0x1b;
+    ((volatile uint64_t *)own)[TrRegisters] = spare(TrMaps) | 3;
+    __writecr3(own);
+    const char *why = nv_start(&n, place, (uint64_t)TrRegisters << 39, spare(TrQueues));
+    if (!why) why = nv_identify(&n, spare(TrPlain), 0);
+    if (why) fail(0, why, place, NV_READ32(&n, NvStatus));
+    brought = *(const volatile uint32_t *)(spare(TrPlain) + 0xffc);
+
+    for (uint32_t i = 0; i < cpus; ++i) tr_lead((uint8_t *)frame_of(TrWatched, i, TrLead), &places);
+    ip_call(IpCallTrack, IpTrackKeepFirst, 0, 0, 0);
+    all(TrGoBack, TrGoBack);
+    bring(&n);
+    all(TrGoFound, TrGoFound);
+    all(TrGoBack, TrGoBack);
+    bring(&n);
+    all(TrGoBack, TrGoBack);
+    bring(&n);
+    why = nv_stop(&n); /* before anything is judged, as a stop there would leave it enabled */
+    if (why) fail(0, why, place, 0);
+    why = tr_on(over());
+    if (why) fail(0, why, 0, 0);
+    ip_call(IpCallTrack, 0, 0, 0, 0);
+
+    const uint64_t records = SEEN(records), left = SEEN(left);
+    if (left) fail(0, "TRACK LEFT", left, records); /* the end had no time for them: no write was missed */
+    uint64_t sum = 0;
+    for (uint32_t cpu = 0; cpu < cpus; ++cpu) {
+        const uint64_t frame = frame_of(TrWatched, cpu, TrBrought);
+        uint64_t copies[2];
+        unsigned got = 0;
+        copies[0] = copies[1] = 0;
+        /* How many first: behind a write that nobody saw, each record would be compared with that of another run. */
+        for (uint64_t k = 1; k <= records; ++k) got += told(IpTrackTellRecord, k, offsetof(IpTrackRecord, frame) / 8) == frame;
+        why = tr_count(got, TrDevicesEnd);
+        if (why) fail(cpu, why, got, left);
+        sum += got;
+        got = 0;
+        for (uint64_t k = 1; k <= records; ++k) {
+            if (told(IpTrackTellRecord, k, offsetof(IpTrackRecord, frame) / 8) != frame) continue;
+            const TrCaught *is = &tr_devices[got];
+            get_record(k, &r);
+            why = tr_device(&r, is, cpu, frame, top_of(TrWatched), copies);
+            if (why) fail(cpu, why, k, got);
+            tr_brought((uint8_t *)want, is->content ? brought : ~brought, cpu, &places);
+            for (unsigned i = 0; i < 512 && is->stored == IpTrackKept; ++i)
+                if (told(IpTrackTellCopy, r.copy, i) != want[i]) fail(cpu, "TRACK COPY", r.copy, i);
+            ++got;
+        }
+    }
+    why = tr_count(SEEN(device), (uint64_t)TrDevicesFound * cpus);
+    if (why) fail(0, why, SEEN(device), records);
+    ip_say("IP:TRACK:DEVICE"); field(":RECORDS=", sum); field(":FOUND=", SEEN(device)); field(":COMPARED=", SEEN(compared));
+    field(":LEFT=", left); field(":GAP=", units(SEEN(gap))); field(":VERSION=", NV_READ32(&n, NvVersion)); ip_say("\r\n");
 }
 static void check_full(IpTrackKeep keep)
 {
@@ -433,6 +546,7 @@ void ip_fixture_track(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32
     all(TrGoShut, TrGoTicks);
     check_opened("SHUT", 1, 1, TrShutMs);
     ip_call(IpCallTrack, 0, 0, 0, 0);
+    check_device();
     check_count("OFF", 1);
     check_full(IpTrackKeepFirst);
     check_full(IpTrackKeepLast);
