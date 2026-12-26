@@ -360,6 +360,7 @@ int main(void)
         mc.cpu[0].cr3 = (uint64_t)flat;
         board = (IpHv){.cpus = mc.cpus, .clock = {Hz}, .map = {UINT64_C(1) << 48}, .track = store};
         if (setjmp(ended)) {
+            if (mc.lose && mc.inits[mc.cpus - 1] != mc.spare + 1) lost("an end at another start"); /* both have the same name */
             for (uint32_t i = 1; i < mc.cpus; ++i) if (mc.cpu[i].fiber) DeleteFiber(mc.cpu[i].fiber);
             continue;
         }
