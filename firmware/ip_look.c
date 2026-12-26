@@ -94,6 +94,7 @@
 #include "ip_admit.h"
 #include "ip_clock.h"
 #include "ip_firmware.h"
+#include "ip_iommu_ask.h"
 #include "ip_log.h"
 #include "ip_log_card.h"
 #include "ip_log_pci.h"
@@ -848,9 +849,12 @@ static void look_iommu(void)
     look_ivrs();
 }
 static uint64_t own_at, own_bytes; /* the memory that the loader would ask for, from look_would(); 0: none */
-/** Could the hypervisor take the unit as it is? @param p its own port, NULL for none. */
+/** Could the hypervisor take the unit as it is? First with the whole piece of memory that the loader would ask for,
+ * then what the loader asks besides (ip_iommu_ask.h). Its ranges are not known here: that IVRS names no memory in
+ * them is answered by the first question. @param p its own port, NULL for none. */
 static void would_iommu(const NetPort *p)
 {
+    static IpIommuDemand demand; /* no ranges; what is written there nobody reads */
     IpIommuAsked q;
     const char *unread = cf8_stop();
     if (unread) { said("HV:LOOK:WOULD:IOMMU=", unread); return; }
@@ -865,7 +869,8 @@ static void would_iommu(const NetPort *p)
     q.len = ivrs_bytes;
     q.own = own_at;
     q.own_bytes = own_bytes;
-    const IpIommuAnswer a = ip_iommu_would(&q);
+    IpIommuAnswer a = ip_iommu_would(&q);
+    if (!a.why) a = ip_iommu_ask(&q, &unit[0].more, &demand);
     text("HV:LOOK:WOULD:IOMMU="); text(a.why ? a.why : "OK");
     if (p) field(":PORT=", p->f->at);
     if (a.name) { text(":"); text(a.name); field("=", a.value); }

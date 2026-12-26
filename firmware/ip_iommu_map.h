@@ -10,7 +10,7 @@
  *
  * Unity and exclusion ranges of the ACPI table IVRS (pp. 308, 309) need nothing of their own: every address
  * outside the ranges below leads to itself, for reading and writing. A table that asks for anything else, such
- * as a range that devices may only read, is refused before, by ip_iommu_ask() in ip_iommu_start.h.
+ * as a range that devices may only read, is refused before, by ip_iommu_ask() in ip_iommu_ask.h.
  *
  * The interrupt addresses FEEx_xxxxh lie in a leaf like others: a write there is an interrupt before any
  * table is looked at (pp. 53, 120), and a leaf may span such a range (p. 54).

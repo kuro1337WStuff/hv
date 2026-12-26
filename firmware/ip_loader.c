@@ -32,6 +32,9 @@
  * ip_shut_start.h. Behind CFG HV:IP:LINK:FOR then says what device the image was built for: ID= on a real
  * machine, CLASS= on the bench.
  *
+ * With HV_IP_IOMMU the hypervisor takes the machine's IOMMU: HV:IP:IOMMU:UNITS comes in front of MEM and
+ * HV:IP:IOMMU:TABLES behind NPT (ip_iommu_take.h), and the hypervisor's own lines behind ENTER (ip_iommu_host.h).
+ *
  * With HV_IP_COST nothing is started: behind HV:IP:SAME come the lines of ip_cost_run.h
  * and the stop COST DONE, with the answer on the screen as well. So it also runs without a port
  * for the log, where the other images refuse with NO LOG PORT, and does not ask for the boot
@@ -69,6 +72,9 @@
 #include "ip_same.h"
 #if HV_IP_PACKETS
 #include "ip_link_ask.h"
+#endif
+#if HV_IP_IOMMU
+#include "ip_iommu_take.h"
 #endif
 /** The hypervisor has a device of its own, which the firmware's driver has to leave. */
 #define PORT_TAKES (HV_IP_PACKETS == 1 || HV_IP_LINK)
@@ -126,6 +132,9 @@ static void screen(const char *text)
 static FirmwareMap memory_map;
 /* What refuse() gives back; 0 pages: not allocated. */
 static struct { EFI_PHYSICAL_ADDRESS at; UINTN pages; } own_block, own_low;
+#if HV_IP_IOMMU
+static struct { EFI_PHYSICAL_ADDRESS at; UINTN pages; } own_shut; /* the page that no device reaches */
+#endif
 
 /* ---- the log's port ---- */
 static IpLogPci card; /* zeros stay where the finder writes nothing */
@@ -387,6 +396,12 @@ static const char *host_build(IpHv *hv, const uint8_t *image, const IpImage *im,
 #if HV_IP_LINK
     if (!why) why = shut_host(hv, root);
 #endif
+#if HV_IP_IOMMU
+    const IpIommuDemand *unit_is = &hv->unit.demand;
+    if (!why) why = ip_host_map(&hv->pool, root, hv->unit.at, hv->unit.bytes, IpMapWrite);
+    if (!why) why = ip_host_map(&hv->pool, root, unit_is->registers, ip_iommu_bytes(unit_is->features),
+                                IpMapWrite | IpMapUncached);
+#endif
 #if HV_IP_PACKETS == 1
     if (!why) why = ip_host_map(&hv->pool, root, hv->chip.config, 0x1000, IpMapWrite | IpMapUncached);
     if (!why) why = ip_host_map(&hv->pool, root, hv->chip.registers, IpNetRegisters, IpMapWrite | IpMapUncached);
@@ -540,8 +555,8 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     ip_field(":PM=", timer.address); ip_field(":MEMORY=", timer.memory); ip_field(":BITS=", timer.bits);
     ip_field(":RESET=", reset_port); ip_out("\r\n");
 
-    /* [block: image, IpHv, IpCpu of each processor, IpSmpCpu of each, IpTrack, own tables, nested
-     * tables][shown for it][shown for the low page] */
+    /* [block: image, IpHv, IpCpu of each processor, IpSmpCpu of each, IpTrack, own tables, with HV_IP_IOMMU
+     * the part of ip_iommu_take.h, nested tables][shown for it][shown for the low page] */
     const uint64_t fixed = im.bytes + IP_HV_BYTES + cpus * IP_CPU_BYTES + IP_SMP_BYTES(cpus) + IP_TRACK_BYTES + IpHostPool * 0x1000;
     /* The tables of the tracking are hidden as well, and are no part of the answer. */
     why = ip_map_pages(&memory, fixed + 0x1000 + IP_TRACK_TABLES * UINT64_C(0x1000), 2, IpMapLaterPlaces, &nested);
@@ -560,6 +575,15 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     if (!why) why = shut_ask(bs, &view, rsdp, &memory_map, table, len, cpus, &hide, &link_base, &sleep);
     /* LINK GAP and LINK TABLES belong here: ip_shut_start.h says from what file. */
     if (!why) why = alone_ask(system_table, loaded);
+#endif
+#if HV_IP_IOMMU
+    static IpIommuDemand unit_wants;
+    uint32_t unit_tables = 0;
+    if (!why) why = unit_ask(guest.hwcr, admit.svm_edx, &view, rsdp, &memory_map, &unit_wants);
+    if (!why) why = unit_room(&memory, fixed, &unit_wants, &unit_tables, &nested);
+    const uint64_t unit_bytes = UNIT_PART(unit_tables); /* between the own tables and the nested ones */
+#else
+    enum { unit_bytes = 0 }; /* no variable: the images without the unit stay what they were, byte for byte */
 #endif
 #if PORT_TAKES
 #if HV_IP_LINK
@@ -587,7 +611,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     if (why) return why;
 
     /* Nothing was allocated so far but pool, and from here on a refusal may cost a reset more. */
-    const uint64_t bytes = fixed + ((uint64_t)nested << 12);
+    const uint64_t bytes = fixed + unit_bytes + ((uint64_t)nested << 12);
     EFI_PHYSICAL_ADDRESS block = 0xffffffffu, low = 0xfffff;
     const EFI_MEMORY_TYPE want = HV_FAULT_IP == 1 ? EfiLoaderData : EfiRuntimeServicesData;
     const UINTN pages = (UINTN)((2 * bytes + 0x1000) >> 12);
@@ -598,8 +622,18 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     own_low.at = low;
     own_low.pages = 1;
     if (!low) return "NO PAGE BELOW 1 MIB"; /* page 0: an address of 0 means none here */
+#if HV_IP_IOMMU /* below 4 GiB, so that every disk controller can be given its address */
+    EFI_PHYSICAL_ADDRESS shut = 0xffffffffu;
+    if (bs->AllocatePages(AllocateMaxAddress, EfiRuntimeServicesData, 1, &shut) != EFI_SUCCESS)
+        return "NO MEMORY BELOW 4 GIB";
+    own_shut.at = shut;
+    own_shut.pages = 1;
+#endif
     why = map_read(bs, &memory_map);
     if (!why) why = memory_checked(low, 0x1000, &type);
+#if HV_IP_IOMMU
+    if (!why) why = memory_checked(shut, 0x1000, &type);
+#endif
     if (!why) why = memory_checked(block, 2 * bytes + 0x1000, &type);
     ip_field("HV:IP:MEM:BLOCK=", block); ip_field(":BYTES=", bytes); ip_field(":SHOWN=", block + bytes);
     ip_field(":LOW=", low); ip_field(":TYPE=", type); ip_field(":IMAGE=", im.bytes);
@@ -618,7 +652,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     hv->first = (uint64_t)hv + IP_HV_BYTES;
     hv->smp = (IpSmpCpu *)(hv->first + cpus * IP_CPU_BYTES);
     const uint64_t track_at = (uint64_t)hv->smp + IP_SMP_BYTES(cpus), pool_at = track_at + IP_TRACK_BYTES;
-    const uint64_t nested_at = pool_at + IpHostPool * 0x1000;
+    const uint64_t nested_at = pool_at + IpHostPool * 0x1000 + unit_bytes;
 #if HV_TRACKS
     hv->track = (IpTrack *)track_at;
 #endif
@@ -686,6 +720,10 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     why = hide_build(hv);
 #if HV_IP_LINK
     if (!why) why = shut_build(hv);
+#endif
+#if HV_IP_IOMMU
+    if (!why) why = unit_build(&hv->unit, &unit_wants, hidden, nested_at - unit_bytes, unit_tables, shut);
+    if (!why) why = unit_close(&hv->map, hv->ones, &hv->unit.demand);
 #endif
     if (why) return why;
 #if HV_FAULT_IP == 2
@@ -860,6 +898,9 @@ static EFI_STATUS refuse(const char *name)
     ip_log_drain(&ip_log);
     if (own_low.pages) bs->FreePages(own_low.at, own_low.pages);
     if (own_block.pages) bs->FreePages(own_block.at, own_block.pages);
+#if HV_IP_IOMMU
+    if (own_shut.pages) bs->FreePages(own_shut.at, own_shut.pages);
+#endif
 #if HV_IP_LINK && HV_IP_LINK_START != 1
     map_drop(bs, &memory_map);
     (void)wait_for_key; (void)ip_card_back; (void)port_back; /* for a loader that returns */

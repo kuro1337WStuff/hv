@@ -13,6 +13,9 @@
  * HV_IP_TRACK that of ip_fixture_track.h and with HV_IP_COPY that of ip_fixture_copy.h, which also run on
  * a single processor.
  *
+ * With HV_IP_IOMMU the machine's disks try to write to the hypervisor's memory while the firmware's
+ * drivers are still there (ip_fixture_iommu.h), and everything behind that is the same.
+ *
  * With HV_IP_X2APIC each processor switches its APIC to x2APIC mode first, and everything
  * behind that is the same.
  *
@@ -407,6 +410,10 @@ static void check_firmware_timer(void)
     bs->CloseEvent(event);
     ip_say("IP:FIXTURE:FIRMWARETIMER:PASS\r\n");
 }
+
+#if HV_IP_IOMMU
+#include "ip_fixture_iommu.h"
+#endif
 
 /** The log port is the model of ip_uart.h: the scratch register keeps two values, a byte
  * comes back in loopback, LSR is 60h outside of it (PC16550D data sheet SNLS378C, pp. 22-24).
@@ -922,6 +929,9 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE handle, EFI_SYSTEM_TABLE *st)
     check_bank();
     check_clock();
     check_firmware_timer();
+#if HV_IP_IOMMU
+    check_unit();
+#endif
 
     if (!read_map(&key)) stop("FIXTURE MEMORY MAP");
     for (UINTN i = 0; i + map_stride <= map_bytes; i += map_stride) {
