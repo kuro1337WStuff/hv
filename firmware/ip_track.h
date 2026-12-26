@@ -183,7 +183,7 @@ typedef struct {
 typedef struct {
     uint64_t frame;     /**< 0: a free place. Frame 0 is never tracked */
     uint64_t rip;       /**< at the last opening */
-    uint64_t linear;    /**< as in the record */
+    uint64_t linear;    /**< as in the record, or a later one: ip_trap_asked() */
     uint64_t longest;   /**< opening, in ticks */
     uint32_t opens, changed; /**< openings; those behind which the page was another one */
     uint32_t lost;      /**< records of it that the store does not have: left out by IpTrackHalf, without a

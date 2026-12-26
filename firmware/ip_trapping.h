@@ -48,7 +48,7 @@ static void ip_trap_free(uint64_t frame, BOOLEAN *flush)
 }
 /** A page got a site, or gets its sites again: does something run there already? What has not run so far is found
  * at its first run: ip_trap_found(). What has run there and is not there now, as the page is absent for example, is
- * found when it comes back: ip_trap_ask(). */
+ * found when it comes back: ip_trap_ask(). So is a frame of which no address is known: it can have run there. */
 static void ip_trap_place(IpCpu *c, IpTrapPage *page, BOOLEAN *flush)
 {
     IpHv *hv = ip_hv;
@@ -65,7 +65,8 @@ static void ip_trap_place(IpCpu *c, IpTrapPage *page, BOOLEAN *flush)
     ip_guest_done(c);
     for (uint64_t i = 0; i < t->seen.frames; ++i) {
         const IpTrackFrame *p = &t->frame[t->used[i]];
-        if (p->linear - page->linear < 0x1000 && p->frame != page->frame) ip_trap_ask(&hv->map, &hv->view, t, p->frame, flush);
+        if (p->linear && p->linear - page->linear >= 0x1000) continue;
+        if (p->frame != page->frame) ip_trap_ask(&hv->map, &hv->view, t, p->frame, flush);
     }
 }
 /** This frame runs now, by this address. If that is the address of a trap, it is the trap's from now on, and the one
@@ -92,12 +93,14 @@ static void ip_trap_asked(IpCpu *c, IpTrackFrame *p, BOOLEAN *flush)
     const uint64_t linear = ip_track_linear(c, p->frame);
     /* An older translation of the processor (p. 624) can have led here. Made again, the fetch goes where the tables
      * lead now. Once only: they can be where nobody may read them. */
-    if (!linear && c->trap.asked != p->frame) {
+    if (!linear && !c->trap.asked) {
         c->trap.asked = p->frame;
+        c->trap.asked_at = ip_vmcb64(c->vmcb, 0x578);
         return;
     }
     c->trap.asked = 0;
     if (hv->cpus > 1) ip_map_close(c);
+    if (linear && ip_view_watched(c->vmcb, &c->view)) p->linear = linear; /* ip_trap_place() goes by it */
     ip_trap_found(c, linear, p, flush);
     p->flags &= (uint8_t)~IpTrackAsk;
     ip_trap_right(&hv->map, &hv->view, t, p, !ip_trap_has(&t->traps, p->frame), flush);
@@ -130,6 +133,7 @@ static int ip_trap_fault(IpCpu *c, const IpTrackFault *f, BOOLEAN *flush, const 
     const uint8_t *v = c->vmcb;
     *pause = 0;
     if (f->kind != IpTrackFetch || f->outside || !own->table[0]) return 0;
+    if (own->asked != f->frame || own->asked_at != f->rip) own->asked = 0; /* made again, that fetch went elsewhere */
     if (!f->frame && own->code[0]) {
         *pause = "TRAP FRAME 0";
         return 1;

@@ -114,6 +114,7 @@ typedef struct {
 #endif
     uint64_t hit;                /**< bit n: site n is one of the hit that is resumed */
     uint64_t asked;              /**< the frame of a fetch whose address was not found, and is made again: ip_trap_asked() */
+    uint64_t asked_at;           /**< and RIP then. Another fetch is not that one */
     uint64_t stack;              /**< RSP at `at` */
     long at_id;                  /**< IpTrapSite.id of `at` */
     uint8_t at;                  /**< 1 + the site whose instruction is to run next with RF = 1; 0: none */

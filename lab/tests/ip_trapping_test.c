@@ -411,6 +411,55 @@ static int check_absent(void)
     return 0;
 }
 
+/** The page of a site is absent, and what has run there has another address by now, or never had one that is known. */
+static int check_address(void)
+{
+    enum { Foreign = Ram + 0xf000 }; /* the top table of another process, with the same pages */
+    OK(fresh(2));
+    OK(begin());
+    CHECK(fetch(&one, frame_of(4), LINEAR + 0x4000) && runs(frame_of(4)));
+    ram[3][6] = 0;
+    CHECK(fetch(&one, frame_of(6), LINEAR + 0x6000) && runs(frame_of(6))); /* it leads nowhere already */
+    ram[3][4] = 0;
+    CHECK(!order(IpTrapArm, LINEAR + 0x4010, 1) && !runs(frame_of(4)) && !runs(frame_of(6)));
+    two.vmcb[0x05c] = 3;
+    CHECK(!enter(&one, 1) && !enter(&two, 1));
+    /* Another process says an address. It is none of the watched one, so the frame is asked for this page again. */
+    ram[15][0] = ram[0][0];
+    ram[3][5] = frame_of(4) | 7;
+    put(&one, 0x550, Foreign);
+    CHECK(fetch(&one, frame_of(4), LINEAR + 0x5000) && runs(frame_of(4)));
+    put(&one, 0x550, TOP);
+    CHECK(!enter(&one, 1) && !order(IpTrapArm, LINEAR + 0x4020, 1) && !runs(frame_of(4)));
+    two.vmcb[0x05c] = 3;
+    CHECK(!enter(&one, 1) && !enter(&two, 1));
+    /* The watched one runs it there. A site at that address finds it, though the page is absent again. */
+    CHECK(fetch(&one, frame_of(4), LINEAR + 0x5000) && runs(frame_of(4)) && !enter(&one, 1));
+    ram[3][5] = 0;
+    CHECK(!order(IpTrapArm, LINEAR + 0x5010, 1) && answer[0] == 0x44 && !runs(frame_of(4)));
+    two.vmcb[0x05c] = 3;
+    CHECK(!enter(&one, 1) && !enter(&two, 1));
+    ram[3][5] = frame_of(4) | 7;
+    CHECK(fetch(&one, frame_of(4), LINEAR + 0x5000) && store.traps.page[1].frame == frame_of(4) && !enter(&one, 1));
+    CHECK(fetch(&one, frame_of(4), LINEAR + 0x5000) && one.trap.visits[1] == 1 && !enter(&one, 1) && !wrong);
+    return 0;
+}
+
+/** A fetch whose address is not found is made again and goes elsewhere. The next one that is not found is a first one. */
+static int check_asked(void)
+{
+    OK(visiting());
+    CHECK(fetch(&one, frame_of(3), LINEAR) && !runs(frame_of(3)));
+    two.vmcb[0x05c] = 3;
+    CHECK(!enter(&one, 1) && !enter(&two, 1));
+    CHECK(fetch(&one, frame_of(3), LINEAR) && !runs(frame_of(3)) && !enter(&one, 1));
+    CHECK(fetch(&one, frame_of(0), LINEAR) && !enter(&one, 1));
+    CHECK(fetch(&one, frame_of(3), LINEAR) && !runs(frame_of(3)) && !enter(&one, 1));
+    CHECK(fetch(&one, frame_of(3), LINEAR + 0x10) && !runs(frame_of(3)) && !enter(&one, 1));
+    CHECK(fetch(&one, frame_of(3), LINEAR + 0x10) && runs(frame_of(3)) && !enter(&one, 1) && !wrong);
+    return 0;
+}
+
 /** In A the program goes on in frame 0, which has no place in the list of the tracking. */
 static int check_zero(void)
 {
@@ -600,7 +649,7 @@ static int check_calls(void)
 
 int main(void)
 {
-    if (check_visit() || check_older() || check_moved() || check_absent() || check_zero() || check_hot() || check_orders() ||
+    if (check_visit() || check_older() || check_moved() || check_absent() || check_address() || check_asked() || check_zero() || check_hot() || check_orders() ||
         check_note() || check_silent() || check_calls()) return 1;
     puts("ip_trapping: all checks passed");
     return 0;
