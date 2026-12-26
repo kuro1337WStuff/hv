@@ -668,7 +668,7 @@ static void other_main(void)
 #endif
     for (;;) { ++beats[me]; _mm_pause(); }
 }
-static uint32_t others_again; /**< STARTUPs of other_again() in all starts; the end of the run says it */
+static uint32_t others_again; /**< STARTUPs of other_again() in all starts; printed in front of IP:FIXTURE:PASS */
 /** Behind the two STARTUPs: another one every 10 ms until the processor is here, for both can be lost
  * (HV:IP:LEAVE in ip_host.h). One that runs already does not notice. After 20 s it gives up, and other_wait()
  * stops a second later. The line also comes if nothing was lost and the start took longer than 10 ms. */

@@ -138,8 +138,8 @@ static inline uint32_t dl_again(const IpFixtureSmp *with, void (*send)(uint32_t 
     *sent = ask(IpAskClock); /* the hypervisor may have held the sender */
     return 1;
 }
-/** The line about it. The start needed more than two, or it took longer than DlAgainMs: which of them, the
- * line does not say. CLOSED of the HV:IP:LEAVE before it does, if it is longer than the 10 ms behind the INIT. */
+/** The line about it. The start needed more than two, or it took longer than DlAgainMs: the line does not say which.
+ * CLOSED above 10.2 ms in the HV:IP:LEAVE before it fits two lost ones; a shorter one rules nothing out (DARK there). */
 static inline void dl_again_line(uint32_t id, uint32_t times)
 {
     if (!times) return;
