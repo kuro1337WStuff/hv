@@ -583,7 +583,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     if (!why) why = unit_room(&memory, fixed, &unit_wants, &unit_tables, &nested);
     const uint64_t unit_bytes = UNIT_PART(unit_tables); /* between the own tables and the nested ones */
 #else
-    const uint64_t unit_bytes = 0;
+    enum { unit_bytes = 0 }; /* no variable: the images without the unit stay what they were, byte for byte */
 #endif
 #if PORT_TAKES
 #if HV_IP_LINK
