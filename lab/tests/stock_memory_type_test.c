@@ -7,7 +7,7 @@
 #define HV_NPT_HOST_TYPES 1
 #include "../../firmware/stock_memory_type.h"
 
-#define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
+#define CHECK(e) do { if (!(e)) { fprintf(stderr,"FAIL: line %d: %s\n",__LINE__,#e); return 1; } } while (0)
 #define PAT_RESET 0x0007040600070406ull
 enum { Pwt=1<<3, Pcd=1<<4, PatSmall=1<<7, PatLarge=1<<12, Large=1<<7 };
 
