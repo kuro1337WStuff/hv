@@ -132,7 +132,11 @@ static void older(PtCpu *me)
     me->next = 0;
 }
 /** SYSCALL and SYSRET with EFER.SCE (p. 519). STAR has the selectors: SYSRET makes CS its bits 63:48 + 16 and SS + 8
- * (p. 639), which are those of dl_enter_frame(). SFMASK clears IF (p. 640): the entry has no stack. */
+ * (p. 639), which are those of dl_enter_frame(). SFMASK clears IF (p. 640): the entry has no stack.
+ * SYSCALL makes SS bits 47:32 + 8, and that is the TSS in this GDT. The manual asks for a descriptor that matches the
+ * values SYSCALL forces (24594 Rev. 3.39, physical pp. 1813-1814). SYSCALL does not read it, but an IRET back to the
+ * entry would (physical p. 1732). None comes: IF is 0, and an NMI, which IF does not hold back (p. 708), ends in
+ * FIXTURE TRAP. */
 static void syscalls(PtCpu *me)
 {
     static const uint32_t msr[] = {0xc0000080u, 0xc0000081u, 0xc0000082u, 0xc0000084u};
