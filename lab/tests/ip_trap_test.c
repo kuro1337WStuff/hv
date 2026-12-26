@@ -227,20 +227,24 @@ static int check_silent(void)
     (void)ip_trap_hit(&cpu, 4, site->id, Stack, 1);
     handler(&cpu, 0, CODE, 0x202);
     CHECK(!back(&cpu, CODE, Stack, Rf));
-    /* No exception of this instruction: it has run; or a SYSCALL, with words of the program; or a page at CPL 3. */
+    /* No exception of this instruction: it has run; or a SYSCALL, with words of the program; or a page at CPL 3.
+     * Each is looked at before the next one, which would clear the place of this thread. */
     static const uint64_t forged[IpDebugWords] = {CODE, 0x33, Rf, Stack};
     (void)ip_trap_hit(&cpu, 4, site->id, Stack, 0);
     handler(&cpu, 0, CODE + 7, Rf);
     CHECK(!cpu.at && !site->open[0] && !site->open[1] && !site->open[2] && !site->open[3]);
     (void)ip_trap_hit(&cpu, 4, site->id, Stack, 0);
     handler(&cpu, 0, CODE, 0x202); /* an interrupt before the next hit of a loop */
+    CHECK(!cpu.at && !site->open[0]);
     (void)ip_trap_hit(&cpu, 4, site->id, Stack, 0);
     ip_trap_left(&traps, &cpu, Handler, 0, Stack, forged, IpDebugWords);
+    CHECK(!cpu.at && !site->open[0]);
     (void)ip_trap_hit(&cpu, 4, site->id, Stack, 0);
     ip_trap_left(&traps, &cpu, Handler, 3, Ss0, forged, IpDebugWords);
+    CHECK(!cpu.at && !site->open[0]);
     (void)ip_trap_hit(&cpu, 4, site->id, Stack, 0);
     ip_trap_left(&traps, &cpu, Handler, 0, Ss0, forged, 2); /* a stack that cannot be read */
-    CHECK(!cpu.at && back(&cpu, CODE, Stack, Rf) == 1);
+    CHECK(!cpu.at && !site->open[0] && back(&cpu, CODE, Stack, Rf) == 1);
     /* its second page: the instruction is still to run */
     ip_trap_left(&traps, &cpu, CODE, 3, Stack, forged, 0);
     CHECK(cpu.at == 1);
