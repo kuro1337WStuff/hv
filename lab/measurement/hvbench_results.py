@@ -426,12 +426,15 @@ SERIAL_END = re.compile('HV:XPROF:END:ROWS=([0-9A-F]{16})')
 SERIAL_NOTE = re.compile('HV:XPROF:NOTE:M=([0-9A-F]{16}):V=([0-9A-F]{16})')
 SERIAL_WIRE = re.compile('HV:WIRE:RCX=([0-9A-F]{16}):R10=([0-9A-F]{16}):RAX=([0-9A-F]{16}):')
 # The end of a run: a stop, or the machine's reset or power-off that the guest asked for (FIRMWARE is the line before it).
-STOP_MARKERS = re.compile('HV:(STOCK:(STOP|FAIL|FIRMWARE|RESET|POWEROFF)|SMP:STOP|IP:STOP=|NPF|UNH|LIMIT|IOFAIL|REPEXE)')
+STOP_MARKERS = re.compile('HV:(STOCK:(STOP|FAIL|FIRMWARE|RESET|POWEROFF)|SMP:STOP|IP:(STOP|RESET)=|NPF|UNH|LIMIT|IOFAIL|'
+                          'REPEXE)')
 # A disk command the drive failed. No stop, but the guest may have reported a failed flush as done.
 DISK_ERRORS = re.compile('HV:NVME:(ERROR|FLUSHERROR):')
 SERIAL_BOOT = re.compile(r'HV:STOCK:RUN(?![\w:])')  # printed once per boot, when the run loop is entered
 SERIAL_CONFIG = 'HV:CFG:'                           # an image's configuration, its first serial line
-SERIAL_IN_PLACE = 'HV:IP:START:'                    # the loader of the in-place image (firmware/ip_loader.c)
+SERIAL_IN_PLACE = 'HV:IP:'                          # every line of the in-place image's own, and none of the board's
+SERIAL_SIZE = re.compile('HV:IP:START:.*:BYTES=([0-9A-F]{16})')  # the image's size, on its loader's first line
+SERIAL_HIDE = 'HV:IP:HIDE:DEVICES='                 # printed only if the guest does not find some PCI device
 SERIAL_JOIN = re.compile('HV:IP:JOIN:CPU=([0-9A-F]{16}):')  # a further processor enters the guest, at each of its starts
 CONFIG_LINE = re.compile('HV:CFG(:[A-Z][A-Z0-9_]*=[0-9A-F]{16})+')  # as printed: every value 16 hexadecimal digits
 
@@ -458,10 +461,13 @@ def parse_serial(text):
     captured at all. config_lines holds the text of the HV:CFG: line, from HV:CFG: to the
     end of the line: one entry, or none for an older image, or for a capture that began after
     that line. in_place: the hypervisor took the running machine over and Windows keeps its
-    devices; otherwise Windows runs on the emulated board. joined: the processors that entered
-    the guest in place, without the first."""
+    devices; otherwise Windows runs on the emulated board. Any line of the in-place image
+    shows it, so a capture that lost the loader's first lines is not taken for the board.
+    joined: the processors that entered the guest in place, without the first. image_bytes:
+    the size that the in-place image gives for itself, None without that line. hidden: it
+    keeps PCI devices from the guest."""
     dumps, notes, note_positions, dump, stops, wire, config, boots = [], [], [], None, [], [], [], 0
-    disk_errors, in_place, joined = [], False, set()
+    disk_errors, in_place, joined, image_bytes, hidden = [], False, set(), None, False
     for number, line in enumerate(text.splitlines(), start=1):
         if STOP_MARKERS.search(line):
             stops.append(line.strip())
@@ -473,8 +479,11 @@ def parse_serial(text):
             config.append(line[at:].strip())
         if SERIAL_IN_PLACE in line:
             in_place = True
-        if (m := SERIAL_JOIN.search(line)):
-            joined.add(int(m[1], 16))
+            hidden = hidden or SERIAL_HIDE in line
+            if (m := SERIAL_SIZE.search(line)):
+                image_bytes = int(m[1], 16)
+            if (m := SERIAL_JOIN.search(line)):
+                joined.add(int(m[1], 16))
         if (m := SERIAL_WIRE.search(line)):
             wire.append(tuple(int(g, 16) for g in m.groups()))
         at = line.find('HV:XPROF:')
@@ -544,7 +553,7 @@ def parse_serial(text):
     require(boots, 'serial log holds no HV:STOCK:RUN line: the start of the boot is missing')
     require(boots == 1, f'serial log holds {boots} HV:STOCK:RUN lines: more than one boot in one file')
     return dict(dumps=dumps, notes=notes, note_positions=note_positions, stop_markers=stops, disk_errors=disk_errors, wire=wire,
-                config_lines=config, boots=boots, in_place=in_place, joined=joined)
+                config_lines=config, boots=boots, in_place=in_place, joined=joined, image_bytes=image_bytes, hidden=hidden)
 
 
 def check_window(w):
@@ -970,8 +979,12 @@ PROFILE_BIT = 1 << 7  # HvCfgProfile in firmware/hv_config.h, a bit of the HV:CF
 
 def check_images(first, other, passes):
     """The images of two boots that are compared or pooled had the same configuration. Those of a profile
-    and a timing pass (@passes) may differ in the exit profile, bit 7 of MASK, and in nothing else."""
+    and a timing pass (@passes) may differ in the exit profile, bit 7 of MASK, and in nothing else. Two builds
+    can have the same configuration: only those in place of different size are told apart here."""
     require(first['in_place'] == other['in_place'], 'one image runs in place, the other on the emulated board')
+    sizes = [serial['image_bytes'] for serial in (first, other)]
+    require(sizes[0] == sizes[1], 'images differ in BYTES of the HV:IP:START: line: '
+                                  + ' and '.join('absent' if v is None else f'{v:#x}' for v in sizes))
     a, b = image_config(first), image_config(other)
     require((a is None) == (b is None), 'one serial log has an HV:CFG: line, the other has none')
     for field in sorted(a.keys() | b.keys()) if a else ():

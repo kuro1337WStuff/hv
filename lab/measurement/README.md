@@ -686,17 +686,22 @@ instruction's EXITCODE. A log without the field was written by a program that us
 
 **The in-place image** (`firmware\build.cmd inplace`) takes the running machine over: Windows starts from its
 own disk and keeps the machine's devices. Give all commands `--vmmcall`. That image has no exit profile, so
-there is a timing pass and a control and no profile pass. The tools know the form by the loader's line
-`HV:IP:START:` on the serial log and then judge by these rules:
+there is a timing pass and a control and no profile pass. The tools know the form by any line `HV:IP:...` on
+the serial log, for the emulated board prints none, and then judge by these rules:
 
 - The number of processors is that of the `HV:IP:JOIN:` lines plus one. The `SMP=0` of its `HV:CFG:` line is
   about the emulated board.
 - An answer to an exit-count request is the count of the processor that was asked. The program is not bound to
   one, so the counts need not rise. That the receipts are those of this run, all of them and in order, is
   shown by their number and their sequence numbers, by the first and the last count, which both logs hold,
-  and by the retire behind the last.
-- `HV:IP:STOP=` is a stop.
-- Figure 7 says that the arms have the same devices but for the port of the hypervisor's log, which is a model.
+  and by the retire behind the last. The values between the first and the last are not checked.
+- `HV:IP:STOP=` and `HV:IP:RESET=` end the run.
+- The runs of an arm have the same `BYTES=`, the size of the image, on the line `HV:IP:START:`. Two builds of
+  one size and one configuration are not told apart: compare the SHA-256 of the image.
+- Figure 7 says that the arms have the same devices but for the port of the hypervisor's log, which is a model,
+  or, with a line `HV:IP:HIDE:DEVICES=`, that PCI devices are hidden from Windows.
+- Figures 7 and 8 say that CPUID, RDTSC and maskable interrupts are not intercepted, and that there is no
+  Figure 9.
 
 In place, `hv_exits_start` and `hv_exits_end` are no measure of the exits of a run: the two answers can come
 from two processors. Without a profile pass, give `hvbench_figures.py` the timing logs as `--hv-log` and
@@ -1089,6 +1094,7 @@ does not identify the hypervisor image.
 | `the run header counts N processors, the image was built for one vCPU (SMP=...)` | the serial log is not that of the guest log's boot |
 | `the run header counts N processors, M entered the guest in place` | the same, or a processor of the machine runs without the hypervisor |
 | `one image runs in place, the other on the emulated board` | the runs of an arm, or the two passes, come from the two forms |
+| `images differ in BYTES of the HV:IP:START: line: ...` | the runs of an arm in place come from two images |
 | `images differ in <field> of the HV:CFG: line: ...`, `one serial log has an HV:CFG: line, the other has none` | the runs of an arm come from images of different configuration, or a profile and a timing pass from images that differ in more than the exit profile (bit 7 of `MASK`): one has the forced exit or debug components, the other has not |
 | `one arm has a clock proof, the other has none: ...` | the arms are not runs of one program |
 | `serial line N: the cycles of the K rows and OVF add up to M, HOST is K and BACK is zero` | the serial table's cycles per exit code are not its total |
@@ -1110,7 +1116,7 @@ does not identify the hypervisor image.
 | `provenance ...` | [Provenance file](#provenance-file) |
 | `serial end dump is not between the benchmark exit counts` | the end-of-benchmark table is not where this run printed it |
 | `serial end dump is older than the guest end window ...` | guest log and serial log are from different runs |
-| `serial log has stop markers: ...` | the hypervisor stopped, or the guest reset the machine or turned it off (`HV:STOCK:FIRMWARE`, `HV:STOCK:RESET`, `HV:STOCK:POWEROFF`, `HV:STOCK:FAIL`) |
+| `serial log has stop markers: ...` | the hypervisor stopped, or the guest reset the machine or turned it off (`HV:STOCK:FIRMWARE`, `HV:STOCK:RESET`, `HV:STOCK:POWEROFF`, `HV:STOCK:FAIL`; in place `HV:IP:STOP=`, `HV:IP:RESET=`) |
 | `hv run did not PASS`, `window <name>: status <status>` | the guest reported a failure (`rejected`, `protocol`, `short`, `bad_version`, `no_mark`, `mark_failed`, `session_replaced`) |
 | `window <name>: rows ..., sum ..., total ... differ` | an exit the run loop counted has no EXITCODE row |
 | `window <name>: tiling flag contradicts its numbers`, `... intervals do not tile and no TSC anomaly` | host + guest + serial + fast-path cycles differ from the elapsed TSC |

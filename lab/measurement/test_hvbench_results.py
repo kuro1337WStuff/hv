@@ -1479,11 +1479,21 @@ class TestInPlace(unittest.TestCase):
         again = lambda t: re.sub(r'(HV:IP:JOIN:CPU=0{15}1:.*\r\n)', r'\1\1', t)
         self.assertEqual(self.load(serial=again)['serial']['joined'], {1, 2, 3})
 
+    @staticmethod
+    def on_the_board(text):
+        return re.sub('HV:IP:.*\r\n', '', text)
+
+    def test_a_capture_without_the_loader_s_first_lines(self):
+        cut = lambda t: self.without('HV:IP:START:.*\r\n')(self.without('HV:CFG:.*\r\n')(t))
+        serial = self.load(serial=cut)['serial']
+        self.assertEqual((serial['config_lines'], serial['image_bytes']), ([], None))
+        self.assertTrue(serial['in_place'])
+
     def test_the_same_counts_on_the_board_are_refused(self):
-        self.refused('4 processors, the image was built for one vCPU', serial=self.without('HV:IP:START:.*\r\n'))
+        self.refused('4 processors, the image was built for one vCPU', serial=self.on_the_board)
 
         def board(text):  # built for several vCPUs, and a final count that is above the first
-            text = self.without('HV:IP:START:.*\r\n')(text).replace(f':SMP={0:016X}', f':SMP={2:016X}')
+            text = self.on_the_board(text).replace(f':SMP={0:016X}', f':SMP={2:016X}')
             return re.sub(rf'{1131:016X}(:CPL.*\r\nHV:WIRE:RCX=3000000000000001:)', rf'{30000:016X}\1', text)
         self.refused('^exit-count receipts do not increase$', serial=board,
                      hv=lambda t: t.replace('hv_exits_end=1131', 'hv_exits_end=30000'))
@@ -1499,6 +1509,7 @@ class TestInPlace(unittest.TestCase):
 
     def test_a_stop(self):
         self.refused(r"stop markers: \['HV:IP:STOP=MAP LOCK'\]", serial=lambda t: t + 'HV:IP:STOP=MAP LOCK\r\n')
+        self.refused(r"stop markers: \['HV:IP:RESET=FADT:", serial=lambda t: t + 'HV:IP:RESET=FADT:PORT=0000000000000CF9\r\n')
 
     def test_a_missing_receipt(self):
         self.refused('exit-count receipts between', serial=self.without('HV:WIRE:RCX=8000009.*\r\n'))
@@ -1508,10 +1519,16 @@ class TestInPlace(unittest.TestCase):
     def test_the_two_forms_are_not_pooled(self):
         place, board = (results.parse_serial(text) for text in (
             synthetic_hvbench.in_place_texts()['serial'],
-            self.without('HV:IP:START:.*\r\n')(synthetic_hvbench.in_place_texts()['serial'])))
+            self.on_the_board(synthetic_hvbench.in_place_texts()['serial'])))
         results.check_images(place, place, passes=False)
         with self.assertRaisesRegex(ValueError, '^one image runs in place, the other on the emulated board$'):
             results.check_images(place, board, passes=False)
+
+    def test_two_images_of_different_size_are_not_pooled(self):
+        text = synthetic_hvbench.in_place_texts()['serial']
+        one, other = (results.parse_serial(t) for t in (text, text.replace(f'BYTES={0x28000:016X}', f'BYTES={0x26000:016X}')))
+        with self.assertRaisesRegex(ValueError, '^images differ in BYTES of the HV:IP:START: line: 0x28000 and 0x26000$'):
+            results.check_images(one, other, passes=False)
 
 
 class TestHvbenchResults(unittest.TestCase):

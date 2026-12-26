@@ -158,14 +158,29 @@ def vcpus(data):
 
 def layer_text(data):
     """What the hv arm adds to the control's machine. In place, Windows keeps the machine's devices; only the
-    serial port of the hypervisor's log is a model there (firmware/ip_uart.h)."""
+    serial port of the hypervisor's log is a model there (firmware/ip_uart.h). An image can hide PCI devices
+    as well (firmware/ip_pci_hide.h)."""
+    serial = data['serial']
     return 'The hv arm adds a second virtualization layer and ' + (
-        'a model of its log port.' if data['serial']['in_place'] else 'its own device model.')
+        'its own device model.' if not serial['in_place'] else
+        'hides PCI devices from Windows.' if serial['hidden'] else 'a model of its log port.')
 
 
 def devices_text(data):
     """The card line on the shape of the two arms."""
-    return vcpus(data) + ('; same devices but log port' if data['serial']['in_place'] else '; devices differ')
+    serial = data['serial']
+    return vcpus(data) + ('; devices differ' if not serial['in_place'] else
+                          '; some PCI devices hidden' if serial['hidden'] else '; same devices but log port')
+
+
+def exits_line(t, data):
+    """The caption on the exits behind the rows of Figures 7 and 8. The template's is that of the emulated
+    board. In place these are not intercepted (ip_state_controls() in firmware/ip_state.h)."""
+    if data['serial']['in_place']:
+        t.line('AMD exit sources behind these workloads are keyed in Figure 9 (guest-exit-cost): CPUID 72h, MSR 7Ch, '
+               'INTR 60h, VMMCALL 81h, VINTR 64h.',
+               'In place CPUID, RDTSC and maskable interrupts are not intercepted. This image has no exit profile, so '
+               'there is no Figure 9.', 170)
 
 
 def source_text(data, roles=('hv', 'nohv', 'serial')):
@@ -450,8 +465,10 @@ def figure7(data, template_dir, out_path, hv_label, nohv_label, profile=None):
            'not guest latency.',
            'Profile windows bracket the batches; hypercall_ping times wire requests. Profile host-time totals are not guest latency.'
            if data['profile'] == 'on' else
-           'Timing pass: no exit profiling. Exit attribution requires a separate profile pass.',
+           'Timing pass: no exit profiling. ' + ('The exits behind a row are not known.' if data['serial']['in_place'] else
+                                                 'Exit attribution requires a separate profile pass.'),
            170)
+    exits_line(t, data)
     t.line('hv is a type-1 hypervisor: both arms run on the same bare-metal machine. Record boots, processes, quiet '
            'qualification, Windows Hyper-V presence and VBS services per arm.',
            'Both arms ran as VMware Workstation guests on one host: nested-bench numbers, not bare metal. '
@@ -600,6 +617,7 @@ def figure8(data, template_dir, out_path, hv_label, nohv_label):
            'check. Exit counts are not latency.',
            'hv is a type-1 hypervisor: a cohort of record would be bare metal. '
            + ('These runs are' if cohort else 'This run is') + ' nested beneath VMware Workstation: a development check.', 170)
+    exits_line(t, data)
     t.finish(out_path)
     return done
 

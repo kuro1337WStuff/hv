@@ -65,6 +65,17 @@ class TestForm(unittest.TestCase):
                           'The hv arm adds a second virtualization layer and its own device model.'))
         self.assertLessEqual(len(figures.devices_text(place)), figures.CARD_CHARS)
 
+    def test_an_image_that_hides_devices(self):
+        with TemporaryDirectory() as directory:
+            place = in_place_pair(directory)
+        text = synthetic_hvbench.in_place_texts()['serial']
+        hides = f'HV:IP:HIDE:DEVICES={1:016X}:AT={0x18:016X}\r\nHV:STOCK:RUN\r\n'
+        place['serial'] = results.parse_serial(text.replace('HV:STOCK:RUN\r\n', hides))
+        self.assertEqual((figures.devices_text(place), figures.layer_text(place)),
+                         ('vCPUs: hv 4, no-hv 4; some PCI devices hidden',
+                          'The hv arm adds a second virtualization layer and hides PCI devices from Windows.'))
+        self.assertLessEqual(len(figures.devices_text(place)), figures.CARD_CHARS)
+
 
 @unittest.skipUnless(HAVE_TEMPLATES, f'AMD templates not found in {TEMPLATE_DIR}')
 class TestFill(unittest.TestCase):
@@ -170,6 +181,18 @@ class TestFill(unittest.TestCase):
             self.assertIn(said, text)
             self.assertNotIn(other, text)
             self.assertIn(figures.devices_text(data), text)
+
+    def test_the_captions_on_exits_are_those_of_the_form(self):
+        board = 'AMD exit sources behind these workloads are keyed in Figure 9'
+        place = 'In place CPUID, RDTSC and maskable interrupts are not intercepted.'
+        for data, said, other in ((in_place_pair(self.tmp.name), place, board), (self.data, board, place)):
+            for path in figures.fill_all(data, TEMPLATE_DIR, self.tmp.name, 'run-a', 'run-b')[:2]:
+                text = path.read_text(encoding='utf-8')
+                with self.subTest(figure=path.name, said=said):
+                    self.assertIn(said, text)
+                    self.assertNotIn(other, text)
+                    if said == place:
+                        self.assertNotIn('separate profile pass', text)
 
     def test_late_wake_ups_are_marked_in_the_cell_and_counted_in_the_note(self):
         def texts(**rounds):
