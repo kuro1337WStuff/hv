@@ -19,7 +19,11 @@ static int is(const char *got, const char *name) { return got && !strcmp(got, na
 
 /* ---- what ip_loader.c has in front of the headers ---- */
 static char said[65536];
-static void ip_out(const char *text) { strcat_s(said, sizeof said, text); }
+static void ip_out(const char *text)
+{
+    if (strlen(said) + strlen(text) >= sizeof said) { printf("FAIL: the lines have no end\n"); exit(1); }
+    strcat_s(said, sizeof said, text);
+}
 static void ip_field(const char *name, uint64_t value)
 {
     char digits[24];
@@ -277,6 +281,29 @@ static void the_block(void)
     CHECK(is(unit_build(&mine, &wants, hidden, block_at + Fixed, tables, block_at + 0x1000), "IOMMU RANGE")); /* not ordinary memory */
 }
 
+/** The answer of unit_room() has to be enough for a block that is as long as the answer makes it. Over 2 MiB of lengths,
+ * so that the unit's part, the nested tables and both together each push the end over a border somewhere. */
+static void the_room(void)
+{
+    uint32_t again = 0;
+    bench();
+    CHECK(!ask());
+    for (uint64_t bytes = Fixed; bytes < Fixed + 0x200000; bytes += 0x1000) {
+        uint32_t t = 0, n = 0, need_t = 0, need_n = 0, first = 0;
+        const char *why = unit_room(&memory, bytes, &wants, &t, &n);
+        CHECK(!why && !ip_map_pages(&memory, bytes + 0x1000 + UNIT_PART(t), 2, IpMapLaterPlaces + 1, &need_n) &&
+              !ip_map_pages(&memory, bytes + 0x1000 + UNIT_PART(0), 2, IpMapLaterPlaces + 1, &first) &&
+              !ip_iommu_pages(wants.misc, bytes + 0x2000 + ((uint64_t)n << 12), 2, 1, 0, &need_t));
+        if (n < need_n || t < need_t) {
+            printf("FAIL: room for %llX: %u and %u tables, needed %u and %u\n", (unsigned long long)bytes, t, n, need_t, need_n);
+            ++failures;
+            return;
+        }
+        again += first != need_n;
+    }
+    CHECK(again); /* or no length here has shown that it has to be asked twice */
+}
+
 /* ---- behind the entry ---- */
 static const uint32_t devices_asked[] = {0x0010, 0x0039, 0x0218, 0x1300, 0xffff};
 /** Where a write of every device to this address comes out; 1 for a fault, 2 where they differ. */
@@ -385,6 +412,7 @@ int main(void)
     ip_map_cpu_set(&memory, 0x201, 0xffc0000800);
     questions();
     the_block();
+    the_room();
     the_start();
 #if HV_IP_IOMMU != 2
     the_log();
