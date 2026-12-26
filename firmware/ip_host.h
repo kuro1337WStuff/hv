@@ -104,6 +104,9 @@
 #include "ip_walk.h"
 #include "ip_apic_store.h"
 #include "stock_hypercall.h"
+#if HV_IP_SCREEN
+#include "ip_screen.h"
+#endif
 #if HV_VIEWS
 #include "ip_view.h"
 #endif
@@ -238,6 +241,9 @@ typedef struct {
     uint8_t page_shut;             /**< the guest never writes the xAPIC page itself: ip_acpi_later() */
     IpPciHide hide;                /**< PCI devices that the guest does not find */
     IpPciWay way;                  /**< to the log card, if that is one of them */
+#if HV_IP_SCREEN
+    IpScreen screen;               /**< with log_lock */
+#endif
 #if HV_IP_LINK
     IpShutSleep sleep;             /**< ip_shut_host.h */
     uint64_t link_base;            /**< C001_0058h, the same on every processor */
@@ -386,6 +392,27 @@ static int ip_log_take_lock(void)
 }
 static void ip_log_give(int taken) { if (taken) _InterlockedExchange(&ip_hv->log_lock, 0); }
 
+#if HV_IP_SCREEN
+/** Only the owner of the log draws, for the place on the screen is one for all; and behind a stop only
+ * the processor that made it, or a line of another one would come over its page. */
+static int ip_may_draw(const IpCpu *c, int taken)
+{
+    const long stop = ip_hv->board.stop;
+    return taken && (!stop || stop == (long)c->index + 1);
+}
+/** Empty the rows behind the last line, with windows. @return ip_in_haste(): what is left is done in front
+ * of the next line. */
+static int ip_screen_finish(IpCpu *c, int windows)
+{
+    while (ip_screen_pad(&ip_hv->screen)) {
+        if (!windows) continue;
+        ip_let_in(c);
+        if (ip_in_haste(c)) return 1;
+    }
+    return 0;
+}
+#endif
+
 /** Put c->line out. It is on the port when this returns, as far as that takes it. With GIF = 0
  * for all of it a line would hold back an SMI, and an INIT for longer than the 10 ms after which
  * its sender goes on (MP p. 77). So there is a window behind each piece; the port can go in one,
@@ -402,6 +429,9 @@ static void ip_line_out(IpCpu *c)
     const int windows = ip_may_let_in(), taken = ip_log_take_lock();
     int cut = 0;
     if (!taken && ip_in_haste(c)) return;
+#if HV_IP_SCREEN
+    if (ip_may_draw(c, taken)) cut = ip_screen_finish(c, windows);
+#endif
     for (uint32_t at = 0; c->line[at] && !cut;) {
         char piece[IpLinePiece + 1];
         uint32_t n = 0;
@@ -413,7 +443,13 @@ static void ip_line_out(IpCpu *c)
         piece[n] = 0;
         if (taken) ip_pci_log_way(&ip_hv->way, &ip_log);
         ip_log_text(&ip_log, cut ? ":CUT\r\n" : piece);
+#if HV_IP_SCREEN
+        if (ip_may_draw(c, taken)) ip_screen_text(&ip_hv->screen, cut ? ":CUT\r\n" : piece);
+#endif
     }
+#if HV_IP_SCREEN
+    if (!cut && ip_may_draw(c, taken)) (void)ip_screen_finish(c, windows);
+#endif
     ip_log_give(taken);
 }
 
@@ -444,6 +480,12 @@ static void ip_field(const char *name, uint64_t value)
 static void ip_stop_lines(const char *name)
 {
     const IpCpu *c = ip_cpu();
+#if HV_IP_SCREEN /* a picture of the page has to say which image and which processor it is of */
+    int r1[4];
+    __cpuid(r1, 1);
+    ip_field("HV:IP:ENDS:IMAGE=", HV_CFG_FIXTURE); ip_field(":FMS=", (uint32_t)r1[0]);
+    ip_field(":CPUS=", ip_hv ? ip_hv->cpus : 0); ip_out("\r\n");
+#endif
     ip_out("HV:IP:STOP="); ip_out(name); ip_out("\r\n");
     if (c && ip_hv->cpus > 1) { ip_field("HV:IP:ON:CPU=", c->index); ip_out("\r\n"); }
     if ((HV_FAULT_IP == 16 || HV_FAULT_IP == 17) && c) __ud2();
@@ -556,6 +598,17 @@ __declspec(noreturn) static void ip_stop_end(const IpCpu *c)
     ip_halt(c);
 }
 
+#if HV_IP_SCREEN
+/** The page of a stop, behind its lines. It stays until the reset: nothing is drawn any more, and the
+ * lines of the reset go to the serial line only. */
+static void ip_stop_page(const char *name)
+{
+    if (!ip_hv) return;
+    ip_screen_page(&ip_hv->screen, ip_log.ring, IpLogRing, ip_log.written, name, "FIXTURE DONE");
+    ip_hv->screen.count = 0;
+}
+#endif
+
 /** Stop the machine, and reset it after a minute. In the loader as a guest the hypervisor
  * prints and stops. */
 __declspec(noreturn) static void ip_stop(const char *name)
@@ -564,6 +617,9 @@ __declspec(noreturn) static void ip_stop(const char *name)
     IpCpu *c = ip_cpu();
     if (c) ip_others_stop(c);
     ip_stop_lines(name);
+#if HV_IP_SCREEN
+    ip_stop_page(name);
+#endif
     ip_stop_end(c);
 }
 
@@ -796,6 +852,9 @@ void IpFault(const IpTrap *trap)
     if (before) {
         ip_others_stop(c);
         ip_out("HV:STOCK:STOP:HOST FAULT\r\n");
+#if HV_IP_SCREEN
+        ip_stop_page("HOST FAULT");
+#endif
         ip_stop_end(c);
     }
     ip_stop("HOST FAULT");
@@ -845,6 +904,9 @@ static uint64_t ip_answer(const IpCpu *c, uint64_t what)
     case IpAskBack + IpBackKickInject:
     case IpAskBack + IpBackPageRerun:
     case IpAskBack + IpBackPageInject: return c->back[what - IpAskBack];
+#endif
+#if HV_IP_SCREEN
+    case IpAskLogPort: return ip_log.ports ? ip_log.base : 0;
 #endif
     default: return 0;
     }
