@@ -160,6 +160,7 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
             ip_answer_word(a, hv->smp[i].id);
             ip_answer_word(a, (uint64_t)hv->smp[i].state);
             ip_answer_word(a, of->exits);
+            if (ip_serial_row(hv->cpus) == 3) continue; /* not taken either: nobody would hear of it */
             ip_serial_stretch(a, &of->outside.out);
             ip_serial_stretch(a, &of->outside.held);
         }

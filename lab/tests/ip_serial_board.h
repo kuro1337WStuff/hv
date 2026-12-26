@@ -65,7 +65,7 @@ typedef struct {
 } IpHv;
 static IpHv board, *ip_hv = &board;
 static IpCpu one, other; /* processor 0, which looks, and processor 1 */
-static IpSmpCpu smp[2];
+static IpSmpCpu smp[74]; /* a test may set board.cpus higher: all behind the first are `other` then */
 static IpCopy store;
 static IpTrack track;
 static struct { uint32_t gone, written; char ring[IpLogRing]; } ip_log;
