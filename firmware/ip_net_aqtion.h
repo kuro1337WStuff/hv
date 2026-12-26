@@ -506,7 +506,8 @@ static inline int ip_net_ring_kept(const IpNet *n, uint32_t ring, const IpNetPla
  *         "NET SETTINGS"   the firmware does not take what was written;
  *         "NET ADDRESS"    it has no address of its own;
  *         "NET RING HEAD"  a ring that is off does not begin at one of its places;
- *         "NET RING ADDRESS" a ring does not give back the address, the length or the size of its places that it got;
+ *         "NET RING ADDRESS" a ring does not give back the address or the length that it got;
+ *         "NET RING SIZE"  nor the size of its places;
  *         and those of ip_net_quiet(), ip_net_forget(), ip_net_boot() and ip_net_row(). */
 static inline const char *ip_net_start(IpNet *n, uint64_t config, uint64_t registers, IpNetRings *rings,
                                        const IpClock *clock)
@@ -607,9 +608,11 @@ static inline const char *ip_net_start(IpNet *n, uint64_t config, uint64_t regis
 
     /* Our addresses are in place: from here on the chip may start transfers. The rings go on with their whole value:
      * a silent chip reads as ones, and those would be a length. A larger size would let it write behind a place; the
-     * size is 4:0, that of a header apart 12:8 (fi:239, 296). */
-    if (!ip_net_ring_kept(n, IpNetIn, rings->in) || !ip_net_ring_kept(n, IpNetOut, rings->out) ||
-        (IP_NET_READ(n, IpNetIn + IpNetSize) & 0x1f1f) != IpNetBuffer / 1024) return "NET RING ADDRESS";
+     * size is 4:0 (fi:239). That of a header is not asked: no header goes apart, and the BSDs have it at different
+     * bits (fi:296, o:318). */
+    if (!ip_net_ring_kept(n, IpNetIn, rings->in) || !ip_net_ring_kept(n, IpNetOut, rings->out))
+        return "NET RING ADDRESS";
+    if ((IP_NET_READ(n, IpNetIn + IpNetSize) & 0x1f) != IpNetBuffer / 1024) return "NET RING SIZE";
     if (!ip_net_command(n, 1)) return "NET COMMAND";
     IP_NET_WRITE(n, IpNetOut + IpNetRing, IP_NET_ON | IpNetPlaces / 8 << 3);
     IP_NET_WRITE(n, IpNetIn + IpNetRing, IP_NET_ON | IpNetPlaces / 8 << 3);

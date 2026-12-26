@@ -74,7 +74,8 @@ static struct {
     int held;       /* somebody has the right to write the table */
     int knows;      /* the chip has fetched descriptors of ring 0 */
     int cable;
-    int unasked;    /* a write that asks for a boot was lost */
+    int unasked;    /* the last write that asks for a boot was lost */
+    uint32_t deaf;  /* a register that keeps nothing of what is written; 0: none */
     int slow;       /* everything that has a bound of its own takes nearly as long: see late() */
     /* what is wrong with it */
     int boot_stuck, boot_endless, wants, ack_stuck, irq_stuck, pending, forget_stuck, rings_stuck, turning, command_stuck,
@@ -271,6 +272,7 @@ static void chip_write(uint32_t at, uint32_t value)
     if (at >= oRows) RULE(chip.held && at < oRows + 0x10 * 128, "a row is written only by its owner");
     if (!value && ((chip.keeps & 1 && at == oIn) || (chip.keeps & 2 && at == oIn + 4) || (chip.keeps & 4 && at == oOut) ||
                    (chip.keeps & 8 && at == oOut + 4))) return;
+    if (chip.deaf && at == chip.deaf) return;
     switch (at) {
     case oAskClear: if (value & 1) chip.reg[oAsk / 4] &= ~1u; return;
     case oAck: case oAsk: case oForgot: case oLink: case oVersion: case oInterface: case oTurn: case oLimits:
@@ -278,6 +280,7 @@ static void chip_write(uint32_t at, uint32_t value)
     case oBoot:
         RULE(!any_ring() && !(command() & 4), "the chip is started anew only when it is quiet");
         chip.began = chip.booted = 0;
+        chip.unasked = 0;
         if (chip.boot_stuck) return;
         chip.reg[at / 4] = value;
         chip.began = chip.time + (chip.slow ? 1990 : 40) * Ms;
@@ -802,6 +805,12 @@ static void test_refusals(void)
     REFUSED(chip.reg[oMac / 4] = 0x44332201, "NET ADDRESS", 0); /* a group's */
     REFUSED(chip.reg[oMac / 4] = 0x44000000, "NET ADDRESS", 0);
     REFUSED(chip.held = 1, "NET TABLE OWNER", 0);
+    /* what the rings got does not stay: no transfer goes on, and an address that cannot be taken away is no yes */
+    for (unsigned i = 0; i < 8; i += 4) {
+        REFUSED(chip.deaf = oIn + i, "NET RING ADDRESS", i ? 0 : "NET RING ADDRESS");
+        REFUSED(chip.deaf = oOut + i, "NET RING ADDRESS", i ? 0 : "NET RING ADDRESS");
+    }
+    REFUSED(chip.deaf = oIn + 0x18, "NET RING SIZE", 0);
     left_by_firmware();
     CHECK(same(ip_net_start(&n, 0xe0100000, Bar, (IpNetRings *)((uint8_t *)&rings + 16), &clock), "NET RINGS") && !ip_net_stop(&n));
     CHECK(same(ip_net_start(&n, 0xe0100000, 0, &rings, &clock), "NET BAR") && !ip_net_stop(&n));
@@ -854,7 +863,7 @@ static int strange_ring(void)
     for (unsigned i = 1; i < 32; ++i)
         if ((reg(oIn + 0x20 * i + 8) | reg(oOut + 0x40 * i + 8)) & On) return 1;
     return (reg(oIn + 8) & On && (in != (uint64_t)(uintptr_t)rings.in || (reg(oIn + 8) & 0x1ff8) != sizeof rings.in / 16 ||
-                                 (reg(oIn + 0x18) & 15) * 1024 != IpNetBuffer)) ||
+                                 (reg(oIn + 0x18) & 0x1f) * 1024 != IpNetBuffer)) ||
            (reg(oOut + 8) & On && (out != (uint64_t)(uintptr_t)rings.out || (reg(oOut + 8) & 0x1ff8) != sizeof rings.out / 16));
 }
 /** The chip is silent from each access of a start and a stop on, for good or for a while; then what was written in
@@ -885,7 +894,8 @@ static void test_silence(void)
                 if (!whiles[i] && first(oIn)) what = "the memory is free without a chip";
                 if (first(oIrqMaskClear) && (any_ring() || command() & 4)) what = "a transfer is on behind a stop";
                 if (first(oIn) && (reg(oIn) || reg(oIn + 4) || reg(oOut) || reg(oOut + 4))) what = "an address stays";
-                if (!n.boot && !chip.unasked && ((reg(oMode) & 15) == 1 || reg(oMtu) == 2048 + 14)) what = "a setting stays";
+                if (!n.boot && !chip.unasked && first(oMode) &&
+                    ((reg(oMode) & 15) == 1 || reg(oMtu) == 2048 + 14 || reg(oPolicy) != 0x007c7c7f)) what = "a setting stays";
             }
             if (chip.time >= UINT64_C(80) * 1000 * Ms) what = "a wait without an end";
             if (!what) continue;
