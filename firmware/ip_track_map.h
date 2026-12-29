@@ -50,7 +50,11 @@ typedef UINT64 *IpTrackLeaves[2];
 /** Is this frame one of the other side, so that it does not run in root n whatever its state says? */
 static inline int ip_track_aside(const IpTrack *t, const IpTrackFrame *p, unsigned n)
 {
+#if HV_IP_CALLS == 2 /* call-one-way: the program runs in the root of the libraries too */
+    return t->second && p && !n && (p->flags & IpTrackLibrary);
+#else
     return t->second && p && (p->flags & (n ? IpTrackProgram : IpTrackLibrary));
+#endif
 }
 /* The entry for frame p in root n, made of the one that its state allows. */
 #define ip_track_sided(entry, t, p, n) ((entry) | (ip_track_aside(t, p, n) ? STOCK_NPT_NX : 0))

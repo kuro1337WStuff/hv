@@ -305,7 +305,12 @@ static int ip_track_exit(IpCpu *c, const char **why)
     const char *pause;
 #if HV_CALLS
     /* First, as a call into a page with a site is a visit of that page too. */
+#if HV_IP_CALLS == 3 /* call-unasked: a fetch from the other side comes to the tracking */
+    const int moved = 0;
+    (void)ip_calls_fault;
+#else
     const int moved = ip_calls_fault(c, &f, &flush);
+#endif
     if (ip_trap_fault(c, &f, &flush, &pause) || (moved && ip_calls_cost(c, &pause))) {
 #else
     if (ip_trap_fault(c, &f, &flush, &pause)) {

@@ -1045,7 +1045,7 @@ static int ip_exit_call(IpCpu *c)
         return 1;
     }
 #endif
-#if HV_IP_VIEW || HV_IP_TRACK || HV_IP_TRAP
+#if HV_IP_VIEW || HV_IP_TRACK || HV_IP_TRAP || HV_IP_CALLS
     case IpCallWatch: {
         const uint64_t top[IpViewTops] = {part[0], part[1]};
         const char *why = ip_watch(c, part[0] ? top : 0, IpViewOverOrder);
@@ -1057,7 +1057,7 @@ static int ip_exit_call(IpCpu *c)
         ip_vmcb_put64(c->vmcb, 0x5f8, ((const uint64_t *)&c->view.seen)[part[0]]);
         return 1;
 #endif
-#if HV_IP_TRACK || HV_IP_TRAP
+#if HV_IP_TRACK || HV_IP_TRAP || HV_IP_CALLS
     case IpCallTrack: {
         const char *why = ip_track_order(c, part[0]);
         if (why) ip_stop(why);
@@ -1070,7 +1070,7 @@ static int ip_exit_call(IpCpu *c)
         return 1;
     }
 #endif
-#if HV_IP_TRAP
+#if HV_IP_TRAP || HV_IP_CALLS
     case IpCallTrap: {
         uint64_t answer[2] = {0, 0};
         const char *why = ip_trap_order(c, (IpTrapOrder)part[0], part[1], (unsigned)part[2] & 0xff, part[2] >> 8, answer);
@@ -1083,6 +1083,26 @@ static int ip_exit_call(IpCpu *c)
         IpTrapTold told;
         if (!ip_map_take(c, 1)) return 1;
         if (part[1] < sizeof told / 8 && ip_trap_tell(&which, &told)) value = ((const uint64_t *)&told)[part[1]];
+        ip_map_done(0);
+        ip_vmcb_put64(c->vmcb, 0x5f8, value);
+        return 1;
+    }
+#endif
+#if HV_IP_CALLS
+    case IpCallCalls: {
+        const char *why = ip_calls_order(c, (IpCallsOrder)part[0], part[1], part[2]);
+        if (why) ip_stop(why);
+        return 1;
+    }
+    case IpCallCallsSeen:
+        if (part[0] >= sizeof(IpCallsSeen) / 8) return 0;
+        ip_vmcb_put64(c->vmcb, 0x5f8, ((const uint64_t *)&ip_calls_store(hv)->seen)[part[0]]);
+        return 1;
+    case IpCallCallsPlace: {
+        uint64_t which = part[0], value = ~UINT64_C(0);
+        if (!ip_map_take(c, 1)) return 1;
+        const IpCallPlace *p = part[1] <= sizeof *p / 8 ? ip_calls_next(ip_calls_store(hv), &which) : 0;
+        if (p) value = part[1] ? ((const uint64_t *)p)[part[1] - 1] : which;
         ip_map_done(0);
         ip_vmcb_put64(c->vmcb, 0x5f8, value);
         return 1;

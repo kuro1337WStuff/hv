@@ -780,16 +780,34 @@
 #if HV_IP_TRAP && !HV_WIRE
 #error hv_config.h: HV_IP_TRAP needs HV_WIRE = 1, as every image with a trap has HV_SITES
 #endif
+/** The in-place hypervisor with the call view (ip_calls.h), beneath the guest of ip_fixture_call.h, whose programs
+ * call into libraries. 1: as it is. The negatives, each with the stop that it has to end in:
+ *   2  call-one-way  the program runs in the root of the libraries too, so nobody leaves it: CALL MISSED
+ *   3  call-unasked  the tracking gets a fetch from the other side, and not the view: CALL TRACK OVER */
+#ifndef HV_IP_CALLS
+#define HV_IP_CALLS 0
+#endif
+#if HV_IP_CALLS < 0 || HV_IP_CALLS > 3
+#error hv_config.h: HV_IP_CALLS is 0 to 3
+#endif
+#if HV_IP_CALLS && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
+                    HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
+                    HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP)
+#error hv_config.h: HV_IP_CALLS is built with HV_INPLACE = 1 and no other variant
+#endif
+#if HV_IP_CALLS && !HV_WIRE
+#error hv_config.h: HV_IP_CALLS needs HV_WIRE = 1, as every image with a trap has HV_SITES
+#endif
 /** The second root is in the image: somebody can begin a watch. Each such image has HV_SITES. */
-#define HV_VIEWS (HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || HV_ORDERS)
+#define HV_VIEWS (HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || HV_IP_CALLS || HV_ORDERS)
 /** So is the tracking of written pages (ip_tracking.h). Each such image has HV_VIEWS. */
-#define HV_TRACKS (HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || HV_ORDERS)
+#define HV_TRACKS (HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || HV_IP_CALLS || HV_ORDERS)
 /** And page traps (ip_trapping.h). Each such image has HV_TRACKS. */
-#define HV_TRAPS (HV_IP_TRAP || HV_ORDERS)
+#define HV_TRAPS (HV_IP_TRAP || HV_IP_CALLS || HV_ORDERS)
 /** And the call view (ip_calling.h), with a second root of the watched process (ip_track_map.h): somebody can name a
  * library. Host tests set it by themselves. */
 #ifndef HV_CALLS
-#define HV_CALLS HV_ORDERS
+#define HV_CALLS (HV_IP_CALLS || HV_ORDERS)
 #endif
 #if HV_CALLS && !HV_TRAPS
 #error hv_config.h: HV_CALLS needs HV_TRAPS, as both have one judge
@@ -807,7 +825,7 @@
 #endif
 #if HV_IP_COST && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                    HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
-                   HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP)
+                   HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || HV_IP_CALLS)
 #error hv_config.h: HV_IP_COST is built with HV_INPLACE = 1 and no other variant
 #endif
 
@@ -831,7 +849,7 @@
 #endif
 #if HV_IP_NET && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                   HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
-                  HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || HV_IP_COST)
+                  HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || HV_IP_CALLS || HV_IP_COST)
 #error hv_config.h: HV_IP_NET is built with HV_INPLACE = 1 and no other variant
 #endif
 /** The in-place hypervisor that closes everything around a PCI device of its own, not only its pages
@@ -890,7 +908,8 @@
 #endif
 #if HV_IP_PORT_ID && (HV_IP_LINK != 1 || HV_IP_HIDE_CLASS || HV_IP_LINK_SHARED || HV_IP_LINK_START || HV_FAULT_IP || \
                       HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_STARVE || \
-                      HV_IP_BREAKPOINT || HV_IP_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || \
+                      HV_IP_BREAKPOINT || HV_IP_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || \
+                      HV_IP_TRAP || HV_IP_CALLS || \
                       HV_IP_COST || HV_IP_NET)
 #error hv_config.h: HV_IP_PORT_ID is built with HV_IP_LINK = 1 and nothing that is for the bench
 #endif
@@ -1075,7 +1094,7 @@ enum {
  * with a second nested root, CDh to CFh and C2h its negatives (HV_IP_VIEW 1 to 5); B9h the one that
  * copies written pages, BAh to BCh and 9Fh its negatives (HV_IP_TRACK 1 to 5); B6h the one that copies a
  * process, B7h and B8h its negatives (HV_IP_COPY 1 to 3); 99h the one with page traps, 9Ah, 9Bh and 9Eh its
- * negatives (HV_IP_TRAP 1 to 4);
+ * negatives (HV_IP_TRAP 1 to 4); 76h the one with the call view, 77h and 78h its negatives (HV_IP_CALLS 1 to 3);
  * C0h the program for the network port alone, C1h and BFh its negatives, 95h the one for an AQtion port
  * (HV_IP_NET 1 to 4);
  * A3h the in-place hypervisor that closes everything around its device, A4h the same beneath its
@@ -1180,6 +1199,8 @@ enum {
 #define HV_CFG_FIXTURE 0x9e
 #elif HV_IP_TRAP
 #define HV_CFG_FIXTURE (0x98 + HV_IP_TRAP)
+#elif HV_IP_CALLS
+#define HV_CFG_FIXTURE (0x75 + HV_IP_CALLS)
 #elif HV_IP_NET == 4
 #define HV_CFG_FIXTURE 0x95
 #elif HV_IP_NET == 3
