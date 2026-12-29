@@ -362,7 +362,7 @@ static void check_processors(const IpFixtureSmp *with)
         for (uint32_t n = 0; n < cpus; ++n) known += with->ids[n] == sf_word(&heard, Row * i);
         if (known != 1 || sf_word(&heard, Row * i + 1) != IpSmpGuest || !sf_word(&heard, Row * i + 2)) fail("ORDERS ANSWER");
         /* dl_start() has sent each of the others an INIT, whose exit is a #SX (5Eh, p. 1262), and has started it 10 ms
-         * later. That is no stretch outside. The code stays in the VMCB, so a stretch would have it. */
+         * later or more. That is no stretch outside. The code stays in the VMCB, so a stretch would have it. */
         if (sf_word(&heard, Row * i + OutCode) == 0x5e) fail("ORDERS OUTSIDE");
     }
     /* That has begun the longest stretches anew. This order closes the gate: the others, which only spin, leave
