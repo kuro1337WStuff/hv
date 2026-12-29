@@ -125,6 +125,10 @@ typedef struct {
     uint32_t gone;          /**< sites that the last ip_trap_end() has taken away */
     volatile int64_t beat;  /**< the TSC when the beat of ip_trap_many() began, */
     int64_t window;         /**< and the window of ip_trap_judge() */
+#if HV_CALLS
+    volatile uint64_t share; /**< thousandths of the last window that was judged, for which the exits of traps and calls
+                              *   counted together. 0 also as long as none was since the view began or went on */
+#endif
     volatile uint64_t way;  /**< ticks from a visit to the hit of its first instruction, 0: not seen yet */
     volatile uint64_t least[2]; /**< few ticks behind a way into a page or out of it, and behind a hit: the fewest, but for
                                  *   what IpTrapForget adds; 0: none yet */
@@ -449,6 +453,10 @@ static inline int ip_trap_go(const IpTraps *t, IpTrapCpu *c, uint64_t frame, uin
  * One processor at a time is here, unless it is held up for a whole beat. Then a window can be judged wrongly or begin
  * anew, and the next one is whole. One that is held up between its reading of the TSC and the exchange of `beat` comes
  * with a `now` from before a beat that another one has begun. That is no jump, and ip_trap_many() leaves it out.
+ *
+ * With the call view, `share` keeps how near the last window came to a pause, for a loop that is not paused is not told.
+ * Where `least` is far too short the share is too small as well: 0.24 to 0.59 in the five boots of trial 629 that were
+ * not paused.
  * @param ran ticks of this beat; below 0: the TSC has jumped back by IpTrapWindow seconds or more.
  * @return 0, or the IpTrapPage.id of the page that has to be paused. */
 static inline long ip_trap_judge(IpTraps *t, int64_t ran, int64_t now, int64_t hz)
@@ -470,6 +478,9 @@ static inline long ip_trap_judge(IpTraps *t, int64_t ran, int64_t now, int64_t h
         greatest = of;
         hot = t->page[p].id;
     }
+#if HV_CALLS
+    t->share = window < 1000 ? 0 : (uint64_t)(sum / (window / 1000));
+#endif
 #if HV_IP_CALLS
     t->seen.sum = (uint64_t)sum;
     t->seen.window = (uint64_t)window;
@@ -535,6 +546,7 @@ static inline void ip_trap_calls_begin(IpTraps *t)
     view->id = IpTrapOfCalls;
     view->took = view->sum = view->cost = 0;
     ip_trap_anew(t);
+    t->share = 0;
 #if HV_IP_CALLS
     __stosq((unsigned long long *)&t->seen, 0, sizeof t->seen / 8);
 #endif

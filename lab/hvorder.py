@@ -178,8 +178,16 @@ standard input, one in a line, and the session is kept until its end.
                                one budget of time, that of `traps`. If the calls have cost the most when it is
                                used up, all of them are paused: the first line of `calls` says PAUSED and
                                until when was counted, and nothing is counted before `calls again`. missed=
-                               is how long such pauses were. The counts stay behind `uncalls` and behind the
-                               end of the tracking, until the next `calls FROM TO`
+                               is how long such pauses were. share= is what the last window of 3 s or more came
+                               to by the rule of that pause: the part of the time that calls and traps counted
+                               for together. Above 0.750 one of them is paused. Only a call or a hit ends a
+                               window, so behind a rest it is an old one. It is 0 before the first one is over.
+                               least= is how many ticks of the TSC an exit is taken to cost, as long as no hit
+                               of a trap has shown it, 0 before the first one. The pause can fail to come. A
+                               share that stays near 0.750 says so, and so does a `least` of a few ticks where
+                               it was thousands: the share is far too small then. `uncalls` ends the counting.
+                               The counts stay behind it and behind the end of the tracking, until the next
+                               `calls FROM TO`
     records [SECONDS]          those that wait, and those that come in that time. Says at once that a site
                                of this session is not up any more, paused for example, and fails at the
                                end for it, which is at once if none is up. Behind that time it takes at
@@ -274,7 +282,8 @@ WHAT = ('?', 'kept', 'zero', 'absent', 'refused')                               
 PAGE_LINE = 'address frame entry pages size rights copy changing'.split()                    # page_line()
 TRAPPED = 'number id address frame cpl hot most made hits interrupted waits visits resumed silent'  # IpTrapTold
 TRAP_ENDED = ('on', 'order', 'tracking ended')                                               # IpTrapOver
-CALLS_SEEN = 'number state ranges places calls unplaced returns began stopped pauses missed'.split()  # IpCallsSeen
+CALLS_SEEN = ('number state ranges places calls unplaced returns began stopped pauses missed '  # IpCallsSeen
+              'share least').split()                                                         # of IpTraps
 CALLS_STATE = ('never', 'on', 'PAUSED', 'order', 'tracking ended')                           # IpCallsState
 BEHIND = 'it ran without a hit, behind a breakpoint of the program itself or a page fault there'  # `silent`
 UNKNOWN = 2**64 - 1  # `moved`, if the last copy was of something else
@@ -769,7 +778,7 @@ def calls_line(seen, since=None, hz=None):
     until = '' if state == 'on' else f': counted until {moment(s["stopped"], since, hz)}, and nothing since.'
     return (f'calls {state}{until} id={s["number"]} libraries={s["ranges"]} places={s["places"]} calls={s["calls"]} '
             f'unplaced={s["unplaced"]} returns={s["returns"]} began={moment(s["began"], since, hz)} pauses={s["pauses"]} '
-            f'missed={time_text(s["missed"], hz)}')
+            f'missed={time_text(s["missed"], hz)} share={s["share"] / 1000:.3f} least={s["least"]}')
 
 
 def place_line(p, mark='', since=None, hz=None):

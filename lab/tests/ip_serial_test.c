@@ -156,12 +156,15 @@ static int check_traps(void)
  * once, in its order, with what was counted in front of it. */
 static int check_calls(void)
 {
-    enum { Places = 150, Fit = 83, Head = 12, Each = 48 }; /* 12 quadwords, and 83 places with a word more, of 4096 bytes */
+    enum { Places = 150, Fit = 83, Seen = 11, Head = 14, Each = 48 }; /* 14 quadwords, and 83 places with a word more: 4096 bytes */
     uint64_t word[Head], from = 0;
     unsigned got = 0, answers = 0;
     fresh(20000);
     memset(&counts, 0, sizeof counts);
-    for (unsigned i = 0; i < Head - 1; ++i) ((uint64_t *)&counts.seen)[i] = 1000 + i;
+    for (unsigned i = 0; i < Seen; ++i) ((uint64_t *)&counts.seen)[i] = 1000 + i;
+    track.traps.share = 1000 + Seen;
+    track.traps.least[0] = 1001 + Seen;
+    track.traps.least[1] = track.traps.way = 1;
     counts.seen.ranges = 200;
     counts.range[199].from = 0x401000 + 60; /* the return addresses of the places 60 to 89 lie in it */
     counts.range[199].to = 0x401000 + 90;
