@@ -6,7 +6,8 @@
  *   the start of a processor is in neither.
  * As the entry and the block are the real ones, the second root of the call view is looked at here too: which root
  * ip_enter() loads, that it stops with one that is none of now, and that the store of the calls lies apart. With
- * /DHV_IP_TRAP=1 /DHV_CALLS=1 only that, as in an image without orders, which has no copies in front of the store.
+ * /DHV_IP_TRAP=1 /DHV_CALLS=1 only that, as in an image without orders, which has no copies in front of the store. With
+ * /DHV_IP_VIEW=1 it is the image that has the second root and no tracking, where other code brings a change of the map there.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_outside_run_test.c */
 #include <intrin.h>
@@ -25,7 +26,7 @@ typedef uintptr_t UINTN;
 #define FALSE 0
 #define HV_INPLACE 1
 #define HV_FAULT_IP 0
-#if HV_IP_TRAP
+#if HV_IP_TRAP || HV_IP_VIEW
 #define HV_WIRE 1
 #else
 #define HV_WIRE 0
@@ -57,12 +58,24 @@ static uint64_t made_tsc(void)
     if (++readings > 1000000) longjmp(stopped, 1); /* a wait that nobody ends */
     return ++made_clock;
 }
-static uint64_t made_msr(uint32_t msr) { return msr == 0xc0010114u ? 2 : msr == 0xc0000080u ? 0x1d01 : 0; }
+static uint64_t debug_control; /* the guest's DebugCtl, 1D9h (p. 1219); 277h is the PAT with its reset value (p. 1230) */
+static uint64_t save_area;     /* what VM_HSAVE_PA, C001_0117h, was last given */
+static uint64_t made_msr(uint32_t msr)
+{
+    return msr == 0xc0010114u ? 2 : msr == 0xc0000080u ? 0x1d01 : msr == 0x1d9 ? debug_control
+         : msr == 0x277 ? UINT64_C(0x0007040600070406) : 0;
+}
+static void made_write(uint32_t msr, uint64_t value) { if (msr == 0xc0010117u) save_area = value; }
 #define __rdtsc() made_tsc()
 #define _sgdt(to) made_gdtr(to)
 #define __readmsr(msr) made_msr(msr)
-#define __writemsr(msr, value) ((void)(value))
+#define __writemsr(msr, value) made_write(msr, value)
 #define __writecr0(value) ((void)(value))
+#define __readcr0() UINT64_C(0x80010011)
+#define __readcr3() UINT64_C(0)
+#define __readcr4() UINT64_C(0x660)
+static uint64_t dropped; /* the last page whose translation INVLPG has dropped */
+#define __invlpg(at) ((void)(dropped = (uint64_t)(at)))
 #define __wbinvd() ((void)(made_clock += Work))
 #define __halt() longjmp(stopped, 1)
 #define __ud2() longjmp(stopped, 1)
@@ -95,8 +108,23 @@ uint32_t ip_mmcfg_read(uint64_t at) { return 0; }
 void ip_mmcfg_write8(uint64_t at, uint32_t value) {}
 void ip_mmcfg_write16(uint64_t at, uint32_t value) {}
 void ip_mmcfg_write32(uint64_t at, uint32_t value) {}
-int ip_msr_read(uint32_t msr, uint64_t *value) { *value = 0; return 0; }
-int ip_msr_write(uint32_t msr, uint64_t value) { return 0; }
+/* The registers of the memory types are there, and all memory is WB, 06h (p. 682): MTRRcap FEh with its reset value
+ * (p. 1229), MTRRdefType 2FFh with E and FE, bits 11 and 10 (p. 688), and the fixed ranges from 250h to 26Fh (p. 1230). */
+static int typed;
+static uint64_t smm[2];     /* SMM_ADDR and SMM_MASK, C001_0112h and C001_0113h (p. 1237) */
+static uint64_t smm_drops;  /* bits of SMM_ADDR that do not take what is written */
+int ip_msr_read(uint32_t msr, uint64_t *value)
+{
+    *value = !typed ? 0 : msr == 0xfe ? 0x508 : msr == 0x2ff ? 0xc06 : msr >= 0x250 && msr <= 0x26f ? UINT64_C(0x0606060606060606)
+           : msr - 0xc0010112u < 2 ? smm[msr - 0xc0010112u] : 0;
+    return 0;
+}
+int ip_msr_write(uint32_t msr, uint64_t value)
+{
+    if (msr == 0xc0010112u) smm[0] = value & ~smm_drops;
+    if (msr == 0xc0010113u) smm[1] = value;
+    return 0;
+}
 
 static void *pages(size_t bytes)
 {
@@ -110,7 +138,9 @@ static void machine(uint32_t cpus)
     ip_hv = hv;
     hv->first = (uint64_t)pages(cpus * IP_CPU_BYTES);
     hv->smp = pages(IP_SMP_BYTES(cpus));
+#if HV_TRACKS
     hv->track = pages(IP_TRACK_BYTES);
+#endif
     hv->apic = (uint64_t)pages(0x1000);
     hv->clock.hz = 10000000;
     hv->cpus = cpus;
@@ -169,7 +199,10 @@ static int check(uint32_t cpus)
     /* A start, long behind the last exit. The exit behind it counts again. */
     made_clock += Guest;
     ip_hv->smp[1].state = IpSmpStarting;
+    save_area = 0;
     CHECK(!IpHostStart(&c->start) && ip_hv->smp[1].state == IpSmpGuest);
+    /* VMRUN saves the host's state there (p. 1072): a page of this processor, not shared with another one. */
+    CHECK(save_area == (uint64_t)c->save && !(save_area & 0xfff) && save_area != (uint64_t)ip_cpu_at(ip_hv, 0)->save);
     CHECK(!c->outside.out && !c->outside.held);
     CHECK(!leaves(1, 0x76) && is(&c->outside.out, Work, 0x76) && is(&c->outside.held, Work, 0x76));
     return 0;
@@ -258,6 +291,157 @@ static int check_stores(void)
 }
 #endif
 
+/** What an exit leaves for the next entry in EVENTINJ (0A8h, p. 1245; the encoding is on p. 1017). */
+static int check_exits(void)
+{
+    enum { Call = 0x81 }; /* VMMCALL, p. 1263 */
+    machine(1);
+    IpCpu *c = ip_cpu_at(ip_hv, 0);
+    /* An event that the last entry has injected is not injected again. */
+    ip_vmcb_put64(c->vmcb, 0x0a8, 0x80000b0d);
+    CHECK(!leaves(0, 0x76) && !ip_vmcb64(c->vmcb, 0x0a8));
+
+    /* A single step over an instruction that exits ends in #DB (p. 872), but not if DebugCtl.BTF, bit 1, asks for
+     * control transfers only (pp. 862, 874). INVD is none. */
+    ip_vmcb_put64(c->vmcb, 0x570, 0x102);
+    CHECK(!leaves(0, 0x76) && ip_vmcb64(c->vmcb, 0x0a8) == 0x80000301);
+    ip_vmcb_put64(c->vmcb, 0x570, 0x102);
+    debug_control = 2;
+    CHECK(!leaves(0, 0x76) && !ip_vmcb64(c->vmcb, 0x0a8));
+    debug_control = 0;
+    ip_vmcb_put64(c->vmcb, 0x570, 2);
+
+    /* The loader's calls work until it says that it has left. Behind that, VMMCALL is #UD, as without a hypervisor
+     * that intercepts it (p. 1015). */
+    static const uint64_t call[] = {IpCallText, IpCallLeft, IpCallText};
+    for (unsigned i = 0; i < 3; ++i) {
+        ip_vmcb_put64(c->vmcb, 0x5f8, IP_CALL_KEY);
+        c->bank.rcx = call[i];
+        CHECK(!leaves(0, Call) && ip_vmcb64(c->vmcb, 0x0a8) == (i == 2 ? 0x80000306u : 0));
+    }
+    return 0;
+}
+
+#if HV_VIEWS
+enum { MapRoot = 0x1000, WatchRoot = 0x2000, WatchedTop = 0x5000 };
+/** Processor `cpu` runs in the root of the map, or in that of the watched process. */
+static IpCpu *in_root(uint32_t cpus, uint32_t cpu, int in)
+{
+    machine(cpus);
+    IpCpu *c = ip_cpu_at(ip_hv, cpu);
+    ip_hv->map.root = MapRoot;
+    ip_hv->view.table[0] = WatchRoot;
+    ip_hv->view.top[0] = c->view.top[0] = WatchedTop;
+    c->view.in = (uint8_t)in;
+    c->view.root = in ? WatchRoot : MapRoot; /* of the last entry */
+    ip_vmcb_put64(c->vmcb, 0x0b0, c->view.root);
+    return c;
+}
+static int check_views(void)
+{
+    /* INIT makes CR3 0 (p. 965), so the watched process is gone: the processor goes on in the map's own root, which is
+     * N_CR3 (0B0h, p. 1245). */
+    IpCpu *c = in_root(2, 1, 1);
+    this_cpu = 1;
+    ip_hv->smp[1].state = IpSmpStarting;
+    CHECK(!IpHostStart(&c->start) && !c->view.in && ip_vmcb64(c->vmcb, 0x0b0) == MapRoot);
+
+    /* A nested page fault (400h, p. 1264) at the watched table, whose address is in EXITINFO2 (p. 1038), loads the other
+     * root under the same ASID. So the old translations have to go: TLB_CONTROL (05Ch, p. 1244) is 1 or 3 (p. 1014). */
+    c = in_root(1, 0, 0);
+    ip_vmcb_put64(c->vmcb, 0x078, UINT64_C(0x100000007));
+    ip_vmcb_put64(c->vmcb, 0x080, WatchedTop);
+    CHECK(!leaves(0, 0x400) && c->view.in && ip_vmcb64(c->vmcb, 0x0b0) == WatchRoot);
+    CHECK(c->vmcb[0x05c] == 1 || c->vmcb[0x05c] == 3);
+    return 0;
+}
+
+/** The guest writes an MSR: 7Ch (p. 1263) with EXITINFO1 = 1 (p. 1003). */
+static int writes_msr(IpCpu *c, uint32_t msr, uint64_t value)
+{
+    c->bank.rcx = msr;
+    c->bank.rdx = value >> 32;
+    ip_vmcb_put64(c->vmcb, 0x5f8, (uint32_t)value);
+    ip_vmcb_put64(c->vmcb, 0x078, 1);
+    ip_vmcb_put32(c->vmcb, 0x05c, 0);
+    return leaves(0, 0x7c);
+}
+/** The size of the page at `at` below this root, as the power of 2. */
+static unsigned leaf_at(uint64_t root, uint64_t at) { return stock_npt_lookup(&ip_hv->map.pool, root, at, 52).shift; }
+
+/** The guest moves TSeg, which has a memory type of its own, while a process is watched. Its smallest size is 128 KiB
+ * (p. 797), so there no page of 2 MiB is left, in neither root. */
+static int check_types(void)
+{
+    enum { Block = 0x40000000, BlockBytes = 0x200000, Top = 0x12345000, First = 0x16000000, Next = 0x18000000, Dropped = 0x400000 };
+    const uint64_t top[2] = {Top, 0}, mask = UINT64_C(0xfffffe0000); /* 128 KiB, p. 796 */
+    const IpMapHidden hidden = {Block, BlockBytes, Block + BlockBytes};
+    BOOLEAN flush = FALSE;
+    IpMapCpu types;
+    machine(1);
+    IpHv *hv = ip_hv;
+    IpCpu *c = ip_cpu_at(hv, this_cpu = 0);
+    typed = 1;
+    smm[0] = First;
+    smm[1] = 0;
+    hv->fn80000001_edx = 0x2fd3fbff;
+    hv->fn80000008_eax = 0x3028;
+    ip_map_read(&types, hv->fn80000001_edx, hv->fn80000008_eax, 0);
+    const StockNptPool pool = {.virt = pages(BlockBytes), .phys = Block, .pages = BlockBytes >> 12};
+    CHECK(!ip_map_build(&hv->map, &types, &hidden, 1, pool));
+    CHECK(!ip_view_begin(&hv->map, &types, &hv->view, top, &flush));
+    ip_view_sync(&hv->map, &hv->view);
+    const uint64_t o = hv->map.root, w = hv->view.table[0];
+    ip_vmcb_put64(c->vmcb, 0x0b0, o);
+
+    /* A write that changes no type. The first one is also the first entry of the watch, which has a flush of its own. */
+    CHECK(!writes_msr(c, 0xc0010113u, 0));
+    CHECK(!writes_msr(c, 0xc0010113u, 0) && !c->vmcb[0x05c]);
+    CHECK(leaf_at(o, First) == 21 && leaf_at(w, First) == 21);
+
+    /* TE, bit 1, turns TSeg on (p. 797). The pages are others now under the same ASID: TLB_CONTROL is 1 or 3 (pp. 1014,
+     * 1244). A table that a trap has made from the old ones is old. */
+#if HV_TRAPS
+    const uint32_t epoch = hv->track->traps.epoch;
+#endif
+    CHECK(!writes_msr(c, 0xc0010113u, mask | 2) && smm[1] == (mask | 2));
+    CHECK(leaf_at(o, First) == 12 && leaf_at(w, First) == 12);
+    CHECK(c->vmcb[0x05c] == 1 || c->vmcb[0x05c] == 3);
+#if HV_TRAPS
+    CHECK(hv->track->traps.epoch != epoch);
+#endif
+
+    /* The register has the last word: this one, made for the test, does not take one bit of the address. TSeg is where
+     * the register says and not where the guest has asked for it. */
+    smm_drops = Dropped;
+    CHECK(leaf_at(o, Next) == 21);
+    CHECK(!writes_msr(c, 0xc0010112u, Next | Dropped) && smm[0] == Next);
+    CHECK(leaf_at(o, Next) == 12 && leaf_at(w, Next) == 12);
+    smm_drops = 0;
+    typed = 0;
+    return 0;
+}
+#endif
+
+/** The first processor starts. The page with the loader's code, which the operating system will own, is in the
+ * hypervisor's tables no more, nor in the TLB: a change of a table alone does not say which entry is used (p. 624). */
+static int check_bridge(void)
+{
+    enum { Bridge = 0x7654000, Tables = 8 };
+    machine(1);
+    IpCpu *c = ip_cpu_at(ip_hv, this_cpu = 0);
+    uint64_t *table = pages(Tables * 0x1000);
+    ip_hv->pool = (StockNptPool){.virt = (UINT64 *)table, .phys = (uint64_t)table, .pages = Tables};
+    CHECK(stock_npt_pool_take(&ip_hv->pool, &c->start.cr3));
+    CHECK(!ip_host_map(&ip_hv->pool, c->start.cr3, Bridge, 0x1000, IpMapExec));
+    ip_hv->bridge = Bridge;
+    ip_hv->bridge_bytes = 0x1000;
+    dropped = 0;
+    CHECK(*ip_host_leaf(&ip_hv->pool, c->start.cr3, Bridge) & 1);
+    CHECK(!IpHostStart(&c->start) && !*ip_host_leaf(&ip_hv->pool, c->start.cr3, Bridge) && dropped == Bridge);
+    return 0;
+}
+
 int main(void)
 {
     if (setjmp(stopped)) {
@@ -267,10 +451,15 @@ int main(void)
 #if HV_ORDERS
     if (check(1) || check(2)) return 1;
 #endif
+    if (check_exits() || check_bridge()) return 1;
+#if HV_VIEWS
+    if (check_views() || check_types()) return 1;
+#endif
 #if HV_CALLS
     if (check_roots() || check_known() || check_stores()) return 1;
 #endif
     puts(HV_ORDERS ? "ip_outside_run: exits, a wait at the gate and a start are noted as long as they were"
-                   : "ip_outside_run: the second root and the store of the calls, without orders");
+         : HV_CALLS ? "ip_outside_run: the second root and the store of the calls, without orders"
+                    : "ip_outside_run: the second root, without tracking");
     return 0;
 }
