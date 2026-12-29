@@ -1,0 +1,210 @@
+19:47:17.873 session version=9 window=15 processors=4 hz=4300056969
+19:49:17.356 found hvtraps.exe process=0x21f303000 base=0x7ff657da0000
+19:49:17.653 watch id=1
+19:49:17.746 track id=1
+19:49:17.746 track: from now on each processor leaves the program at its interrupts, to look for what devices have written. The program can notice that in its own timing
+19:49:17.866 trap site=64 id=1
+19:49:17.991 trap site=65 id=2
+19:49:18.116 trap site=66 id=3
+19:49:18.234 trap site=68 id=4
+19:49:18.318 trap site=72 id=5
+19:49:18.429 trap site=76 id=6
+19:49:18.583 trap site=80 id=7
+19:49:18.697 trap site=84 id=8
+19:49:18.819 trap site=88 id=9
+19:49:18.940 trap site=92 id=10
+19:49:19.029 trap site=96 id=11
+19:49:19.146 trap site=100 id=12
+19:49:19.232 trap site=104 id=13
+19:49:19.413 trap site=108 id=14
+19:49:19.600 trap site=97 id=15
+19:49:19.725 trap site=112 id=16
+19:50:25.145 record site=64 id=1 cpu=2 tsc=544876530262 at=122.797271 rip=0x7ff657da1000 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:25.145   rax=0 rcx=0 rdx=0 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=0 rdi=1 r8=0 r9=7ff657da1000 r10=1999999999999999 r11=eed67ffc30 r12=0 r13=0 r14=0 r15=0
+19:50:25.145   stack 7ff657da20d8 0 eed67ffb78 eed67ffcc0
+19:50:25.298 record site=65 id=2 cpu=2 tsc=544880516620 at=122.798198 rip=0x7ff657da1018 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:25.298   rax=1 rcx=0 rdx=3 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=0 rdi=1 r8=0 r9=7ff657da1018 r10=1999999999999999 r11=eed67ffc30 r12=0 r13=0 r14=1 r15=0
+19:50:25.298   stack 7ff657da20d8 0 eed67ffb78 eed67ffcc0
+19:50:25.453 record site=66 id=3 cpu=2 tsc=544898486148 at=122.802377 rip=0x7ff657da104c cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:25.454   rax=3 rcx=0 rdx=9 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=0 rdi=1 r8=0 r9=7ff657da104c r10=1999999999999999 r11=eed67ffc30 r12=156680 r13=0 r14=3 r15=0
+19:50:25.454   stack 7ff657da20d8 0 eed67ffb78 eed67ffcc0
+19:50:25.611 record site=68 id=4 cpu=2 tsc=544903122021 at=122.803455 rip=0x7fffda544b30 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:25.611   rax=4 rcx=7ff657dca198 rdx=c rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=0 rdi=1 r8=0 r9=7fffda544b30 r10=1999999999999999 r11=eed67ffc30 r12=ab33f80 r13=0 r14=4 r15=0
+19:50:25.611   stack 7ff657da20cb 0 eed67ffb78 eed67ffcc0
+19:50:25.768 record site=72 id=5 cpu=2 tsc=544913121972 at=122.805781 rip=0x7fffda555640 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:25.768   rax=5 rcx=0 rdx=f rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=0 rdi=1 r8=0 r9=7fffda555640 r10=7ff657dca198 r11=eed67ffc30 r12=45599f9880 r13=0 r14=5 r15=0
+19:50:25.768   stack 7ff657da20cb 0 eed67ffb78 eed67ffcc0
+19:50:25.908 record site=76 id=6 cpu=2 tsc=544925095709 at=122.808565 rip=0x7fffda54ad90 cr3=0x21f303000 cpl=3 rflags=0x206 lost=0
+19:50:25.908   rax=1d882cb9b208000 rcx=eed67ffc28 rdx=eed67ffc20 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=0 rdi=1 r8=0 r9=7fffda54ad90 r10=7ff657dca198 r11=eed67ffc30 r12=22accfcc4000 r13=0 r14=6 r15=0
+19:50:25.908   stack 7ff657da20ae 0 eed67ffb78 eed67ffcc0
+19:50:26.048 record site=80 id=7 cpu=2 tsc=544930096351 at=122.809728 rip=0x7fffda53e1d0 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:26.048   rax=7 rcx=7ff657dbe4a0 rdx=15 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=0 rdi=1 r8=0 r9=7fffda53e1d0 r10=eed67ffc20 r11=eed67ffc30 r12=1156993cca0000 r13=0 r14=7 r15=0
+19:50:26.048   stack 7ff657da20cb 0 eed67ffb78 eed67ffcc0
+19:50:26.164 record site=84 id=8 cpu=2 tsc=544936852253 at=122.811299 rip=0x7fffda54d8c0 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:26.164   rax=8 rcx=eed67ffc20 rdx=eed67ffc40 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=0 rdi=1 r8=0 r9=7fffda54d8c0 r10=eed67ffc20 r11=eed67ffc30 r12=8ab4c9e65000800 r13=0 r14=8 r15=0
+19:50:26.164   stack 7ff657da20ec 0 eed67ffb78 eed67ffcc0
+19:50:26.298 record site=88 id=9 cpu=2 tsc=544959605101 at=122.816591 rip=0x7fffda547700 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:26.299   rax=9 rcx=7ff657dbe4b0 rdx=eed67ffc40 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=0 rdi=1 r8=0 r9=7fffda547700 r10=10 r11=eed67ffb20 r12=55a65450b20dfb04 r13=0 r14=9 r15=0
+19:50:26.299   stack 7ff657da21f1 0 eed67ffb78 eed67ffcc0
+19:50:26.454 record site=92 id=10 cpu=2 tsc=545001605056 at=122.826358 rip=0x7fffda5c6400 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:26.454   rax=a rcx=7ff657dbe4b0 rdx=10 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=0 rdi=1 r8=0 r9=7fffda5c6400 r10=10 r11=eed67ffbd0 r12=1e4ab8f7dcf0ae2b r13=0 r14=a r15=0
+19:50:26.454   stack 7ff657da21e1 0 eed67ffc39 0
+19:50:26.612 record site=96 id=11 cpu=1 tsc=545034001073 at=122.833892 rip=0x7fffd9755780 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0 interrupted
+19:50:26.612   rax=b rcx=0 rdx=7 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=0 rdi=1 r8=3 r9=7fffd9755780 r10=10 r11=fee2f3cd36e28506 r12=b3e295530714920f r13=0 r14=b r15=0
+19:50:26.612   stack 7ff657da21ce 0 eed67ffc39 0
+19:50:26.766 record site=96 id=11 cpu=1 tsc=545037925382 at=122.834804 rip=0x7fffd9755780 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:26.766   rax=b rcx=0 rdx=7 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=0 rdi=1 r8=3 r9=7fffd9755780 r10=10 r11=fee2f3cd36e28506 r12=b3e295530714920f r13=0 r14=b r15=0
+19:50:26.766   stack 7ff657da21ce 0 eed67ffc39 0
+19:50:26.815 record site=100 id=12 cpu=2 tsc=545071727217 at=122.842665 rip=0x7fffd974ba90 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:26.815   rax=7ff657dbe4c0 rcx=7ff657dbe4d0 rdx=7ff657dbe4c8 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=0 rdi=1 r8=0 r9=7fffd974ba90 r10=4 r11=3 r12=f14aa9838a4907d9 r13=0 r14=c r15=0
+19:50:26.815   stack 7ff657da21bd 0 eed67ffc39 0
+19:50:26.830 record site=104 id=13 cpu=2 tsc=545559499866 at=122.956099 rip=0x7fffd9751770 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:26.831   rax=d rcx=0 rdx=27 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=0 rdi=1 r8=0 r9=7fffd9751770 r10=fdff r11=2200 r12=a554c1c52483ec78 r13=0 r14=d r15=0
+19:50:26.831   stack 7ff657da2198 0 eed67ffc39 0
+19:50:26.987 record site=108 id=14 cpu=2 tsc=545607152553 at=122.967181 rip=0x7fffd9748550 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:26.987   rax=e rcx=0 rdx=2a rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=0 rdi=1 r8=0 r9=7fffd9748550 r10=fdff r11=2200 r12=aa60e29241f840d2 r13=0 r14=e r15=0
+19:50:26.987   stack 7ff657da2190 0 eed67ffc39 0
+19:50:27.128 record site=97 id=15 cpu=2 tsc=545633707164 at=122.973357 rip=0x7fffd97557d0 cr3=0x21f303000 cpl=3 rflags=0x213 lost=0
+19:50:27.129   rax=318bde500 rcx=eed67ffc20 rdx=eed67ffc28 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=0 rdi=1 r8=0 r9=7fffd97557d0 r10=0 r11=246 r12=30714920fc206f55 r13=0 r14=f r15=0
+19:50:27.129   stack 7ff657da2179 0 eed67ffc39 0
+19:50:27.237 record site=64 id=1 cpu=0 tsc=545787165546 at=123.009044 rip=0x7ff657da1000 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0 interrupted
+19:50:27.237   rax=0 rcx=1 rdx=0 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=1 rdi=1 r8=1 r9=7ff657da1000 r10=0 r11=246 r12=38a4907e1044be98 r13=1 r14=0 r15=0
+19:50:27.237   stack 7ff657da20d8 eed67ffcb8 eed67ffc39 0
+19:50:27.390 record site=64 id=1 cpu=1 tsc=545797855443 at=123.011530 rip=0x7ff657da1000 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:27.391   rax=0 rcx=1 rdx=0 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=1 rdi=1 r8=1 r9=7ff657da1000 r10=0 r11=246 r12=38a4907e1044be98 r13=1 r14=0 r15=0
+19:50:27.391   stack 7ff657da20d8 eed67ffcb8 eed67ffc39 0
+19:50:27.549 record site=65 id=2 cpu=1 tsc=545802133207 at=123.012525 rip=0x7ff657da1018 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:27.549   rax=1 rcx=1 rdx=3 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=1 rdi=1 r8=1 r9=7ff657da1018 r10=0 r11=246 r12=52483f08225f4d9c r13=1 r14=1 r15=0
+19:50:27.549   stack 7ff657da20d8 eed67ffcb8 eed67ffc39 0
+19:50:27.707 record site=66 id=3 cpu=1 tsc=545809147711 at=123.014156 rip=0x7ff657da104c cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:27.707   rax=3 rcx=1 rdx=9 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=1 rdi=1 r8=1 r9=7ff657da104c r10=0 r11=246 r12=fc20897d37c3b92 r13=1 r14=3 r15=0
+19:50:27.707   stack 7ff657da20d8 eed67ffcb8 eed67ffc39 0
+19:50:27.815 record site=68 id=4 cpu=1 tsc=545812525748 at=123.014942 rip=0x7fffda544b30 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:27.815   rax=4 rcx=7ff657dca198 rdx=c rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=1 rdi=1 r8=1 r9=7fffda544b30 r10=0 r11=246 r12=e1044be9be1dc807 r13=1 r14=4 r15=0
+19:50:27.815   stack 7ff657da20cb eed67ffcb8 eed67ffc39 0
+19:50:27.957 record site=72 id=5 cpu=1 tsc=545815990473 at=123.015747 rip=0x7fffda555640 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:27.958   rax=5 rcx=1 rdx=f rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=1 rdi=1 r8=1 r9=7fffda555640 r10=7ff657dca198 r11=246 r12=8225f4df0ee6a3f0 r13=1 r14=5 r15=0
+19:50:27.958   stack 7ff657da20cb eed67ffcb8 eed67ffc39 0
+19:50:28.080 record site=76 id=6 cpu=1 tsc=545822087013 at=123.017165 rip=0x7fffda54ad90 cr3=0x21f303000 cpl=3 rflags=0x202 lost=0
+19:50:28.080   rax=1d882cb9bb91680 rcx=eed67ffc28 rdx=eed67ffc20 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=1 rdi=1 r8=1 r9=7fffda54ad90 r10=7ff657dca198 r11=246 r12=12fa6f877351f8c1 r13=1 r14=6 r15=0
+19:50:28.080   stack 7ff657da20ae eed67ffcb8 eed67ffc39 0
+19:50:28.182 record site=80 id=7 cpu=1 tsc=545826684057 at=123.018234 rip=0x7fffda53e1d0 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:28.182   rax=7 rcx=7ff657dbe4a0 rdx=15 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=1 rdi=1 r8=1 r9=7fffda53e1d0 r10=eed67ffc20 r11=246 r12=7d37c3eaffa66109 r13=1 r14=7 r15=0
+19:50:28.182   stack 7ff657da20cb eed67ffcb8 eed67ffc39 0
+19:50:28.329 record site=84 id=8 cpu=1 tsc=545830179398 at=123.019047 rip=0x7fffda54d8c0 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:28.330   rax=8 rcx=eed67ffc20 rdx=eed67ffc40 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=1 rdi=1 r8=1 r9=7fffda54d8c0 r10=eed67ffc20 r11=246 r12=9be1f57fd3308cbe r13=1 r14=8 r15=0
+19:50:28.330   stack 7ff657da20ec eed67ffcb8 eed67ffc39 0
+19:50:28.486 record site=88 id=9 cpu=1 tsc=545838904528 at=123.021076 rip=0x7fffda547700 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:28.486   rax=9 rcx=7ff657dbe4b0 rdx=eed67ffc40 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=1 rdi=1 r8=1 r9=7fffda547700 r10=10 r11=eed67ffb20 r12=f0fac5223d6dfacd r13=1 r14=9 r15=0
+19:50:28.486   stack 7ff657da21f1 eed67ffcb8 eed67ffc39 0
+19:50:28.642 record site=92 id=10 cpu=1 tsc=545884085766 at=123.031583 rip=0x7fffda5c6400 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:28.642   rax=a rcx=7ff657dbe4b0 rdx=10 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=1 rdi=1 r8=1 r9=7fffda5c6400 r10=10 r11=eed67ffbd0 r12=c88321bd8cf092f8 r13=1 r14=a r15=0
+19:50:28.642   stack 7ff657da21e1 0 eed67ffc39 1
+19:50:28.786 record site=96 id=11 cpu=1 tsc=545888115640 at=123.032521 rip=0x7fffd9755780 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:28.786   rax=b rcx=1 rdx=7 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=1 rdi=1 r8=3 r9=7fffd9755780 r10=10 r11=143eb2301d415126 r12=2237c6b7d7a0e8da r13=1 r14=b r15=0
+19:50:28.786   stack 7ff657da21ce 0 eed67ffc39 1
+19:50:28.845 record site=100 id=12 cpu=1 tsc=545891999873 at=123.033424 rip=0x7fffd974ba90 cr3=0x21f303000 cpl=3 rflags=0x202 lost=0
+19:50:28.845   rax=7ff657dbe4c0 rcx=7ff657dbe4d0 rdx=7ff657dbe4c0 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=1 rdi=1 r8=1 r9=7fffd974ba90 r10=5 r11=3 r12=1be35bebd0746e11 r13=1 r14=c r15=0
+19:50:28.845   stack 7ff657da21bd 0 eed67ffc39 1
+19:50:29.000 record site=104 id=13 cpu=1 tsc=545907227291 at=123.036965 rip=0x7fffd9751770 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:29.001   rax=d rcx=0 rdx=27 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=1 rdi=1 r8=1 r9=7fffd9751770 r10=eed67ff650 r11=0 r12=f1adf5e83a37088d r13=1 r14=d r15=0
+19:50:29.001   stack 7ff657da2198 0 eed67ffc39 1
+19:50:29.142 record site=108 id=14 cpu=1 tsc=545912080896 at=123.038094 rip=0x7fffd9748550 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:29.142   rax=e rcx=0 rdx=2a rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=1 rdi=1 r8=1 r9=7fffd9748550 r10=eed67ff650 r11=0 r12=d6faf41d1b864b78 r13=1 r14=e r15=0
+19:50:29.142   stack 7ff657da2190 0 eed67ffc39 1
+19:50:29.237 record site=97 id=15 cpu=1 tsc=545927637288 at=123.041711 rip=0x7fffd97557d0 cr3=0x21f303000 cpl=3 rflags=0x213 lost=0
+19:50:29.238   rax=318bde501 rcx=eed67ffc20 rdx=eed67ffc28 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=1 rdi=1 r8=1 r9=7fffd97557d0 r10=0 r11=246 r12=7d7a0e8dc325c26b r13=1 r14=f r15=0
+19:50:29.238   stack 7ff657da2179 0 eed67ffc39 1
+19:50:29.394 record site=65 id=2 cpu=2 tsc=546090316337 at=123.079543 rip=0x7ff657da1018 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:29.394   rax=1 rcx=2 rdx=3 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=2 rdi=1 r8=2 r9=7ff657da1018 r10=0 r11=246 r12=83a370c97725225e r13=2 r14=1 r15=0
+19:50:29.394   stack 7ff657da20d8 eed67ffcb8 eed67ffc39 1
+19:50:29.536 record site=66 id=3 cpu=2 tsc=546098267123 at=123.081392 rip=0x7ff657da104c cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:29.536   rax=3 rcx=2 rdx=9 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=2 rdi=1 r8=2 r9=7ff657da104c r10=0 r11=246 r12=dc325dc948ad8868 r13=2 r14=3 r15=0
+19:50:29.536   stack 7ff657da20d8 eed67ffcb8 eed67ffc39 1
+19:50:29.658 record site=68 id=4 cpu=2 tsc=546101792564 at=123.082212 rip=0x7fffda544b30 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:29.658   rax=4 rcx=7ff657dca198 rdx=c rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=2 rdi=1 r8=2 r9=7fffda544b30 r10=0 r11=246 r12=192ee4a456c432ee r13=2 r14=4 r15=0
+19:50:29.658   stack 7ff657da20cb eed67ffcb8 eed67ffc39 1
+19:50:29.815 record site=72 id=5 cpu=2 tsc=546105833317 at=123.083152 rip=0x7fffda555640 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:29.815   rax=5 rcx=2 rdx=f rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=2 rdi=1 r8=2 r9=7fffda555640 r10=7ff657dca198 r11=246 r12=9772526b61ea188c r13=2 r14=5 r15=0
+19:50:29.815   stack 7ff657da20cb eed67ffcb8 eed67ffc39 1
+19:50:29.971 record site=76 id=6 cpu=2 tsc=546110009176 at=123.084123 rip=0x7fffda54ad90 cr3=0x21f303000 cpl=3 rflags=0x206 lost=0
+19:50:29.971   rax=1d882cb9c51ad00 rcx=eed67ffc28 rdx=eed67ffc20 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=2 rdi=1 r8=2 r9=7fffda54ad90 r10=7ff657dca198 r11=246 r12=b92935b0f50c46cb r13=2 r14=6 r15=0
+19:50:29.971   stack 7ff657da20ae eed67ffcb8 eed67ffc39 1
+19:50:30.110 record site=80 id=7 cpu=2 tsc=546115034457 at=123.085292 rip=0x7fffda53e1d0 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:30.110   rax=7 rcx=7ff657dbe4a0 rdx=15 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=2 rdi=1 r8=2 r9=7fffda53e1d0 r10=eed67ffc20 r11=246 r12=949ad8abdccd66dc r13=2 r14=7 r15=0
+19:50:30.110   stack 7ff657da20cb eed67ffcb8 eed67ffc39 1
+19:50:30.219 record site=84 id=8 cpu=2 tsc=546124336299 at=123.087455 rip=0x7fffda54d8c0 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:30.219   rax=8 rcx=eed67ffc20 rdx=eed67ffc40 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=2 rdi=1 r8=2 r9=7fffda54d8c0 r10=eed67ffc20 r11=246 r12=4d6c55ee66b3764a r13=2 r14=8 r15=0
+19:50:30.219   stack 7ff657da20ec eed67ffcb8 eed67ffc39 1
+19:50:30.377 record site=88 id=9 cpu=2 tsc=546131283422 at=123.089070 rip=0x7fffda547700 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:30.377   rax=9 rcx=7ff657dbe4b0 rdx=eed67ffc40 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=2 rdi=1 r8=2 r9=7fffda547700 r10=10 r11=eed67ffb20 r12=b62afc8672006126 r13=2 r14=9 r15=0
+19:50:30.377   stack 7ff657da21f1 eed67ffcb8 eed67ffc39 1
+19:50:30.516 record site=92 id=10 cpu=2 tsc=546155133802 at=123.094617 rip=0x7fffda5c6400 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:30.516   rax=a rcx=7ff657dbe4b0 rdx=10 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=2 rdi=1 r8=2 r9=7fffda5c6400 r10=10 r11=eed67ffbd0 r12=609ed3d7d623bf5b r13=2 r14=a r15=0
+19:50:30.516   stack 7ff657da21e1 0 eed67ffc39 2
+19:50:30.672 record site=100 id=12 cpu=2 tsc=546162163399 at=123.096252 rip=0x7fffd974ba90 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:30.672   rax=7ff657dbe4c0 rcx=7ff657dbe4d0 rdx=7ff657dbe4c8 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=2 rdi=1 r8=2 r9=7fffd974ba90 r10=6 r11=3 r12=df5ce73c404b52c6 r13=2 r14=c r15=0
+19:50:30.672   stack 7ff657da21bd 0 eed67ffc39 2
+19:50:30.820 record site=104 id=13 cpu=2 tsc=546169374671 at=123.097929 rip=0x7fffd9751770 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:30.820   rax=d rcx=0 rdx=27 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=2 rdi=1 r8=2 r9=7fffd9751770 r10=fdff r11=2200 r12=ae739e2025a962ef r13=2 r14=d r15=0
+19:50:30.820   stack 7ff657da2198 0 eed67ffc39 2
+19:50:30.942 record site=108 id=14 cpu=2 tsc=546175935374 at=123.099454 rip=0x7fffd9748550 cr3=0x21f303000 cpl=3 rflags=0x246 lost=0
+19:50:30.942   rax=e rcx=0 rdx=2a rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=2 rdi=1 r8=2 r9=7fffd9748550 r10=fdff r11=2200 r12=39cf1012d4b37c57 r13=2 r14=e r15=0
+19:50:30.942   stack 7ff657da2190 0 eed67ffc39 2
+19:50:31.099 record site=97 id=15 cpu=1 tsc=546197394823 at=123.104445 rip=0x7fffd97557d0 cr3=0x21f303000 cpl=3 rflags=0x213 lost=0
+19:50:31.099   rax=318bde502 rcx=eed67ffc20 rdx=eed67ffc28 rbx=0 rsp=eed67ffbf8 rbp=eed67ffc39 rsi=2 rdi=1 r8=2 r9=7fffd97557d0 r10=0 r11=246 r12=e788096a59be319c r13=2 r14=f r15=0
+19:50:31.099   stack 7ff657da2179 0 eed67ffc39 2
+19:50:31.142 records end lost=0
+19:50:32.707 trap site=64 id=1 address=0x7ff657da1000 frame=0x193998000 cpl=3 hits=1005 interrupted=5 records=3 of 3 visits=4737 resumed=0 waits=0 silent=0
+19:50:32.708 trap site=65 id=2 address=0x7ff657da1018 frame=0x193998000 cpl=3 hits=1007 interrupted=7 records=3 of 3 visits=4737 resumed=0 waits=0 silent=0
+19:50:32.708 trap site=66 id=3 address=0x7ff657da104c frame=0x193998000 cpl=3 hits=1003 interrupted=3 records=3 of 3 visits=4737 resumed=0 waits=0 silent=0
+19:50:32.708 trap site=68 id=4 address=0x7fffda544b30 frame=0xe504000 cpl=3 hits=1006 interrupted=6 records=3 of 3 visits=1147 resumed=0 waits=0 silent=0
+19:50:32.708 trap site=72 id=5 address=0x7fffda555640 frame=0xde9b000 cpl=3 hits=1004 interrupted=4 records=3 of 3 visits=1120 resumed=0 waits=0 silent=0
+19:50:32.708 trap site=76 id=6 address=0x7fffda54ad90 frame=0xe306000 cpl=3 hits=1007 interrupted=7 records=3 of 3 visits=1144 resumed=0 waits=0 silent=0
+19:50:32.708 trap site=80 id=7 address=0x7fffda53e1d0 frame=0xe377000 cpl=3 hits=1003 interrupted=3 records=3 of 3 visits=1126 resumed=0 waits=0 silent=0
+19:50:32.708 trap site=84 id=8 address=0x7fffda54d8c0 frame=0xe6c4000 cpl=3 hits=1004 interrupted=4 records=3 of 3 visits=2253 resumed=0 waits=0 silent=0
+19:50:32.708 trap site=88 id=9 address=0x7fffda547700 frame=0xe109000 cpl=3 hits=1013 interrupted=13 records=3 of 3 visits=7207 resumed=0 waits=0 silent=0
+19:50:32.708 trap site=92 id=10 address=0x7fffda5c6400 frame=0xf78c000 cpl=3 hits=1008 interrupted=8 records=3 of 3 visits=1192 resumed=0 waits=0 silent=0
+19:50:32.708 trap site=96 id=11 address=0x7fffd9755780 frame=0x1800db000 cpl=3 hits=1009 interrupted=9 records=3 of 3 visits=2311 resumed=0 waits=0 silent=0
+19:50:32.708 trap site=97 id=15 address=0x7fffd97557d0 frame=0x1800db000 cpl=3 hits=1003 interrupted=3 records=3 of 3 visits=2311 resumed=0 waits=0 silent=0
+19:50:32.708 trap site=100 id=12 address=0x7fffd974ba90 frame=0x1fd0000 cpl=3 hits=1008 interrupted=8 records=3 of 3 visits=3594 resumed=0 waits=0 silent=0
+19:50:32.708 trap site=104 id=13 address=0x7fffd9751770 frame=0x23199b000 cpl=3 hits=1005 interrupted=5 records=3 of 3 visits=1204 resumed=0 waits=0 silent=0
+19:50:32.708 trap site=108 id=14 address=0x7fffd9748550 frame=0x22dad3000 cpl=3 hits=1008 interrupted=8 records=3 of 3 visits=2353 resumed=0 waits=0 silent=0
+19:50:32.708 trap site=112 id=16 address=0x7fffd9746310 frame=0x23430e000 cpl=3 hits=0 interrupted=0 records=0 of 3 visits=25 resumed=0 waits=0 silent=0
+19:50:32.708 traps on sites=16
+19:51:36.921 trap site=64 id=1 address=0x7ff657da1000 frame=0x193998000 cpl=3 hits=2011 interrupted=12 records=3 of 3 visits=9382 resumed=1 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:36.921 trap site=65 id=2 address=0x7ff657da1018 frame=0x193998000 cpl=3 hits=2014 interrupted=14 records=3 of 3 visits=9382 resumed=1 waits=0 silent=0
+19:51:36.921 trap site=66 id=3 address=0x7ff657da104c frame=0x193998000 cpl=3 hits=2007 interrupted=7 records=3 of 3 visits=9382 resumed=1 waits=0 silent=0
+19:51:36.921 trap site=68 id=4 address=0x7fffda544b30 frame=0xe504000 cpl=3 hits=2008 interrupted=9 records=3 of 3 visits=2244 resumed=2 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:36.921 trap site=72 id=5 address=0x7fffda555640 frame=0xde9b000 cpl=3 hits=2006 interrupted=7 records=3 of 3 visits=2208 resumed=1 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:36.921 trap site=76 id=6 address=0x7fffda54ad90 frame=0xe306000 cpl=3 hits=2011 interrupted=12 records=3 of 3 visits=2235 resumed=3 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:36.921 trap site=80 id=7 address=0x7fffda53e1d0 frame=0xe377000 cpl=3 hits=2006 interrupted=7 records=3 of 3 visits=2233 resumed=1 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:36.921 trap site=84 id=8 address=0x7fffda54d8c0 frame=0xe6c4000 cpl=3 hits=2005 interrupted=6 records=3 of 3 visits=4495 resumed=1 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:36.921 trap site=88 id=9 address=0x7fffda547700 frame=0xe109000 cpl=3 hits=2018 interrupted=19 records=3 of 3 visits=14370 resumed=1 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:36.921 trap site=92 id=10 address=0x7fffda5c6400 frame=0xf78c000 cpl=3 hits=2014 interrupted=15 records=3 of 3 visits=2406 resumed=1 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:36.921 trap site=96 id=11 address=0x7fffd9755780 frame=0x1800db000 cpl=3 hits=2018 interrupted=18 records=3 of 3 visits=4655 resumed=3 waits=0 silent=0
+19:51:36.921 trap site=97 id=15 address=0x7fffd97557d0 frame=0x1800db000 cpl=3 hits=2015 interrupted=15 records=3 of 3 visits=4655 resumed=3 waits=0 silent=0
+19:51:36.921 trap site=100 id=12 address=0x7fffd974ba90 frame=0x1fd0000 cpl=3 hits=2017 interrupted=18 records=3 of 3 visits=7092 resumed=1 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:36.921 trap site=104 id=13 address=0x7fffd9751770 frame=0x23199b000 cpl=3 hits=2010 interrupted=11 records=3 of 3 visits=2369 resumed=1 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:36.921 trap site=108 id=14 address=0x7fffd9748550 frame=0x22dad3000 cpl=3 hits=2014 interrupted=14 records=3 of 3 visits=4641 resumed=1 waits=0 silent=0
+19:51:36.921 trap site=112 id=16 address=0x7fffd9746310 frame=0x23430e000 cpl=3 hits=0 interrupted=0 records=0 of 3 visits=56 resumed=3 waits=0 silent=0
+19:51:36.921 traps on sites=16
+19:51:37.105 trap site=67 id=30
+19:51:39.953 trap site=64 id=1 address=0x7ff657da1000 frame=0x193998000 cpl=3 hits=2061 interrupted=12 records=3 of 3 visits=9603 resumed=1 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:39.953 trap site=65 id=2 address=0x7ff657da1018 frame=0x193998000 cpl=3 hits=2065 interrupted=15 records=3 of 3 visits=9603 resumed=1 waits=0 silent=0
+19:51:39.953 trap site=66 id=3 address=0x7ff657da104c frame=0x193998000 cpl=3 hits=2057 interrupted=7 records=3 of 3 visits=9603 resumed=1 waits=0 silent=0
+19:51:39.953 trap site=67 id=30 address=0x7ff657da1034 frame=0x193998000 cpl=3 hits=50 interrupted=0 records=3 of 3 visits=9603 resumed=1 waits=0 silent=0
+19:51:39.953 trap site=68 id=4 address=0x7fffda544b30 frame=0xe504000 cpl=3 hits=2058 interrupted=9 records=3 of 3 visits=2301 resumed=2 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:39.953 trap site=72 id=5 address=0x7fffda555640 frame=0xde9b000 cpl=3 hits=2057 interrupted=8 records=3 of 3 visits=2265 resumed=1 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:39.953 trap site=76 id=6 address=0x7fffda54ad90 frame=0xe306000 cpl=3 hits=2061 interrupted=12 records=3 of 3 visits=2291 resumed=3 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:39.953 trap site=80 id=7 address=0x7fffda53e1d0 frame=0xe377000 cpl=3 hits=2056 interrupted=7 records=3 of 3 visits=2288 resumed=1 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:39.953 trap site=84 id=8 address=0x7fffda54d8c0 frame=0xe6c4000 cpl=3 hits=2055 interrupted=6 records=3 of 3 visits=4603 resumed=1 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:39.953 trap site=88 id=9 address=0x7fffda547700 frame=0xe109000 cpl=3 hits=2069 interrupted=20 records=3 of 3 visits=14699 resumed=1 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:39.953 trap site=92 id=10 address=0x7fffda5c6400 frame=0xf78c000 cpl=3 hits=2064 interrupted=15 records=3 of 3 visits=2458 resumed=1 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:39.953 trap site=96 id=11 address=0x7fffd9755780 frame=0x1800db000 cpl=3 hits=2069 interrupted=19 records=3 of 3 visits=4764 resumed=3 waits=0 silent=0
+19:51:39.953 trap site=97 id=15 address=0x7fffd97557d0 frame=0x1800db000 cpl=3 hits=2066 interrupted=16 records=3 of 3 visits=4764 resumed=3 waits=0 silent=0
+19:51:39.953 trap site=100 id=12 address=0x7fffd974ba90 frame=0x1fd0000 cpl=3 hits=2068 interrupted=19 records=3 of 3 visits=7204 resumed=1 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:39.953 trap site=104 id=13 address=0x7fffd9751770 frame=0x23199b000 cpl=3 hits=2060 interrupted=11 records=3 of 3 visits=2427 resumed=1 waits=0 silent=1: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+19:51:39.953 trap site=108 id=14 address=0x7fffd9748550 frame=0x22dad3000 cpl=3 hits=2064 interrupted=14 records=3 of 3 visits=4772 resumed=1 waits=0 silent=0
+19:51:39.953 trap site=112 id=16 address=0x7fffd9746310 frame=0x23430e000 cpl=3 hits=0 interrupted=0 records=0 of 3 visits=79 resumed=3 waits=0 silent=0
+19:51:39.953 traps on sites=17

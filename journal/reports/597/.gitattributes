@@ -1,0 +1,6 @@
+# A capture is stored as it was received.
+*-serial.txt -text
+judged.txt -text
+plain-watched.txt -text
+trapped-orders.txt -text
+trapped-watched.txt -text
