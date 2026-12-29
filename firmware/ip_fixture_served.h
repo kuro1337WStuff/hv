@@ -17,6 +17,19 @@ enum {
     SvCount = 200000 /**< of the timer, undivided: some thousand interrupts a second at most */
 };
 
+#if HV_IP_LINK /* one name more could change the image of packets-card, which does not use it */
+enum {
+    SvPlaces = 256   /**< pieces of 2 MiB: a tracking takes two nested tables for each (ip_track_map.h). The reserve of
+                      *   ip_map_pages() is too small for that, so it needs the tables of its own, IpTrackTables */
+};
+/** With the closed port processor 0 also runs one page in each of so many places, once a second and at CPL 0, so a
+ * tracking counts them and copies none. Called once before ip_fixture_served(), which has one line more then, in front
+ * of the others: IP:SERVED:PLACES=. A machine with too few such places stops with "SERVED PLACES" (ip_fixture.c).
+ * @param at SvPlaces addresses in different pieces of 2 MiB, of free memory that is mapped one to one, writable and
+ *           executable. They stay in use, and so does the array. */
+void ip_fixture_served_places(const uint64_t *at);
+#endif
+
 /** Run for SvSeconds, also on a single processor. Lines, once each:
  *   IP:SERVED:PROCESS=:PROGRAM=:BYTES=:CPUS=:SECONDS=   CR3 and what the PC may put a site on, at the start
  *   IP:SERVED:PASSES=:LEAST=:TICKS=                     at the end: passes of processor 0, the fewest of any other
