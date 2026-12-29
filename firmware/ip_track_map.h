@@ -5,6 +5,12 @@
  * has it yet. What is said of W here holds for each root of the process, and whoever writes an entry of W goes
  * through ip_track_root(): a right that is taken away in one root and stays in another would let a page run unseen.
  *
+ * A second root has to begin as a copy of O's root, with tables of its own on the way to the watched top tables:
+ * ip_track_leaf(). As a copy of W it would lead to W's own tables, and ip_track_end() would put them into the free
+ * list twice. If a tracking is on already, ip_track_deny() is wrong too: in W it takes the right to run from frames
+ * whose state says that they have it. Then ip_track_follow() with `begin` is for the new root only, and behind it
+ * ip_track_put() for every frame that has a place.
+ *
  * In W nothing may run that has not faulted. NX in an entry of an upper table holds for everything
  * below it (p. 620), so W's own tables (ip_view.h) get it in each entry that leads into a table or a
  * leaf of O, and W goes on without tables of its own there. The first fetch from a frame gives W three

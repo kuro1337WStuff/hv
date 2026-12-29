@@ -157,9 +157,16 @@ static int put(unsigned i, unsigned state)
 {
     BOOLEAN flush = FALSE;
     IpTrackFrame *p = ip_track_find(&t, at[i], 1);
+    const uint64_t all[] = {root[0], root[1], map.root}, listed = t.free;
+    const uint32_t takes = t.takes, pages = t.pages;
+    unsigned was[3], lost = 0;
     CHECK(p);
+    for (unsigned n = 0; n < 3; ++n) was[n] = walk(all[n], at[i]).rights;
     p->state = (uint8_t)state;
     CHECK(!ip_track_put(&map, &view, &t, at[i], (IpTrackState)state, &flush));
+    for (unsigned n = 0; n < 3; ++n) lost |= was[n] & ~walk(all[n], at[i]).rights;
+    /* only if a right is gone in one of them, or a table is another one */
+    CHECK(flush == (lost || t.pages != pages || t.free != listed) && (t.takes != takes) == flush);
     placed[i] = 1;
     return 0;
 }
@@ -251,16 +258,42 @@ static int check_steps(int page1g, int two)
     return 0;
 }
 
-/* The tables of all roots are counted before one is taken: with one too few nothing changes. */
-static int check_room(int page1g)
+/* A page can have other rights in one root than in the other, as one of a library will. What only one of them loses is
+ * gone all the same: put() asks for the flush. */
+static int check_apart(int page1g)
+{
+    OK(build(page1g, 0));
+    OK(begin());
+    for (unsigned n = 0; n < 2; ++n) {
+        OK(put(0, IpTrackRun));
+        uint64_t from = root[n];
+        for (unsigned shift = 39; shift > 12; shift -= 9)
+            from = tables[(from - Block) / 8 + (at[0] >> shift & 511)] & 0x000ffffffffff000ull;
+        tables[(from - Block) / 8 + (at[0] >> 12 & 511)] |= 1ull << 63;
+        CHECK(walk(root[n], at[0]).rights == 1 && walk(root[!n], at[0]).rights == 5);
+        OK(put(0, IpTrackWritten));
+        OK(agree());
+    }
+    return 0;
+}
+
+/* The tables of all roots are counted before one is taken: with one too few nothing changes.
+ * @param have tables that an earlier tracking has left. Each of them is for one root only. */
+static int check_room(int page1g, unsigned have)
 {
     const uint64_t more = TOP ^ 0x3000000000;
     /* O's splits down to 4 KiB, and in each root of the process the last two tables on the way */
-    const UINT32 need = (page1g ? 2 : 1) + 2 * 2;
+    const UINT32 need = (page1g ? 2 : 1) + 2 * 2 - have;
     BOOLEAN flush = FALSE;
+    UINT64 left[4];
     OK(build(page1g, 0));
     OK(begin());
     CHECK(!t.free);
+    for (unsigned i = 0; i < have; ++i) left[i] = ip_track_take(&map, &t);
+    for (unsigned i = 0; i < have; ++i) {
+        *stock_npt_pool_at(&map.pool, left[i]) = t.free;
+        t.free = left[i];
+    }
     const UINT32 used = map.pool.used, pages = t.pages;
     ip_track_find(&t, more, 1)->state = IpTrackRun;
     map.pool.pages = used + need - 1;
@@ -271,15 +304,17 @@ static int check_room(int page1g)
     CHECK(!ip_track_room(&map, &view, &t, more));
     t.pages = pages;
     CHECK(ip_track_room(&map, &view, &t, more) && !ip_track_put(&map, &view, &t, more, IpTrackRun, &flush));
-    CHECK(flush && map.pool.used == used + need && t.pages == pages + need && leads(more, 5, 5));
+    CHECK(flush && map.pool.used == used + need && t.pages == pages + need && !t.free && leads(more, 5, 5));
     CHECK(ip_track_room(&map, &view, &t, more)); /* it has them now */
     return 0;
 }
 
 int main(void)
 {
-    for (int page1g = 0; page1g < 2; ++page1g)
-        if (check_steps(page1g, 0) || check_steps(page1g, 1) || check_room(page1g)) return 1;
+    for (int page1g = 0; page1g < 2; ++page1g) {
+        if (check_steps(page1g, 0) || check_steps(page1g, 1) || check_apart(page1g)) return 1;
+        for (unsigned have = 0; have <= 4; ++have) if (check_room(page1g, have)) return 1;
+    }
     puts("ip_track_roots: all checks passed");
     return 0;
 }
