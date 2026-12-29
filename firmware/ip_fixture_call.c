@@ -62,8 +62,8 @@ void dl_trap(DlTrap *t)
     const CfCpu *me = (const CfCpu *)((uint64_t)t & ~(uint64_t)(DlCpuBytes - 1));
     fail(me->head.index, "CALL VECTOR", 0, t->vector, t->rip);
 }
-/** Run a page of a process at CPL 3 until `left` is used up. Each CR3 here empties the TLB of these pages: CR4.PGE
- * is 0, and none of them is global. */
+/** Run a page of a process at CPL 3 until `left` is used up. Each CR3 here empties the TLB of these pages, as
+ * cf_tables() makes none of them global (p. 622). */
 static void enter(CfCpu *me, unsigned process, unsigned page, uint64_t left)
 {
     uint64_t frame[5];

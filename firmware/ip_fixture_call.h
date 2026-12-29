@@ -162,8 +162,9 @@ static inline void cf_program(uint8_t *page, unsigned which, const CfPlaces *in)
 /** What a processor does next. */
 typedef enum { CfGoMain = 1, CfGoBack, CfGoJump, CfGoWait, CfGoLate, CfGoOther, CfGoEdge, CfGoMany, CfGoTurn } CfGo;
 /** How often each processor does it. A call is two exits, one into the library and one out of it. Behind each part all
- * rest for as long as it took, so only HOT pauses the view, unless an exit takes far more than the 0.5 ms for which the
- * trap fixture is made: PtRounds. A slower machine ends in CALL PAUSED. */
+ * rest for as long as it took, so that only HOT pauses the view. A machine that is too slow for that ends in CALL PAUSED.
+ * How slow that is depends on how many exits run at the same time. In the run test they come one after the other: there
+ * 0.25 ms for an exit is not too slow on eight processors, and 0.5 ms is not on four, but is on eight. */
 enum {
     CfRounds = 200,       /**< passes of a part */
     CfEdges = 200,

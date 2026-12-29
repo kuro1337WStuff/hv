@@ -4,7 +4,9 @@
  * and when the view is paused is decided by the real ip_calls.h and ip_trap.h; which frame runs in which root is a few
  * lines here (the real ones have their tests in ip_trapping_test.c and ip_track_roots_test.c). The kernel's own pages are
  * left out, as they run in both roots. Each processor is a fiber, and the next one goes on every few instructions and at
- * each call. The time is made here and says nothing about a machine.
+ * each call. The time is made here and says nothing about a machine: one clock for all, so the exits of all processors
+ * come one after the other. Each machine runs with quick exits and with slow ones. With the slow ones, a fixture that does
+ * not rest behind its parts has its view paused in FULL, on one processor already.
  *
  * Then one processor runs with a defect each time, and the fixture has to end in the stop that has its name: `wrong`.
  * The first two are those of the images call-one-way and call-unasked.
@@ -54,7 +56,7 @@ static void id_read(int r[4]) { r[0] = r[1] = r[2] = r[3] = 0; } /* APIC ID 0 */
 /* ---- the machine ---- */
 enum {
     Most = 8, Hz = 10000000,
-    ExitTicks = 500, CallTicks = 100, /* an instruction is one */
+    QuickExit = 500, SlowExit = 2500, CallTicks = 100, /* 0.05 and 0.25 ms; an instruction is one */
     Between = 97,                     /* instructions until the next processor goes on */
     Start = 0x8000
 };
@@ -81,7 +83,7 @@ static struct {
     IpCalls calls;
     IpTraps traps;
     Cpu cpu[Most];
-    uint64_t tsc, watched, over;
+    uint64_t tsc, exit_ticks, watched, over;
     uint32_t cpus, now;
     int on; /* tracking */
     Defect defect;
@@ -158,7 +160,7 @@ static void cost(Cpu *me)
 static void fault(Cpu *me, Frame *f, uint64_t linear, const Frame *first, uint64_t rip, uint64_t top)
 {
     ++me->exits;
-    mc.tsc += ExitTicks;
+    mc.tsc += mc.exit_ticks;
     if (!f->ran) {
         f->ran = 1;
         f->linear = linear;
@@ -184,7 +186,7 @@ static void cr3_write(uint64_t value)
     Cpu *me = &mc.cpu[mc.now];
     const int in = mc.watched && value == mc.watched;
     me->cr3 = value;
-    if (in || me->in) { ++me->exits; mc.tsc += ExitTicks; }
+    if (in || me->in) { ++me->exits; mc.tsc += mc.exit_ticks; }
     me->in = in;
     if (!in) me->calls.library = 0;
 }
@@ -346,11 +348,12 @@ uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
 }
 
 /** The machine as the firmware leaves it to the fixture. */
-static void anew(uint32_t processors, Defect defect, void *fiber)
+static void anew(uint32_t processors, uint64_t exit_ticks, Defect defect, void *fiber)
 {
     memset(&mc, 0, sizeof mc);
     memset(frames, 0, sizeof frames);
     mc.cpus = processors;
+    mc.exit_ticks = exit_ticks;
     mc.defect = defect;
     mc.cpu[0].fiber = fiber;
     mc.cpu[0].cr3 = (uint64_t)root;
@@ -379,9 +382,9 @@ int main(void)
         below_root[i] = 0x87;
     }
     root[CfEntry] = 0;
-    for (unsigned n = 0; n < sizeof machines / sizeof machines[0]; ++n) {
-        with.cpus = machines[n];
-        anew(with.cpus, None, fiber);
+    for (unsigned n = 0; n < 2 * (sizeof machines / sizeof machines[0]); ++n) {
+        with.cpus = machines[n / 2];
+        anew(with.cpus, n % 2 ? SlowExit : QuickExit, None, fiber);
         ip_fixture_call(&with, send);
         const char *line_at = mc.log;
         for (unsigned i = 0; i < sizeof parts / sizeof parts[0]; ++i) {
@@ -403,7 +406,7 @@ int main(void)
 
     with.cpus = 1;
     for (volatile unsigned n = 0; n < sizeof wrong / sizeof wrong[0]; ++n) {
-        anew(1, wrong[n].defect, fiber);
+        anew(1, QuickExit, wrong[n].defect, fiber);
         if (!setjmp(stopped)) {
             ip_fixture_call(&with, send);
             lost("a defect has changed nothing");
@@ -411,6 +414,6 @@ int main(void)
         const char *line_at = strstr(mc.log, "IP:CALL:FAIL:PART=");
         if (!line_at || strncmp(line_at + 18, wrong[n].part, strlen(wrong[n].part)) || strcmp(stop_name, wrong[n].stop)) lost(stop_name);
     }
-    puts("ip_fixture_call_run: all parts on 1, 2, 4 and 8 processors, and six defects, each with its stop");
+    puts("ip_fixture_call_run: all parts on 1, 2, 4 and 8 processors, with quick and slow exits, and six defects, each with its stop");
     return 0;
 }
