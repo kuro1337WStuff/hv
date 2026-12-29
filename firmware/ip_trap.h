@@ -54,6 +54,12 @@
 /** Starting values, none of them measured, but for those that follow from the processor. */
 enum {
     IpTrapPages = 16,
+#if HV_CALLS
+    IpTrapTakers = IpTrapPages + 1, /**< what ip_trap_judge() can pause: each page, and behind them the call view */
+    IpTrapOfCalls = -1,     /**< IpTrapPage.id of the call view. No site has it */
+#else
+    IpTrapTakers = IpTrapPages,
+#endif
     IpTrapEach = 4,         /**< sites of a page: as many as there are registers */
     IpTrapSites = IpTrapPages * IpTrapEach,
     IpTrapCode = 2,         /**< pages that run in A at the same time: an instruction lies in two at most */
@@ -102,7 +108,7 @@ typedef struct {
     int64_t window;         /**< and the window of ip_trap_judge() */
     volatile uint64_t way;  /**< ticks from a visit to the hit of its first instruction, 0: not seen yet */
     volatile uint64_t least[2]; /**< the fewest ticks behind a way into a page or out of it, and behind a hit; 0: none yet */
-    IpTrapPage page[IpTrapPages];
+    IpTrapPage page[IpTrapTakers]; /**< behind IpTrapPages: only `id`, `took`, `sum` and `cost`, and never a site */
 } IpTraps;
 
 /** What one processor has counted at one site. Only that processor writes it. */
@@ -395,16 +401,16 @@ static inline int ip_trap_go(const IpTraps *t, IpTrapCpu *c, uint64_t frame, uin
  * @return 0, or the IpTrapPage.id of the page that has to be paused. */
 static inline long ip_trap_judge(IpTraps *t, int64_t ran, int64_t now, int64_t hz)
 {
-    int64_t its[IpTrapPages], all = 0, sum = 0, greatest = 0;
+    int64_t its[IpTrapTakers], all = 0, sum = 0, greatest = 0;
     long hot = 0;
-    for (unsigned p = 0; p < IpTrapPages; ++p) all += its[p] = _InterlockedExchange64(&t->page[p].took, 0);
+    for (unsigned p = 0; p < IpTrapTakers; ++p) all += its[p] = _InterlockedExchange64(&t->page[p].took, 0);
     /* An exit counts for 1/IpTrapRate s at most, so behind a rest the beat is long, and only that much of it was busy. */
     const int64_t window = now - t->window, span = hz / IpTrapBeats + hz / IpTrapRate, most = ran < span ? ran : span;
     const int64_t passed = all < most ? all : most;
-    if (ran > 0 && all) for (unsigned p = 0; p < IpTrapPages; ++p) t->page[p].sum += its[p] * passed / all;
+    if (ran > 0 && all) for (unsigned p = 0; p < IpTrapTakers; ++p) t->page[p].sum += its[p] * passed / all;
     if (ran > 0 && window >= 0 && window < IpTrapWindow * hz) return 0;
     t->window = now;
-    for (unsigned p = 0; p < IpTrapPages; ++p) {
+    for (unsigned p = 0; p < IpTrapTakers; ++p) {
         const int64_t of = _InterlockedExchange64(&t->page[p].cost, 0);
         sum += t->page[p].sum;
         t->page[p].sum = 0;
@@ -459,6 +465,25 @@ static inline long ip_trap_many(IpTraps *t, IpTrapCpu *c, int hit, uint64_t rip,
     if (_InterlockedCompareExchange64(&t->beat, (int64_t)now, began) != began) return 0; /* another one judges */
     return ip_trap_judge(t, ran, (int64_t)now, (int64_t)hz);
 }
+#if HV_CALLS
+/** The call view (ip_calls.h) begins, or goes on behind a pause: what it has cost before does not count. */
+static inline void ip_trap_calls_begin(IpTraps *t)
+{
+    IpTrapPage *view = &t->page[IpTrapPages];
+    view->id = IpTrapOfCalls;
+    view->took = view->sum = view->cost = 0;
+}
+/** An exit of the call view: a way into a library or out of it, which loads another root as a way into a page does.
+ * Calls and traps have one budget, so two that are bearable alone can be too much together. Then the one that has cost
+ * the most is paused, and the call view counts as one.
+ * @return as ip_trap_many(); IpTrapOfCalls: the call view has to be paused. */
+static inline long ip_trap_many_calls(IpTraps *t, IpTrapCpu *c, uint64_t now, uint64_t hz)
+{
+    c->came = 0; /* no site is at the first instruction there, so the next hit does not say what a way costs */
+    c->page = 1 + IpTrapPages;
+    return ip_trap_many(t, c, 0, 0, now, hz);
+}
+#endif
 /** The counts of a site, from 0 if they were those of an earlier one.
  * @param id of the site that this processor has loaded. The one in IpTraps can be another one by now. */
 static inline IpTrapCount *ip_trap_count(IpTrapCpu *c, unsigned which, long id)

@@ -1,0 +1,121 @@
+/* Host test of the judge in firmware/ip_trap.h with the call view beside the page traps: one budget for both, and
+ * the one that costs the most is paused. What it does with traps alone is in ip_trap_test.c.
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_trap_calls_test.c */
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#define HV_TRAPS 1
+#define HV_CALLS 1
+#include "../../firmware/ip_trap.h"
+
+#define CHECK(x) do { if (!(x)) { printf("line %d: failed: %s\n", __LINE__, #x); return 1; } } while (0)
+
+/* A TSC of 1 GHz, so that a tick is 1 ns. */
+enum { Hz = 1000000000, Us = 1000, Slow = 400 * Us, Fast = 4 * Us, Late = Hz / IpTrapBeats + 10 * Slow, Trap = 14, Cpus = 4 };
+#define SECONDS(n) ((uint64_t)(n) * Hz)
+#define CODE UINT64_C(0x7ff600001000)
+static IpTraps traps;
+static IpTrapCpu cpu[Cpus];
+static uint64_t now;
+
+/* A loop on a processor of its own. */
+typedef struct {
+    int trap;        /* 1: a function with a site at its first instruction; 0: calls of a library */
+    uint64_t change; /* what an exit costs */
+    uint64_t own;    /* the program's time behind each round */
+} Loop;
+
+static void quiet(void)
+{
+    memset(&traps, 0, sizeof traps);
+    memset(cpu, 0, sizeof cpu);
+    now = SECONDS(100);
+    for (unsigned p = 0; p < IpTrapPages; ++p) traps.page[p].id = 11 + (long)p;
+    ip_trap_calls_begin(&traps);
+}
+/* All of them at the same time. @return ticks until something has to be paused, 0: not in that time. */
+static uint64_t run(const Loop *loop, unsigned n, uint64_t time, long *id)
+{
+    uint64_t next[Cpus] = {0};
+    unsigned step[Cpus] = {0};
+    const uint64_t begin = now;
+    for (*id = 0;;) {
+        unsigned on = 0;
+        for (unsigned i = 1; i < n; ++i) if (next[i] < next[on]) on = i;
+        now = begin + next[on];
+        if (next[on] >= time) return 0;
+        IpTrapCpu *c = &cpu[on];
+        const unsigned steps = loop[on].trap ? 3 : 2, at = step[on]++ % steps;
+        if (loop[on].trap) {
+            if (!at) c->page = 1 + 3;
+            c->came = !at;
+            *id = ip_trap_many(&traps, c, at == 1, at == 2 ? 0x5000 : CODE, now, Hz);
+        } else *id = ip_trap_many_calls(&traps, c, now, Hz);
+        if (*id) return now - begin;
+        next[on] += loop[on].change + (at == steps - 1 ? loop[on].own : 0);
+    }
+}
+
+static int check_alone(void)
+{
+    static const Loop busy[] = {{0, Slow, 0}, {0, Fast, 0}}, even[] = {{0, Fast, 60 * Us}, {0, Fast, 44 * Us}, {0, Slow, 9000 * Us}};
+    long id;
+    for (unsigned i = 0; i < 2; ++i) {
+        quiet();
+        const uint64_t first = run(&busy[i], 1, SECONDS(10), &id);
+        CHECK(first >= SECONDS(9) / 4 && first < SECONDS(3) + SECONDS(9) / 4 + Late && id == IpTrapOfCalls);
+        CHECK(!traps.page[IpTrapPages].took && !traps.page[IpTrapPages].sum && !traps.page[IpTrapPages].cost);
+        /* Behind `again` it has a whole window, whatever it has cost before. */
+        traps.page[IpTrapPages].took = traps.page[IpTrapPages].sum = traps.page[IpTrapPages].cost = SECONDS(3);
+        ip_trap_calls_begin(&traps);
+        CHECK(!traps.page[IpTrapPages].took && !traps.page[IpTrapPages].sum && !traps.page[IpTrapPages].cost);
+        const uint64_t second = run(&busy[i], 1, SECONDS(10), &id);
+        CHECK(second >= SECONDS(3) - Late && second < SECONDS(3) + Late && id == IpTrapOfCalls);
+    }
+    for (unsigned i = 0; i < sizeof even / sizeof even[0]; ++i) {
+        quiet();
+        CHECK(!run(&even[i], 1, SECONDS(60), &id) && !id);
+    }
+    return 0;
+}
+
+/* Each of the two is bearable alone, and both together are not. */
+static int check_together(void)
+{
+    static const Loop traps_most[] = {{0, Fast, 60 * Us}, {1, Fast, 60 * Us}}, calls_most[] = {{0, Fast, 44 * Us}, {1, Fast, 88 * Us}};
+    static const struct { const Loop *loop; long id; } pair[] = {{traps_most, Trap}, {calls_most, IpTrapOfCalls}};
+    long id;
+    for (unsigned i = 0; i < 2; ++i) {
+        for (unsigned k = 0; k < 2; ++k) {
+            quiet();
+            CHECK(!run(&pair[i].loop[k], 1, SECONDS(30), &id) && !id);
+        }
+        quiet();
+        const uint64_t both = run(pair[i].loop, 2, SECONDS(10), &id);
+        CHECK(both >= SECONDS(3) && both < SECONDS(3) + Late && id == pair[i].id);
+    }
+    /* Libraries on three processors count as one view against a loop with a trap on the fourth. */
+    static const Loop four[] = {{0, Fast, 44 * Us}, {0, Fast, 44 * Us}, {0, Fast, 44 * Us}, {1, Fast, 20 * Us}};
+    quiet();
+    CHECK(run(four, 4, SECONDS(10), &id) && id == IpTrapOfCalls);
+    return 0;
+}
+
+/* A call behind a visit: the next hit is not the one of that visit, and the time is the view's. */
+static int check_way(void)
+{
+    quiet();
+    cpu[0].page = 1 + 3;
+    cpu[0].came = 1;
+    CHECK(!ip_trap_many(&traps, &cpu[0], 0, CODE, now, Hz) && cpu[0].entered == CODE);
+    CHECK(!ip_trap_many_calls(&traps, &cpu[0], now += 100, Hz) && !cpu[0].entered && !cpu[0].came && traps.page[3].cost == 100);
+    CHECK(!ip_trap_many(&traps, &cpu[0], 1, CODE, now += 50, Hz) && !traps.way && traps.page[IpTrapPages].cost == 50 && traps.page[3].cost == 100);
+    return 0;
+}
+
+int main(void)
+{
+    if (check_alone() || check_together() || check_way()) return 1;
+    puts("ip_trap_calls: all checks passed");
+    return 0;
+}
