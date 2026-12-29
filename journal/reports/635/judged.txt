@@ -1,0 +1,70 @@
+file hv-inplace-serial.iso: sha256 c97d0cbe9c25a4a8c612c0fa3596e5e86a35e5a1d46881384ecd1ab442c674d5
+file hvorder.py: sha256 9b37a6c8590760213c523a381a0c3eb04aaaf10860048d8066a471de30a9ede9
+file hvcalls.exe: sha256 ac1ddd302d570a8acc9eb0c8990011cdd29ee27773771ed23f2c159a76a72bc8
+file ../inplace-page-traps-windows-look-3/run_traps.py: sha256 6ff3f3baf9106df9726a92d81d922c27d0034c3d4b9dcd773e0e755da9a92bb4
+file ../inplace-iommu-windows-6/run_held.py: sha256 c4481558edfdd370edd2897f309b21a388d3b23a2d6fb4e8e15a3372076b7fcd
+file ../inplace-iommu-windows-4/run_quiet.py: sha256 6ad7977d9930776c02c85d07d3a36c96d6d84fda506b87443f1f83b72ace52ef
+disk mode independent-nonpersistent, lane held True, HOLD set True, 20.0 GB free
+PREFLIGHT good
+14:03:05 start 0 
+14:03:13 calls stop 255
+14:03:28 calls stop 255
+14:03:43 calls stop 0
+14:03:58 calls update 0
+14:04:12 calls stop 0
+14:04:26 calls update 0
+14:04:47 calls version 0
+14:05:10 calls modules 0
+14:05:35 calls load-1 0
+14:06:08 calls load-2 0
+14:06:53 calls events 0
+14:07:07 calls update-end 0
+14:07:24 calls log 0
+14:07:35 calls shutdown 0
+14:07:51 SESSION calls: to its end, gaps [], settings back True
+== calls: nothing to name
+   version: Microsoft Windows [Version 10.0.19044.3324]
+   stop: {'TrustedInstaller.exe': 2, 'TiWorker.exe': 2, 'HvControl.exe': 0}
+   update: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 77, 'locked at': {'TrustedInstaller.exe': 33, 'TiWorker.exe': 33}, 'starts of the installer that failed': ['34', '63']}
+   update-end: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 237, 'locked at': {'TrustedInstaller.exe': 30, 'TiWorker.exe': 30}, 'starts of the installer that failed': ['32', '61']}
+   libraries: ['ntdll.dll', 'kernel32.dll', 'kernelbase.dll', 'apphelp.dll', 'rpcrt4.dll']
+   looks: {'view': 'on', 'order': 'round 2000 0', 'state': 'on', 'share': 0.0, 'least': 12458, 'places': 22, 'calls': 16555, 'returns': 16554, 'entries': 3, 'more than made': {}, 'not of the program': 1, 'of its runtime': 42}
+   looks: {'view': 'on', 'order': 'round 1000 20', 'state': 'on', 'share': 0.003, 'least': 12868, 'places': 30, 'calls': 26863, 'returns': 25846, 'entries': 1104, 'more than made': {'one': 1, 'two': 3, 'scale': 1, 'search': 2, 'ntdll.dll+0x8ee81': 4}, 'not of the program': 1007, 'of its runtime': 84}
+   looks: {'view': 'hot', 'order': 'fast 5000000', 'state': 'PAUSED', 'share': 0.94, 'least': 67811, 'places': 31, 'calls': 433757, 'returns': 432740, 'entries': 7, 'more than made': {}, 'not of the program': 1, 'of its runtime': 113}
+   looks: {'view': 'paused', 'order': 'round 2000 0', 'state': 'PAUSED', 'share': 0.94, 'least': 67811, 'places': 31, 'calls': 433757, 'returns': 432740, 'entries': 4, 'more than made': {}, 'not of the program': 0, 'of its runtime': 113}
+   looks: {'view': 'again', 'order': 'round 2000 0', 'state': 'on', 'share': 0.0, 'least': 68837, 'places': 31, 'calls': 450312, 'returns': 449294, 'entries': 4, 'more than made': {}, 'not of the program': 1, 'of its runtime': 155}
+   looks: {'view': 'ended', 'order': 'round 2000 0', 'state': 'order', 'share': 0.0, 'least': 68837, 'places': 31, 'calls': 450312, 'returns': 449294, 'entries': 3, 'more than made': {}, 'not of the program': 0, 'of its runtime': 155}
+   pauses outside the loop: 0
+   counted until the pause: 406864
+   places at the end: ntdll.dll+0xf6400 from hvcalls.exe+0x20171: 406864 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0x8ee81 from 0x9aa751f8a0: 10282 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0xf6400 from hvcalls.exe+0x20049: 10003 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0x8ee00 from hvcalls.exe+0x200e0: 5002 not looked for a CALL in front of the return address: the view is over
+   places at the end: kernel32.dll+0x25780 from hvcalls.exe+0x20073: 5001 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0xf6400 from hvcalls.exe+0x20019: 5001 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0x8eeb4 from 0x9aa751f8a0: 2745 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0x8ee81 from ?: 2567 the top of the stack could not be read, or is 0
+   places at the end: ntdll.dll+0x9d694 from kernelbase.dll+0x4b4ee: 1002 the return address lies in a library
+   places at the end: kernel32.dll+0x1b530 from hvcalls.exe+0x2013e: 1000 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0x8eeb4 from ?: 682 the top of the stack could not be read, or is 0
+   places at the end: kernel32.dll+0x16290 from hvcalls.exe+0x11136: 39 not looked for a CALL in front of the return address: the view is over
+   places at the end: kernel32.dll+0x161d0 from hvcalls.exe+0x11103: 39 not looked for a CALL in front of the return address: the view is over
+   places at the end: kernel32.dll+0x18c70 from hvcalls.exe+0x1111a: 39 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0x9d094 from kernelbase.dll+0xcb39f: 4 the return address lies in a library
+   places at the end: ntdll.dll+0x2f230 from hvcalls.exe+0x578b: 4 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0x2f230 from hvcalls.exe+0x18330: 4 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0x2faa0 from hvcalls.exe+0x572d: 3 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0x2faa0 from hvcalls.exe+0x5471: 3 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0x2f230 from hvcalls.exe+0x5487: 3 not looked for a CALL in front of the return address: the view is over
+   places at the end: kernel32.dll+0x25750 from hvcalls.exe+0x11a26: 3 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0x2f230 from hvcalls.exe+0x11e87: 3 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0x2faa0 from hvcalls.exe+0x591d: 3 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0x2faa0 from hvcalls.exe+0x182ec: 3 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0x2faa0 from hvcalls.exe+0x11e3a: 3 not looked for a CALL in front of the return address: the view is over
+   places at the end: kernel32.dll+0x25660 from hvcalls.exe+0x1868e: 3 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0x2f230 from hvcalls.exe+0x5930: 3 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0x19a1d from ws2_32.dll+0x0: 1 not looked for a CALL in front of the return address: the view is over
+   places at the end: ntdll.dll+0x43a0f from rpcrt4.dll+0x5e150: 1 the return address lies in a library
+   places at the end: ntdll.dll+0x74c20 from ?: 1 the top of the stack could not be read, or is 0
+   places at the end: ntdll.dll+0x9d0f4 from kernelbase.dll+0x17861: 1 the return address lies in a library
+trial 635 EXIT good=True
