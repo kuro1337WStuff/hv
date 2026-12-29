@@ -41,8 +41,10 @@
  * HV:IP:IOMMU:TABLES and HV:IP:IOMMU:HIDDEN behind NPT (ip_iommu_take.h), and the hypervisor's own lines behind ENTER
  * (ip_iommu_host.h). HV:IP:IOMMU:LISTS comes behind BOOTMGR (ip_ivrs.h), but not in the negative image ivrs-left.
  * If the firmware has set x2APIC mode, own-iommu and iommu-xapic say HV:IP:CPUS:X2APIC behind UNITS, how many processors
- * are in it, then HV:IP:CPUS:X2APIC:LEFT, and the two lines HV:IP:CPUS once more. A refusal then has the line
- * HV:IP:CPUS:X2APIC:BACK in front of it. With X2APIC MODE NOT BACK the first reason is in HV:IP:REFUSED.
+ * are in it, HV:IP:CPUS:X2APIC:CONTROL, then HV:IP:CPUS:X2APIC:LEFT, and the two lines HV:IP:CPUS once more. A refusal
+ * then has the line HV:IP:CPUS:X2APIC:BACK in front of it. With X2APIC MODE NOT BACK the first reason is in
+ * HV:IP:REFUSED. A call to a processor that does not return leaves "leaving x2APIC mode" or "setting back what was
+ * changed" as the last text on the screen.
  *
  * With HV_IP_COST nothing is started: behind HV:IP:SAME come the lines of ip_cost_run.h
  * and the stop COST DONE, with the answer on the screen as well. So it also runs without a port
@@ -632,7 +634,9 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #if ASK_MODES
     /* The first change of the machine, behind every question. What was read of the mode is read again. */
     if (!why && tries) {
+        screen("HV:IP: leaving x2APIC mode, one processor after the other ..."); /* the firmware can wait there for ever */
         why = x2_leave(bs, &memory, ids, cpus);
+        if (!why) screen(" done\r\n");
         if (!why) why = look_at(&look_before, 1);
         if (!why) why = probe_begin(&probe);
         if (!why) {
@@ -943,6 +947,7 @@ static void screen_stop(const char *name) { screen("\r\nHV:IP:STOP="); screen(na
 static EFI_STATUS refuse(const char *name)
 {
 #if ASK_MODES
+    if (x2_cpu) screen("\r\nHV:IP: setting back what was changed on the processors ...");
     const char *worse = x2_back(bs);
     if (worse) {
         ip_out("HV:IP:REFUSED="); ip_out(name); ip_out("\r\n");

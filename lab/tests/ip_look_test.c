@@ -573,11 +573,16 @@ static void check_never(void)
     /* The mode of the APICs is changed behind all of them, and what was read in the old mode is read again. */
     for (unsigned i = 0; i < sizeof asks / sizeof asks[0]; ++i) CHECK(before(loader, asks[i], "why = x2_leave("));
     CHECK(before(loader, "why = x2_leave(", "AllocatePages("));
-    CHECK(strstr(loader, "        why = x2_leave(bs, &memory, ids, cpus);\n        if (!why) why = look_at(&look_before, 1);\n"
+    /* A call to a processor that never returns leaves this as the last text on the screen. */
+    CHECK(before(loader, "        screen(\"HV:IP: leaving x2APIC mode, one processor after the other ...\");", "why = x2_leave("));
+    CHECK(strstr(loader, "        why = x2_leave(bs, &memory, ids, cpus);\n        if (!why) screen(\" done\\r\\n\");\n"
+                         "        if (!why) why = look_at(&look_before, 1);\n"
                          "        if (!why) why = probe_begin(&probe);\n        if (!why) {\n            ip_msr_guest_init(&cpu, &guest);\n"
                          "            probe_end(&probe);\n            apic_base = __readmsr(0x1b);\n"));
     /* A refusal sets it back before anything else, and goes no further if that fails. */
-    CHECK(strstr(loader, "static EFI_STATUS refuse(const char *name)\n{\n#if ASK_MODES\n    const char *worse = x2_back(bs);\n"));
+    CHECK(strstr(loader, "static EFI_STATUS refuse(const char *name)\n{\n#if ASK_MODES\n"
+                         "    if (x2_cpu) screen(\"\\r\\nHV:IP: setting back what was changed on the processors ...\");\n"
+                         "    const char *worse = x2_back(bs);\n"));
     CHECK(before(loader, "        for (;;) bs->Stall(1000000);\n", "wait_for_key(system_table);"));
     CHECK(before(loader, "        (void)bs->SetWatchdogTimer(0, 0x10000, 0, 0);", "        for (;;) bs->Stall(1000000);\n"));
     /* Behind every driver that the loader has the firmware start, for each can install the table anew. */

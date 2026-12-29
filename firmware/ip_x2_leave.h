@@ -14,7 +14,8 @@
  * WaitApWakeup(). Calls between two modes that remain: those of ask_processors() in the negative iommu-one-stays; those
  * on a machine that the firmware left in both modes, where ask_processors() has had an answer to the same calls before;
  * and one that EDK II makes itself when a processor gives no answer in time, in front of its return
- * (ResetProcessorToIdleState()): if it hangs there, no line says so.
+ * (ResetProcessorToIdleState()). A call that hangs has no line in the log. The loader's last text on the screen is then
+ * the one about leaving the mode, or about setting back what was changed.
  *
  * "p." is a physical page of AMD APM vol. 2, 24593 Rev. 3.46. The way out leads through the disabled APIC; the way back
  * is one write from xAPIC mode and two from the disabled APIC (pp. 1149, 1150). Not every processor allows the first
@@ -28,12 +29,18 @@
  * and the error status. An interrupt that arrives while the APIC is disabled is lost; with one that waits already
  * nothing is changed. The one that would be missed is the tick of the firmware's timer: see x2_ticks().
  *
- * Open: with 410h bit 2 clear a physical destination of xAPIC mode is compared in four bits only, by PPR 57896, physical
- * p. 64 (APM p. 1128 says it of the ID), so a message to ID 10h would also reach ID 0. Linux v6.6 takes the ID for eight
- * bits wide on every family behind 16h (arch/x86/kernel/cpu/amd.c). The bit stays as the firmware has it, and CONTROL
- * shows it: to be looked at on the first machine with IDs above 15.
+ * Four bits or eight: with 410h bit 2 clear a physical destination of xAPIC mode is compared in four bits only, and one
+ * that ends in Fh is a broadcast, by PPR 57896, physical p. 64 (APM p. 1128 says of the ID that it has four bits then). A
+ * message to ID 10h would also reach ID 0, and an INIT to ID 0Fh also the processor that sends it. So ask_leave() refuses
+ * with APIC ID WIDTH, in front of any change, if one ID is above 14 and one processor does not show the bit set. It is not
+ * settled that a processor does as that page says: APM p. 1139 compares with "the unique APIC ID value", and Linux v6.6
+ * takes the ID for eight bits wide on every family behind 16h (arch/x86/kernel/cpu/amd.c). The bit stays as the firmware
+ * has it. A possible later step is to set it on each processor before the first call in xAPIC mode; but by APM p. 1125 an
+ * INIT clears it, and EDK II sends one in front of each call if its processors wait in HLT.
  *
  * Lines, none of them on a machine in xAPIC mode:
+ *   HV:IP:CPUS:X2APIC:CONTROL=  register 410h of the first processor, and of each one that has another value, in front of
+ *                               any change (ask_astray() of ip_ask.h)
  *   HV:IP:CPUS:X2APIC:STAYS=    why the mode was not left, in front of X2APIC MODE WITHOUT IVRS (also ask_leave()); APIC
  *                               is the processor. FAULT: a write raised #GP. MODE: MSR 1Bh IS not what was written, WAS.
  *                               APIC ID: another one in xAPIC mode. REGISTERS: the MSR of one that is not as it WAS, and

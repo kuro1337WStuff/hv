@@ -45,6 +45,7 @@ typedef struct {
     int enable_lost;        /* or so often it does nothing */
     int no_x2;              /* setting x2APIC mode does, */
     int x2_lost;            /* or does nothing */
+    int no_control;         /* its register 410h is not there although the version promises it */
     uint32_t deaf;          /* this register takes no write through the page, */
     uint32_t deaf_msr;      /* and this one none by its MSR */
     int waits;              /* an interrupt is requested, and is taken behind so many calls of Stall() */
@@ -58,6 +59,7 @@ typedef enum { Ticks, Once, Lost, Dead } Timer;
 static Timer made_timer, made_loses; /* now; and when the first processor's APIC has been off */
 static int made_resets, made_off, made_quiet = 1; /* a disabled APIC forgets; interrupts are off; nothing may be written */
 static unsigned made_mixed; /* calls between processors in two modes, disabled being one */
+static unsigned made_astray; /* processors that a call of xAPIC mode reached although it was for another one */
 static uint64_t made_ticks;
 #define __rdtsc() (made_ticks += 100)
 
@@ -79,6 +81,7 @@ static int msr_get(uint32_t msr, uint64_t *value)
     if (msr >= 0x800 && msr < 0x900) {
         if (!(m->base & Extd)) return 1;
         if (msr >= 0x840 && !(m->reg[3] >> 31)) return 1; /* no extended registers */
+        if (msr == ExtControl && m->no_control) return 1;
         *value = m->reg[msr - 0x800];
         return 0;
     }
@@ -226,6 +229,10 @@ static EFI_STATUS EFIAPI run_one(EFI_MP_SERVICES_PROTOCOL *mp, EFI_AP_PROCEDURE 
     CHECK(made_now == First && n != First && n < Cpus && !made_off);
     if (n == made_silent) return EFI_TIMEOUT;
     made_mixed += ((made_cpu[n].base ^ made_cpu[First].base) & (Ae | Extd)) != 0;
+    /* With bit 2 of 410h clear four bits are compared, and 1111b is a broadcast (PPR 57896 Rev. 3.00, physical p. 64). */
+    const uint32_t to = made_cpu[n].id & 15;
+    for (unsigned i = 0; i < Cpus && !(made_cpu[First].base & Extd); ++i)
+        made_astray += i != n && !(made_cpu[i].reg[ExtControl - 0x800] & 4) && (to == 15 || to == (made_cpu[i].id & 15));
     made_now = (unsigned)n;
     what(with);
     made_now = First;
@@ -346,13 +353,14 @@ static void machine(unsigned x2)
     }
     memcpy(made_before, made_cpu, sizeof made_before);
     made_silent = made_late = Cpus;
-    made_mixed = stalls = periods = 0;
+    made_mixed = made_astray = stalls = periods = 0;
     made_timer = made_loses = Ticks;
     made_period = Period;
     no_pool = no_timer = no_event = 0;
     said[0] = 0;
     ip_map_cpu_init(&memory, 1u << 12, 0x3030, 0, PAT);
 }
+static void number(unsigned n, uint32_t id) { made_cpu[n].id = made_cpu[n].id_xapic = made_cpu[n].reg[2] = ids[n] = id; }
 static const char *ask_machine(uint32_t named) { made_quiet = 1; return ask_processors(&services, &memory, ids, named, 1); }
 /** Ask a machine. @param named how many of its processors the MADT names. */
 static const char *ask(unsigned x2, uint32_t named) { machine(x2); return ask_machine(named); }
@@ -459,6 +467,44 @@ static int no_for(const char *reason)
     const char *why = could();
     return is(why, REFUSAL) && has(line);
 }
+/** The IDs of xAPIC mode have to be told apart by what each processor compares.
+ * @param n, id  this one has another ID than machine() gives it.
+ * @param clear  processor i has bit 2 of 410h clear where bit i is set.
+ * @param how    0: so; 1: it has no extended registers; 2: it is in xAPIC mode, where nobody reads them. Then not the
+ *               first one; 3: the first one has no such register although its version says so. */
+static void widths(unsigned n, uint32_t id, unsigned clear, unsigned how)
+{
+    char wanted[512], line[96];
+    uint32_t highest = 0;
+    machine(how == 2 ? All & ~clear : All);
+    number(n, id);
+    made_cpu[First].no_control = how == 3;
+    for (unsigned i = 0; i < Cpus; ++i) {
+        if (clear >> i & 1 && !how) made_cpu[i].reg[ExtControl - 0x800] = 0;
+        if (clear >> i & 1 && how == 1) made_cpu[i].reg[3] &= ~0x80000000u;
+        if (ids[i] > highest) highest = ids[i];
+    }
+    CHECK(!ask_machine(Cpus));
+    unsigned count = 0;
+    for (unsigned i = 0; i < Cpus; ++i) count += how != 2 || !(clear >> i & 1);
+    if (how == 3 || (how == 1 && clear >> First & 1)) clear = All; /* what the first one cannot read nobody else tries */
+    sprintf_s(wanted, sizeof wanted, "HV:IP:CPUS:X2APIC=%X\n", count);
+    for (unsigned k = 0; k < Cpus; ++k) { /* the first one, then the others as the firmware counts them */
+        const unsigned i = !k ? First : k <= First ? k - 1 : k;
+        const int off = clear >> i & 1;
+        if (k && off == (int)(clear >> First & 1)) continue;
+        sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:CONTROL=%s:APIC=%X\n", !off ? "4" : how ? "NOT READ" : "0", ids[i]);
+        strcat_s(wanted, sizeof wanted, line);
+    }
+    const int refused = clear && highest > 14;
+    if (refused) strcat_s(wanted, sizeof wanted, STAYS "APIC ID WIDTH\n");
+    const char *why = could();
+    CHECK((refused ? is(why, REFUSAL) : why == ask_try) && !strcmp(said, wanted) && none_written());
+    if (refused) return;
+    /* What is allowed reaches nobody else, on the way out and back. */
+    (void)leave();
+    CHECK(!back() && !made_astray);
+}
 static void questions(void)
 {
     const uint64_t good = 0x13; /* present, writable, PCD: PA2, which is UC- */
@@ -499,6 +545,13 @@ static void questions(void)
     leaf = ApicPage | good;
     made_cpu[First].reg[3] = 0x80040010; CHECK(no_for("LVT ENTRIES"));
     made_cpu[First].reg[3] = 0x80050010; CHECK(could() == ask_try);
+
+    static const uint32_t high[] = {8, 14, 15, 16, 0x1f, 0xfe};
+    for (unsigned h = 0; h < sizeof high / sizeof high[0]; ++h)
+        for (unsigned n = 0; n < Cpus; ++n)
+            for (unsigned clear = 0; clear <= All; ++clear)
+                for (unsigned how = 0; how < 4; ++how)
+                    if (how != 2 || !(clear >> First & 1)) widths(n, high[h], clear, how);
 }
 
 /* ---- the way out and back ---- */
@@ -582,6 +635,8 @@ static void ways(void)
             CHECK(has(line) && !has("LEFT") && m->modes == modes);
             if (reason == 2) { sprintf_s(line, sizeof line, ":MSR=834:WAS=%X:IS=10000\n", made_before[n].reg[0x34]); CHECK(has(line)); }
             if (reason == 3) { sprintf_s(line, sizeof line, ":MSR=802:WAS=%X:IS=55\n", m->id); CHECK(has(line)); }
+            CHECK(reason != 4 || has(":MSR=0:WAS=1000:IS=5000\n"));
+            CHECK(reason != 5 || has(":MSR=277:WAS=7040600070406:IS=7050600070406\n"));
             CHECK(reason != 7 || has(":MSR=1B:WAS=FEE00800:IS=FEE00000\n"));
             CHECK(as_found(n, Ae | Extd));
             for (unsigned i = 0; i < Cpus; ++i) CHECK(i == n || made_cpu[i].modes == (i == First ? 3u : i < n ? 2u : 0u));
