@@ -2,9 +2,10 @@
  *
  * A program may not execute RDMSR, WRMSR and MOV from CR2. The handler here stands in for the processor: it carries them
  * out on made values, or delivers a #GP to the gate with a frame as the processor pushes it (24593 Rev. 3.46, physical
- * pp. 746-748). The gate's IRET returns to this same program. It shows that all 64 bits arrive, that a fault leaves the
- * value alone and gives vector, error code and CR2, and that the next question begins without the last one's answer. It
- * says nothing about ip_q_run, the other gates and the other instructions.
+ * pp. 746-748). The gate's IRET returns to this same program. It shows that all 64 bits of RDMSR and WRMSR arrive, that a
+ * fault leaves the value alone and gives vector, error code and CR2, and that the next question begins without the last
+ * one's answer. XGETBV is executed by the PC itself, so a loss of bits 63:32 shows only where XCR0 has one of them set;
+ * only bit 62, LWP, can be (p. 820). It says nothing about ip_q_run, the other gates and the other instructions.
  *
  * ml64 /nologo /c /Fobuild\ip_ask_cpu_gates.obj firmware\ip_ask_cpu.asm
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_ask_cpu_asm_test.c /link build\ip_ask_cpu_gates.obj */

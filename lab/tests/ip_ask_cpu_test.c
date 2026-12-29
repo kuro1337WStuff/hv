@@ -4,8 +4,8 @@
  *
  * The questions: no register is read twice, none that changes by itself is compared by value, none is written that is
  * not on the written list, and each write gives back what was read. Every processor is asked in both arms, behind the
- * entry only as a guest. Exactly what differs is named, and the sums agree with the lines. How many registers are not
- * compared by value is pinned, for one too many on those lists hides its differences without a line.
+ * entry only as a guest. Exactly what differs is named, and the sums agree with the lines. Which registers are not
+ * compared by value is written down here a second time, for a wrong one on those lists hides its differences without a line.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_ASK_CPU=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1
  *    /Ibuild\tools\edk2\MdePkg\Include /Ibuild\tools\edk2\MdePkg\Include\X64 lab\tests\ip_ask_cpu_test.c
@@ -55,13 +55,25 @@ static void ip_field(const char *name, uint64_t value)
     ip_out(digits);
 }
 static int in(uint32_t x, uint32_t a, uint32_t b) { return x >= a && x <= b; }
-/** Of those that count here, some of each kind. */
+/** Those that change by themselves; here they count. All of ip_q_moves once more, by a rule where a bank or a pair has one. */
 static int counts(uint32_t msr)
 {
-    return msr == 0x10 || in(msr, 0xe7, 0xe8) || msr == 0x401 || msr == 0x80a || in(msr, 0x810, 0x827) || msr == 0x839 ||
-           msr == 0x40000010 || msr == 0x40000020 || in(msr, 0xc00000e7, 0xc00000e9) || msr == 0xc0000300 || msr == 0xc0002001 ||
-           msr == 0xc0010004 || msr == 0xc0010063 || msr == 0xc0010201 || msr == 0xc0010241 || msr == 0xc00102b4 ||
-           msr == 0xc0011035;
+    if (in(msr, 0x400, 0x47f)) return msr % 4 != 0;                             /* a bank: all but MCi_CTL */
+    if (in(msr, 0xc0002000, 0xc00021ff)) return 0xff4e >> msr % 16 & 1;         /* a bank: all but CTL, CONFIG, IPID and 7 */
+    if (in(msr, 0xc0010200, 0xc001020b) || in(msr, 0xc0010230, 0xc0010237) || in(msr, 0xc0010240, 0xc001025f))
+        return msr & 1;                                                         /* a control, then its counter */
+    if (in(msr, 0xc0011030, 0xc001103c)) return msr != 0xc001103a;              /* IBS: all but IBS_CTL */
+    return msr == 0x10 || in(msr, 0xe7, 0xe8) || msr == 0x17a || in(msr, 0x1db, 0x1de) || in(msr, 0x809, 0x80a) ||
+           in(msr, 0x810, 0x828) || msr == 0x839 || msr == 0xc8e || msr == 0x40000010 || msr == 0x40000020 ||
+           in(msr, 0xc00000e7, 0xc00000e9) || msr == 0xc0000300 || in(msr, 0xc0000408, 0xc000040a) ||
+           in(msr, 0xc0000420, 0xc0000423) || in(msr, 0xc0010004, 0xc0010007) || msr == 0xc0010061 || msr == 0xc0010063 ||
+           msr == 0xc001011a || msr == 0xc00102b4 || in(msr, 0xc0010300, 0xc001031f) || msr == 0xc0010380 ||
+           in(msr, 0xc0010382, 0xc0010386) || msr == 0xc0010392;
+}
+/** Those that an INIT sets anew: the local APIC's, EFER, FS.base, GS.base, IbsBufferEn. */
+static int inited(uint32_t msr)
+{
+    return in(msr, 0x800, 0x8ff) || msr == 0xc0000080 || in(msr, 0xc0000100, 0xc0000101) || msr == 0xc0010390;
 }
 static int made_missing(uint32_t msr) { return in(msr, 0x800, 0x8ff) ? !made_x2 : msr % 7 == 5 && msr != 0xc0000080; }
 static uint32_t made_rdmsr(uint32_t msr, uint64_t *value)
@@ -321,12 +333,13 @@ static void lists(void)
             if (ip_q_msr(ip_q_read, k) == msr) { printf("FAIL: read twice: %X\n", msr); ++failures; }
         seen40 += in(msr, 0x40000000, 0x400000ff);
         seen4b += in(msr, 0x4b564d00, 0x4b564d0f);
-        ++kinds[ip_q_how(IpQNamed + i)];
+        const IpQHow how = ip_q_how(IpQNamed + i), want = counts(msr) ? IpQFault : inited(msr) ? IpQFirst : IpQValue;
+        ++kinds[how];
         CHECK(msr != 0x400000f0);
-        if (counts(msr) && ip_q_how(IpQNamed + i) != IpQFault) { printf("FAIL: compared by value: %X\n", msr); ++failures; }
+        if (how != want) { printf("FAIL: MSR %X is of kind %d, not %d\n", msr, how, want); ++failures; }
     }
     CHECK(seen40 == 255 && seen4b == 16);
-    /* Whoever changes a list counts again: is each register on the lists of what is not compared one that moves? */
+    /* the numbers that the reservations and the records name */
     if (kinds[IpQValue] != 679 || kinds[IpQFault] != 615 || kinds[IpQFirst] != 232 || kinds[IpQTold]) {
         printf("FAIL: kinds: value %u, fault %u, first %u, told %u\n", kinds[IpQValue], kinds[IpQFault], kinds[IpQFirst], kinds[IpQTold]);
         ++failures;
