@@ -49,7 +49,9 @@ static int check_arm(void)
     for (unsigned s = 4; s < 7; ++s) CHECK(ip_trap_disarm(&traps, &list, s, &frame) && !frame);
     CHECK(ip_trap_disarm(&traps, &list, 7, &frame) && frame == A && traps.over == IpTrapOn);
     CHECK(!ip_trap_disarm(&traps, &list, 7, &frame) && !ip_trap_disarm(&traps, &list, 64, &frame) && list.number == 68);
+    traps.page[1].took = traps.page[1].sum = traps.page[1].cost = 1; /* what the old page has cost is not the new one's */
     CHECK(!arm(CODE + 0x10000, 0, 0) && which == 4 && traps.page[1].id == 69 && !traps.page[1].frame);
+    CHECK(!traps.page[1].took && !traps.page[1].sum && !traps.page[1].cost);
 
     /* An ordinary site takes a register in each page, and an address belongs to one of the two only. */
     anew();
@@ -406,12 +408,25 @@ static int check_many(void)
     CHECK(calls(&loop[2], SECONDS(10), &id) && id == 14 && traps.way == Slow);
     quiet();
     CHECK(!calls(&loop[1], 3 * Fast, &id) && !calls(&loop[0], 3 * Slow, &id) && traps.way == 2 * Fast);
-    /* The TSC jumps back by 5 s, one second into a loop: the window begins anew. */
-    quiet();
-    CHECK(!calls(&loop[1], SECONDS(1), &id));
-    now -= SECONDS(5);
-    const uint64_t later = calls(&loop[1], SECONDS(20), &id);
-    CHECK(later >= SECONDS(3) && later < SECONDS(3) + Late && id == 14);
+    /* The TSC jumps back, one second into a loop. By 5 s: the window begins anew. By 2 s: it goes on once the TSC is
+     * where it was, and has 2 s left then. */
+    static const struct { unsigned back, wanted; } jump[] = {{5, 3}, {2, 4}};
+    for (unsigned i = 0; i < sizeof jump / sizeof jump[0]; ++i) {
+        quiet();
+        CHECK(!calls(&loop[1], SECONDS(1), &id));
+        now -= SECONDS(jump[i].back);
+        const uint64_t later = calls(&loop[1], SECONDS(20), &id), wanted = SECONDS(jump[i].wanted);
+        CHECK(later + Slow >= wanted && later < wanted + Late && id == 14);
+    }
+    /* A loop on one processor. Another one has an exit every few milliseconds and is held up each time behind its
+     * reading of the TSC, for longer than a beat. The window goes on. */
+    static const int64_t held[] = {3000 * Us, 20000 * Us, 1000000 * Us};
+    for (unsigned i = 0; i < sizeof held / sizeof held[0]; ++i) {
+        const Calls two[] = {{3, Fast, Fast, 0, 0, 1, 0, 0}, {5, Fast, Fast, 10000 * Us, 0, 1, 0, -held[i]}};
+        quiet();
+        const uint64_t both = at_once(two, 2, SECONDS(10), &id);
+        CHECK(both >= SECONDS(3) && both < SECONDS(3) + Late && id == 14);
+    }
     /* A loop on one processor, and on another one a page that is called rarely, with its site 3 ms, 100 us and 20 us deep
      * in the function. It is the loop that is paused. A window that begins on one processor and ends on the other is as
      * much shorter or longer as their TSCs differ. */

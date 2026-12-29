@@ -8,7 +8,7 @@
  * change rights in W, and take every processor out.
  * The time of a visit counts as that of any other fault of the tracking does: ip_track_spent(). So visits that
  * hold the lock for five seconds in all, within one or two of its windows, end the tracking as BUSY, and the traps
- * with it. ip_trap_many() is meant to come before that: it pauses the page whose traps take the most time. The
+ * with it. ip_trap_many() is meant to come before that: it pauses the page whose traps cost the most. The
  * tracking can end first all the same:
  * - if more than two thirds of a trap's time are spent with the lock held, traps that take a little less than three
  *   quarters of the time are enough for that, and pause nothing;

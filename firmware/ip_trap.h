@@ -381,15 +381,17 @@ static inline int ip_trap_go(const IpTraps *t, IpTrapCpu *c, uint64_t frame, uin
  *
  * The beat and the window can begin on one processor and end on another. The manual promises the order of its values
  * for one TSC, and a constant rate with TscInvariant (24593 Rev. 3.46, physical pp. 887, 888); that two agree is not
- * in these sections. A difference below one beat, 2 ms, changes nothing but that length. With a larger one, two
- * processors that both have traps can begin the window anew again and again, and nothing is paused. ip_alike_tsc()
- * refuses such a machine at the start if its TSCWITHIN is below a beat: it was 17 us at most in trials 595 and 597, on
- * VMware. The guest's TSC ratio is not in it, as `now` is read in host mode (physical p. 1072). With Microsoft's
- * hypervisor beneath, a TSC can jump forward or backward later on (TLFS 6.0b, section 8.7, physical p. 83): behind a
- * jump back the window begins anew.
+ * in these sections. A difference of 1 ms changes nothing but that length. A larger one can take a part of each beat
+ * away, and a loop beside calls on another processor may not be paused then. ip_alike_tsc() refuses such a machine at
+ * the start if its TSCWITHIN is below that: it was 17 us at most in trials 595 and 597, on VMware. The guest's TSC
+ * ratio is not in it, as `now` is read in host mode (physical p. 1072). With Microsoft's hypervisor beneath, a TSC can
+ * jump forward or backward later on (TLFS 6.0b, section 8.7, physical p. 83). Behind a jump back of IpTrapWindow
+ * seconds or more the window begins anew; behind a shorter one nothing is judged until the TSC is where it was.
  *
- * One processor at a time is here, unless it is held up for a whole beat. Then a count can be wrong, and no more.
- * @param ran ticks of this beat; below 0: the TSC has jumped back.
+ * One processor at a time is here, unless it is held up for a whole beat. Then a window can be judged wrongly or begin
+ * anew, and the next one is whole. One that is held up between its reading of the TSC and the exchange of `beat` comes
+ * with a `now` from before a beat that another one has begun. That is no jump, and ip_trap_many() leaves it out.
+ * @param ran ticks of this beat; below 0: the TSC has jumped back by IpTrapWindow seconds or more.
  * @return 0, or the IpTrapPage.id of the page that has to be paused. */
 static inline long ip_trap_judge(IpTraps *t, int64_t ran, int64_t now, int64_t hz)
 {
@@ -453,7 +455,7 @@ static inline long ip_trap_many(IpTraps *t, IpTrapCpu *c, int hit, uint64_t rip,
     c->entered = !hit && c->came ? rip : 0;
 
     const int64_t beat = (int64_t)(hz / IpTrapBeats), began = t->beat, ran = (int64_t)now - began;
-    if (ran < beat && ran > -beat) return 0;
+    if (ran < beat && ran > -IpTrapWindow * (int64_t)hz) return 0;
     if (_InterlockedCompareExchange64(&t->beat, (int64_t)now, began) != began) return 0; /* another one judges */
     return ip_trap_judge(t, ran, (int64_t)now, (int64_t)hz);
 }

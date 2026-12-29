@@ -577,7 +577,7 @@ static int check_hot(void)
     told[0] = 0;
     ip_trap_hot(&one, "TRAP HOT");
     CHECK(strstr(told, ":PAUSED=40:") && strstr(told, ":PAUSED=44:") && store.traps.page[0].hot && store.traps.page[1].hot && !wrong);
-    /* The page that took the most is paused, also from another one and behind a hit there: the processor stays where it is. */
+    /* The page whose traps cost the most is paused, also from another one and behind a hit there: the processor stays where it is. */
     for (int hit = 0; hit < 2; ++hit) {
         OK(visiting());
         CHECK(!order(IpTrapArm, LINEAR + 0x1010, 1) && answer[0] == 0x44);

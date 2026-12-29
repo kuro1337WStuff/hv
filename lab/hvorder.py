@@ -134,14 +134,15 @@ standard input, one in a line, and the session is kept until its end.
                                breakpoint of its own there, which hides this one, or the page was not present
                                and that system has brought it: the hypervisor does not know which. They end with
                                the tracking. When the traps take more than three quarters of the time over three
-                               seconds, on all processors together, the page that takes the most of it is paused:
-                               a loop over a site comes to that within about five seconds, and fewer than 300
-                               visits, hits and ways out in a second never do. Spread evenly, traps can come to
-                               it from about a tenth of the time on, and from less as long as the hypervisor
-                               has not seen what a trap costs. A page from which the program goes on in the
-                               first page of physical memory is paused too. `traps` says so and `records` does
-                               not; `again SITE` sets its sites again, and until then another `trap` in that
-                               page is refused as TRAP PAUSED.
+                               seconds, on all processors together, the page whose traps cost the most is
+                               paused: a loop over a site comes to that within about five seconds, and fewer
+                               than 300 visits, hits and ways out in a second never do. Spread evenly, traps can
+                               come to it from about a tenth of the time on. As long as the hypervisor has not
+                               seen a short time behind a trap, a site deep in a function that is called more
+                               than about 100 times in a second can be paused as well. A page from which the
+                               program goes on in the first page of physical memory is paused too. `traps` says
+                               so and `records` does not; `again SITE` sets its sites again, and until then
+                               another `trap` in that page is refused as TRAP PAUSED.
                                `registers` shows lstar= and cstar=, where a SYSCALL enters from 64-bit code and
                                from compatibility mode: with CPL 0 a site there hits at those of the watched
                                process. In its records rcx is the return address and r11 the flags.
