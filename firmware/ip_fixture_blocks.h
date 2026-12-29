@@ -123,12 +123,38 @@ static inline void dl_prepare(DlHead *h, uint32_t index)
     h->idtr[0] = 0xff; h->idtr[1] = 0x0f; ip_put64(h->idtr + 2, (uint64_t)idt);
 }
 
+enum {
+    DlAgainMs = 10,   /**< between two STARTUPs behind the first two */
+    DlStartMs = 20000 /**< for one start. Not measured; a good one does not wait for it */
+};
+/** Both STARTUPs of a start can be lost: the hypervisor says of its lines HV:IP:LEAVE when (ip_host.h). So
+ * the sender goes on, and a processor that runs already does not notice.
+ * @param sent the clock behind the last STARTUP.
+ * @return 1 if it was time for another one. */
+static inline uint32_t dl_again(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_t low), uint32_t id, uint64_t *sent)
+{
+    if (ask(IpAskClock) - *sent < ms(DlAgainMs)) return 0;
+    send(id, sg_icr(SgStartup, 0, ip_start_vector(with->start_page)));
+    *sent = ask(IpAskClock); /* the hypervisor may have held the sender */
+    return 1;
+}
+/** The line about it. The start needed more than two, or it took longer than DlAgainMs: the line does not say which.
+ * In dl_start(), CLOSED above 10.2 ms in the HV:IP:LEAVE before it fits two lost ones; a shorter one rules nothing out (DARK there). */
+static inline void dl_again_line(uint32_t id, uint32_t times)
+{
+    if (!times) return;
+    field("IP:FIXTURE:STARTUP:AGAIN:ID=", id); field(":TIMES=", times); ip_say("\r\n");
+}
+
 /** Start each of the others in dl_main(), also out of it: its block is written between the INIT and
- * the STARTUP, when it no longer uses it. INIT, 10 ms, STARTUP, 200 us, STARTUP, as ip_fixture.c.
- * @param lost the stop if one does not arrive within a second. */
+ * the STARTUP, when it no longer uses it. INIT, 10 ms, STARTUP, 200 us, STARTUP, as ip_fixture.c, and
+ * then dl_again() until it has arrived. Behind all of them the sum, if there is one: the end page of
+ * ip_screen.h has room for the last lines only.
+ * @param lost the stop if one does not arrive within DlStartMs. */
 static inline void dl_start(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_t low), const char *lost)
 {
     int r[4];
+    uint32_t all = 0;
     uint32_t n = 0;
     __cpuid(r, 1);
     const uint32_t own = (uint32_t)r[1] >> 24;
@@ -144,8 +170,14 @@ static inline void dl_start(const IpFixtureSmp *with, void (*send)(uint32_t id, 
         send(id, sg_icr(SgStartup, 0, ip_start_vector(with->start_page)));
         wait_us(200);
         send(id, sg_icr(SgStartup, 0, ip_start_vector(with->start_page)));
-        for (const uint64_t begin = ask(IpAskClock); !h->here;)
-            if (ask(IpAskClock) - begin > ms(1000)) stop(lost);
+        const uint64_t begin = ask(IpAskClock);
+        uint64_t sent = begin;
+        uint32_t times = 0;
+        while (!h->here && ask(IpAskClock) - begin <= ms(DlStartMs)) times += dl_again(with, send, id, &sent);
+        dl_again_line(id, times);
+        if (!h->here) stop(lost);
+        all += times;
     }
+    if (all) { field("IP:FIXTURE:STARTUP:AGAIN:STARTS:ALL=", all); ip_say("\r\n"); }
 }
 #endif

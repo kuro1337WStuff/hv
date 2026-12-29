@@ -654,12 +654,14 @@
  * processor 0. 1: for the system on the disk. 2: beneath the guest of ip_fixture_serial.h, which
  * is the PC at the other end as well. The negatives, each with the stop that it has to end in:
  *   3  order-hidden  the hypervisor's own memory is read for an order: HIDDEN PAGE READ
- *   4  order-sum     the checksum of a frame is not compared: ORDER DAMAGED */
+ *   4  order-sum     the checksum of a frame is not compared: ORDER DAMAGED
+ *   5  order-outside a window does not begin the time with GIF = 0 anew: ORDERS OUTSIDE. With one processor there
+ *                    is no window, and the image ends as 2 does */
 #ifndef HV_IP_ORDERS
 #define HV_IP_ORDERS 0
 #endif
-#if HV_IP_ORDERS < 0 || HV_IP_ORDERS > 4
-#error hv_config.h: HV_IP_ORDERS is 0 to 4
+#if HV_IP_ORDERS < 0 || HV_IP_ORDERS > 5
+#error hv_config.h: HV_IP_ORDERS is 0 to 5
 #endif
 #if HV_IP_ORDERS && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                      HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT)
@@ -675,12 +677,13 @@
  *   3  packet-forged  the HMAC of a packet is not compared: FIXTURE LINK FORGED
  *   4  packet-old     the counter of an order is not compared: FIXTURE LINK OLD
  *   5  packet-key     the key stays in memory that the guest gets: FIXTURE LINK KEY
+ *   6  packet-outside as order-outside: ORDERS OUTSIDE
  * The guest of 1 in a fixture only runs while a real PC gives its orders: ip_fixture_served.h. */
 #ifndef HV_IP_PACKETS
 #define HV_IP_PACKETS 0
 #endif
-#if HV_IP_PACKETS < 0 || HV_IP_PACKETS > 5
-#error hv_config.h: HV_IP_PACKETS is 0 to 5
+#if HV_IP_PACKETS < 0 || HV_IP_PACKETS > 6
+#error hv_config.h: HV_IP_PACKETS is 0 to 6
 #endif
 #if HV_IP_PACKETS && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_REFUSE || HV_IP_DELIVERY || \
                       HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || HV_IP_ORDERS)
@@ -1050,7 +1053,7 @@ enum {
  * and 18; FDh the loader with HV_IP_REFUSE 8; FEh the in-place fixture that sends without a
  * pause (HV_IP_STARVE); C3h the in-place hypervisor with hidden breakpoints armed by its guest, C4h
  * to C7h its negatives (HV_IP_BREAKPOINT 1 to 5); C8h the one that takes orders by the serial port,
- * C9h the same beneath its fixture, CAh and CBh the negatives (HV_IP_ORDERS 1 to 4); CCh the one
+ * C9h the same beneath its fixture, CAh, CBh and 9Ch the negatives (HV_IP_ORDERS 1 to 5); CCh the one
  * with a second nested root, CDh to CFh and C2h its negatives (HV_IP_VIEW 1 to 5); B9h the one that
  * copies written pages, BAh to BCh and 9Fh its negatives (HV_IP_TRACK 1 to 5); B6h the one that copies a
  * process, B7h and B8h its negatives (HV_IP_COPY 1 to 3); 99h the one with page traps, 9Ah and 9Bh its
@@ -1062,7 +1065,7 @@ enum {
  * (HV_IP_LINK 1 to 11); AEh and AFh A3h and ADh with HV_FAULT_IP 19; BDh and BEh A3h with
  * HV_IP_LINK_START 1 and 2, 86h A4h with HV_IP_LINK_START 3;
  * 81h the in-place hypervisor that takes orders as packets over a chip that is not closed, 82h the one whose
- * guest is the cable, 83h to 85h the negatives (HV_IP_PACKETS 1 to 5); 87h the one for real use, with its port
+ * guest is the cable, 83h to 85h and 9Dh the negatives (HV_IP_PACKETS 1 to 6); 87h the one for real use, with its port
  * closed, 88h the same beneath its fixture (HV_IP_PACKETS 1 with HV_IP_LINK 1 and 2);
  * 8Dh the one with an IOMMU of its own, 8Eh and 8Fh its negatives (HV_IP_IOMMU 1 to 3). */
 #ifndef HV_CFG_OPT
@@ -1116,6 +1119,8 @@ enum {
 #define HV_CFG_FIXTURE 0xfe
 #elif HV_IP_PACKETS && HV_IP_LINK
 #define HV_CFG_FIXTURE (0x86 + HV_IP_LINK)
+#elif HV_IP_PACKETS == 6
+#define HV_CFG_FIXTURE 0x9d
 #elif HV_IP_PACKETS
 #define HV_CFG_FIXTURE (0x80 + HV_IP_PACKETS)
 #elif HV_IP_LINK_START == 3
@@ -1138,6 +1143,8 @@ enum {
 #define HV_CFG_FIXTURE (0xea + HV_IP_DELIVERY)
 #elif HV_IP_BREAKPOINT
 #define HV_CFG_FIXTURE (0xc2 + HV_IP_BREAKPOINT)
+#elif HV_IP_ORDERS == 5
+#define HV_CFG_FIXTURE 0x9c
 #elif HV_IP_ORDERS
 #define HV_CFG_FIXTURE (0xc7 + HV_IP_ORDERS)
 #elif HV_IP_VIEW == 5

@@ -582,7 +582,12 @@ static int ip_enter(IpCpu *c)
     if (!why) why = ip_track_gate(hv->track, &c->track, c->vmcb);
 #endif
     if (why) ip_stop(why);
+#if HV_ORDERS
+    ip_dark_end(c);
+    ip_outside_end(&c->outside, __rdtsc(), ip_vmcb64(c->vmcb, 0x070));
+#else
     if (several) ip_dark_end(c);
+#endif
     return 0;
 }
 

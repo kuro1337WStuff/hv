@@ -146,6 +146,28 @@ static int check_session(void)
     CHECK(answered() && sf_refused(&heard, 99, "ORDER UNKNOWN") && board.line.session.damaged == 1);
     return 0;
 }
+/** The longest stretches of each processor are told once, also if the PC has to ask twice for the answer. */
+static int check_stretches(void)
+{
+    if (fresh(0, 1)) return 1;
+    one.exits = 40;
+    other.exits = 9;
+    ip_outside_note(&one.outside.out, 5000, 0x60);
+    ip_outside_note(&one.outside.held, 300, 0x64);
+    ip_outside_note(&other.outside.out, UINT64_C(1400000000), 0x400);
+    send(IpSerialProcessors, 0, 0, 0);
+    CHECK(answered() && sf_body(&heard) == 2 * 7 * 8);
+    CHECK(sf_word(&heard, 1) == IpSmpGuest && sf_word(&heard, 2) > 40 && sf_word(&heard, 9) == 9);
+    CHECK(sf_word(&heard, 3) == 5000 && sf_word(&heard, 4) == 0x60 && sf_word(&heard, 5) == 300 && sf_word(&heard, 6) == 0x64);
+    CHECK(sf_word(&heard, 10) == 1400000000 && sf_word(&heard, 11) == 0x400 && !sf_word(&heard, 12) && !sf_word(&heard, 13));
+    /* The answer was lost. What has come since then waits for the next question. */
+    ip_outside_note(&other.outside.out, 7, 0x61);
+    again();
+    CHECK(answered() && sf_word(&heard, 3) == 5000 && sf_word(&heard, 10) == 1400000000);
+    send(IpSerialProcessors, 0, 0, 0);
+    CHECK(answered() && !sf_word(&heard, 3) && !sf_word(&heard, 5) && sf_word(&heard, 10) == 7 && sf_word(&heard, 11) == 0x61);
+    return 0;
+}
 /** New orders keep a session alive. The same one again gets its answer again and does not: anybody on the cable can
  * send it. */
 static int check_quiet(void)
@@ -385,8 +407,8 @@ static int check_half(void)
 
 int main(void)
 {
-    if (check_session() || check_quiet() || check_text() || check_bye() || check_silence() || check_stop() || check_last() ||
-        check_crowd() || check_given_up() || check_counts() || check_half())
+    if (check_session() || check_stretches() || check_quiet() || check_text() || check_bye() || check_silence() ||
+        check_stop() || check_last() || check_crowd() || check_given_up() || check_counts() || check_half())
         return 1;
     puts("ip_packets: one order for each look, and no packet from before or from somebody else does anything");
     return 0;

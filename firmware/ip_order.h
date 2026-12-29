@@ -82,7 +82,7 @@
 
 enum { IpSerialBegin = 0xc0, IpSerialEnd = 0xc1, IpSerialTaken = 0xe0 };
 enum {
-    IpSerialVersion = 7,
+    IpSerialVersion = 8,
     IpSerialWindow = 15,       /**< the 16 bytes of a FIFO, less one: 16 would look like 0 */
     IpSerialWords = 3,         /**< of an order at most */
     IpSerialFrame = 4 + 4,     /**< what a frame has beside its body */
@@ -116,7 +116,11 @@ typedef enum {
                          *   cost; looks at the port without a session; looks left out for another
                          *   processor's line; looks at a port that did not answer; bytes that have
                          *   come; C0h among them */
-    IpSerialProcessors, /**< -: for each: APIC ID; IpSmpState; exits */
+    IpSerialProcessors, /**< -: for each: APIC ID; IpSmpState; exits; then the longest stretch outside the guest
+                         *   and the longest one with GIF = 0 (ip_outside.h), each as ticks of the TSC and the
+                         *   code of its exit, both 0 for none. They are since the last order of this kind,
+                         *   which begins them anew, also for a PC that never gets the answer. If there are
+                         *   too many processors for that, no stretch is told or begun anew: ip_serial_row() */
     IpSerialRegisters,  /**< processor: ip_serial_registers() in ip_serial.h */
     IpSerialPhysical,   /**< address, bytes: the bytes, up to the end of the page */
     IpSerialMemory,     /**< process, address, bytes: the same for a linear address */
@@ -210,6 +214,11 @@ static inline uint64_t ip_serial_get(const uint8_t *at, unsigned bytes)
     for (unsigned i = 0; i < bytes; ++i) value |= (uint64_t)at[i] << 8 * i;
     return value;
 }
+
+/** @return words for each processor in the answer to IpSerialProcessors: 7, or the first 3 for all of them if 7 do not
+ * fit, which is from 74 processors on. The PC has the number of processors from Hello. From 171 on 3 do not fit
+ * either: the answer ends in the middle, and the PC refuses it by its length. */
+static inline uint32_t ip_serial_row(uint32_t cpus) { return 8 * 7 * cpus <= IpSerialBodyMost ? 7 : 3; }
 
 /* ---- from the PC ---- */
 typedef struct {
