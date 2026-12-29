@@ -30,6 +30,9 @@ def one(pattern, text):
 def run(command):
     done = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
     if done.returncode:
+        missing = sorted(set(re.findall(r'unresolved external symbol [^\r\n]*', done.stdout)))
+        if missing:  # what this test looks for: a call that only a C runtime could take
+            raise SystemExit('FAIL the image does not link: ' + '; '.join(missing))
         print(done.stdout)
         raise SystemExit(f'FAIL {command[0]} exited {done.returncode}')
 
