@@ -5,7 +5,8 @@
  *   a wait at the gate is long in `out`, and in `held` only as long as its longest part without a window;
  *   the start of a processor is in neither.
  * As the entry and the block are the real ones, the second root of the call view is looked at here too: which root
- * ip_enter() loads, that it stops with one that is none of now, and that the store of the calls lies apart.
+ * ip_enter() loads, that it stops with one that is none of now, and that the store of the calls lies apart. With
+ * /DHV_IP_TRAP=1 /DHV_CALLS=1 only that, as in an image without orders, which has no copies in front of the store.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_outside_run_test.c */
 #include <intrin.h>
@@ -24,8 +25,12 @@ typedef uintptr_t UINTN;
 #define FALSE 0
 #define HV_INPLACE 1
 #define HV_FAULT_IP 0
+#if HV_IP_TRAP
+#define HV_WIRE 1
+#else
 #define HV_WIRE 0
 #define HV_IP_ORDERS 2
+#endif
 #define HV_BUILD_DEBUG 0
 #define HV_CFG_OPT 1
 #pragma warning(disable : 4100 4505 4701 4702) /* what the steps below leave unused of the hypervisor */
@@ -133,6 +138,7 @@ static int leaves(uint32_t cpu, uint64_t code)
     ip_vmcb_put64(c->vmcb, 0x0c8, 0x1002); /* nRIP */
     return IpExit(&c->start);
 }
+#if HV_ORDERS
 /** Take a stretch, as an answer does. Was it so long, and of this exit? */
 static int is(volatile int64_t *longest, uint64_t ticks, uint64_t code)
 {
@@ -168,6 +174,7 @@ static int check(uint32_t cpus)
     CHECK(!leaves(1, 0x76) && is(&c->outside.out, Work, 0x76) && is(&c->outside.held, Work, 0x76));
     return 0;
 }
+#endif
 
 #if HV_CALLS
 /** Which root does ip_enter() load for a processor on the side of the libraries, and does it flush for another one? The
@@ -243,7 +250,9 @@ static int check_stores(void)
     machine(1);
     const uint64_t track = (uint64_t)ip_hv->track, calls = (uint64_t)ip_calls_store(ip_hv);
     CHECK(!(calls & 0xfff) && calls >= track + sizeof(IpTrack));
+#if HV_COPIES
     CHECK(calls >= (uint64_t)ip_copy_store(ip_hv) + sizeof(IpCopy));
+#endif
     CHECK(calls + sizeof(IpCalls) <= track + IP_TRACK_BYTES - IP_NET_BYTES);
     return 0;
 }
@@ -255,10 +264,13 @@ int main(void)
         printf("failed: the hypervisor has stopped on processor %u: %.400s\n", this_cpu, ip_log.ring);
         return 1;
     }
+#if HV_ORDERS
     if (check(1) || check(2)) return 1;
+#endif
 #if HV_CALLS
     if (check_roots() || check_known() || check_stores()) return 1;
 #endif
-    puts("ip_outside_run: exits, a wait at the gate and a start are noted as long as they were");
+    puts(HV_ORDERS ? "ip_outside_run: exits, a wait at the gate and a start are noted as long as they were"
+                   : "ip_outside_run: the second root and the store of the calls, without orders");
     return 0;
 }
