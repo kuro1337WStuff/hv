@@ -264,6 +264,10 @@ static void chip_write(uint32_t at, uint32_t value)
             RULE(!rings.in[i].rest, "a place given back without a cleared status");
             RULE(rings.in[i].at == (uint64_t)(uintptr_t)rings.get[i], "a place given back without its address");
         }
+        /* p. 147: the chip owns [head ... tail], so the place at the tail has to be ready too. */
+        RULE(!rings.in[value % IpNetPlaces].rest &&
+             rings.in[value % IpNetPlaces].at == (uint64_t)(uintptr_t)rings.get[value % IpNetPlaces],
+             "the tail is written before the descriptor at it");
         break;
     case IpNetTdt:
         known = 1;
@@ -400,6 +404,7 @@ static void test_start(void)
     CHECK(reg(IpNetGcr) == 1u << 22 && reg(IpNetGcr2) == 1);
     CHECK((reg(IpNetCtrl) & 0xfc1018ec) == 0x100048);
     CHECK((reg(IpNetCtrlExt) & 0x8901c000) == 0 && reg(IpNetCtrlExt) >> 28 & 1);
+    CHECK(reg(IpNetCtrlExt) >> 17 & 1); /* RO_DIS, p. 304: no transfer may pass another one */
     CHECK(reg(IpNetTxdctl) == 1u << 22 && reg(IpNetTidv) && reg(IpNetTarc) >> 26 & 1 && reg(IpNetTarc) & 0x7f);
     /* A received descriptor is written back alone, and the timers that this needs run, at their shortest. */
     CHECK(reg(IpNetRxdctl) == (1u << 24 | 1u << 16) && reg(IpNetRdtr) == 1 && reg(IpNetRadv) == 1);
