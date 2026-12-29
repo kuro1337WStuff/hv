@@ -139,6 +139,9 @@ STAGED = {
                                      '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1 /DHV_IP_NET=4')),
     'ip_fixture_iommu_test.c': ((EDK2,), ('',)),
     'ip_ivrs_test.c': ((EDK2,), ('',)),
+    'ip_ask_cpu_test.c': ((EDK2,), ('/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_ASK_CPU=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1',
+                                    # The negative, which changes one answer.
+                                    '/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_ASK_CPU=2 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1')),
     'ip_ask_test.c': ((EDK2,), ('/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_IOMMU=4 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1',
                                 # The negative, which leaves one processor in x2APIC mode.
                                 '/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_IOMMU=7 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1')),

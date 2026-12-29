@@ -942,6 +942,23 @@
 #error hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1 and no other variant
 #endif
 
+/** The in-place loader that asks the processors a list of questions before the entry and as guests,
+ * and compares the answers (ip_ask_cpu.h); for the VM only:
+ *   1  ask-cpu
+ *   2  ask-cpu-changed  one answer behind the entry is changed before the comparison */
+#ifndef HV_IP_ASK_CPU
+#define HV_IP_ASK_CPU 0
+#endif
+#if HV_IP_ASK_CPU < 0 || HV_IP_ASK_CPU > 2
+#error hv_config.h: HV_IP_ASK_CPU is 0 to 2
+#endif
+#if HV_IP_ASK_CPU && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
+                      HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
+                      HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || HV_IP_COST || HV_IP_NET || \
+                      HV_IP_PACKETS || HV_IP_LINK || HV_IP_PORT_ID || HV_IP_SCREEN || HV_IP_IOMMU)
+#error hv_config.h: HV_IP_ASK_CPU is built with HV_INPLACE = 1 and no other variant
+#endif
+
 /** What build.cmd sets HV_FORCED_EXIT to when no word names it: 1 for the
  * board that starts at the reset vector, 0 with a guest of our own, a probe or
  * the observation of the processor start. Only the DEF field uses it here. It
@@ -1059,7 +1076,7 @@ enum {
  * in-place hypervisor with a hidden PCI device (HV_IP_HIDE_CLASS), E9h and EAh its negatives
  * (HV_IP_HIDE_OPEN 1 and 2); EBh the in-place hypervisor that interrupts deliveries, ECh to EEh
  * its negatives (HV_IP_DELIVERY 1 to 4), 89h to 8Ch the same four with HV_IP_SCREEN; EFh the image
- * that times instructions (HV_IP_COST);
+ * that times instructions (HV_IP_COST); 79h the one that asks the processors, 7Ah its negative (HV_IP_ASK_CPU 1 and 2);
  * F1h to F7h the loader that refuses (HV_IP_REFUSE 1 to
  * 7); F8h the in-place fixture in x2APIC mode (HV_IP_X2APIC), F9h and FAh the negatives of the
  * xAPIC page (HV_IP_PAGE_FAULT 1 and 2); FBh and FCh the in-place hypervisor with HV_FAULT_IP 17
@@ -1190,6 +1207,8 @@ enum {
 #define HV_CFG_FIXTURE (0x8c + HV_IP_IOMMU)
 #elif HV_IP_COST
 #define HV_CFG_FIXTURE 0xef
+#elif HV_IP_ASK_CPU
+#define HV_CFG_FIXTURE (0x78 + HV_IP_ASK_CPU)
 #elif HV_INPLACE
 #define HV_CFG_FIXTURE (0xd0 + HV_FAULT_IP)
 #else
