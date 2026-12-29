@@ -216,8 +216,8 @@ enum {
     PtLoops = 2000, PtCalls = 1000, PtEdges = 1000, PtFaults = 200, PtOrders = 200, PtSyscalls = 200,
     PtOlders = 7,    /**< each with a frame in another 2 MiB, where nothing has run: regions 2 to 8 of the fixture */
     PtTurn = 1000,   /**< passes in a turn of HOT and COOL */
-    PtHotMs = 5000,  /**< until the page has to be paused: a window, and the turn in which it ends. No longer, or a machine
-                      *   that has the lock for most of a trap ends the tracking first (ip_track_spent()) */
+    PtHotMs = 4500,  /**< until the page has to be paused: a window, and the turn in which it ends. No longer: with the lock
+                      *   held for nearly all of a trap, the tracking ends itself behind five seconds (ip_track_spent()) */
     PtCoolMs = 13000, /**< three windows, whenever the first one begins */
     PtTicks = 200,   /**< timer interrupts at most: with one always waiting the program would never get on */
     PtCount = 20000  /**< of the timer for the first one. Each has so much more time than the one before: with equal

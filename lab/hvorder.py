@@ -136,7 +136,9 @@ standard input, one in a line, and the session is kept until its end.
                                the tracking. When the traps take more than three quarters of the time over three
                                seconds, on all processors together, the page that takes the most of it is paused:
                                a loop over a site comes to that within about five seconds, and fewer than 300
-                               visits, hits and ways out in a second never do. So is one
+                               visits, hits and ways out in a second never do. Spread evenly, traps can come to
+                               it from about a quarter of the time on, and from less with a site deep in a
+                               function, as long as the hypervisor has not seen what a trap costs. So is one
                                from which the program goes on in the first page of physical memory. `traps`
                                says so and `records` does not; `again SITE` sets its sites again, and until then
                                another `trap` in that page is refused as TRAP PAUSED.

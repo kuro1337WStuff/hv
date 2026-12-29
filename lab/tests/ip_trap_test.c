@@ -320,6 +320,27 @@ static uint64_t calls(const Calls *k, uint64_t time, long *id)
     }
     return 0;
 }
+/** The same, but each of `n` runs on a processor of its own, all at the same time. */
+static uint64_t at_once(const Calls *k, unsigned n, uint64_t time, long *id)
+{
+    uint64_t next[Movers] = {0};
+    unsigned step[Movers] = {0};
+    const uint64_t begin = now;
+    for (*id = 0;;) {
+        unsigned on = 0;
+        for (unsigned i = 1; i < n; ++i) if (next[i] < next[on]) on = i;
+        now = begin + next[on];
+        if (next[on] >= time) return 0;
+        IpTrapCpu *c = &mover[on];
+        const Calls *of = &k[on];
+        const unsigned at = step[on]++ % 3;
+        if (!at) c->page = (uint8_t)(1 + of->page);
+        c->came = !at;
+        const uint64_t rip = at == 2 ? 0x5000 : CODE + (at == 1 && of->before);
+        if ((*id = ip_trap_many(&traps, c, at == 1, rip, now + (uint64_t)of->ahead, Hz)) != 0) return now - begin;
+        next[on] += !at ? of->change + of->before : at == 1 ? of->hit + of->after : of->change + of->own;
+    }
+}
 static void quiet(void)
 {
     anew();
@@ -329,7 +350,7 @@ static void quiet(void)
 }
 static int check_many(void)
 {
-    enum { Slow = 400 * Us, Fast = 4 * Us };
+    enum { Slow = 400 * Us, Fast = 4 * Us, Late = Hz / IpTrapBeats + 10 * Slow };
     /* Loops: on a slow machine and on a fast one, where a hit costs as much as a change of the root and where it costs
      * a thirtieth, on one processor and on four, with TSCs that differ, and with the site behind the first instruction. */
     static const Calls loop[] = {
@@ -348,13 +369,13 @@ static int check_many(void)
     for (unsigned i = 0; i < sizeof loop / sizeof loop[0]; ++i) {
         quiet();
         const uint64_t first = calls(&loop[i], SECONDS(10), &id);
-        CHECK(first >= SECONDS(9) / 4 && first < SECONDS(3) + SECONDS(9) / 4 + 10 * Slow && id == 14);
+        CHECK(first >= SECONDS(9) / 4 && first < SECONDS(3) + SECONDS(9) / 4 + Late && id == 14);
         /* The count is new then, and so it is at the end of a rest. */
         const uint64_t second = calls(&loop[i], SECONDS(10), &id);
-        CHECK(second >= SECONDS(3) - 10 * Slow && second < SECONDS(3) + 10 * Slow && id == 14);
+        CHECK(second >= SECONDS(3) - Late && second < SECONDS(3) + Late && id == 14);
         now += SECONDS(60);
         const uint64_t third = calls(&loop[i], SECONDS(10), &id);
-        CHECK(third >= SECONDS(3) && third < SECONDS(3) + 10 * Slow);
+        CHECK(third >= SECONDS(3) && third < SECONDS(3) + Late);
     }
     for (unsigned i = 0; i < sizeof even / sizeof even[0]; ++i) {
         quiet();
@@ -376,18 +397,43 @@ static int check_many(void)
         (void)calls(&loop[1], 100 * Us, &id);
         if (!id) (void)calls(&other, 10 * Us, &id);
     }
-    CHECK(id == 14 && !traps.page[3].took && !traps.page[5].took);
-    /* One pass that was a hundred times faster does not hide what a way in or out costs from then on. */
+    CHECK(id == 14 && !traps.page[3].took && !traps.page[5].took && !traps.page[3].sum && !traps.page[5].sum);
+    /* One pass that was a hundred times faster does not hide what a way in or out costs from then on, and one that was
+     * held up does not make it more than twice as much. */
     quiet();
-    CHECK(!calls(&loop[1], 3 * Fast, &id) && mover[0].cost[0] == Fast);
-    CHECK(calls(&loop[2], SECONDS(10), &id) && id == 14);
-    /* The TSC jumps back by 5 s, one second into a loop: nothing counts until it is there again, and then the rest of
-     * the window does. */
+    CHECK(!calls(&loop[1], 3 * Fast, &id) && traps.way == Fast);
+    CHECK(calls(&loop[2], SECONDS(10), &id) && id == 14 && traps.way == Slow);
+    quiet();
+    CHECK(!calls(&loop[1], 3 * Fast, &id) && !calls(&loop[0], 3 * Slow, &id) && traps.way == 2 * Fast);
+    /* The TSC jumps back by 5 s, one second into a loop: the window begins anew. */
     quiet();
     CHECK(!calls(&loop[1], SECONDS(1), &id));
     now -= SECONDS(5);
     const uint64_t later = calls(&loop[1], SECONDS(20), &id);
-    CHECK(later >= SECONDS(7) - 10 * Slow && later < SECONDS(7) + 10 * Slow && id == 14);
+    CHECK(later >= SECONDS(3) && later < SECONDS(3) + Late && id == 14);
+    /* A loop on one processor, and on another one a page that is called rarely, with its site 3 ms, 100 us and 20 us deep
+     * in the function. It is the loop that is paused, whatever the difference of their TSCs. */
+    static const uint64_t deep[][2] = {{3000 * Us, 7940 * Us}, {100 * Us, 1000 * Us}, {20 * Us, 300 * Us}, {0, 250 * Us}};
+    static const int64_t apart[] = {0, 100 * Us, -100 * Us, 1000 * Us, -1000 * Us};
+    for (unsigned i = 0; i < 4 * sizeof apart / sizeof apart[0]; ++i) {
+        const Calls two[] = {{3, Fast, Fast, 0, 0, 1, 0, 0}, {5, Fast, Fast, deep[i / 5][1], 0, 1, deep[i / 5][0], apart[i % 5], 86 * Us}};
+        quiet();
+        const uint64_t both = at_once(two, 2, SECONDS(10), &id);
+        CHECK(both >= SECONDS(3) && both < SECONDS(3) + Late && id == 14);
+    }
+    /* The rare one alone, 200 times a second and 1 ms deep, once the cost is known from any processor. */
+    const Calls rare = {5, Fast, Fast, 4000 * Us, 0, 1, 1000 * Us, 0};
+    quiet();
+    CHECK(!calls(&loop[5], 9 * Fast, &id) && !calls(&rare, SECONDS(60), &id));
+    /* Four loops at once count as one: 2.1 s of them pause nothing, and longer ones are paused as one would be. */
+    const Calls four[] = {loop[1], loop[1], loop[1], loop[1]};
+    quiet();
+    for (unsigned n = 0; n < 4; ++n) {
+        CHECK(!at_once(four, 4, SECONDS(21) / 10, &id));
+        now += SECONDS(3);
+    }
+    const uint64_t together = at_once(four, 4, SECONDS(10), &id);
+    CHECK(together >= SECONDS(9) / 4 && together < SECONDS(3) + SECONDS(9) / 4 + Late && id == 14);
     /* 23000 exits in a second that cost 4 us each, evenly: as many as are never too much. */
     const Calls most = {3, Fast, Fast, 3 * (Hz / 23000 - Fast), 0, 1, 0, 0};
     quiet();

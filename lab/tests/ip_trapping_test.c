@@ -533,6 +533,20 @@ static int check_hot(void)
         CHECK(strstr(told, ":PAUSED=40:") && strstr(told, same ? ":WHY=BREAKPOINT REPEATED\r\n" : ":WHY=TRAP HOT\r\n"));
         CHECK(store.traps.page[0].hot && !one.trap.code[0] && !one.trap.hot && !wrong);
     }
+    /* A visit and the hit of its first instruction say what a way in costs. A visit with RF = 1 does not: its instruction
+     * runs, and the next hit there comes behind the program. */
+    for (unsigned rf = 0; rf < 2; ++rf) {
+        OK(visiting());
+        ip_trap_leave(&one.trap);
+        put(&one, 0x570, rf ? 0x10202 : 0x202);
+        CHECK(!enter(&one, 1) && fetch(&one, frame_of(0), LINEAR + 0x10) && !enter(&one, 1));
+        clock_now += 100;
+        ip_trap_behind(&one, 0);
+        CHECK(store.traps.way == (rf ? 0u : 100u) && one.trap.was_hit);
+        clock_now += 10;
+        ip_trap_behind(&one, 0);
+        CHECK(store.traps.least[1] == 10 && store.traps.way == (rf ? 0u : 100u) && !wrong);
+    }
     OK(visiting());
     /* An INIT comes first: nothing changes. */
     leaves = 1;
