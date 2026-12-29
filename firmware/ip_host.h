@@ -127,6 +127,9 @@ static void ip_field(const char *name, uint64_t value);
 #include "ip_track_map.h"
 #if HV_TRAPS
 #include "ip_trap_map.h"
+#if HV_CALLS
+#include "ip_calls.h"
+#endif
 #endif
 #endif
 #if HV_COPIES
@@ -218,6 +221,9 @@ typedef struct {
     IpTrackCpu track;
 #if HV_TRAPS
     IpTrapCpu trap;
+#if HV_CALLS
+    IpCallCpu calls;
+#endif
 #endif
 #endif
     char line[IpLineMost]; /**< goes to the log as a whole, so that no two lines mix */
@@ -288,6 +294,9 @@ typedef struct {
     volatile long track_lines;     /**< of ip_track_line(), with those that were not printed */
 #if HV_TRAPS
     volatile long trap_lines;      /**< of ip_trap_line(), with those that were not printed */
+#if HV_CALLS
+    volatile long calls_lines;     /**< of ip_calls_hot(), the same */
+#endif
 #endif
 #endif
 #if HV_ORDERS /* ip_serial.h; processor 0 only */
@@ -329,14 +338,19 @@ _Static_assert(offsetof(IpHv, block) % 0x1000 == 0, "pages are whole");
 #else
 #define IP_NET_BYTES ((size_t)0)
 #endif
-/** What the tracking needs in the block: its record, with the store of ip_copy.h and the rings of the network
- * port behind it, and nested tables beside those of ip_map_pages(). */
+#if HV_CALLS
+#define IP_CALLS_BYTES ((sizeof(IpCalls) + 0xfff) & ~(size_t)0xfff)
+#else
+#define IP_CALLS_BYTES ((size_t)0)
+#endif
+/** What the tracking needs in the block: its record, with the stores of ip_copy.h and ip_calls.h and the rings of the
+ * network port behind it, and nested tables beside those of ip_map_pages(). */
 #if HV_TRACKS
 #define IP_TRACK_OWN ((sizeof(IpTrack) + 0xfff) & ~(size_t)0xfff)
 #if HV_COPIES
-#define IP_TRACK_BYTES (IP_TRACK_OWN + ((sizeof(IpCopy) + 0xfff) & ~(size_t)0xfff) + IP_NET_BYTES)
+#define IP_TRACK_BYTES (IP_TRACK_OWN + ((sizeof(IpCopy) + 0xfff) & ~(size_t)0xfff) + IP_CALLS_BYTES + IP_NET_BYTES)
 #else
-#define IP_TRACK_BYTES IP_TRACK_OWN
+#define IP_TRACK_BYTES (IP_TRACK_OWN + IP_CALLS_BYTES)
 #endif
 #define IP_TRACK_TABLES ((uint32_t)IpTrackTables)
 #else
@@ -706,6 +720,9 @@ static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }
 #include "ip_processors.h"
 #if HV_TRACKS
 #if HV_TRAPS
+#if HV_CALLS
+#include "ip_calling.h"
+#endif
 #include "ip_trapping.h"
 #endif
 #include "ip_tracking.h"

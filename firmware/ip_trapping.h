@@ -64,6 +64,9 @@ static void ip_trap_place(IpCpu *c, IpTrapPage *page, BOOLEAN *flush)
         page->frame = p->frame;
         p->linear = page->linear; /* it can have run by another address before, and this one can be absent at `again` */
         p->flags &= (uint8_t)~IpTrackAsk;
+#if HV_CALLS
+        ip_calls_sort(p);
+#endif
         ip_trap_right(&hv->map, &hv->view, t, p, 0, flush);
     }
     ip_guest_done(c);
@@ -107,6 +110,9 @@ static void ip_trap_asked(IpCpu *c, IpTrackFrame *p, BOOLEAN *flush)
     if (linear && ip_view_watched(c->vmcb, &c->view)) p->linear = linear; /* ip_trap_place() goes by it */
     ip_trap_found(c, linear, p, flush);
     p->flags &= (uint8_t)~IpTrackAsk;
+#if HV_CALLS
+    ip_calls_sort(p);
+#endif
     ip_trap_right(&hv->map, &hv->view, t, p, !ip_trap_has(&t->traps, p->frame), flush);
 }
 
@@ -187,6 +193,9 @@ static void ip_trap_hot(IpCpu *c, const char *why)
     uint64_t frames[IpTrapCode] = {c->trap.code[0], c->trap.code[1]};
     const long hot = c->trap.hot;
     unsigned n = 0;
+#if HV_CALLS
+    if (hot == IpTrapOfCalls) { ip_calls_hot(c); return; }
+#endif
     c->trap.hot = 0;
     if (!ip_map_take(c, 1)) return;
     if (hv->cpus > 1) ip_map_close(c);

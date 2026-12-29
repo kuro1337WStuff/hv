@@ -205,6 +205,15 @@ enum {
     IpTrackLeft = 8,   /**< the end had no time to compare it: ip_track_leave() */
     IpTrackAsk = 16    /**< it does not run in W before a fetch has said by which address: ip_trap_ask() */
 };
+#if HV_CALLS
+/** Also of `flags`, and in force while there is a second root. Neither: the frame runs in both. */
+enum {
+    IpTrackProgram = 32, /**< it runs in W only */
+    IpTrackLibrary = 64, /**< it runs in the second root only */
+    IpTrackBoth = 128    /**< its content has run below CPL 3, or an instruction reaches into it from the other side: it has
+                          *   neither of the two. The first run behind a write says it anew */
+};
+#endif
 _Static_assert(sizeof(IpTrackFrame) == 104, "the PC knows this layout");
 
 typedef struct {

@@ -59,6 +59,8 @@ typedef enum {
     IpCallsOverOrder,
     IpCallsOverTrack  /**< it ends with the tracking */
 } IpCallsState;
+/** What ip_calls_order() of ip_calling.h is asked for: a library, going on behind a pause, the end. */
+typedef enum { IpCallsName, IpCallsAgain, IpCallsEnd } IpCallsOrder;
 
 typedef struct { uint64_t from, to; } IpCallRange; /**< linear; `to` is behind the last byte */
 /** The PC reads it as it is. */

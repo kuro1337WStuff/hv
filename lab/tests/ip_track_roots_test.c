@@ -35,6 +35,7 @@ static const uint64_t at[] = {
 };
 enum { Frames = sizeof at / sizeof at[0] };
 static uint8_t sited[Frames], asks[Frames], placed[Frames];
+static uint8_t sides[Frames]; /* 0: it runs in both roots, 1: in W only, 2: in the second one only */
 
 typedef struct { uint64_t frame; unsigned rights, shift; } Walk;
 static Walk walk(uint64_t from, uint64_t gpa)
@@ -79,36 +80,38 @@ static int build(int page1g, int two)
     beside = 7;
     return 0;
 }
-/* The tracking begins with a second root. That one starts as a copy of O, with tables of its own on the way to the
- * watched top tables, which the process may write. */
-static int begin(void)
+/* The tracking begins, with W alone: until there is a second root the comparison looks at W twice. */
+static int begin_one(void)
 {
-    IpTrackLeaves leaf;
-    UINT64 from;
     BOOLEAN flush = FALSE;
     memset(sited, 0, sizeof sited);
     memset(asks, 0, sizeof asks);
     memset(placed, 0, sizeof placed);
+    memset(sides, 0, sizeof sides);
     memset(&t.traps, 0, sizeof t.traps);
     ip_track_begin(&t, IpTrackKeepFirst, 1000000, 0);
-    root[0] = view.table[0];
-    root[1] = ip_track_take(&map, &t);
-    memcpy(&tables[(root[1] - Block) / 8], &tables[(map.root - Block) / 8], 0x1000);
-    t.second = root[1];
-    for (unsigned n = 0; n < 2 && top[n]; ++n) CHECK(!ip_track_leaf(&map, &view, &t, top[n], &leaf, &from, &flush));
+    root[0] = root[1] = view.table[0];
     const uint32_t takes = t.takes;
-    flush = FALSE;
     ip_track_deny(&map, &view, &t, &flush);
     CHECK(flush && t.takes == takes + 1);
     return 0;
 }
+static int begin(void)
+{
+    BOOLEAN flush = FALSE;
+    OK(begin_one());
+    CHECK(!ip_track_second(&map, &view, &t, &flush) && t.second && t.second != view.table[0]);
+    root[1] = t.second;
+    return 0;
+}
 
 /* ---- the comparison ---- */
-static int leads(uint64_t gpa, unsigned process, unsigned o)
+static int leads_apart(uint64_t gpa, unsigned first, unsigned second, unsigned o)
 {
     const Walk all = walk(map.root, gpa);
     for (unsigned n = 0; n < 2; ++n) {
         const Walk w = walk(root[n], gpa);
+        const unsigned process = n ? second : first;
         if (w.shift == all.shift && w.shift < 40 && w.frame == all.frame && w.rights == process && all.rights == o) continue;
         printf("%llx in root %u: rights %u and size %u, wanted %u; in O %u and %u, wanted %u\n", (unsigned long long)gpa, n, w.rights,
                w.shift, process, all.rights, all.shift, o);
@@ -116,6 +119,7 @@ static int leads(uint64_t gpa, unsigned process, unsigned o)
     }
     return 1;
 }
+static int leads(uint64_t gpa, unsigned process, unsigned o) { return leads_apart(gpa, process, process, o); }
 /* Reading is 1, writing 2, running 4. */
 static int agree(void)
 {
@@ -133,7 +137,10 @@ static int agree(void)
         case IpTrackOpen: case IpTrackBlind: process = 7; break;
         }
         if (sited[i] || asks[i]) process &= 3;
-        CHECK(leads(at[i], process, o) && walk(root[1], at[i]).shift == 12);
+        /* A side counts only while there are two roots. */
+        const unsigned two = root[0] != root[1];
+        CHECK(leads_apart(at[i], two && sides[i] == 2 ? process & 3 : process, two && sides[i] == 1 ? process & 3 : process, o));
+        CHECK(walk(root[1], at[i]).shift == 12);
     }
     for (unsigned n = 0; n < 2 && top[n]; ++n) CHECK(leads(top[n], 3, 5));
     CHECK(leads(BESIDE, beside & 3, beside));
@@ -170,11 +177,20 @@ static int put(unsigned i, unsigned state)
     placed[i] = 1;
     return 0;
 }
+/* The frame changes its side and keeps its state. */
+static int turn(unsigned i, unsigned side)
+{
+    IpTrackFrame *p = ip_track_find(&t, at[i], 0);
+    CHECK(p);
+    sides[i] = (uint8_t)side;
+    p->flags = (uint8_t)((p->flags & 0x1f) | (side == 1 ? 0x20 : side == 2 ? 0x40 : 0));
+    return put(i, p->state);
+}
 static int site(unsigned i, unsigned on)
 {
     BOOLEAN flush = FALSE;
     const IpTrackFrame *p = ip_track_find(&t, at[i], 0);
-    const unsigned ran = walk(root[0], at[i]).rights & 4;
+    const unsigned ran = (walk(root[0], at[i]).rights | walk(root[1], at[i]).rights) & 4;
     const uint32_t takes = t.takes;
     CHECK(p);
     sited[i] = (uint8_t)on;
@@ -228,8 +244,9 @@ static int check_steps(int page1g, int two)
         OK(others());
         for (unsigned n = 0; n < 3000; ++n) {
             /* first each frame once, so that each round needs the same tables */
-            const unsigned i = n < Frames ? n : draw(Frames), what = n < Frames ? 0 : draw(8), on = draw(2);
-            if (what == 7) OK(change(on ? 7 : 1));
+            const unsigned i = n < Frames ? n : draw(Frames), what = n < Frames ? 0 : draw(9), on = draw(2);
+            if (what == 8) OK(turn(i, draw(3)));
+            else if (what == 7) OK(change(on ? 7 : 1));
             else if (what == 6) OK(ask(i, on));
             else if (what == 5) OK(site(i, on));
             else {
@@ -277,6 +294,58 @@ static int check_apart(int page1g)
     return 0;
 }
 
+/* The second root comes while frames are tracked, in all states and some of them with a site or without an address. With
+ * too few tables there is none, W and O are as before, and what it had is there for the next try. */
+static int check_late(int page1g, int two)
+{
+    BOOLEAN flush = FALSE;
+    const char *why;
+    unsigned few = 0;
+    OK(build(page1g, two));
+    OK(begin_one());
+    for (unsigned i = 0; i < Frames; ++i) OK(put(i, i % 5));
+    for (unsigned i = 0; i < Frames; ++i) OK(turn(i, i % 3));
+    OK(site(2, 1));
+    OK(ask(7, 1));
+    OK(agree());
+    CHECK(!t.free);
+    const UINT32 used = map.pool.used, pages = t.pages;
+    for (map.pool.pages = used; (why = ip_track_second(&map, &view, &t, &flush)) != 0; ++map.pool.pages, ++few) {
+        CHECK(!strcmp(why, "TRACK TABLES OUT") && !t.second && few < 100);
+        OK(agree());
+    }
+    /* No table is lost in all these tries: the last one has used each of them. */
+    CHECK(few && !t.free && map.pool.used == used + few && t.pages == pages + few);
+    map.pool.pages = Pages;
+    root[1] = t.second;
+    CHECK(root[1] && root[1] != root[0]);
+    OK(agree());
+    OK(others());
+    /* It goes on like one that was there from the beginning. */
+    for (unsigned i = 0; i < Frames; ++i) OK(put(i, IpTrackRun));
+    OK(site(2, 0));
+    OK(ask(7, 0));
+    OK(agree());
+    /* Each of the three may be entered with, and behind the end the second one no more. */
+    static uint8_t vmcb[0x1000];
+    const uint64_t all[] = {map.root, root[0], root[1]};
+    for (unsigned ended = 0; ended < 2; ++ended) {
+        for (unsigned n = 0; n < 3; ++n) {
+            ip_vmcb_put64(vmcb, 0x0b0, all[n]);
+            CHECK(!ip_track_known(vmcb, &map, &view, &t) == (n < 2 || !ended));
+        }
+        /* A processor that had the second root gets the one of its side, and may enter with it. */
+        for (int side = 0; side < 4; ++side) {
+            const uint64_t want = !(side & 1) ? all[0] : side == 3 && !ended ? all[2] : all[1];
+            ip_vmcb_put64(vmcb, 0x0b0, all[2]);
+            CHECK(ip_track_load(vmcb, &map, &view, &t, side & 1, side >> 1) == (want != all[2]));
+            CHECK(ip_vmcb64(vmcb, 0x0b0) == want && !ip_track_known(vmcb, &map, &view, &t));
+        }
+        if (!ended) ip_track_end(&map, &view, &t, IpTrackOverOrder, &flush);
+    }
+    return 0;
+}
+
 /* The tables of all roots are counted before one is taken: with one too few nothing changes.
  * @param have tables that an earlier tracking has left. Each of them is for one root only. */
 static int check_room(int page1g, unsigned have)
@@ -314,6 +383,7 @@ int main(void)
     for (int page1g = 0; page1g < 2; ++page1g) {
         if (check_steps(page1g, 0) || check_steps(page1g, 1) || check_apart(page1g)) return 1;
         for (unsigned have = 0; have <= 4; ++have) if (check_room(page1g, have)) return 1;
+        if (check_late(page1g, 0) || check_late(page1g, 1)) return 1;
     }
     puts("ip_track_roots: all checks passed");
     return 0;

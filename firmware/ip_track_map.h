@@ -5,11 +5,9 @@
  * has it yet. What is said of W here holds for each root of the process, and whoever writes an entry of W goes
  * through ip_track_root(): a right that is taken away in one root and stays in another would let a page run unseen.
  *
- * A second root has to begin as a copy of O's root, with tables of its own on the way to the watched top tables:
- * ip_track_leaf(). As a copy of W it would lead to W's own tables, and ip_track_end() would put them into the free
- * list twice. If a tracking is on already, ip_track_deny() is wrong too: in W it takes the right to run from frames
- * whose state says that they have it. Then ip_track_follow() with `begin` is for the new root only, and behind it
- * ip_track_put() for every frame that has a place.
+ * ip_track_second() makes the second root, as a copy of O's. As a copy of W it would lead to W's own tables, and
+ * ip_track_end() would put them into the free list twice. Nor is ip_track_deny() right for it while a tracking is on:
+ * in W it takes the right to run from frames whose state says that they have it.
  *
  * In W nothing may run that has not faulted. NX in an entry of an upper table holds for everything
  * below it (p. 620), so W's own tables (ip_view.h) get it in each entry that leads into a table or a
@@ -49,11 +47,19 @@ typedef UINT64 *IpTrackLeaves[2];
 #define IP_TRACK_EACH_ROOT(n, t) for (unsigned n = 0; n < ((t)->second ? 2u : 1u); ++n)
 #define ip_track_root(view, t, n) ((n) ? (t)->second : (view)->table[0])
 #define ip_track_in(leaves, n) ((leaves)[n])
+/** Is this frame one of the other side, so that it does not run in root n whatever its state says? */
+static inline int ip_track_aside(const IpTrack *t, const IpTrackFrame *p, unsigned n)
+{
+    return t->second && p && (p->flags & (n ? IpTrackProgram : IpTrackLibrary));
+}
+/* The entry for frame p in root n, made of the one that its state allows. */
+#define ip_track_sided(entry, t, p, n) ((entry) | (ip_track_aside(t, p, n) ? STOCK_NPT_NX : 0))
 #else
 #define IpTrackLeaves UINT64 *
 #define IP_TRACK_EACH_ROOT(n, t)
 #define ip_track_root(view, t, n) ((view)->table[0])
 #define ip_track_in(leaves, n) (leaves)
+#define ip_track_sided(entry, t, p, n) entry
 #endif
 
 /** Does W's entry of an upper table lead to a table of W, where O has `o`? */
@@ -93,10 +99,10 @@ static inline void ip_track_roots(const IpMap *map, const IpView *view, const Ip
     if (t->on) ip_track_sync(map, view, t);
     else ip_view_sync(map, view);
 }
-/** Tracking begins, behind an ip_view_sync(): nothing may run in any root of the process. */
+/** Tracking begins, behind an ip_view_sync(): nothing may run in W. There is no second root before ip_track_second(). */
 static inline void ip_track_deny(const IpMap *map, const IpView *view, IpTrack *t, BOOLEAN *flush)
 {
-    IP_TRACK_EACH_ROOT(n, t) { ip_track_follow(map, view, map->root, ip_track_root(view, t, n), 39, 1); }
+    ip_track_follow(map, view, map->root, view->table[0], 39, 1);
 #if HV_TRAPS
     ++t->traps.epoch;
 #endif
@@ -203,8 +209,8 @@ static inline const char *ip_track_put(IpMap *map, const IpView *view, IpTrack *
     ++t->traps.epoch;
 #endif
     IP_TRACK_EACH_ROOT(n, t) {
-        if (stock_npt_edit_narrows(*ip_track_in(leaf, n), from)) taken = TRUE;
-        *(volatile UINT64 *)ip_track_in(leaf, n) = from;
+        if (stock_npt_edit_narrows(*ip_track_in(leaf, n), ip_track_sided(from, t, p, n))) taken = TRUE;
+        *(volatile UINT64 *)ip_track_in(leaf, n) = ip_track_sided(from, t, p, n);
     }
     if (taken) { ++t->takes; *flush = TRUE; }
     return 0;
@@ -241,4 +247,64 @@ static inline void ip_track_end(IpMap *map, const IpView *view, IpTrack *t, IpTr
     ++t->takes;
     *flush = TRUE;
 }
+
+#if HV_CALLS
+/** Give the process a second root while a tracking is on, with the rights that the states of the frames say. Every frame
+ * that has a place has its tables there behind this call, so ip_trap_right() finds them. Frame 0 has no place: its first
+ * fetch there is a fault, and gives it the right in all roots. The caller has the gate closed.
+ * @return NULL; "TRACK TABLES OUT": there is no second root, and all tables that it had are in the free list. */
+static inline const char *ip_track_second(IpMap *map, const IpView *view, IpTrack *t, BOOLEAN *flush)
+{
+    IpTrackLeaves leaf;
+    UINT64 from;
+    const char *why = 0;
+    if (!t->free && (!ip_map_room(map) || t->pages >= IpTrackTables)) return "TRACK TABLES OUT";
+    const UINT64 root = ip_track_take(map, t);
+    __movsq((unsigned long long *)stock_npt_pool_at(&map->pool, root),
+            (const unsigned long long *)stock_npt_pool_at(&map->pool, map->root), 512);
+    t->second = root;
+    /* All tables first, as a refusal must not leave the rights of two sides in W. The process may write its top tables
+     * here too: ip_track_follow() gives the right to these leaves. */
+    for (unsigned n = 0; n < IpViewTops && view->top[n] && !why; ++n)
+        why = ip_track_room(map, view, t, view->top[n]) ? ip_track_leaf(map, view, t, view->top[n], &leaf, &from, flush)
+                                                        : "TRACK TABLES OUT";
+    for (uint64_t i = 0; i < t->seen.frames && !why; ++i) {
+        const UINT64 frame = t->frame[t->used[i]].frame;
+        why = ip_track_room(map, view, t, frame) ? ip_track_leaf(map, view, t, frame, &leaf, &from, flush) : "TRACK TABLES OUT";
+    }
+    if (why) {
+        ip_track_drop(map, view, t, map->root, root, 39); /* no processor has loaded it yet */
+        t->second = 0;
+        return why;
+    }
+    ip_track_follow(map, view, map->root, root, 39, 1);
+    for (uint64_t i = 0; i < t->seen.frames; ++i) {
+        const IpTrackFrame *p = &t->frame[t->used[i]];
+        (void)ip_track_put(map, view, t, p->frame, (IpTrackState)p->state, flush); /* it has its tables */
+    }
+    return 0;
+}
+
+/** Before each entry, behind ip_trap_enter(), for a processor that is not in A: load the root of its side. Behind the end
+ * of a tracking there is no second root, so this also takes a processor out of the one that has ended.
+ * @param in     IpViewCpu.in: 0 is O.
+ * @param second 1: it is on the side of the second root.
+ * @return 1: it is another root, and the caller flushes. */
+static inline int ip_track_load(uint8_t *vmcb, const IpMap *map, const IpView *view, const IpTrack *t, int in, int second)
+{
+    const uint64_t root = !in ? map->root : second && t->second ? t->second : view->table[0];
+    if (ip_vmcb64(vmcb, 0x0b0) == root) return 0;
+    ip_vmcb_put64(vmcb, 0x0b0, root);
+    return 1;
+}
+
+/** The last check before VMRUN for a processor that is not in A, which ip_trap_gate() looks at. The tables of a second
+ * root that has ended are in the free list and can be those of somebody else, so nobody may enter with it.
+ * @return NULL; "TRACK ROOT": the root that is loaded is none of now. */
+static inline const char *ip_track_known(const uint8_t *vmcb, const IpMap *map, const IpView *view, const IpTrack *t)
+{
+    const uint64_t root = ip_vmcb64(vmcb, 0x0b0);
+    return root == map->root || root == view->table[0] || (t->second && root == t->second) ? 0 : "TRACK ROOT";
+}
+#endif
 #endif

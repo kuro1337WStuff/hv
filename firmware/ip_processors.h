@@ -554,6 +554,11 @@ static int ip_enter(IpCpu *c)
 #endif
 #if HV_TRAPS
     ip_trap_enter(c); /* behind whatever has loaded a root, and before the registers of its page */
+#if HV_CALLS
+    /* It comes to the process on the program's side, and so it does to a second root of another tracking. */
+    if (!c->view.in || !hv->track->second || c->track.was != hv->track->number) c->calls.library = 0;
+    if (!c->trap.code[0] && ip_track_load(c->vmcb, &hv->map, &hv->view, hv->track, c->view.in, c->calls.library)) ip_flush(c);
+#endif
 #endif
 #if HV_SITES
     IpListen listens = IpListenNo;
@@ -580,6 +585,9 @@ static int ip_enter(IpCpu *c)
 #endif
 #if HV_TRACKS
     if (!why) why = ip_track_gate(hv->track, &c->track, c->vmcb);
+#if HV_CALLS
+    if (!why && !c->trap.code[0]) why = ip_track_known(c->vmcb, &hv->map, &hv->view, hv->track);
+#endif
 #endif
     if (why) ip_stop(why);
 #if HV_ORDERS

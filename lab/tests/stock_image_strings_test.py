@@ -849,6 +849,8 @@ HOST_CASES = (
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_NET=2 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc1 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_NET=3 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xbf /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_NET=4 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x95 /DEXPECT_RESET=0'),
+    ('ip_outside_run', '/DHV_CALLS=1'),  # no image has it yet: this builds the real ip_enter() with a second root
+    ('ip_trapping', '/DHV_CALLS=1'),  # and this the exits of the call view
 )
 # Defines hv_config.h must refuse to compile, with the start of its #error text.
 INVALID_CASES = (
@@ -1008,6 +1010,7 @@ INVALID_CASES = (
     ('/DHV_INPLACE=1 /DHV_IP_TRAP=1 /DHV_IP_TRACK=1', 'hv_config.h: HV_IP_TRAP is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_TRAP=1 /DHV_IP_COST=1', 'hv_config.h: HV_IP_COST is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_TRAP=1 /DHV_WIRE=0', 'hv_config.h: HV_IP_TRAP needs HV_WIRE = 1'),
+    ('/DHV_INPLACE=1 /DHV_CALLS=1', 'hv_config.h: HV_CALLS needs HV_TRAPS'),
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_IOMMU=6', 'hv_config.h: HV_IP_IOMMU is 0 to 5'),
     ('/DHV_INPLACE=1 /DHV_IP_IOMMU=4', 'hv_config.h: HV_IP_IOMMU for the system on the disk is built with HV_WIRE = 0'),
     ('/DHV_IP_IOMMU=1', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1 and no other variant'),

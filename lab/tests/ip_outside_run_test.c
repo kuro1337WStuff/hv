@@ -158,6 +158,40 @@ static int check(uint32_t cpus)
     return 0;
 }
 
+#if HV_CALLS
+/** Which root does ip_enter() load for a processor on the side of the libraries, and does it flush for another one? The
+ * entry itself is the real one, so a root that its own check does not know would stop here. */
+static int check_roots(void)
+{
+    enum { O = 0x1000, W = 0x2000, Second = 0x3000 };
+    static const struct { uint32_t was, number; uint64_t second; uint8_t in; uint64_t want; } step[] = {
+        {1, 1, Second, 1, Second}, /* it stays on its side */
+        {1, 1, 0, 1, W},           /* the second root has ended */
+        {1, 2, Second, 1, W},      /* this one is of another tracking */
+        {1, 1, Second, 0, O}       /* the process has gone */
+    };
+    for (unsigned i = 0; i < sizeof step / sizeof step[0]; ++i) {
+        machine(1);
+        IpCpu *c = ip_cpu_at(ip_hv, 0);
+        ip_hv->map.root = O;
+        ip_hv->view.table[0] = W;
+        ip_hv->track->number = step[i].number;
+        ip_hv->track->second = step[i].second;
+        c->view.in = step[i].in;
+        c->track.was = step[i].was;
+        c->calls.library = 1;
+        const uint64_t before = step[i].want == Second ? W : Second;
+        ip_vmcb_put64(c->vmcb, 0x0b0, before);
+        c->view.root = before; /* of the last entry: ip_view_gate() */
+        ip_vmcb_put32(c->vmcb, 0x05c, 0);
+        CHECK(!leaves(0, 0x76));
+        CHECK(ip_vmcb64(c->vmcb, 0x0b0) == step[i].want && c->calls.library == (step[i].want == Second));
+        CHECK(ip_vmcb32(c->vmcb, 0x05c)); /* another root under the same ASID */
+    }
+    return 0;
+}
+#endif
+
 int main(void)
 {
     if (setjmp(stopped)) {
@@ -165,6 +199,9 @@ int main(void)
         return 1;
     }
     if (check(1) || check(2)) return 1;
+#if HV_CALLS
+    if (check_roots()) return 1;
+#endif
     puts("ip_outside_run: exits, a wait at the gate and a start are noted as long as they were");
     return 0;
 }

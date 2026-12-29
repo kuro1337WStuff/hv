@@ -231,6 +231,9 @@ static void ip_track_stop(IpCpu *c, IpTrackOver over, BOOLEAN *flush)
     }
 #if HV_TRAPS
     (void)ip_trap_end(&t->traps, &hv->sites, IpTrapOverTrack);
+#if HV_CALLS
+    (void)ip_calls_end(ip_calls_store(hv), IpCallsOverTrack, ip_calls_now(c));
+#endif
 #endif
     ip_track_end(&hv->map, &hv->view, t, over, flush);
 }
@@ -300,7 +303,13 @@ static int ip_track_exit(IpCpu *c, const char **why)
     f.blind = f.kind == IpTrackFetch && (top || !ip_walk_plain(&hv->map, ip_types(c), f.frame));
 #if HV_TRAPS
     const char *pause;
+#if HV_CALLS
+    /* First, as a call into a page with a site is a visit of that page too. */
+    const int moved = ip_calls_fault(c, &f, &flush);
+    if (ip_trap_fault(c, &f, &flush, &pause) || (moved && ip_calls_cost(c, &pause))) {
+#else
     if (ip_trap_fault(c, &f, &flush, &pause)) {
+#endif
         ip_track_give(c, begin, IpTrackOn, flush, 1);
         if (pause) ip_trap_hot(c, pause);
         *why = ip_resume(c);
@@ -336,6 +345,12 @@ static int ip_track_exit(IpCpu *c, const char **why)
             } else if (p->state == IpTrackBlind) p->linear = ip_track_linear(c, f.frame);
 #if HV_TRAPS
             if (!out && f.kind == IpTrackFetch) ip_trap_found(c, ip_track_linear(c, f.frame), p, &flush);
+#if HV_CALLS
+            if (f.kind == IpTrackFetch) {
+                p->flags = (uint8_t)((p->flags & ~IpTrackBoth) | (f.cpl != 3 ? IpTrackBoth : 0));
+                ip_calls_sort(p);
+            }
+#endif
 #endif
             if (!out) out = ip_track_put(&hv->map, &hv->view, t, f.frame, (IpTrackState)p->state, &flush);
             if (step == IpTrackOpens && !out) {

@@ -92,7 +92,8 @@ static inline void ip_trap_right(const IpMap *map, const IpView *view, IpTrack *
         for (unsigned shift = 39; shift > 12; shift -= 9)
             table = stock_npt_pool_at(&map->pool, table[p->frame >> shift & 511] & STOCK_NPT_FRAME);
         volatile UINT64 *leaf = &table[p->frame >> 12 & 511];
-        const UINT64 now = *leaf, entry = runs && ip_track_may(p->state, IpTrackFetch) ? now & ~STOCK_NPT_NX : now | STOCK_NPT_NX;
+        const UINT64 now = *leaf, entry = ip_track_sided(
+            runs && ip_track_may(p->state, IpTrackFetch) ? now & ~STOCK_NPT_NX : now | STOCK_NPT_NX, t, p, n);
         ++t->traps.epoch; /* once for each root is as good as once: it is only asked whether it is another one */
         if (entry != now) {
             *leaf = entry;

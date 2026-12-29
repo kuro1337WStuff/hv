@@ -5,6 +5,8 @@
  * Offsets and bits are written here from AMD APM vol. 2 (24593 Rev. 3.46), not taken from the headers: physical
  * pp. 1241-1250 for the VMCB, 988 for the attributes of CS, 1014 for TLB_CONTROL, 1038 for EXITINFO1, 1264 for the
  * exit code, 517 for RF, 519-520 for EFER, 511 for CR4.PAE.
+ * With /DHV_CALLS=1 all of it again with the call view in the exits, and firmware/ip_calling.h behind it: the side of
+ * each page, calls and returns, an instruction on both sides, a site in a library, the pause, the ends, the refusals.
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_trapping_test.c */
 #include <intrin.h>
 #include <malloc.h>
@@ -23,6 +25,9 @@
 #include "../../firmware/ip_mov_store.h"
 #include "../../firmware/ip_pci_hide.h"
 #include "../../firmware/ip_trap_map.h"
+#if HV_CALLS
+#include "../../firmware/ip_calls.h"
+#endif
 
 #define CHECK(x) do { if (!(x)) { printf("line %d: failed: %s\n", __LINE__, #x); return 1; } } while (0)
 #define OK(x) do { if (x) return 1; } while (0)
@@ -40,6 +45,9 @@ typedef struct {
     IpListen listen;
     IpTrackCpu track;
     IpTrapCpu trap;
+#if HV_CALLS
+    IpCallCpu calls;
+#endif
 } IpCpu;
 typedef struct {
     uint32_t cpus;
@@ -55,8 +63,17 @@ typedef struct {
     IpView view;
     IpTrack *track;
     volatile long track_lines, trap_lines;
+#if HV_CALLS
+    volatile long calls_lines;
+#endif
 } IpHv;
 static IpTrack store;
+#if HV_CALLS
+static IpCalls counts;
+#define IP_NET_BYTES 0
+#define IP_CALLS_BYTES sizeof counts
+#define IP_TRACK_BYTES ((uint64_t)&counts - (uint64_t)&store + IP_CALLS_BYTES) /* no block here: it lies where it lies */
+#endif
 static IpHv board, *ip_hv = &board;
 static IpCpu cpu[2];
 #define one cpu[0]
@@ -131,12 +148,13 @@ static IpWalkStep ip_guest_walk(IpCpu *c, IpWalkStep next, IpWalk *w)
     return next;
 }
 static uint64_t top_words[IpDebugWords]; /* the top of the guest's stack */
+static int no_stack;                     /* it cannot be read */
 static unsigned ip_guest_stack(IpCpu *c, uint64_t word[IpDebugWords])
 {
     (void)c;
     wrong += !held;
     memcpy(word, top_words, sizeof top_words);
-    return IpDebugWords;
+    return no_stack ? 0 : IpDebugWords;
 }
 static unsigned last_site;
 static void ip_hit_record(IpCpu *c, unsigned site, const uint64_t reg[IpDebugRegisters], int guest_first)
@@ -148,6 +166,9 @@ static void ip_hit_record(IpCpu *c, unsigned site, const uint64_t reg[IpDebugReg
     recorded += !full;
 }
 static const char *ip_breakpoint_enter(IpCpu *c) { (void)ip_debug_entry(c->vmcb, &c->debug); return 0; }
+#if HV_CALLS
+#include "../../firmware/ip_calling.h"
+#endif
 #include "../../firmware/ip_trapping.h"
 #include "../../firmware/ip_tracking.h"
 static void ip_map_give(int changed)
@@ -167,10 +188,8 @@ static const char *ip_done(IpCpu *c, uint64_t next) { return ip_exit_done(c->vmc
 static void put(IpCpu *c, unsigned at, uint64_t value) { memcpy(c->vmcb + at, &value, 8); }
 static uint64_t root_of(const IpCpu *c) { uint64_t v; memcpy(&v, c->vmcb + 0x0b0, 8); return v; }
 static uint64_t frame_of(unsigned page) { return Ram + 0x1000 * (uint64_t)(Code + page); }
-/** Does this frame run in W? */
-static int runs(uint64_t gpa)
+static int runs_in(uint64_t root, uint64_t gpa)
 {
-    uint64_t root = board.view.table[0];
     for (unsigned shift = 39;; shift -= 9) {
         const uint64_t e = block[(root - Block) / 8 + (gpa >> shift & 511)];
         if (!(e & 1) || e >> 63) return 0;
@@ -178,6 +197,8 @@ static int runs(uint64_t gpa)
         root = e & UINT64_C(0x000ffffffffff000);
     }
 }
+/** Does this frame run in W? */
+static int runs(uint64_t gpa) { return runs_in(board.view.table[0], gpa); }
 /** The entry of a processor, in the order of ip_enter(). @param in 1: the watched process runs there. */
 static const char *enter(IpCpu *c, int in)
 {
@@ -187,9 +208,16 @@ static const char *enter(IpCpu *c, int in)
         ip_flush(c);
     }
     ip_trap_enter(c);
+#if HV_CALLS
+    if (!c->view.in || !store.second || c->track.was != store.number) c->calls.library = 0;
+    if (!c->trap.code[0] && ip_track_load(c->vmcb, &board.map, &board.view, &store, c->view.in, c->calls.library)) ip_flush(c);
+#endif
     const char *why = ip_track_enter(c, 0);
     if (!why) why = ip_trap_gate(c->vmcb, &c->trap);
     if (!why) why = ip_track_gate(board.track, &c->track, c->vmcb);
+#if HV_CALLS
+    if (!why && !c->trap.code[0]) why = ip_track_known(c->vmcb, &board.map, &board.view, &store);
+#endif
     c->vmcb[0x05c] = 0;
     memset(steps, 0, sizeof steps);
     return why;
@@ -202,11 +230,14 @@ static int fresh(uint32_t cpus)
     uint32_t msr;
     memset(&board, 0, sizeof board);
     memset(&store, 0, sizeof store);
+#if HV_CALLS
+    memset(&counts, 0, sizeof counts);
+#endif
     memset(&kinds, 0, sizeof kinds);
     memset(cpu, 0, sizeof cpu);
     memset(steps, 0, sizeof steps);
     told[0] = 0;
-    held = wrong = leaves = full = 0;
+    held = wrong = leaves = full = no_stack = 0;
     recorded = 0;
     clock_now = 0;
     ip_map_cpu_init(&kinds, 0x2fd3fbff, 0x3028, 0, 0x0007040600070406ull);
@@ -732,10 +763,246 @@ static int check_calls(void)
     return 0;
 }
 
+#if HV_CALLS
+#define LIBRARY (LINEAR + 0x8000) /* two pages */
+#define BACK (LINEAR + 0x123)
+enum { Ahead = 0x1000 }; /* TSC_OFFSET of processor 0 */
+
+static int in_second(uint64_t gpa) { return runs_in(store.second, gpa); }
+static int program_only(unsigned page) { return runs(frame_of(page)) && !in_second(frame_of(page)); }
+static int library_only(unsigned page) { return !runs(frame_of(page)) && in_second(frame_of(page)); }
+static int in_both(unsigned page) { return runs(frame_of(page)) && in_second(frame_of(page)); }
+/** Behind a change of rights: both enter, the second one with the flush that its gate has seen. */
+static int again(void)
+{
+    two.vmcb[0x05c] = 3;
+    return !enter(&one, 1) && !enter(&two, 1);
+}
+/** A write at CPL 3 that the nested tables do not allow. */
+static int writes(IpCpu *c, uint64_t frame, uint64_t rip)
+{
+    const char *why = "not touched";
+    put(c, 0x070, 0x400);
+    put(c, 0x078, UINT64_C(0x100000007));
+    put(c, 0x080, frame);
+    put(c, 0x578, rip);
+    memset(steps, 0, sizeof steps);
+    return ip_track_exit(c, &why) && !why;
+}
+static const IpCallPlace *place(uint64_t function, uint64_t back)
+{
+    const IpCallPlace *p;
+    for (uint64_t which = 0; (p = ip_calls_next(&counts, &which)) != 0; ++which)
+        if (p->function == function && p->back == back) return p;
+    return 0;
+}
+/** Page 0 of the program and page 8, the library's first, have run, and page 2 below CPL 3. Then the view begins. */
+static int viewing(void)
+{
+    OK(fresh(2));
+    CHECK(ip_calls_store(&board) == &counts);
+    OK(begin());
+    CHECK(fetch(&one, frame_of(0), LINEAR) && again() && fetch(&one, frame_of(8), LIBRARY) && again());
+    one.vmcb[0x4cb] = 0;
+    CHECK(fetch(&one, frame_of(2), LINEAR + 0x2000) && again());
+    one.vmcb[0x4cb] = 3;
+    put(&one, 0x050, Ahead);
+    top_words[0] = BACK;
+    CHECK(!ip_calls_order(&one, IpCallsName, LIBRARY, LIBRARY + 0x2000) && !strcmp(steps, "tcGf"));
+    CHECK(store.second && counts.seen.state == IpCallsOn && counts.seen.number == 1 && counts.seen.began == Ahead);
+    CHECK(program_only(0) && library_only(8) && in_both(2));
+    CHECK(again() && root_of(&one) == board.view.table[0] && root_of(&two) == board.view.table[0] && !wrong);
+    told[0] = 0;
+    return 0;
+}
+
+static int check_ways(void)
+{
+    OK(viewing());
+    const uint64_t records = store.seen.records;
+    /* A call: counted, in the other root, and nobody else leaves the guest or flushes. */
+    clock_now = 500;
+    CHECK(fetch(&one, frame_of(8), LIBRARY + 0x10) && !strcmp(steps, "tgf") && counts.seen.calls == 1);
+    const IpCallPlace *p = place(LIBRARY + 0x10, BACK);
+    CHECK(p && p->count == 1 && p->first == 500 + Ahead && p->last == p->first);
+    CHECK(!enter(&one, 1) && root_of(&one) == store.second);
+    CHECK(!enter(&two, 1) && root_of(&two) == board.view.table[0]);
+    CHECK(fetch(&one, frame_of(0), BACK) && !strcmp(steps, "tgf") && counts.seen.returns == 1 && counts.seen.calls == 1);
+    CHECK(!enter(&one, 1) && root_of(&one) == board.view.table[0]);
+    /* As often as the program likes: the tracking sees none of it. */
+    for (unsigned i = 0; i < 3 * IpTrackAgainMost; ++i)
+        CHECK(fetch(&one, frame_of(8), LIBRARY + 0x10) && !enter(&one, 1) && fetch(&one, frame_of(0), BACK) && !enter(&one, 1));
+    CHECK(store.on && !store.seen.stale && store.seen.records == records && p->count == 1 + 3 * IpTrackAgainMost);
+    CHECK(counts.seen.places == 1 && counts.seen.returns == counts.seen.calls && !wrong);
+    /* Below CPL 3 it changes the root, and is neither a call nor a return. */
+    const uint64_t calls = counts.seen.calls;
+    one.vmcb[0x4cb] = 0;
+    CHECK(fetch(&one, frame_of(8), LIBRARY) && !enter(&one, 1) && root_of(&one) == store.second);
+    CHECK(fetch(&one, frame_of(0), LINEAR) && !enter(&one, 1) && root_of(&one) == board.view.table[0]);
+    one.vmcb[0x4cb] = 3;
+    CHECK(counts.seen.calls == calls && counts.seen.returns == calls);
+    /* A first run is the tracking's, and gives the page its side. The next fetch is the way there. */
+    CHECK(fetch(&one, frame_of(9), LIBRARY + 0x1000) && store.seen.records == records + 1 && counts.seen.calls == calls);
+    CHECK(library_only(9) && again() && root_of(&one) == board.view.table[0]);
+    CHECK(fetch(&one, frame_of(9), LIBRARY + 0x1000) && counts.seen.calls == calls + 1 && !enter(&one, 1));
+    CHECK(fetch(&one, frame_of(1), LINEAR + 0x1000) && program_only(1) && again() && root_of(&one) == store.second);
+    /* Another process, and back: on the program's side. */
+    CHECK(!enter(&one, 0) && root_of(&one) == board.map.root && !one.calls.library);
+    CHECK(!enter(&one, 1) && root_of(&one) == board.view.table[0]);
+    /* No stack to read, and then code of 32 bits: CS has a base, and the return address four bytes. */
+    no_stack = 1;
+    CHECK(fetch(&one, frame_of(8), LIBRARY + 0x20) && place(LIBRARY + 0x20, 0) && !enter(&one, 1));
+    no_stack = 0;
+    CHECK(fetch(&one, frame_of(0), LINEAR) && !enter(&one, 1));
+    put(&one, 0x410, 0);
+    put(&one, 0x418, LINEAR);
+    top_words[0] = UINT64_C(0x7777777700000000) | BACK;
+    CHECK(fetch(&one, frame_of(8), 0x8030) && place(LIBRARY + 0x30, BACK) && !enter(&one, 1) && !wrong);
+    return 0;
+}
+
+/** An instruction begins on one side and reaches into a page of the other: that one runs in both, until it is written. */
+static int check_edges(void)
+{
+    OK(viewing());
+    CHECK(fetch(&one, frame_of(7), LINEAR + 0x7000) && program_only(7) && again());
+    CHECK(fetch(&one, frame_of(8), LINEAR + 0x7ffe) && !strcmp(steps, "tcgf") && in_both(8) && program_only(7));
+    CHECK(again() && root_of(&one) == board.view.table[0] && !counts.seen.calls);
+    CHECK(writes(&one, frame_of(8), LINEAR + 0x7010) && !runs(frame_of(8)) && !in_second(frame_of(8)) && again());
+    CHECK(fetch(&one, frame_of(8), LIBRARY) && library_only(8) && again());
+    /* The same from the library. */
+    CHECK(fetch(&one, frame_of(9), LIBRARY + 0x1000) && again() && fetch(&one, frame_of(10), LINEAR + 0xa000) && again());
+    CHECK(program_only(10) && fetch(&one, frame_of(9), LIBRARY + 0x1000) && !enter(&one, 1) && counts.seen.calls == 1);
+    CHECK(fetch(&one, frame_of(10), LIBRARY + 0x1ffe) && in_both(10) && library_only(9) && again());
+    CHECK(root_of(&one) == store.second && counts.seen.calls == 1 && !counts.seen.returns);
+    /* At the last bytes of a page of its own side it is a way like any other. */
+    CHECK(fetch(&one, frame_of(7), LINEAR + 0x7ffe) && program_only(7) && counts.seen.returns == 1 && !enter(&one, 1) && !wrong);
+    return 0;
+}
+
+/** A site in a page of the library. */
+static int check_trapped(void)
+{
+    OK(viewing());
+    CHECK(!order(IpTrapArm, LIBRARY + 0x10, 1) && !runs(frame_of(8)) && !in_second(frame_of(8)) && again());
+    /* One fault is the call and the visit. */
+    CHECK(fetch(&one, frame_of(8), LIBRARY + 0x10) && !strcmp(steps, "tgf") && counts.seen.calls == 1 && one.trap.visits[0] == 1);
+    CHECK(!enter(&one, 1) && root_of(&one) == one.trap.table[0]);
+    /* On in the library, out of A: no return, and the root is the library's. */
+    CHECK(fetch(&one, frame_of(9), LIBRARY + 0x1000) && again() && root_of(&one) == one.trap.table[0]);
+    CHECK(fetch(&one, frame_of(9), LIBRARY + 0x1000) && !one.trap.code[0] && !enter(&one, 1) && root_of(&one) == store.second);
+    /* Into the page from there: a visit, and no call. Out of A to the program: a return. */
+    CHECK(fetch(&one, frame_of(8), LIBRARY + 0x20) && one.trap.visits[0] == 2 && counts.seen.calls == 1 && !counts.seen.returns);
+    CHECK(!enter(&one, 1) && root_of(&one) == one.trap.table[0]);
+    CHECK(fetch(&one, frame_of(0), BACK) && counts.seen.returns == 1 && !enter(&one, 1) && root_of(&one) == board.view.table[0]);
+    /* Without the site it runs on its side only, as before. */
+    CHECK(!order(IpTrapDisarm, 0x40, 0) && library_only(8) && again() && store.on && !store.seen.stale && !wrong);
+    return 0;
+}
+
+/** What the side of a frame goes by: its state, the answer to a question for its address, and a site at another one. */
+static int check_sides(void)
+{
+    OK(viewing());
+    /* Written since: the next fetch is the tracking's and no call. The one behind it is one. */
+    CHECK(writes(&one, frame_of(8), LINEAR + 0x10) && again() && fetch(&one, frame_of(8), LIBRARY) && !counts.seen.calls);
+    CHECK(library_only(8) && again() && fetch(&one, frame_of(8), LIBRARY) && counts.seen.calls == 1 && !enter(&one, 1));
+    CHECK(fetch(&one, frame_of(0), BACK) && !enter(&one, 1));
+    /* The page is absent when it gets a site. Its next fetch says the address, and the one behind it is the call. */
+    ram[3][8] = 0;
+    CHECK(!order(IpTrapArm, LIBRARY + 0x10, 1) && !runs(frame_of(8)) && !in_second(frame_of(8)) && again());
+    ram[3][8] = frame_of(8) | 7;
+    CHECK(fetch(&one, frame_of(8), LIBRARY + 0x10) && !strcmp(steps, "tcgf") && counts.seen.calls == 1 && again());
+    CHECK(fetch(&one, frame_of(8), LIBRARY + 0x10) && counts.seen.calls == 2 && one.trap.visits[0] == 1 && !enter(&one, 1));
+    /* A frame of the program is asked, and runs by an address of the library from then on. */
+    OK(viewing());
+    ram[3][0] = 0;
+    ram[3][9] = frame_of(0) | 7;
+    CHECK(!order(IpTrapArm, LINEAR + 0x10, 1) && !runs(frame_of(0)) && !in_second(frame_of(0)) && again());
+    CHECK(fetch(&one, frame_of(0), LIBRARY + 0x1000) && library_only(0) && again() && !counts.seen.calls);
+    /* A frame of the library is found at an address of the program when that one gets a site. */
+    OK(viewing());
+    CHECK(fetch(&one, frame_of(9), LIBRARY + 0x1000) && library_only(9) && again());
+    ram[3][3] = frame_of(9) | 7;
+    CHECK(!order(IpTrapArm, LINEAR + 0x3010, 1) && !order(IpTrapDisarm, 0x40, 0) && program_only(9) && again() && !wrong);
+    return 0;
+}
+
+static int check_dear(void)
+{
+    IpTrapPage *view = &store.traps.page[IpTrapPages];
+    OK(viewing());
+    clock_now = IpTrapWindow * Hz;
+    view->sum = view->cost = IpTrapWindow * Hz;
+    CHECK(fetch(&one, frame_of(8), LIBRARY + 0x10) && !strcmp(steps, "tgftcg") && !one.trap.hot);
+    CHECK(is(told, "HV:IP:CALLS:PAUSED=1:CPU=0:N=1:CALLS=1:PLACES=1\r\n"));
+    CHECK(counts.seen.state == IpCallsHot && counts.seen.stopped == clock_now + Ahead && in_both(0) && in_both(8) && in_both(2));
+    /* What runs for the first time now runs in both too. */
+    CHECK(again() && fetch(&one, frame_of(9), LIBRARY + 0x1000) && in_both(9) && again() && counts.seen.calls == 1);
+    view->took = view->sum = view->cost = 1;
+    CHECK(!ip_calls_order(&one, IpCallsAgain, 0, 0) && counts.seen.state == IpCallsOn);
+    CHECK(program_only(0) && library_only(8) && library_only(9) && in_both(2) && !view->took && !view->sum && !view->cost);
+    CHECK(again() && is(ip_calls_order(&one, IpCallsAgain, 0, 0), "CALLS NOT PAUSED") && program_only(0));
+    /* An INIT comes first: nothing changes. */
+    leaves = 1;
+    one.trap.hot = IpTrapOfCalls;
+    told[0] = 0;
+    ip_trap_hot(&one, "TRAP HOT");
+    CHECK(counts.seen.state == IpCallsOn && !one.trap.hot && one.sx && !told[0] && program_only(0) && !wrong);
+    return 0;
+}
+
+static int check_over(void)
+{
+    OK(viewing());
+    CHECK(fetch(&one, frame_of(8), LIBRARY + 0x10) && !enter(&one, 1) && root_of(&one) == store.second);
+    CHECK(!ip_calls_order(&one, IpCallsEnd, 0, 0) && counts.seen.state == IpCallsOverOrder && counts.seen.calls == 1);
+    CHECK(in_both(0) && in_both(8) && again() && is(ip_calls_order(&one, IpCallsEnd, 0, 0), "CALLS NONE"));
+    /* The next view counts from 0, and a second library of it does not. */
+    store.traps.page[IpTrapPages].took = 7;
+    CHECK(!ip_calls_order(&one, IpCallsName, LIBRARY, LIBRARY + 0x1000) && counts.seen.number == 2 && !counts.seen.calls);
+    CHECK(library_only(8) && again() && !store.traps.page[IpTrapPages].took);
+    store.traps.page[IpTrapPages].took = 7;
+    CHECK(!ip_calls_order(&one, IpCallsName, LINEAR, LINEAR + 0x1000) && counts.seen.number == 2 && counts.seen.ranges == 2);
+    CHECK(library_only(0) && again() && store.traps.page[IpTrapPages].took == 7);
+    /* The tracking ends while a processor is in the second root: no processor enters with it. */
+    const uint64_t second = store.second;
+    CHECK(root_of(&one) == second && one.calls.library);
+    CHECK(!ip_track_order(&one, 0) && !store.second && counts.seen.state == IpCallsOverTrack);
+    CHECK(again() && root_of(&one) == board.view.table[0] && root_of(&one) != second && !one.calls.library && !wrong);
+    return 0;
+}
+
+static int check_refused(void)
+{
+    OK(fresh(2));
+    CHECK(is(ip_calls_order(&one, IpCallsName, LIBRARY, LIBRARY + 0x1000), "CALLS NO TRACK") && !counts.seen.number);
+    OK(begin());
+    CHECK(fetch(&one, frame_of(0), LINEAR) && again());
+    CHECK(is(ip_calls_order(&one, IpCallsEnd, 0, 0), "CALLS NONE"));
+    CHECK(is(ip_calls_order(&one, IpCallsAgain, 0, 0), "CALLS NOT PAUSED") && !store.second && again());
+    const uint32_t pages = store.pages;
+    store.pages = IpTrackTables;
+    CHECK(!store.free && is(ip_calls_order(&one, IpCallsName, LIBRARY, LIBRARY + 0x1000), "TRACK TABLES OUT"));
+    CHECK(!store.second && !counts.seen.number && runs(frame_of(0)) && again());
+    store.pages = pages;
+    leaves = 1;
+    CHECK(!ip_calls_order(&one, IpCallsName, LIBRARY, LIBRARY + 0x1000) && one.sx && !steps[0] && !store.second);
+    leaves = one.sx = 0;
+    /* The range is judged behind the second root, which stays: every page runs in both. */
+    CHECK(is(ip_calls_order(&one, IpCallsName, LIBRARY + 1, LIBRARY + 0x1000), "CALLS RANGE") && !counts.seen.number);
+    CHECK(store.second && in_both(0) && again() && root_of(&one) == board.view.table[0] && !wrong);
+    return 0;
+}
+#endif
+
 int main(void)
 {
     if (check_visit() || check_older() || check_moved() || check_absent() || check_address() || check_twice() ||
         check_asked() || check_zero() || check_hot() || check_orders() || check_note() || check_silent() || check_calls()) return 1;
+#if HV_CALLS
+    if (check_ways() || check_edges() || check_trapped() || check_sides() || check_dear() || check_over() || check_refused()) return 1;
+#endif
     puts("ip_trapping: all checks passed");
     return 0;
 }
