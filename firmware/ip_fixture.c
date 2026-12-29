@@ -830,6 +830,25 @@ static void find_key(const char *when)
 }
 #endif
 
+#if HV_IP_PACKETS == 1 && HV_IP_LINK
+/** Hand over the first page of SvPlaces pieces of 2 MiB that the last memory map calls free. Nobody else has them:
+ * the fixture's own memory is allocated. Address 0 is left out, a tracking has no place for that frame. */
+static void find_places(void)
+{
+    static uint64_t place[SvPlaces];
+    uint32_t n = 0;
+    for (UINTN i = 0; i + map_stride <= map_bytes; i += map_stride) {
+        const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(map + i);
+        const uint64_t end = d->PhysicalStart + (d->NumberOfPages << 12);
+        if (d->Type != EfiConventionalMemory) continue;
+        for (uint64_t at = (d->PhysicalStart + 0x1fffff) & ~UINT64_C(0x1fffff); at < end && n < SvPlaces; at += 0x200000)
+            if (at) place[n++] = at;
+    }
+    if (n < SvPlaces) stop("SERVED PLACES");
+    ip_fixture_served_places(place);
+}
+#endif
+
 /** On the fixture's own stack and tables, without a firmware. */
 static void alone(void)
 {
@@ -880,6 +899,9 @@ static void alone(void)
 #elif HV_IP_BREAKPOINT
     ip_fixture_breakpoint(&together, apic_send);
 #elif HV_IP_PACKETS == 1
+#if HV_IP_LINK
+    find_places();
+#endif
     ip_fixture_served(&together, apic_send);
 #elif HV_ORDERS
     ip_fixture_serial(&together, apic_send);
