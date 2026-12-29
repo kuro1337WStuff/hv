@@ -385,7 +385,7 @@ static int check_many(void)
     for (unsigned rest = 0; rest < 12; ++rest) {
         quiet();
         for (unsigned n = 0; n < 4; ++n) {
-            CHECK(!calls(&loop[0], SECONDS(22) / 10, &id));
+            CHECK(!calls(&loop[0], SECONDS(22) / 10, &id) && !id); /* a pause at the first exit is at 0 ticks */
             now += SECONDS(3) + SECONDS(rest) / 4;
         }
     }
@@ -424,16 +424,26 @@ static int check_many(void)
     /* The rare one alone, 200 times a second and 1 ms deep, once the cost is known from any processor. */
     const Calls rare = {5, Fast, Fast, 4000 * Us, 0, 1, 1000 * Us, 0};
     quiet();
-    CHECK(!calls(&loop[5], 9 * Fast, &id) && !calls(&rare, SECONDS(60), &id));
+    CHECK(!calls(&loop[5], 9 * Fast, &id) && !calls(&rare, SECONDS(60), &id) && !id);
     /* Four loops at once count as one: 2.1 s of them pause nothing, and longer ones are paused as one would be. */
     const Calls four[] = {loop[1], loop[1], loop[1], loop[1]};
     quiet();
     for (unsigned n = 0; n < 4; ++n) {
-        CHECK(!at_once(four, 4, SECONDS(21) / 10, &id));
+        CHECK(!at_once(four, 4, SECONDS(21) / 10, &id) && !id);
         now += SECONDS(3);
     }
     const uint64_t together = at_once(four, 4, SECONDS(10), &id);
     CHECK(together >= SECONDS(9) / 4 && together < SECONDS(3) + SECONDS(9) / 4 + Late && id == 14);
+    /* The time behind an exit is that of its own page, not of the one that comes next. */
+    quiet();
+    id = 0;
+    for (unsigned n = 0; n < 200000 && !id; ++n) {
+        mover[0].came = 0;
+        mover[0].page = (uint8_t)(n & 1 ? 6 : 4);
+        id = ip_trap_many(&traps, &mover[0], 0, 0, now, Hz);
+        now += n & 1 ? Fast : 7 * Fast;
+    }
+    CHECK(id == 14);
     /* 23000 exits in a second that cost 4 us each, evenly: as many as are never too much. */
     const Calls most = {3, Fast, Fast, 3 * (Hz / 23000 - Fast), 0, 1, 0, 0};
     quiet();
