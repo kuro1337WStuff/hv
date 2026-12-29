@@ -1,0 +1,212 @@
+10:11:36.051 session version=10 window=15 processors=4 hz=4300055991
+10:13:50.182 found hvcalls.exe process=0x21006e000 base=0x7ff6246a0000
+10:13:50.406 watch id=1
+10:13:50.498 track id=1
+10:13:50.498 track: from now on each processor leaves the program at its interrupts, to look for what devices have written. The program can notice that in its own timing
+10:13:50.601 watching on id=1 process=0x21006e000 second=0x0 pages=6 in=0 out=0 outside=0 stray=0 early=0
+10:13:50.601   processor 0 inside=0 in=0 user=0 delivery=0 outside=0 out=0 same=0 stray=0 early=0
+10:13:50.601   processor 1 inside=0 in=0 user=0 delivery=0 outside=0 out=0 same=0 stray=0 early=0
+10:13:50.601   processor 2 inside=0 in=0 user=0 delivery=0 outside=0 out=0 same=0 stray=0 early=0
+10:13:50.601   processor 3 inside=0 in=0 user=0 delivery=0 outside=0 out=0 same=0 stray=0 early=0
+10:13:50.699 calls id=1 libraries=1
+10:13:50.857 calls id=1 libraries=2
+10:13:50.979 calls id=1 libraries=3
+10:13:51.136 calls id=1 libraries=4
+10:13:51.261 calls id=1 libraries=5
+10:13:51.981 calls on id=1 libraries=5 places=22 calls=16555 unplaced=0 returns=16554 began=134.656778 pauses=0 missed=0.000ms
+10:13:52.213 call function=0x7ff8299c6400 back=0x7ff6246c0049 count=4000 first=135.254323 last=135.384098
+10:13:52.237 call function=0x7ff8298ffaa0 back=0x7ff6246b82ec count=1 first=135.385820 last=135.385820
+10:13:52.266 call function=0x7ff8298ffaa0 back=0x7ff6246b1e3a count=1 first=135.384493 last=135.384493
+10:13:52.285 call function=0x7ff82995ee00 back=0x7ff6246c00e0 count=2000 first=135.254571 last=135.384111
+10:13:52.302 call function=0x7ff8298ff230 back=0x7ff6246b8330 count=1 first=135.249753 last=135.249753
+10:13:52.317 call function=0x7ff8281f5660 back=0x7ff6246b868e count=1 first=135.385828 last=135.385828
+10:13:52.339 call function=0x7ff8298ff230 back=0x7ff6246a5930 count=1 first=135.384479 last=135.384479
+10:13:52.354 call function=0x7ff82995ee81 back=0x708613f770 count=5140 first=135.254713 last=135.384125 no CALL in front of the return address
+10:13:52.371 call function=0x7ff8298ffaa0 back=0x7ff6246a572d count=1 first=135.385806 last=135.385806
+10:13:52.383 call function=0x7ff8281f5750 back=0x7ff6246b1a26 count=1 first=135.384504 last=135.384504
+10:13:52.409 call function=0x7ff8298ff230 back=0x7ff6246a5487 count=1 first=135.385799 last=135.385799
+10:13:52.431 call function=0x7ff8298ffaa0 back=0x7ff6246a5471 count=1 first=135.384486 last=135.384486
+10:13:52.431 call function=0x7ff82995eeb4 back=0x708613f770 count=1372 first=135.254727 last=135.384132 no CALL in front of the return address
+10:13:52.443 call function=0x7ff8281f5780 back=0x7ff6246c0073 count=2000 first=135.254410 last=135.384105
+10:13:52.462 call function=0x7ff8298ff230 back=0x7ff6246a578b count=1 first=135.250124 last=135.250124
+10:13:52.479 call function=0x7ff8298ff230 back=0x7ff6246b1e87 count=1 first=135.385791 last=135.385791
+10:13:52.494 call function=0x7ff8281e6290 back=0x7ff6246b1136 count=10 first=135.253529 last=135.253873
+10:13:52.508 call function=0x7ff8281e61d0 back=0x7ff6246b1103 count=10 first=135.253092 last=135.253859
+10:13:52.528 call function=0x7ff8299c6400 back=0x7ff6246c0019 count=2000 first=135.254228 last=135.384085
+10:13:52.547 call function=0x7ff8281e8c70 back=0x7ff6246b111a count=10 first=135.253299 last=135.253866
+10:13:52.547 call function=0x7ff82996d094 back=0x7ff82724b39f count=1 first=135.248702 last=135.248702 the return address lies in a library
+10:13:52.559 call function=0x7ff8298ffaa0 back=0x7ff6246a591d count=1 first=135.384385 last=135.384385
+10:13:52.575 watching on id=1 process=0x21006e000 second=0x0 pages=6 in=3 out=3 outside=0 stray=0 early=0
+10:13:52.575   processor 0 inside=0 in=1 user=0 delivery=0 outside=0 out=1 same=0 stray=0 early=0
+10:13:52.575   processor 1 inside=0 in=0 user=0 delivery=0 outside=0 out=0 same=0 stray=0 early=0
+10:13:52.575   processor 2 inside=0 in=2 user=0 delivery=0 outside=0 out=2 same=0 stray=0 early=0
+10:13:52.575   processor 3 inside=0 in=0 user=0 delivery=0 outside=0 out=0 same=0 stray=0 early=0
+10:14:25.463 calls on id=1 libraries=5 places=26 calls=26874 unplaced=0 returns=25844 began=134.656778 pauses=0 missed=0.000ms
+10:14:25.665 call function=0x7ff8299c6400 back=0x7ff6246c0049 count=6004 first=135.254323 last=168.482544
+10:14:25.712 call function=0x7ff8298ffaa0 back=0x7ff6246b82ec count=2 first=135.385820 last=168.513824
+10:14:25.712 call function=0x7ff82995ee81 back=? count=2566 first=136.625517 last=168.482582 the top of the stack could not be read
+10:14:25.712 call function=0x7ff82996d694 back=0x7ff8271cb4ee count=1007 first=136.625453 last=168.513689 the return address lies in a library
+10:14:25.758 call function=0x7ff8298ffaa0 back=0x7ff6246b1e3a count=2 first=135.384493 last=168.513734
+10:14:25.805 call function=0x7ff82995ee00 back=0x7ff6246c00e0 count=3003 first=135.254571 last=168.482560
+10:14:25.852 call function=0x7ff8298ff230 back=0x7ff6246b8330 count=2 first=135.249753 last=136.588074
+10:14:25.899 call function=0x7ff8281f5660 back=0x7ff6246b868e count=2 first=135.385828 last=168.513831
+10:14:25.947 call function=0x7ff8298ff230 back=0x7ff6246a5930 count=2 first=135.384479 last=168.513719
+10:14:25.992 call function=0x7ff82995ee81 back=0x708613f770 count=5142 first=135.254713 last=136.589535 no CALL in front of the return address
+10:14:26.039 call function=0x7ff8298ffaa0 back=0x7ff6246a572d count=2 first=135.385806 last=168.513816
+10:14:26.087 call function=0x7ff8281f5750 back=0x7ff6246b1a26 count=2 first=135.384504 last=168.513743
+10:14:26.133 call function=0x7ff8298ff230 back=0x7ff6246a5487 count=2 first=135.385799 last=168.513809
+10:14:26.179 call function=0x7ff8298ffaa0 back=0x7ff6246a5471 count=2 first=135.384486 last=168.513727
+10:14:26.179 call function=0x7ff82995eeb4 back=? count=682 first=136.625531 last=168.264144 the top of the stack could not be read
+10:14:26.179 call function=0x7ff82995eeb4 back=0x708613f770 count=1373 first=135.254727 last=136.589569 no CALL in front of the return address
+10:14:26.228 call function=0x7ff8281f5780 back=0x7ff6246c0073 count=3001 first=135.254410 last=168.482552
+10:14:26.275 call function=0x7ff8298ff230 back=0x7ff6246a578b count=2 first=135.250124 last=136.588110
+10:14:26.322 call function=0x7ff8281eb530 back=0x7ff6246c013e count=1003 first=136.589692 last=168.482589
+10:14:26.368 call function=0x7ff8298ff230 back=0x7ff6246b1e87 count=2 first=135.385791 last=168.513802
+10:14:26.414 call function=0x7ff8281e6290 back=0x7ff6246b1136 count=20 first=135.253529 last=136.589192
+10:14:26.462 call function=0x7ff8281e61d0 back=0x7ff6246b1103 count=20 first=135.253092 last=136.589124
+10:14:26.508 call function=0x7ff8299c6400 back=0x7ff6246c0019 count=3007 first=135.254228 last=168.482528
+10:14:26.556 call function=0x7ff8281e8c70 back=0x7ff6246b111a count=20 first=135.253299 last=136.589158
+10:14:26.556 call function=0x7ff82996d094 back=0x7ff82724b39f count=2 first=135.248702 last=136.588030 the return address lies in a library
+10:14:26.602 call function=0x7ff8298ffaa0 back=0x7ff6246a591d count=2 first=135.384385 last=168.513708
+10:14:26.806 watching on id=1 process=0x21006e000 second=0x0 pages=6 in=1133 out=1133 outside=0 stray=0 early=0
+10:14:26.807   processor 0 inside=0 in=110 user=0 delivery=0 outside=0 out=110 same=0 stray=0 early=0
+10:14:26.807   processor 1 inside=0 in=687 user=0 delivery=0 outside=0 out=687 same=0 stray=0 early=0
+10:14:26.807   processor 2 inside=0 in=256 user=0 delivery=0 outside=0 out=256 same=0 stray=0 early=0
+10:14:26.807   processor 3 inside=0 in=80 user=0 delivery=0 outside=0 out=80 same=0 stray=0 early=0
+10:14:31.445 calls PAUSED: counted until 174.452902, and nothing since. id=1 libraries=5 places=27 calls=522791 unplaced=0 returns=521760 began=134.656778 pauses=1 missed=0.000ms
+10:14:31.711 call function=0x7ff8299c6400 back=0x7ff6246c0049 count=6004 first=135.254323 last=168.482544
+10:14:31.760 call function=0x7ff8298ffaa0 back=0x7ff6246b82ec count=2 first=135.385820 last=168.513824
+10:14:31.760 call function=0x7ff82995ee81 back=? count=2566 first=136.625517 last=168.482582 the top of the stack could not be read
+10:14:31.760 call function=0x7ff82996d694 back=0x7ff8271cb4ee count=1007 first=136.625453 last=168.513689 the return address lies in a library
+10:14:31.805 call function=0x7ff8298ffaa0 back=0x7ff6246b1e3a count=2 first=135.384493 last=168.513734
+10:14:31.851 call function=0x7ff82995ee00 back=0x7ff6246c00e0 count=3003 first=135.254571 last=168.482560
+10:14:31.899 call function=0x7ff8298ff230 back=0x7ff6246b8330 count=3 first=135.249753 last=170.833549
+10:14:31.945 call function=0x7ff8281f5660 back=0x7ff6246b868e count=2 first=135.385828 last=168.513831
+10:14:31.994 call function=0x7ff8298ff230 back=0x7ff6246a5930 count=2 first=135.384479 last=168.513719
+10:14:32.041 call function=0x7ff82995ee81 back=0x708613f770 count=5142 first=135.254713 last=136.589535 no CALL in front of the return address
+10:14:32.087 call function=0x7ff8298ffaa0 back=0x7ff6246a572d count=2 first=135.385806 last=168.513816
+10:14:32.134 call function=0x7ff8281f5750 back=0x7ff6246b1a26 count=2 first=135.384504 last=168.513743
+10:14:32.182 call function=0x7ff8298ff230 back=0x7ff6246a5487 count=2 first=135.385799 last=168.513809
+10:14:32.226 call function=0x7ff8298ffaa0 back=0x7ff6246a5471 count=2 first=135.384486 last=168.513727
+10:14:32.226 call function=0x7ff82995eeb4 back=? count=682 first=136.625531 last=168.264144 the top of the stack could not be read
+10:14:32.226 call function=0x7ff82995eeb4 back=0x708613f770 count=1373 first=135.254727 last=136.589569 no CALL in front of the return address
+10:14:32.273 call function=0x7ff8281f5780 back=0x7ff6246c0073 count=3001 first=135.254410 last=168.482552
+10:14:32.321 call function=0x7ff8298ff230 back=0x7ff6246a578b count=3 first=135.250124 last=170.833557
+10:14:32.368 call function=0x7ff8281eb530 back=0x7ff6246c013e count=1003 first=136.589692 last=168.482589
+10:14:32.414 call function=0x7ff8298ff230 back=0x7ff6246b1e87 count=2 first=135.385791 last=168.513802
+10:14:32.463 call function=0x7ff8281e6290 back=0x7ff6246b1136 count=29 first=135.253529 last=170.833759
+10:14:32.509 call function=0x7ff8299c6400 back=0x7ff6246c0171 count=495887 first=170.833768 last=174.452859
+10:14:32.554 call function=0x7ff8281e61d0 back=0x7ff6246b1103 count=29 first=135.253092 last=170.833746
+10:14:32.603 call function=0x7ff8299c6400 back=0x7ff6246c0019 count=3007 first=135.254228 last=168.482528
+10:14:32.649 call function=0x7ff8281e8c70 back=0x7ff6246b111a count=29 first=135.253299 last=170.833753
+10:14:32.649 call function=0x7ff82996d094 back=0x7ff82724b39f count=3 first=135.248702 last=170.833534 the return address lies in a library
+10:14:32.695 call function=0x7ff8298ffaa0 back=0x7ff6246a591d count=2 first=135.384385 last=168.513708
+10:14:32.930 watching on id=1 process=0x21006e000 second=0x0 pages=6 in=1141 out=1141 outside=0 stray=0 early=0
+10:14:32.930   processor 0 inside=0 in=117 user=0 delivery=0 outside=0 out=117 same=0 stray=0 early=0
+10:14:32.930   processor 1 inside=0 in=687 user=0 delivery=0 outside=0 out=687 same=0 stray=0 early=0
+10:14:32.930   processor 2 inside=0 in=257 user=0 delivery=0 outside=0 out=257 same=0 stray=0 early=0
+10:14:32.930   processor 3 inside=0 in=80 user=0 delivery=0 outside=0 out=80 same=0 stray=0 early=0
+10:14:33.992 calls PAUSED: counted until 174.452902, and nothing since. id=1 libraries=5 places=27 calls=522791 unplaced=0 returns=521760 began=134.656778 pauses=1 missed=0.000ms
+10:14:34.227 call function=0x7ff8299c6400 back=0x7ff6246c0049 count=6004 first=135.254323 last=168.482544
+10:14:34.275 call function=0x7ff8298ffaa0 back=0x7ff6246b82ec count=2 first=135.385820 last=168.513824
+10:14:34.275 call function=0x7ff82995ee81 back=? count=2566 first=136.625517 last=168.482582 the top of the stack could not be read
+10:14:34.275 call function=0x7ff82996d694 back=0x7ff8271cb4ee count=1007 first=136.625453 last=168.513689 the return address lies in a library
+10:14:34.320 call function=0x7ff8298ffaa0 back=0x7ff6246b1e3a count=2 first=135.384493 last=168.513734
+10:14:34.367 call function=0x7ff82995ee00 back=0x7ff6246c00e0 count=3003 first=135.254571 last=168.482560
+10:14:34.413 call function=0x7ff8298ff230 back=0x7ff6246b8330 count=3 first=135.249753 last=170.833549
+10:14:34.460 call function=0x7ff8281f5660 back=0x7ff6246b868e count=2 first=135.385828 last=168.513831
+10:14:34.509 call function=0x7ff8298ff230 back=0x7ff6246a5930 count=2 first=135.384479 last=168.513719
+10:14:34.554 call function=0x7ff82995ee81 back=0x708613f770 count=5142 first=135.254713 last=136.589535 no CALL in front of the return address
+10:14:34.602 call function=0x7ff8298ffaa0 back=0x7ff6246a572d count=2 first=135.385806 last=168.513816
+10:14:34.648 call function=0x7ff8281f5750 back=0x7ff6246b1a26 count=2 first=135.384504 last=168.513743
+10:14:34.694 call function=0x7ff8298ff230 back=0x7ff6246a5487 count=2 first=135.385799 last=168.513809
+10:14:34.744 call function=0x7ff8298ffaa0 back=0x7ff6246a5471 count=2 first=135.384486 last=168.513727
+10:14:34.744 call function=0x7ff82995eeb4 back=? count=682 first=136.625531 last=168.264144 the top of the stack could not be read
+10:14:34.744 call function=0x7ff82995eeb4 back=0x708613f770 count=1373 first=135.254727 last=136.589569 no CALL in front of the return address
+10:14:34.789 call function=0x7ff8281f5780 back=0x7ff6246c0073 count=3001 first=135.254410 last=168.482552
+10:14:34.835 call function=0x7ff8298ff230 back=0x7ff6246a578b count=3 first=135.250124 last=170.833557
+10:14:34.884 call function=0x7ff8281eb530 back=0x7ff6246c013e count=1003 first=136.589692 last=168.482589
+10:14:34.932 call function=0x7ff8298ff230 back=0x7ff6246b1e87 count=2 first=135.385791 last=168.513802
+10:14:34.978 call function=0x7ff8281e6290 back=0x7ff6246b1136 count=29 first=135.253529 last=170.833759
+10:14:35.025 call function=0x7ff8299c6400 back=0x7ff6246c0171 count=495887 first=170.833768 last=174.452859
+10:14:35.071 call function=0x7ff8281e61d0 back=0x7ff6246b1103 count=29 first=135.253092 last=170.833746
+10:14:35.119 call function=0x7ff8299c6400 back=0x7ff6246c0019 count=3007 first=135.254228 last=168.482528
+10:14:35.165 call function=0x7ff8281e8c70 back=0x7ff6246b111a count=29 first=135.253299 last=170.833753
+10:14:35.166 call function=0x7ff82996d094 back=0x7ff82724b39f count=3 first=135.248702 last=170.833534 the return address lies in a library
+10:14:35.210 call function=0x7ff8298ffaa0 back=0x7ff6246a591d count=2 first=135.384385 last=168.513708
+10:14:35.445 watching on id=1 process=0x21006e000 second=0x0 pages=6 in=1144 out=1144 outside=0 stray=0 early=0
+10:14:35.445   processor 0 inside=0 in=119 user=0 delivery=0 outside=0 out=119 same=0 stray=0 early=0
+10:14:35.445   processor 1 inside=0 in=687 user=0 delivery=0 outside=0 out=687 same=0 stray=0 early=0
+10:14:35.445   processor 2 inside=0 in=258 user=0 delivery=0 outside=0 out=258 same=0 stray=0 early=0
+10:14:35.445   processor 3 inside=0 in=80 user=0 delivery=0 outside=0 out=80 same=0 stray=0 early=0
+10:14:35.616 calls again id=1 libraries=5
+10:14:36.241 calls on id=1 libraries=5 places=27 calls=539346 unplaced=0 returns=538314 began=134.656778 pauses=1 missed=5091.885ms
+10:14:36.507 call function=0x7ff8299c6400 back=0x7ff6246c0049 count=10004 first=135.254323 last=179.804747
+10:14:36.555 call function=0x7ff8298ffaa0 back=0x7ff6246b82ec count=3 first=135.385820 last=179.804938
+10:14:36.556 call function=0x7ff82995ee81 back=? count=2566 first=136.625517 last=168.482582 the top of the stack could not be read
+10:14:36.556 call function=0x7ff82996d694 back=0x7ff8271cb4ee count=1007 first=136.625453 last=168.513689 the return address lies in a library
+10:14:36.601 call function=0x7ff8298ffaa0 back=0x7ff6246b1e3a count=3 first=135.384493 last=179.804821
+10:14:36.650 call function=0x7ff82995ee00 back=0x7ff6246c00e0 count=5003 first=135.254571 last=179.804760
+10:14:36.695 call function=0x7ff8298ff230 back=0x7ff6246b8330 count=4 first=135.249753 last=179.681520
+10:14:36.743 call function=0x7ff8281f5660 back=0x7ff6246b868e count=3 first=135.385828 last=179.804946
+10:14:36.789 call function=0x7ff8298ff230 back=0x7ff6246a5930 count=3 first=135.384479 last=179.804807
+10:14:36.836 call function=0x7ff82995ee81 back=0x708613f770 count=10282 first=135.254713 last=179.804773 no CALL in front of the return address
+10:14:36.882 call function=0x7ff8298ffaa0 back=0x7ff6246a572d count=3 first=135.385806 last=179.804931
+10:14:36.931 call function=0x7ff8281f5750 back=0x7ff6246b1a26 count=3 first=135.384504 last=179.804829
+10:14:36.976 call function=0x7ff8298ff230 back=0x7ff6246a5487 count=3 first=135.385799 last=179.804924
+10:14:37.024 call function=0x7ff8298ffaa0 back=0x7ff6246a5471 count=3 first=135.384486 last=179.804814
+10:14:37.024 call function=0x7ff82995eeb4 back=? count=682 first=136.625531 last=168.264144 the top of the stack could not be read
+10:14:37.024 call function=0x7ff82995eeb4 back=0x708613f770 count=2745 first=135.254727 last=179.804780 no CALL in front of the return address
+10:14:37.070 call function=0x7ff8281f5780 back=0x7ff6246c0073 count=5001 first=135.254410 last=179.804753
+10:14:37.117 call function=0x7ff8298ff230 back=0x7ff6246a578b count=4 first=135.250124 last=179.681533
+10:14:37.164 call function=0x7ff8281eb530 back=0x7ff6246c013e count=1003 first=136.589692 last=168.482589
+10:14:37.210 call function=0x7ff8298ff230 back=0x7ff6246b1e87 count=3 first=135.385791 last=179.804917
+10:14:37.257 call function=0x7ff8281e6290 back=0x7ff6246b1136 count=39 first=135.253529 last=179.681761
+10:14:37.306 call function=0x7ff8299c6400 back=0x7ff6246c0171 count=495887 first=170.833768 last=174.452859
+10:14:37.352 call function=0x7ff8281e61d0 back=0x7ff6246b1103 count=39 first=135.253092 last=179.681747
+10:14:37.398 call function=0x7ff8299c6400 back=0x7ff6246c0019 count=5007 first=135.254228 last=179.804733
+10:14:37.447 call function=0x7ff8281e8c70 back=0x7ff6246b111a count=39 first=135.253299 last=179.681754
+10:14:37.447 call function=0x7ff82996d094 back=0x7ff82724b39f count=4 first=135.248702 last=179.681496 the return address lies in a library
+10:14:37.481 call function=0x7ff8298ffaa0 back=0x7ff6246a591d count=3 first=135.384385 last=179.804796
+10:14:37.695 watching on id=1 process=0x21006e000 second=0x0 pages=6 in=1147 out=1147 outside=0 stray=0 early=0
+10:14:37.695   processor 0 inside=0 in=120 user=0 delivery=0 outside=0 out=120 same=0 stray=0 early=0
+10:14:37.695   processor 1 inside=0 in=688 user=0 delivery=0 outside=0 out=688 same=0 stray=0 early=0
+10:14:37.695   processor 2 inside=0 in=259 user=0 delivery=0 outside=0 out=259 same=0 stray=0 early=0
+10:14:37.695   processor 3 inside=0 in=80 user=0 delivery=0 outside=0 out=80 same=0 stray=0 early=0
+10:14:37.789 uncalls id=1 libraries=5
+10:14:38.835 calls order: counted until 181.731427, and nothing since. id=1 libraries=5 places=27 calls=539346 unplaced=0 returns=538314 began=134.656778 pauses=1 missed=5091.885ms
+10:14:38.835 call function=0x7ff8299c6400 back=0x7ff6246c0049 count=10004 first=135.254323 last=179.804747 not looked for a CALL in front of the return address: the view is over
+10:14:38.835 call function=0x7ff8298ffaa0 back=0x7ff6246b82ec count=3 first=135.385820 last=179.804938 not looked for a CALL in front of the return address: the view is over
+10:14:38.835 call function=0x7ff82995ee81 back=? count=2566 first=136.625517 last=168.482582 the top of the stack could not be read
+10:14:38.835 call function=0x7ff82996d694 back=0x7ff8271cb4ee count=1007 first=136.625453 last=168.513689 the return address lies in a library
+10:14:38.835 call function=0x7ff8298ffaa0 back=0x7ff6246b1e3a count=3 first=135.384493 last=179.804821 not looked for a CALL in front of the return address: the view is over
+10:14:38.835 call function=0x7ff82995ee00 back=0x7ff6246c00e0 count=5003 first=135.254571 last=179.804760 not looked for a CALL in front of the return address: the view is over
+10:14:38.835 call function=0x7ff8298ff230 back=0x7ff6246b8330 count=4 first=135.249753 last=179.681520 not looked for a CALL in front of the return address: the view is over
+10:14:38.835 call function=0x7ff8281f5660 back=0x7ff6246b868e count=3 first=135.385828 last=179.804946 not looked for a CALL in front of the return address: the view is over
+10:14:38.835 call function=0x7ff8298ff230 back=0x7ff6246a5930 count=3 first=135.384479 last=179.804807 not looked for a CALL in front of the return address: the view is over
+10:14:38.835 call function=0x7ff82995ee81 back=0x708613f770 count=10282 first=135.254713 last=179.804773 not looked for a CALL in front of the return address: the view is over
+10:14:38.835 call function=0x7ff8298ffaa0 back=0x7ff6246a572d count=3 first=135.385806 last=179.804931 not looked for a CALL in front of the return address: the view is over
+10:14:38.835 call function=0x7ff8281f5750 back=0x7ff6246b1a26 count=3 first=135.384504 last=179.804829 not looked for a CALL in front of the return address: the view is over
+10:14:38.835 call function=0x7ff8298ff230 back=0x7ff6246a5487 count=3 first=135.385799 last=179.804924 not looked for a CALL in front of the return address: the view is over
+10:14:38.835 call function=0x7ff8298ffaa0 back=0x7ff6246a5471 count=3 first=135.384486 last=179.804814 not looked for a CALL in front of the return address: the view is over
+10:14:38.835 call function=0x7ff82995eeb4 back=? count=682 first=136.625531 last=168.264144 the top of the stack could not be read
+10:14:38.835 call function=0x7ff82995eeb4 back=0x708613f770 count=2745 first=135.254727 last=179.804780 not looked for a CALL in front of the return address: the view is over
+10:14:38.835 call function=0x7ff8281f5780 back=0x7ff6246c0073 count=5001 first=135.254410 last=179.804753 not looked for a CALL in front of the return address: the view is over
+10:14:38.835 call function=0x7ff8298ff230 back=0x7ff6246a578b count=4 first=135.250124 last=179.681533 not looked for a CALL in front of the return address: the view is over
+10:14:38.835 call function=0x7ff8281eb530 back=0x7ff6246c013e count=1003 first=136.589692 last=168.482589 not looked for a CALL in front of the return address: the view is over
+10:14:38.835 call function=0x7ff8298ff230 back=0x7ff6246b1e87 count=3 first=135.385791 last=179.804917 not looked for a CALL in front of the return address: the view is over
+10:14:38.835 call function=0x7ff8281e6290 back=0x7ff6246b1136 count=39 first=135.253529 last=179.681761 not looked for a CALL in front of the return address: the view is over
+10:14:38.836 call function=0x7ff8299c6400 back=0x7ff6246c0171 count=495887 first=170.833768 last=174.452859 not looked for a CALL in front of the return address: the view is over
+10:14:38.836 call function=0x7ff8281e61d0 back=0x7ff6246b1103 count=39 first=135.253092 last=179.681747 not looked for a CALL in front of the return address: the view is over
+10:14:38.836 call function=0x7ff8299c6400 back=0x7ff6246c0019 count=5007 first=135.254228 last=179.804733 not looked for a CALL in front of the return address: the view is over
+10:14:38.836 call function=0x7ff8281e8c70 back=0x7ff6246b111a count=39 first=135.253299 last=179.681754 not looked for a CALL in front of the return address: the view is over
+10:14:38.836 call function=0x7ff82996d094 back=0x7ff82724b39f count=4 first=135.248702 last=179.681496 the return address lies in a library
+10:14:38.836 call function=0x7ff8298ffaa0 back=0x7ff6246a591d count=3 first=135.384385 last=179.804796 not looked for a CALL in front of the return address: the view is over
+10:14:39.131 watching on id=1 process=0x21006e000 second=0x0 pages=6 in=1149 out=1149 outside=0 stray=0 early=0
+10:14:39.131   processor 0 inside=0 in=121 user=0 delivery=0 outside=0 out=121 same=0 stray=0 early=0
+10:14:39.131   processor 1 inside=0 in=688 user=0 delivery=0 outside=0 out=688 same=0 stray=0 early=0
+10:14:39.131   processor 2 inside=0 in=260 user=0 delivery=0 outside=0 out=260 same=0 stray=0 early=0
+10:14:39.131   processor 3 inside=0 in=80 user=0 delivery=0 outside=0 out=80 same=0 stray=0 early=0
+10:14:39.217 untrack id=1
+10:14:39.292 unwatch id=1
+10:15:39.884 hvorder: the line is gone: [WinError 109] The pipe has been ended.
