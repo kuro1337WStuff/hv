@@ -53,8 +53,8 @@ typedef struct {
 static Made made_cpu[Cpus], made_before[Cpus];
 static unsigned made_now = First, made_silent = Cpus; /* the one that runs; the one that gives no answer */
 static unsigned made_late = Cpus; /* does what it is told, but the firmware has given it up by then */
-/* The firmware's timer: its ticks come, come again when its period is set, or never again. */
-typedef enum { Ticks, Lost, Dead } Timer;
+/* The firmware's timer: its ticks come; one more comes, or none, until its period is set; or never again. */
+typedef enum { Ticks, Once, Lost, Dead } Timer;
 static Timer made_timer, made_loses; /* now; and when the first processor's APIC has been off */
 static int made_resets, made_off, made_quiet = 1; /* a disabled APIC forgets; interrupts are off; nothing may be written */
 static unsigned made_mixed; /* calls between processors in two modes */
@@ -250,7 +250,7 @@ static EFI_STATUS EFIAPI period_set(EFI_TIMER_ARCH_PROTOCOL *t, UINT64 period)
     (void)t;
     CHECK(period == Period && !made_off);
     ++periods;
-    if (made_timer == Lost) made_timer = Ticks;
+    if (made_timer != Dead) made_timer = Ticks;
     return EFI_SUCCESS;
 }
 static int events, event_set, event_now; /* there is one; it waits for a tick; it is signaled */
@@ -300,7 +300,11 @@ static EFI_STATUS EFIAPI stall(UINTN us)
         passed += us;
         if (passed < 10000) return EFI_SUCCESS;
         passed = 0;
-        if (made_timer == Ticks && event_set) { event_set = 0; event_now = 1; }
+        if (made_timer <= Once && event_set) {
+            event_set = 0;
+            event_now = 1;
+            if (made_timer == Once) made_timer = Lost;
+        }
         return EFI_SUCCESS;
     }
     ++stalls;
@@ -649,10 +653,13 @@ static void ways(void)
     CHECK(is(leave(), REFUSAL) && has(STAYS "INTERRUPT WAITS:APIC=2") && all_as_found() && !back());
 
     /* The firmware's timer. A tick is lost while the first one's APIC is off, and the period starts the timer again, */
-    machine(All);
-    made_loses = Lost;
-    CHECK(!leave() && has(":CONTROL=4\nHV:IP:CPUS:X2APIC:TIMER=SET ANEW\n") && !has("STAYS") && periods == 1);
-    CHECK(!back() && !strcmp(said, "HV:IP:CPUS:X2APIC:BACK=4:OF=4\n") && periods == 1 && all_as_found());
+    for (Timer loses = Once; loses < Dead; ++loses) { /* also if one more comes, whose handler does not end */
+        machine(All);
+        made_loses = loses;
+        CHECK(!leave() && has(":CONTROL=4\nHV:IP:CPUS:X2APIC:TIMER=SET ANEW\n") && !has("STAYS") && periods == 1);
+        made_loses = Ticks;
+        CHECK(!back() && !strcmp(said, "HV:IP:CPUS:X2APIC:BACK=4:OF=4\n") && periods == 1 && all_as_found());
+    }
     /* also if only its try has been, */
     machine(All);
     made_loses = Lost;
@@ -675,14 +682,13 @@ static void ways(void)
         CHECK(!back() && !said[0]);
     }
 
-    /* The first one stops on the last way out and stays disabled: from there it calls nobody. */
+    /* The first one stops on the last way out and stays disabled: from there it calls nobody, but it comes back itself. */
     machine(All);
     CHECK(!leave());
     x2_cpu->state = X2Begun;
     made_cpu[First].base &= ~Ae;
-    made_cpu[First].no_enable = 1000;
-    CHECK(is(back(), "X2APIC MODE NOT BACK") && has("BACK=0:OF=4\n") && !made_mixed);
-    for (unsigned i = 0; i < Cpus; ++i) CHECK(i == First || as_found(i, Ae));
+    CHECK(is(back(), "X2APIC MODE NOT BACK") && has("BACK=1:OF=4\n") && !made_mixed);
+    for (unsigned i = 0; i < Cpus; ++i) CHECK(as_found(i, i == First ? Ae | Extd : Ae));
 
     /* A one-shot timer of a processor that has run out stays out; one that runs starts again. */
     for (unsigned runs = 0; runs < 2; ++runs) {
