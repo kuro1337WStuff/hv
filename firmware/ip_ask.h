@@ -41,8 +41,9 @@ enum { AskCpus = 255, AskTypes = 64 };
 static IpAlike ask_first, ask_other;
 static uint32_t ask_have; /* bit i: the first processor read ip_alike_msr[i] without a fault */
 static struct { uint64_t value[AskTypes]; uint32_t msr[AskTypes], count; } ask_types; /* the first one's */
-/** Only the image own-iommu refuses by the mode of the APICs (ask_modes()), and the look program says so. */
-#define ASK_MODES (HV_IP_IOMMU == 4 || HV_IP_LOOK)
+/** Images that take IVRS away and do not start in x2APIC mode: they leave it (ip_x2_leave.h) or refuse. The look program
+ * says what it can know of that. */
+#define ASK_MODES (HV_IP_IOMMU == 4 || HV_IP_IOMMU > 5 || HV_IP_LOOK)
 #if ASK_MODES
 static uint32_t ask_x2; /* how many of the processors that were judged are in x2APIC mode */
 static int ask_all;     /* every processor of the MADT was judged, and none refused */
@@ -205,6 +206,37 @@ static const char *ask_modes(void)
     if (!ask_x2) return 0;
     ASK_FIELD(ASK_HEAD "CPUS:X2APIC=", ask_x2); ASK_END();
     return "X2APIC MODE WITHOUT IVRS";
+}
+static const char ask_try[] = "X2APIC MODE CAN BE TRIED";
+/** ask_modes(), and if the mode stands in the way: could it be left? All that can be known without trying. Whether the
+ * processor allows the change is not among it (ip_x2_leave.h). A line CPUS:X2APIC:STAYS= in front of the refusal says
+ * why not:
+ *   FIRST PROCESSOR  it is in xAPIC mode itself, and the try is made on it
+ *   MADT TYPE 9      an enabled processor has the entry that is made for the x2APIC interrupt model (ACPI 6.6, physical
+ *                    pp. 213, 214). A system that finds xAPIC mode may not take it: that is not known
+ *   APIC PAGE        the firmware's tables do not map the APIC's page to itself, writable
+ *   APIC PAGE TYPE   it would not be uncached: UC in the MTRRs gives UC unless the PAT has WC (APM p. 694, Table 7-11)
+ *   LVT ENTRIES      fewer than the six that are kept; bits 23:16 of the version have the number less one (APM p. 1126)
+ * @param view of this processor. That the others have the same tables is asked there.
+ * @return as ask_modes(), or ask_try, which is neither a yes nor a refusal. */
+static const char *ask_leave(const StockMemoryView *view, uint64_t rsdp, FirmwareMap *map)
+{
+    const char *why = ask_modes(), *stays = 0;
+    if (!why || !ask_all) return why;
+    const uint64_t base = ask_first.msr[IpAlikeApic], page = base & UINT64_C(0x000ffffffffff000);
+    const uint8_t *madt = 0;
+    uint32_t len = 0;
+    if (!(base >> 10 & 1)) stays = "FIRST PROCESSOR";
+    if (!stays) stays = ip_acpi_find(rsdp, acpi_at, map, "APIC", &madt, &len);
+    for (uint32_t off = 44; !stays && off < len; off += madt[off + 1]) /* ip_acpi_processors() has checked the lengths */
+        if (madt[off] == 9 && madt[off + 8] & 1) stays = "MADT TYPE 9";
+    if (!stays && !stock_memory_writable(view, page)) stays = "APIC PAGE";
+    if (!stays && (stock_mtrr_type(view->mtrr, page) & 7 || (view->pat >> 8 * stock_memory_pat_index(view, page) & 7) == StockMtrrWc))
+        stays = "APIC PAGE TYPE";
+    if (!stays && (__readmsr(0x803) >> 16 & 0xff) < 5) stays = "LVT ENTRIES";
+    if (!stays) return ask_try;
+    ASK_TEXT(ASK_HEAD "CPUS:X2APIC:STAYS="); ASK_TEXT(stays); ASK_END();
+    return why;
 }
 #endif
 

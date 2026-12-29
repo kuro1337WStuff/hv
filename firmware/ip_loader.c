@@ -14,6 +14,10 @@
  * allocated. Behind it are left: whether the memory is granted, its type and caching, and the
  * checks of what was built in it, up to IpPrepare().
  *
+ * An image that takes IVRS away also changes the mode of the APICs before that, if it has to, as the last step in front
+ * of the allocations (ip_x2_leave.h). A refusal behind it sets the mode back. If one processor does not come back, the
+ * loader does not return, for no system has been tried on such a machine: X2APIC MODE NOT BACK.
+ *
  * Page numbers are physical pages of UEFI 2.11 where they say so, else of AMD APM vol. 2,
  * 24593 Rev. 3.46.
  *
@@ -27,8 +31,7 @@
  * behind CPU come two lines HV:IP:CPUS, what the other processors answered (ip_ask.h); behind
  * NPT comes HV:IP:HIDE if a device is hidden, and before it HV:IP:TRAPS if the firmware has I/O
  * accesses raise an SMI. A refusal can have a line of its own before its name: HV:IP:CPUS:REFUSED,
- * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:CPUS:X2APIC (own-iommu only), HV:IP:VOLUME, HV:IP:DIFFERS,
- * HV:IP:PACKETS:ADDRESSES (ip_link_ask.h).
+ * HV:IP:CPUS:NOANSWER, HV:IP:CPUS:TSC, HV:IP:VOLUME, HV:IP:DIFFERS, HV:IP:PACKETS:ADDRESSES (ip_link_ask.h).
  * With HV_IP_LINK HV:IP:CONNECT comes behind START, and in front of MEM the lines of ip_shut_ask.h and
  * ip_shut_start.h. Behind CFG HV:IP:LINK:FOR then says what device the image was built for: ID= on a real
  * machine, CLASS= on the bench.
@@ -36,6 +39,9 @@
  * With HV_IP_IOMMU the hypervisor takes the machine's IOMMU: HV:IP:IOMMU:UNITS comes in front of MEM,
  * HV:IP:IOMMU:TABLES and HV:IP:IOMMU:HIDDEN behind NPT (ip_iommu_take.h), and the hypervisor's own lines behind ENTER
  * (ip_iommu_host.h). HV:IP:IOMMU:LISTS comes behind BOOTMGR (ip_ivrs.h), but not in the negative image ivrs-left.
+ * If the firmware has set x2APIC mode, own-iommu and iommu-xapic say HV:IP:CPUS:X2APIC behind UNITS, how many processors
+ * are in it, then HV:IP:CPUS:X2APIC:LEFT, and the two lines HV:IP:CPUS once more. A refusal then has the line
+ * HV:IP:CPUS:X2APIC:BACK in front of it. With X2APIC MODE NOT BACK the first reason is in HV:IP:REFUSED.
  *
  * With HV_IP_COST nothing is started: behind HV:IP:SAME come the lines of ip_cost_run.h
  * and the stop COST DONE, with the answer on the screen as well. So it also runs without a port
@@ -72,6 +78,9 @@
 #define ASK_END() ip_out("\r\n")
 #include "ip_ask.h"
 #include "ip_same.h"
+#if ASK_MODES
+#include "ip_x2_leave.h"
+#endif
 #if HV_IP_PACKETS
 #include "ip_link_ask.h"
 #endif
@@ -510,7 +519,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     why = ip_acpi_processors(table, len, ids, sizeof ids / sizeof ids[0], &census);
     const uint8_t *madt = table;
     const uint32_t madt_len = len, cpus = census.count;
-    const uint64_t apic_base = __readmsr(0x1b);
+    uint64_t apic_base = __readmsr(0x1b);
 
     op_cpuid(0, 1, 0, r1);
     if (!why) why = ip_alike_first(ids, cpus, r1[1] >> 24);
@@ -590,7 +599,12 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     IpAcpiLists lists;
     if (!why) why = ivrs_ask(&ivrs, rsdp, &lists);
 #if ASK_MODES
-    if (!why) why = ask_modes();
+    int tries = 0; /* to leave x2APIC mode */
+    if (!why) {
+        why = ask_leave(&view, rsdp, &memory_map);
+        tries = why == ask_try;
+        if (tries) why = 0;
+    }
 #endif
     if (!why) why = unit_room(&memory, fixed, &unit_wants, &unit_tables, &nested);
     const uint64_t unit_bytes = UNIT_PART(unit_tables); /* between the own tables and the nested ones */
@@ -613,6 +627,19 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #endif
     if (!why) why = ask_state(&live);
     if (!why) why = look_steady();
+#if ASK_MODES
+    /* The first change of the machine, behind every question. What was read of the mode is read again. */
+    if (!why && tries) {
+        why = x2_leave(bs, &memory, ids, cpus);
+        if (!why) why = look_at(&look_before, 1);
+        if (!why) why = probe_begin(&probe);
+        if (!why) {
+            ip_msr_guest_init(&cpu, &guest);
+            probe_end(&probe);
+            apic_base = __readmsr(0x1b);
+        }
+    }
+#endif
 #if HV_IP_SCREEN
     /* The program's first text through the firmware. Nothing says that it leaves the mode of the screen
      * alone (UEFI p. 500), so it comes before the first look and not between the two. */
@@ -905,7 +932,7 @@ static const char *cost(void)
 
 static void screen_stop(const char *name) { screen("\r\nHV:IP:STOP="); screen(name); screen("\r\n"); }
 
-/** A stop before the entry: the hypervisor does not start, and the machine goes on without it.
+/** A stop before the entry: the hypervisor does not start, and the machine goes on without it, unless x2_back() fails.
  * The card's I/O decode goes off again if it was off, behind the last text for the log.
  * With HV_IP_LINK it stays here, with the card on for the log (link_stays()); only the negative
  * refuse-returns goes back, HV_IP_LINK_START 1.
@@ -913,6 +940,13 @@ static void screen_stop(const char *name) { screen("\r\nHV:IP:STOP="); screen(na
  *         BootOrder, and with EFI_SUCCESS it may stop at its menu (UEFI p. 153). */
 static EFI_STATUS refuse(const char *name)
 {
+#if ASK_MODES
+    const char *worse = x2_back(bs);
+    if (worse) {
+        ip_out("HV:IP:REFUSED="); ip_out(name); ip_out("\r\n");
+        name = worse;
+    }
+#endif
     screen_stop(name);
     ip_stop_lines(name);
     ip_log_drain(&ip_log);
@@ -920,6 +954,13 @@ static EFI_STATUS refuse(const char *name)
     if (own_block.pages) bs->FreePages(own_block.at, own_block.pages);
 #if HV_IP_IOMMU
     if (own_shut.pages) bs->FreePages(own_shut.at, own_shut.pages);
+#endif
+#if ASK_MODES
+    if (worse) {
+        screen("The interrupt controller of a processor could not be set back. Windows does not start.\r\n"
+               "Switch the PC off and disconnect the drive.\r\n");
+        for (;;) bs->Stall(1000000);
+    }
 #endif
 #if HV_IP_LINK && HV_IP_LINK_START != 1
     map_drop(bs, &memory_map);
