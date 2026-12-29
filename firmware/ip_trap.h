@@ -178,6 +178,14 @@ static inline unsigned ip_trap_registers(const IpTraps *t)
     }
     return most;
 }
+#if HV_CALLS
+/** The first trap, or a view without one beside it: what an exit costs is measured anew. Traps and the call view measure
+ * it together, so a short time in an earlier view would hide the cost of all exits behind it. */
+static inline void ip_trap_anew(IpTraps *t)
+{
+    if (!ip_trap_registers(t)) t->way = t->least[0] = t->least[1] = 0;
+}
+#endif
 static inline unsigned ip_trap_plain(const IpDebugList *list)
 {
     unsigned n = 0;
@@ -240,8 +248,13 @@ static inline const char *ip_trap_arm(IpTraps *t, IpDebugList *list, uint64_t ad
     page->site[s].made = 0;
     __stosq((unsigned long long *)page->site[s].open, 0, IpTrapOpen);
     page->site[s].cpl = (uint8_t)cpl;
+#if HV_CALLS
+    ip_trap_anew(t); /* in front of the site. `over` does not say what the call view has measured */
+#endif
     page->sites |= (uint8_t)(1u << s);
+#if !HV_CALLS
     if (t->over != IpTrapOn) t->way = t->least[0] = t->least[1] = 0; /* the first one: what a trap costs is measured anew */
+#endif
     t->over = IpTrapOn;
     *which = (unsigned)(page - t->page) * IpTrapEach + s;
     return 0;
@@ -471,12 +484,14 @@ static inline long ip_trap_many(IpTraps *t, IpTrapCpu *c, int hit, uint64_t rip,
     return ip_trap_judge(t, ran, (int64_t)now, (int64_t)hz);
 }
 #if HV_CALLS
-/** The call view (ip_calls.h) begins, or goes on behind a pause: what it has cost before does not count. */
+/** The call view (ip_calls.h) begins, or goes on behind a pause: what it has cost before does not count, and without a
+ * trap beside it what one of its exits costs is measured anew. */
 static inline void ip_trap_calls_begin(IpTraps *t)
 {
     IpTrapPage *view = &t->page[IpTrapPages];
     view->id = IpTrapOfCalls;
     view->took = view->sum = view->cost = 0;
+    ip_trap_anew(t);
 }
 /** An exit of the call view: a way into a library or out of it, which loads another root as a way into a page does.
  * Calls and traps have one budget, so two that are bearable alone can be too much together. Then the one that has cost

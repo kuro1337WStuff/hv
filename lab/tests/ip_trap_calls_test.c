@@ -20,7 +20,7 @@ static uint64_t now;
 
 /* A loop on a processor of its own. */
 typedef struct {
-    int trap;        /* 1: a function with a site at its first instruction; 0: calls of a library */
+    int trap;        /* 1: a function with a site at its first instruction; 2: with one behind it; 0: calls of a library */
     uint64_t change; /* what an exit costs */
     uint64_t own;    /* the program's time behind each round */
 } Loop;
@@ -49,7 +49,7 @@ static uint64_t run(const Loop *loop, unsigned n, uint64_t time, long *id)
         if (loop[on].trap) {
             if (!at) c->page = 1 + 3;
             c->came = !at;
-            *id = ip_trap_many(&traps, c, at == 1, at == 2 ? 0x5000 : CODE, now, Hz);
+            *id = ip_trap_many(&traps, c, at == 1, at == 2 ? 0x5000 : at && loop[on].trap == 2 ? CODE + 0x20 : CODE, now, Hz);
         } else *id = ip_trap_many_calls(&traps, c, now, Hz);
         if (*id) return now - begin;
         next[on] += loop[on].change + (at == steps - 1 ? loop[on].own : 0);
@@ -110,12 +110,40 @@ static int check_way(void)
     CHECK(!ip_trap_many(&traps, &cpu[0], 0, CODE, now, Hz) && cpu[0].entered == CODE);
     CHECK(!ip_trap_many_calls(&traps, &cpu[0], now += 100, Hz) && !cpu[0].entered && !cpu[0].came && traps.page[3].cost == 100);
     CHECK(!ip_trap_many(&traps, &cpu[0], 1, CODE, now += 50, Hz) && !traps.way && traps.page[IpTrapPages].cost == 50 && traps.page[3].cost == 100);
+    CHECK(traps.least[0] == 50 && !traps.least[1]); /* a call loads another root, as a way does and a hit does not */
+    return 0;
+}
+
+/* One exit that took a twelfth of the others hides what they cost. It must not outlive its view, nor reach the first trap. */
+static int check_anew(void)
+{
+    static const Loop busy[] = {{0, Slow, 0}, {2, Slow, 0}};
+    static IpDebugList list;
+    unsigned which;
+    long id;
+    for (unsigned trap = 0; trap < 2; ++trap) {
+        quiet();
+        CHECK(!ip_trap_many_calls(&traps, &cpu[0], now, Hz) && !ip_trap_many_calls(&traps, &cpu[0], now += Slow / 12, Hz));
+        CHECK(traps.least[0] == Slow / 12);
+        now += SECONDS(1000);
+        memset(&list, 0, sizeof list);
+        if (trap) CHECK(!ip_trap_arm(&traps, &list, CODE + 0x20, 3, 1, &which));
+        else ip_trap_calls_begin(&traps);
+        CHECK(!traps.way && !traps.least[0] && !traps.least[1]);
+        const uint64_t after = run(&busy[trap], 1, SECONDS(60), &id);
+        CHECK(after >= SECONDS(3) - Late && after < SECONDS(3) + Late && id == (trap ? Trap : IpTrapOfCalls));
+    }
+    /* Beside a trap it holds: for a view that begins, and for one more site. */
+    traps.way = traps.least[0] = traps.least[1] = 5;
+    ip_trap_calls_begin(&traps);
+    CHECK(traps.way == 5 && traps.least[0] == 5 && traps.least[1] == 5);
+    CHECK(!ip_trap_arm(&traps, &list, CODE + 0x1000, 3, 1, &which) && traps.way == 5 && traps.least[0] == 5 && traps.least[1] == 5);
     return 0;
 }
 
 int main(void)
 {
-    if (check_alone() || check_together() || check_way()) return 1;
+    if (check_alone() || check_together() || check_way() || check_anew()) return 1;
     puts("ip_trap_calls: all checks passed");
     return 0;
 }
