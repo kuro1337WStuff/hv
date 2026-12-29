@@ -54,6 +54,8 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**Page traps, hidden breakpoints without a debug register: [579](trials/579.md) and [614](trials/614.md), on the bench only.** An analyst can set up to 64 breakpoints in a watched process, on 16 pages. The declared trial 579 passed on 1, 2 and 4 processors beneath the test guest, with three negatives. In Windows, where nothing was declared, the hits fitted the calls of 16 functions; ten calls ran without a hit and were counted as such. The page of a loop was paused after 4115 hits, and the program went on. A program that measures time can notice the traps. Orders for page traps in packets have host tests only.
+
 **Windows above the hypervisor's own IOMMU: [606](trials/606.md), on the bench only.** The hypervisor has the machine's IOMMU for itself and Windows does not find it. In xAPIC mode with four processors Windows reached its logon, worked, restarted, started again behind a hard reset and switched the machine off. The declared trial 606 passed, with Windows' update installer locked. [589](trials/589.md), declared before it, has no verdict: in both of its complete runs Windows switched that installer on again, which its rules do not allow. In x2APIC mode the image refuses by name.
 
 **[Trial 598 · The time outside the guest, checked](trials/598.md).** `processors` tells how long the hypervisor had each processor in one piece. The fixtures compare that with a wait of known length, and two images with a planted defect fail that check. On the bench only.

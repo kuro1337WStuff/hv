@@ -1,0 +1,27 @@
+19:44:59.872 hvtraps begin name=watched pid=1060 base=7ff7d8550000 bytes=30000
+19:44:59.872 function=one address=7ff7d8551000 own=1
+19:44:59.872 function=two address=7ff7d8551018 own=1
+19:44:59.872 function=three address=7ff7d8551034 own=1
+19:44:59.872 function=four address=7ff7d855104c own=1
+19:44:59.872 function=RtlUniform address=7ffad7d04b30 own=0
+19:44:59.872 function=RtlNumberOfSetBitsUlongPtr address=7ffad7d15640 own=0
+19:44:59.872 function=RtlTimeToSecondsSince1970 address=7ffad7d0ad90 own=0
+19:44:59.872 function=RtlLengthSid address=7ffad7cfe1d0 own=0
+19:44:59.872 function=RtlIpv4AddressToStringA address=7ffad7d0d8c0 own=0
+19:44:59.872 function=RtlIpv6AddressToStringA address=7ffad7d07700 own=0
+19:44:59.873 function=RtlCrc64 address=7ffad7d86400 own=0
+19:44:59.873 function=MulDiv address=7ffad7b85780 own=0
+19:44:59.873 function=lstrcmpiA address=7ffad7b7ba90 own=0
+19:44:59.873 function=GetSystemDefaultLangID address=7ffad7b81770 own=0
+19:44:59.873 function=GetLogicalDrives address=7ffad7b78550 own=0
+19:44:59.873 function=FileTimeToSystemTime address=7ffad7b857d0 own=0
+19:44:59.873 function=GetTickCount64 address=7ffad7b76310 own=0
+19:44:59.873 hvtraps ready
+19:45:34.052 round=1 rounds=1000 calls=1000 sum=7a086f1050276e70 ms=33256.7
+19:45:34.221 trim=1 code=0
+19:46:06.973 round=2 rounds=1000 calls=1000 sum=232cc3b34cddca12 ms=32642.1
+19:46:09.806 round=3 rounds=50 calls=50 sum=bcfc30c9066fee6b ms=0.3
+19:46:09.934 hot=1 calls=1000000 ms=4.1
+19:46:10.035 hot=2 calls=100 ms=0.0
+19:46:10.163 round=4 rounds=50 calls=50 sum=e3a601d7b552fc60 ms=0.4
+19:46:10.274 hvtraps-v1 result=DONE

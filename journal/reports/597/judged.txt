@@ -1,0 +1,36 @@
+file hv-inplace-serial.iso: sha256 a21c2cf5e7dfbbf795730a7aef78487a6895fd5fa0aceb91ff6e4cae6aaa3b87
+file hvorder.py: sha256 587695cad578aeb85f744f8eec1113ebb170f506cecc366e3c6aa187e1292995
+file hvtraps.exe: sha256 5a19b98835bb12e78cdad9663bb5eda9e0a3271de7f14355020cec05aaec4ce5
+disk mode independent-nonpersistent, lane held True, HOLD set True, 25.7 GB free
+PREFLIGHT good
+19:43:07 start 0 
+19:43:17 plain stop 255
+19:43:32 plain stop 255
+19:43:45 plain stop 128
+19:44:03 plain update 0
+19:44:24 plain version 0
+19:44:38 plain booted 0
+19:45:34 plain load-1 0
+19:46:09 plain load-2 0
+19:46:21 plain events 0
+19:46:37 plain update-end 0
+19:46:48 plain shutdown 0
+19:47:10 SESSION plain: to its end, gaps [], settings back True
+19:47:14 start 0 
+19:47:22 trapped stop 255
+19:47:38 trapped stop 255
+19:47:52 trapped stop 128
+19:48:11 trapped update 0
+19:48:33 trapped version 0
+19:48:46 trapped booted 0
+19:50:01 trapped load-1 0
+19:51:08 trapped load-2 0
+19:57:02 stop 0 
+19:57:09 SESSION trapped: the loop did not end, gaps [], settings back True
+== plain: nothing to name
+   update: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 50}
+   update-end: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 204}
+== trapped: ['the loop did not end', 'update-end: no answer', 'watched: did not say that it is done', "watched: rounds [(1000, '7a086f1050276e70'), (1000, '232cc3b34cddca12'), (50, 'bcfc30c9066fee6b')], loops []"]
+   update: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 52}
+   update-end: {}
+TRAPS NOT AS EXPECTED ['the results of the watched copy are not the same in both sessions']
