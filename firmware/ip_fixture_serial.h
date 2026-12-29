@@ -67,7 +67,7 @@ enum {
     SfAnswerMost = IpSerialFrame + IpSerialBodyMost,
     SfStateBytes = 72,                    /**< of the answer to State */
     SfRecordAt = 16,                      /**< of the answer to Record, before the record */
-    SfRegisterWords = 49, SfCr3 = 23, SfGdtBase = 41 /**< of ip_serial_registers() */
+    SfRegisterWords = 51, SfCr3 = 23, SfGdtBase = 41 /**< of ip_serial_registers() */
 };
 
 /* ---- the program that waits ---- */

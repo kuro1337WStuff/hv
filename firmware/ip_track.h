@@ -84,6 +84,9 @@
 #include <intrin.h>
 #include <stddef.h>
 #include <stdint.h>
+#if HV_TRAPS
+#include "ip_trap.h"
+#endif
 
 /** Starting values, none of them measured. */
 enum {
@@ -180,7 +183,7 @@ typedef struct {
 typedef struct {
     uint64_t frame;     /**< 0: a free place. Frame 0 is never tracked */
     uint64_t rip;       /**< at the last opening */
-    uint64_t linear;    /**< as in the record */
+    uint64_t linear;    /**< as in the record, or a later one: ip_trap_asked(), ip_trap_place() */
     uint64_t longest;   /**< opening, in ticks */
     uint32_t opens, changed; /**< openings; those behind which the page was another one */
     uint32_t lost;      /**< records of it that the store does not have: left out by IpTrackHalf, without a
@@ -188,7 +191,7 @@ typedef struct {
     uint8_t state;      /**< IpTrackState */
     uint8_t cycles;     /**< from Run to Written, without a quiet second */
     uint8_t step;       /**< length of the next opening */
-    uint8_t flags;      /**< IpTrackHashed, IpTrackShut, IpTrackBelow, IpTrackLeft */
+    uint8_t flags;      /**< IpTrackHashed, IpTrackShut, IpTrackBelow, IpTrackLeft, IpTrackAsk */
     uint64_t busy;      /**< TSC of the last change */
     uint8_t hash[32];   /**< of the last content that was looked at */
     uint64_t checked;   /**< in state Run: TSC of the last look that has found this content */
@@ -199,7 +202,8 @@ enum {
     IpTrackHashed = 1, /**< `hash` has a value */
     IpTrackShut = 2,   /**< Written because an opening has ended, not for a write that was seen */
     IpTrackBelow = 4,  /**< `hash` is of a run below CPL 3, which has no record */
-    IpTrackLeft = 8    /**< the end had no time to compare it: ip_track_leave() */
+    IpTrackLeft = 8,   /**< the end had no time to compare it: ip_track_leave() */
+    IpTrackAsk = 16    /**< it does not run in W before a fetch has said by which address: ip_trap_ask() */
 };
 _Static_assert(sizeof(IpTrackFrame) == 104, "the PC knows this layout");
 
@@ -264,6 +268,9 @@ typedef struct {
     uint64_t window, busy, before; /**< ip_track_spent() */
     uint64_t rest;        /**< TSC before which no page is compared in turn: ip_track_rest() */
     uint32_t turn[2];     /**< where to go on in `used`, for pages with a copy and for those without */
+#if HV_TRAPS
+    IpTraps traps;        /**< they end with the tracking: ip_trap_end(), and not by ip_track_begin() */
+#endif
     IpTrackTicks ticks;
     IpTrackSeen seen;
     IpTrackOpening opening[IpTrackOpenings];

@@ -1,0 +1,58 @@
+file hv-inplace-serial.iso: sha256 69e271609fa347b74c1f72be35ce44d0afcc5faaf707d044f6a40bc7cb31eb10
+file hvorder.py: sha256 b144a857f4c5ec3372a3c3308eb2d4bc06ade9f3f735522b568a2fcfecd2c864
+file hvtraps.exe: sha256 e677da9212e9b81d14d6c0b9e6efb1ba3193ebbe22eadfbf2866256e0d3ebd45
+file ../inplace-iommu-windows-6/run_held.py: sha256 c4481558edfdd370edd2897f309b21a388d3b23a2d6fb4e8e15a3372076b7fcd
+file ../inplace-iommu-windows-4/run_quiet.py: sha256 6ad7977d9930776c02c85d07d3a36c96d6d84fda506b87443f1f83b72ace52ef
+disk mode independent-nonpersistent, lane held True, HOLD set True, 19.7 GB free
+PREFLIGHT good
+02:32:09 start 0 
+02:32:16 plain stop 255
+02:32:38 plain stop 0
+02:32:53 plain update 0
+02:33:14 plain version 0
+02:33:27 plain booted 0
+02:34:04 plain load-1 0
+02:34:35 plain load-2 0
+02:35:14 plain events 0
+02:35:28 plain update-end 0
+02:35:45 plain log 0
+02:35:56 plain shutdown 0
+02:36:12 SESSION plain: to its end, gaps [], settings back True
+02:36:14 start 0 
+02:36:22 trapped stop 255
+02:36:42 trapped stop 0
+02:36:57 trapped update 0
+02:37:18 trapped version 0
+02:37:30 trapped booted 0
+02:38:19 trapped load-1 0
+02:39:13 trapped load-2 0
+02:40:17 trapped events 0
+02:40:31 trapped update-end 0
+02:40:49 trapped log 0
+02:40:59 trapped shutdown 0
+02:41:13 SESSION trapped: to its end, gaps [], settings back True
+== plain: nothing to name
+   stop: {'TrustedInstaller.exe': 2, 'TiWorker.exe': 2, 'HvControl.exe': 0}
+   update: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 41, 'locked at': {'TrustedInstaller.exe': 24, 'TiWorker.exe': 24}, 'starts of the installer that failed': ['25']}
+   update-end: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 195, 'locked at': {'TrustedInstaller.exe': 24, 'TiWorker.exe': 24}, 'starts of the installer that failed': ['25']}
+   log: {'events': 10, 'tasks': {'WaaSMedic': 1, 'UpdateOrchestrator': 8, 'WindowsUpdate': 1}}
+== trapped: nothing to name
+   stop: {'TrustedInstaller.exe': 2, 'TiWorker.exe': 2, 'HvControl.exe': 0}
+   update: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 38, 'locked at': {'TrustedInstaller.exe': 22, 'TiWorker.exe': 22}, 'starts of the installer that failed': ['23']}
+   update-end: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 253, 'locked at': {'TrustedInstaller.exe': 20, 'TiWorker.exe': 20}, 'starts of the installer that failed': ['22']}
+   log: {'events': 12, 'tasks': {'WaaSMedic': 1, 'UpdateOrchestrator': 8, 'WindowsUpdate': 1}}
+   missing: [{'three': 1000}, {'three': 2000}, {'three': 2000}]
+   loop: {'hits 10 s behind its begin': 4115, 'paused by then': True, 'paused': True, 'hits until the pause': 4115, 'calls': 1000000, 'passes behind `again`': 100}
+   hits: 35128
+   interrupted: 141
+   silent: 11
+   visits: 98087
+   resumed: 22
+   process: 0x23180d000
+   library: 12
+   pages: 11
+   refused: []
+   tracking: ['tracking on id=1 keeps=first pages=198 open=0 records=159 copies=159 full=0 full_first=0 skipped=0 first=159 again=0 kernel=874 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=1033 spent=2398.220ms compared=1800507 hashed=54639 device=0 gap=3001.054ms gap_hashed=7964.911ms comparing=2325.460ms left=0 gone=0', 'tracking on id=1 keeps=first pages=200 open=0 records=164 copies=164 full=0 full_first=0 skipped=0 first=164 again=0 kernel=880 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=1044 spent=2646.548ms compared=2008473 hashed=60941 device=0 gap=3001.054ms gap_hashed=7964.911ms comparing=2572.122ms left=0 gone=0', 'tracking on id=1 keeps=first pages=200 open=0 records=164 copies=164 full=0 full_first=0 skipped=0 first=164 again=0 kernel=880 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=1044 spent=2651.360ms compared=2012103 hashed=61051 device=0 gap=3001.054ms gap_hashed=9795.967ms comparing=2576.911ms left=0 gone=0']
+   processors: ['processor 0 id=0 state=guest exits=288832 out=4.461ms out_exit=60 held=1.556ms held_exit=60', 'processor 1 id=1 state=guest exits=120496 out=3.246ms out_exit=400 held=1.584ms held_exit=400', 'processor 2 id=2 state=guest exits=31780 out=2.192ms out_exit=400 held=1.412ms held_exit=400', 'processor 3 id=3 state=guest exits=18221 out=2.927ms out_exit=400 held=1.447ms held_exit=400', 'processor 0 id=0 state=guest exits=293662 out=0.630ms out_exit=60 held=0.630ms held_exit=60', 'processor 1 id=1 state=guest exits=120510 out=0.076ms out_exit=61 held=0.003ms held_exit=61', 'processor 2 id=2 state=guest exits=31792 out=0.064ms out_exit=61 held=0.004ms held_exit=61', 'processor 3 id=3 state=guest exits=36403 out=2.507ms out_exit=400 held=1.305ms held_exit=400', 'processor 0 id=0 state=guest exits=293912 out=0.466ms out_exit=60 held=0.466ms held_exit=60', 'processor 1 id=1 state=guest exits=120510 out=none held=none', 'processor 2 id=2 state=guest exits=31792 out=none held=none', 'processor 3 id=3 state=guest exits=36403 out=none held=none']
+   records: 45
+TRAPS nothing to name 
