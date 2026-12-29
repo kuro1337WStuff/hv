@@ -842,8 +842,8 @@ HOST_CASES = (
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_IOMMU=3 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x8f /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_IOMMU=4 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x97 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_IOMMU=5 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x98 /DEXPECT_RESET=0'),
-    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_IOMMU=6 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x99 /DEXPECT_RESET=0'),
-    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_IOMMU=7 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x9a /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_IOMMU=6 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x7e /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_IOMMU=7 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x7f /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_NET=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc0 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_NET=2 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc1 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_NET=3 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xbf /DEXPECT_RESET=0'),
@@ -1693,8 +1693,9 @@ class Rules(unittest.TestCase):
             '(0xcb + HV_IP_VIEW)': range(1, 5),       # 5 has a line of its own
             '(0xb8 + HV_IP_TRACK)': range(1, 5),      # 5 has a line of its own
             '(0xb5 + HV_IP_COPY)': upto('HV_IP_COPY'),
-            '(0x8c + HV_IP_IOMMU)': range(1, 4),      # from 4 on in the branch above it
-            '(0x93 + HV_IP_IOMMU)': upto('HV_IP_IOMMU', 4),
+            '(0x8c + HV_IP_IOMMU)': range(1, 4),      # from 4 on in the two branches above it
+            '(0x93 + HV_IP_IOMMU)': range(4, 6),
+            '(0x78 + HV_IP_IOMMU)': upto('HV_IP_IOMMU', 6),
             '(0xbf + HV_IP_NET)': range(1, 3),        # 3 and 4 have a line of their own
             '(0xd0 + HV_FAULT_IP)': range(17),        # from 17 on the branch below it
             '(0xea + HV_FAULT_IP)': range(17, 19),    # 19 has two lines of its own

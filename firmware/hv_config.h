@@ -1058,7 +1058,7 @@ enum {
  * guest is the cable, 83h to 85h and 9Dh the negatives (HV_IP_PACKETS 1 to 6); 87h the one for real use, with its port
  * closed, 88h the same beneath its fixture (HV_IP_PACKETS 1 with HV_IP_LINK 1 and 2);
  * 8Dh the one with an IOMMU of its own beneath its fixture, 8Eh and 8Fh the negatives (HV_IP_IOMMU 1 to 3), 97h the one
- * for the system on the disk, 98h its negative (HV_IP_IOMMU 4 and 5), 99h 8Dh with the way out of x2APIC mode, 9Ah its
+ * for the system on the disk, 98h its negative (HV_IP_IOMMU 4 and 5), 7Eh 8Dh with the way out of x2APIC mode, 7Fh its
  * negative (HV_IP_IOMMU 6 and 7). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
@@ -1155,6 +1155,8 @@ enum {
 #define HV_CFG_FIXTURE 0xbf
 #elif HV_IP_NET
 #define HV_CFG_FIXTURE (0xbf + HV_IP_NET)
+#elif HV_IP_IOMMU > 5
+#define HV_CFG_FIXTURE (0x78 + HV_IP_IOMMU)
 #elif HV_IP_IOMMU > 3
 #define HV_CFG_FIXTURE (0x93 + HV_IP_IOMMU)
 #elif HV_IP_IOMMU
