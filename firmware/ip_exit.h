@@ -74,9 +74,9 @@ typedef enum {
     IpSvmSkinit /**< the caller prints a line, then #UD: it would run on this machine */
 } IpSvmAnswer;
 
-/** The answer for a guest that sees SVM switched off by its firmware. "STGI can be used
- * when either EFER.SVME is 1 or CPUID SKINIT is set" (p. 984), and the same where CPUID
- * shows SVM-Lock (p. 1073); so can SKINIT. The other five are #UD then.
+/** The answer for a guest that sees SVM switched off by its firmware. SKINIT and STGI can
+ * be used if EFER.SVME is 1 or CPUID shows SKINIT, and are #UD otherwise (p. 984); with
+ * SVM-Lock they run with EFER.SVME = 0 too (p. 1073). The other five are #UD (p. 984).
  * @param code     EXITCODE (pp. 1263-1264). VMMCALL (81h) is not answered here.
  * @param unlocked CPUID Fn8000_0001_ECX[12] SKINIT or Fn8000_000A_EDX[2] SVML. */
 static inline IpSvmAnswer ip_exit_svm(uint64_t code, int unlocked)

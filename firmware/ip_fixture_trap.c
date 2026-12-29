@@ -91,8 +91,8 @@ void pt_fault(PtFault *f)
     if (me->next) *entry_of(PtWatched, pt_place(PtOlder)) = me->next | 7;
 }
 
-/** Run a page of a process at CPL 3 until `left` is used up. Each CR3 here empties the TLB of these pages: CR4.PGE
- * is 0, and none of them is global. */
+/** Run a page of a process at CPL 3 until `left` is used up. Each CR3 here empties the TLB of these pages, as no
+ * entry for them is global (pp. 620, 622): all are made with bits 11:0 = 7. */
 static void enter(PtCpu *me, unsigned process, unsigned page, uint64_t left)
 {
     uint64_t frame[5];
