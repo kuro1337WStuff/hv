@@ -472,7 +472,7 @@ class HvOrderTest(unittest.TestCase):
             'call function=0x7002 back=0x401300 count=3 first=1.000000 last=2.000000 no CALL in front of the return address',
             'call function=0x7003 back=0x401002 count=4 first=1.000000 last=2.000000 '
             'the memory in front of the return address could not be read',
-            'call function=0x7004 back=? count=5 first=1.000000 last=2.000000 the top of the stack could not be read',
+            'call function=0x7004 back=? count=5 first=1.000000 last=2.000000 the top of the stack could not be read, or is 0',
             'call function=0x7005 back=0x401105 count=6 first=1.000000 last=2.000000',
             'call function=0x7006 back=0x401005 count=7 first=1.000000 last=2.000000',
             'call function=0x7007 back=0x7ffabc count=8 first=1.000000 last=2.000000 the return address lies in a library'])

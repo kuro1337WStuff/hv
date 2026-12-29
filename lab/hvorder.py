@@ -1305,7 +1305,7 @@ class Analyst:
     def called(self):
         """The counts, each with what lies in front of its return address now. Behind the end of the view another process can be watched,
         and the answer does not say whose the counts are: then nobody looks."""
-        at, view, process, marks = 0, None, None, {0: ' the top of the stack could not be read'}
+        at, view, process, marks = 0, None, None, {0: ' the top of the stack could not be read, or is 0'}
         while True:
             body = self.s.ask(CALLED, at)
             at, *seen = words(body[:FORMS[CALLED][0]])
