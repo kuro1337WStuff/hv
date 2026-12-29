@@ -1,0 +1,513 @@
+21:47:54.652 session version=8 window=15 processors=4 hz=4300060102
+21:47:55.085 processor 0 id=0 state=guest exits=3854 out=1.542ms out_exit=7c held=0.224ms held_exit=60
+21:47:55.085 processor 1 id=1 state=foreign exits=0 out=none held=none
+21:47:55.085 processor 2 id=2 state=foreign exits=0 out=none held=none
+21:47:55.085 processor 3 id=3 state=foreign exits=0 out=none held=none
+21:47:56.459 processor 0 id=0 state=guest exits=28491 out=1.878ms out_exit=400 held=0.477ms held_exit=7c
+21:47:56.459 processor 1 id=1 state=guest exits=1093 out=1.633ms out_exit=7c held=0.247ms held_exit=7c
+21:47:56.459 processor 2 id=2 state=guest exits=1079 out=1.074ms out_exit=7c held=0.191ms held_exit=7c
+21:47:56.459 processor 3 id=3 state=guest exits=1066 out=2.173ms out_exit=7c held=0.199ms held_exit=7c
+21:47:57.742 processor 0 id=0 state=guest exits=40615 out=0.577ms out_exit=60 held=0.577ms held_exit=60
+21:47:57.742 processor 1 id=1 state=guest exits=1095 out=0.002ms out_exit=7c held=0.002ms held_exit=7c
+21:47:57.742 processor 2 id=2 state=guest exits=1081 out=0.002ms out_exit=7c held=0.002ms held_exit=7c
+21:47:57.742 processor 3 id=3 state=guest exits=1068 out=0.002ms out_exit=7c held=0.002ms held_exit=7c
+21:47:59.089 processor 0 id=0 state=guest exits=46969 out=0.315ms out_exit=60 held=0.315ms held_exit=60
+21:47:59.089 processor 1 id=1 state=guest exits=1095 out=none held=none
+21:47:59.089 processor 2 id=2 state=guest exits=1081 out=none held=none
+21:47:59.089 processor 3 id=3 state=guest exits=1068 out=none held=none
+21:48:00.438 processor 0 id=0 state=guest exits=50627 out=0.324ms out_exit=60 held=0.324ms held_exit=60
+21:48:00.438 processor 1 id=1 state=guest exits=1095 out=none held=none
+21:48:00.438 processor 2 id=2 state=guest exits=1081 out=none held=none
+21:48:00.438 processor 3 id=3 state=guest exits=1068 out=none held=none
+21:48:01.771 processor 0 id=0 state=guest exits=51375 out=0.429ms out_exit=60 held=0.429ms held_exit=60
+21:48:01.771 processor 1 id=1 state=guest exits=1095 out=none held=none
+21:48:01.772 processor 2 id=2 state=guest exits=1081 out=none held=none
+21:48:01.772 processor 3 id=3 state=guest exits=1068 out=none held=none
+21:48:03.266 processor 0 id=0 state=guest exits=51983 out=0.322ms out_exit=60 held=0.322ms held_exit=60
+21:48:03.266 processor 1 id=1 state=guest exits=1095 out=none held=none
+21:48:03.266 processor 2 id=2 state=guest exits=1081 out=none held=none
+21:48:03.266 processor 3 id=3 state=guest exits=1068 out=none held=none
+21:48:04.441 processor 0 id=0 state=guest exits=52785 out=0.318ms out_exit=60 held=0.318ms held_exit=60
+21:48:04.441 processor 1 id=1 state=guest exits=1095 out=none held=none
+21:48:04.441 processor 2 id=2 state=guest exits=1081 out=none held=none
+21:48:04.441 processor 3 id=3 state=guest exits=1068 out=none held=none
+21:48:05.791 processor 0 id=0 state=guest exits=58638 out=0.724ms out_exit=60 held=0.724ms held_exit=60
+21:48:05.791 processor 1 id=1 state=guest exits=1096 out=0.002ms out_exit=7c held=0.002ms held_exit=7c
+21:48:05.791 processor 2 id=2 state=guest exits=1152 out=0.274ms out_exit=7b held=0.003ms held_exit=7b
+21:48:05.791 processor 3 id=3 state=guest exits=1102 out=0.011ms out_exit=7b held=0.011ms held_exit=7b
+21:48:07.141 processor 0 id=0 state=guest exits=66447 out=0.398ms out_exit=60 held=0.398ms held_exit=60
+21:48:07.141 processor 1 id=1 state=guest exits=1098 out=0.009ms out_exit=7b held=0.009ms held_exit=7b
+21:48:07.141 processor 2 id=2 state=guest exits=1171 out=0.002ms out_exit=7b held=0.002ms held_exit=7b
+21:48:07.141 processor 3 id=3 state=guest exits=1104 out=0.002ms out_exit=7b held=0.002ms held_exit=7b
+21:48:08.493 processor 0 id=0 state=guest exits=74593 out=0.402ms out_exit=60 held=0.402ms held_exit=60
+21:48:08.493 processor 1 id=1 state=guest exits=1113 out=0.003ms out_exit=7b held=0.003ms held_exit=7b
+21:48:08.493 processor 2 id=2 state=guest exits=1173 out=0.002ms out_exit=7b held=0.002ms held_exit=7b
+21:48:08.493 processor 3 id=3 state=guest exits=1112 out=0.003ms out_exit=7b held=0.003ms held_exit=7b
+21:48:09.787 processor 0 id=0 state=guest exits=81481 out=0.500ms out_exit=64 held=0.500ms held_exit=64
+21:48:09.787 processor 1 id=1 state=guest exits=1121 out=0.003ms out_exit=7b held=0.003ms held_exit=7b
+21:48:09.787 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:09.787 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:11.138 processor 0 id=0 state=guest exits=88891 out=0.497ms out_exit=60 held=0.497ms held_exit=60
+21:48:11.138 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:11.138 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:11.138 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:12.555 processor 0 id=0 state=guest exits=96189 out=0.642ms out_exit=60 held=0.642ms held_exit=60
+21:48:12.555 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:12.555 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:12.555 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:13.901 processor 0 id=0 state=guest exits=101707 out=0.379ms out_exit=60 held=0.379ms held_exit=60
+21:48:13.901 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:13.901 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:13.901 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:15.254 processor 0 id=0 state=guest exits=109775 out=1.362ms out_exit=60 held=1.362ms held_exit=60
+21:48:15.254 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:15.254 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:15.254 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:16.603 processor 0 id=0 state=guest exits=114669 out=4.179ms out_exit=60 held=4.179ms held_exit=60
+21:48:16.604 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:16.604 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:16.604 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:17.993 processor 0 id=0 state=guest exits=117771 out=0.599ms out_exit=60 held=0.599ms held_exit=60
+21:48:17.993 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:17.993 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:17.993 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:19.306 processor 0 id=0 state=guest exits=120729 out=0.723ms out_exit=64 held=0.723ms held_exit=64
+21:48:19.306 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:19.306 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:19.306 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:20.595 processor 0 id=0 state=guest exits=125154 out=0.314ms out_exit=60 held=0.314ms held_exit=60
+21:48:20.595 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:20.595 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:20.595 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:22.057 processor 0 id=0 state=guest exits=130301 out=0.318ms out_exit=64 held=0.318ms held_exit=64
+21:48:22.057 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:22.057 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:22.057 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:23.433 processor 0 id=0 state=guest exits=133799 out=0.850ms out_exit=64 held=0.850ms held_exit=64
+21:48:23.433 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:23.433 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:23.433 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:25.342 processor 0 id=0 state=guest exits=138403 out=0.587ms out_exit=60 held=0.587ms held_exit=60
+21:48:25.342 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:25.342 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:25.342 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:26.725 processor 0 id=0 state=guest exits=139289 out=0.519ms out_exit=64 held=0.519ms held_exit=64
+21:48:26.725 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:26.725 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:26.725 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:28.113 processor 0 id=0 state=guest exits=140559 out=0.611ms out_exit=60 held=0.611ms held_exit=60
+21:48:28.113 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:28.113 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:28.113 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:29.506 processor 0 id=0 state=guest exits=141419 out=0.505ms out_exit=60 held=0.505ms held_exit=60
+21:48:29.506 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:29.506 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:29.506 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:30.867 processor 0 id=0 state=guest exits=142581 out=0.342ms out_exit=60 held=0.342ms held_exit=60
+21:48:30.867 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:30.867 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:30.867 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:32.231 processor 0 id=0 state=guest exits=149075 out=0.532ms out_exit=60 held=0.532ms held_exit=60
+21:48:32.231 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:32.231 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:32.231 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:33.617 processor 0 id=0 state=guest exits=152573 out=0.326ms out_exit=60 held=0.326ms held_exit=60
+21:48:33.617 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:33.617 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:33.617 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:34.963 processor 0 id=0 state=guest exits=153683 out=0.320ms out_exit=60 held=0.320ms held_exit=60
+21:48:34.963 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:34.963 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:34.963 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:36.852 processor 0 id=0 state=guest exits=155535 out=0.538ms out_exit=64 held=0.538ms held_exit=64
+21:48:36.852 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:36.852 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:36.852 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:38.194 processor 0 id=0 state=guest exits=156511 out=0.898ms out_exit=64 held=0.898ms held_exit=64
+21:48:38.194 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:38.194 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:38.194 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:39.538 processor 0 id=0 state=guest exits=157631 out=0.592ms out_exit=60 held=0.592ms held_exit=60
+21:48:39.538 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:39.538 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:39.538 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:40.774 processor 0 id=0 state=guest exits=158411 out=0.620ms out_exit=60 held=0.620ms held_exit=60
+21:48:40.774 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:40.774 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:40.774 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:42.225 processor 0 id=0 state=guest exits=159073 out=0.314ms out_exit=60 held=0.314ms held_exit=60
+21:48:42.225 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:42.225 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:42.225 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:43.480 processor 0 id=0 state=guest exits=159731 out=0.314ms out_exit=60 held=0.314ms held_exit=60
+21:48:43.480 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:43.480 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:43.480 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:44.944 processor 0 id=0 state=guest exits=160287 out=0.313ms out_exit=60 held=0.313ms held_exit=60
+21:48:44.944 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:44.944 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:44.944 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:46.272 processor 0 id=0 state=guest exits=160497 out=0.319ms out_exit=60 held=0.319ms held_exit=60
+21:48:46.272 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:46.272 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:46.272 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:49.178 processor 0 id=0 state=guest exits=162711 out=0.475ms out_exit=64 held=0.475ms held_exit=64
+21:48:49.178 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:49.178 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:49.178 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:50.538 processor 0 id=0 state=guest exits=163251 out=0.323ms out_exit=60 held=0.323ms held_exit=60
+21:48:50.538 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:50.538 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:50.538 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:51.897 processor 0 id=0 state=guest exits=163801 out=0.317ms out_exit=60 held=0.317ms held_exit=60
+21:48:51.897 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:51.897 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:51.897 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:53.256 processor 0 id=0 state=guest exits=164335 out=0.342ms out_exit=64 held=0.342ms held_exit=64
+21:48:53.257 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:53.257 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:53.257 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:54.553 processor 0 id=0 state=guest exits=164927 out=0.313ms out_exit=60 held=0.313ms held_exit=60
+21:48:54.554 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:54.554 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:54.554 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:55.912 processor 0 id=0 state=guest exits=165465 out=0.365ms out_exit=60 held=0.365ms held_exit=60
+21:48:55.912 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:55.913 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:55.913 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:57.209 processor 0 id=0 state=guest exits=165915 out=0.325ms out_exit=60 held=0.325ms held_exit=60
+21:48:57.209 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:57.209 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:57.209 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:58.568 processor 0 id=0 state=guest exits=166373 out=0.326ms out_exit=60 held=0.326ms held_exit=60
+21:48:58.569 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:58.569 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:58.569 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:48:59.865 processor 0 id=0 state=guest exits=166793 out=0.357ms out_exit=64 held=0.357ms held_exit=64
+21:48:59.865 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:48:59.865 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:48:59.865 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:01.303 processor 0 id=0 state=guest exits=167393 out=0.315ms out_exit=60 held=0.315ms held_exit=60
+21:49:01.303 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:01.303 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:01.303 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:02.584 processor 0 id=0 state=guest exits=167867 out=0.315ms out_exit=60 held=0.315ms held_exit=60
+21:49:02.584 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:02.584 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:02.584 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:03.915 processor 0 id=0 state=guest exits=168295 out=0.343ms out_exit=60 held=0.343ms held_exit=60
+21:49:03.915 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:03.915 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:03.915 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:05.267 processor 0 id=0 state=guest exits=171305 out=0.325ms out_exit=60 held=0.325ms held_exit=60
+21:49:05.267 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:05.267 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:05.267 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:06.630 processor 0 id=0 state=guest exits=172701 out=0.320ms out_exit=60 held=0.320ms held_exit=60
+21:49:06.630 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:06.630 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:06.630 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:07.961 processor 0 id=0 state=guest exits=173239 out=0.547ms out_exit=64 held=0.547ms held_exit=64
+21:49:07.961 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:07.961 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:07.961 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:09.395 processor 0 id=0 state=guest exits=173891 out=0.315ms out_exit=64 held=0.315ms held_exit=64
+21:49:09.395 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:09.395 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:09.395 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:10.754 processor 0 id=0 state=guest exits=174511 out=0.326ms out_exit=64 held=0.326ms held_exit=64
+21:49:10.754 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:10.754 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:10.754 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:12.052 processor 0 id=0 state=guest exits=175039 out=0.429ms out_exit=60 held=0.429ms held_exit=60
+21:49:12.052 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:12.052 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:12.052 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:13.411 processor 0 id=0 state=guest exits=175557 out=0.616ms out_exit=60 held=0.616ms held_exit=60
+21:49:13.411 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:13.411 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:13.411 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:14.708 processor 0 id=0 state=guest exits=175995 out=0.609ms out_exit=60 held=0.609ms held_exit=60
+21:49:14.708 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:14.708 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:14.708 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:16.082 processor 0 id=0 state=guest exits=176717 out=0.316ms out_exit=60 held=0.316ms held_exit=60
+21:49:16.082 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:16.082 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:16.082 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:17.336 processor 0 id=0 state=guest exits=177169 out=0.423ms out_exit=60 held=0.423ms held_exit=60
+21:49:17.336 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:17.336 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:17.336 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:18.755 processor 0 id=0 state=guest exits=177665 out=0.393ms out_exit=60 held=0.393ms held_exit=60
+21:49:18.755 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:18.755 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:18.755 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:20.130 processor 0 id=0 state=guest exits=178117 out=0.325ms out_exit=60 held=0.325ms held_exit=60
+21:49:20.130 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:20.130 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:20.130 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:21.472 processor 0 id=0 state=guest exits=179103 out=0.361ms out_exit=64 held=0.360ms held_exit=64
+21:49:21.472 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:21.472 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:21.472 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:22.894 processor 0 id=0 state=guest exits=179553 out=0.321ms out_exit=60 held=0.321ms held_exit=60
+21:49:22.894 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:22.894 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:22.894 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:24.287 processor 0 id=0 state=guest exits=180017 out=0.332ms out_exit=60 held=0.332ms held_exit=60
+21:49:24.287 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:24.287 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:24.287 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:25.831 processor 0 id=0 state=guest exits=181937 out=0.534ms out_exit=60 held=0.534ms held_exit=60
+21:49:25.831 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:25.831 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:25.831 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:27.551 processor 0 id=0 state=guest exits=182523 out=0.325ms out_exit=60 held=0.325ms held_exit=60
+21:49:27.551 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:27.551 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:27.551 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:28.847 processor 0 id=0 state=guest exits=182901 out=0.323ms out_exit=60 held=0.323ms held_exit=60
+21:49:28.847 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:28.847 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:28.847 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:30.144 processor 0 id=0 state=guest exits=183383 out=0.314ms out_exit=60 held=0.314ms held_exit=60
+21:49:30.144 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:30.144 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:30.145 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:31.502 processor 0 id=0 state=guest exits=183843 out=0.311ms out_exit=60 held=0.311ms held_exit=60
+21:49:31.502 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:31.502 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:31.502 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:32.864 processor 0 id=0 state=guest exits=184341 out=0.318ms out_exit=60 held=0.318ms held_exit=60
+21:49:32.864 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:32.864 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:32.864 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:34.221 processor 0 id=0 state=guest exits=184749 out=0.325ms out_exit=60 held=0.325ms held_exit=60
+21:49:34.221 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:34.221 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:34.221 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:35.582 processor 0 id=0 state=guest exits=185171 out=0.349ms out_exit=60 held=0.349ms held_exit=60
+21:49:35.582 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:35.582 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:35.582 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:36.895 processor 0 id=0 state=guest exits=185571 out=0.616ms out_exit=60 held=0.616ms held_exit=60
+21:49:36.895 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:36.895 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:36.895 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:38.253 processor 0 id=0 state=guest exits=185985 out=0.318ms out_exit=60 held=0.318ms held_exit=60
+21:49:38.253 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:38.253 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:38.253 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:39.537 processor 0 id=0 state=guest exits=186403 out=0.359ms out_exit=60 held=0.359ms held_exit=60
+21:49:39.537 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:39.537 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:39.537 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:40.894 processor 0 id=0 state=guest exits=186973 out=0.467ms out_exit=64 held=0.467ms held_exit=64
+21:49:40.894 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:40.894 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:40.894 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:42.253 processor 0 id=0 state=guest exits=187417 out=0.342ms out_exit=60 held=0.342ms held_exit=60
+21:49:42.253 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:42.253 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:42.253 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:43.540 processor 0 id=0 state=guest exits=187955 out=0.610ms out_exit=60 held=0.610ms held_exit=60
+21:49:43.541 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:43.541 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:43.541 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:44.839 processor 0 id=0 state=guest exits=188573 out=0.405ms out_exit=60 held=0.405ms held_exit=60
+21:49:44.839 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:44.839 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:44.839 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:46.315 processor 0 id=0 state=guest exits=189029 out=0.324ms out_exit=60 held=0.324ms held_exit=60
+21:49:46.315 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:46.315 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:46.315 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:47.596 processor 0 id=0 state=guest exits=189481 out=0.316ms out_exit=60 held=0.316ms held_exit=60
+21:49:47.596 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:47.596 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:47.596 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:48.914 processor 0 id=0 state=guest exits=189955 out=0.533ms out_exit=60 held=0.533ms held_exit=60
+21:49:48.914 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:48.914 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:48.914 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:50.268 processor 0 id=0 state=guest exits=190387 out=0.320ms out_exit=60 held=0.320ms held_exit=60
+21:49:50.268 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:50.268 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:50.268 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:51.612 processor 0 id=0 state=guest exits=190777 out=0.406ms out_exit=64 held=0.405ms held_exit=64
+21:49:51.612 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:51.612 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:51.612 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:52.939 processor 0 id=0 state=guest exits=191153 out=0.328ms out_exit=60 held=0.328ms held_exit=60
+21:49:52.939 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:52.939 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:52.939 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:54.298 processor 0 id=0 state=guest exits=191577 out=0.330ms out_exit=60 held=0.330ms held_exit=60
+21:49:54.298 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:54.298 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:54.298 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:55.615 processor 0 id=0 state=guest exits=192061 out=0.334ms out_exit=60 held=0.334ms held_exit=60
+21:49:55.615 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:55.615 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:55.615 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:56.969 processor 0 id=0 state=guest exits=192559 out=0.338ms out_exit=60 held=0.338ms held_exit=60
+21:49:56.969 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:56.969 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:56.969 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:58.313 processor 0 id=0 state=guest exits=193003 out=0.318ms out_exit=60 held=0.318ms held_exit=60
+21:49:58.313 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:58.313 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:58.313 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:49:59.688 processor 0 id=0 state=guest exits=193415 out=0.326ms out_exit=60 held=0.326ms held_exit=60
+21:49:59.688 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:49:59.688 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:49:59.688 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:00.985 processor 0 id=0 state=guest exits=193813 out=0.613ms out_exit=60 held=0.613ms held_exit=60
+21:50:00.985 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:00.985 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:00.985 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:02.297 processor 0 id=0 state=guest exits=194243 out=0.337ms out_exit=60 held=0.337ms held_exit=60
+21:50:02.297 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:02.297 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:02.297 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:03.657 processor 0 id=0 state=guest exits=194663 out=0.547ms out_exit=60 held=0.547ms held_exit=60
+21:50:03.658 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:03.658 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:03.658 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:05.015 processor 0 id=0 state=guest exits=195337 out=0.338ms out_exit=60 held=0.338ms held_exit=60
+21:50:05.016 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:05.016 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:05.016 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:06.376 processor 0 id=0 state=guest exits=195779 out=0.318ms out_exit=60 held=0.318ms held_exit=60
+21:50:06.376 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:06.377 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:06.377 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:07.751 processor 0 id=0 state=guest exits=196247 out=0.323ms out_exit=60 held=0.323ms held_exit=60
+21:50:07.751 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:07.751 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:07.751 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:09.064 processor 0 id=0 state=guest exits=196667 out=0.545ms out_exit=60 held=0.545ms held_exit=60
+21:50:09.064 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:09.064 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:09.064 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:10.374 processor 0 id=0 state=guest exits=197125 out=0.610ms out_exit=60 held=0.610ms held_exit=60
+21:50:10.374 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:10.374 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:10.374 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:11.610 processor 0 id=0 state=guest exits=201121 out=0.405ms out_exit=60 held=0.405ms held_exit=60
+21:50:11.610 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:11.610 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:11.610 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:13.017 processor 0 id=0 state=guest exits=202273 out=0.315ms out_exit=60 held=0.315ms held_exit=60
+21:50:13.017 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:13.017 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:13.017 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:14.391 processor 0 id=0 state=guest exits=203211 out=0.316ms out_exit=60 held=0.316ms held_exit=60
+21:50:14.391 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:14.391 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:14.391 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:15.683 processor 0 id=0 state=guest exits=203849 out=0.376ms out_exit=60 held=0.376ms held_exit=60
+21:50:15.683 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:15.683 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:15.683 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:17.108 processor 0 id=0 state=guest exits=205275 out=0.458ms out_exit=60 held=0.458ms held_exit=60
+21:50:17.108 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:17.108 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:17.108 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:18.422 processor 0 id=0 state=guest exits=205713 out=0.430ms out_exit=64 held=0.430ms held_exit=64
+21:50:18.422 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:18.422 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:18.422 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:19.718 processor 0 id=0 state=guest exits=206107 out=0.312ms out_exit=60 held=0.312ms held_exit=60
+21:50:19.718 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:19.718 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:19.718 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:21.061 processor 0 id=0 state=guest exits=207053 out=0.327ms out_exit=60 held=0.327ms held_exit=60
+21:50:21.061 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:21.061 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:21.061 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:22.422 processor 0 id=0 state=guest exits=207637 out=0.327ms out_exit=60 held=0.327ms held_exit=60
+21:50:22.422 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:22.422 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:22.422 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:23.765 processor 0 id=0 state=guest exits=208221 out=0.325ms out_exit=60 held=0.324ms held_exit=60
+21:50:23.765 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:23.765 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:23.765 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:25.136 processor 0 id=0 state=guest exits=208803 out=0.313ms out_exit=60 held=0.313ms held_exit=60
+21:50:25.136 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:25.136 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:25.136 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:26.436 processor 0 id=0 state=guest exits=209303 out=0.615ms out_exit=60 held=0.615ms held_exit=60
+21:50:26.436 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:26.436 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:26.436 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:27.812 processor 0 id=0 state=guest exits=209889 out=0.581ms out_exit=60 held=0.581ms held_exit=60
+21:50:27.812 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:27.812 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:27.812 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:29.124 processor 0 id=0 state=guest exits=210333 out=0.324ms out_exit=60 held=0.324ms held_exit=60
+21:50:29.124 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:29.124 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:29.124 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:30.373 processor 0 id=0 state=guest exits=210763 out=0.316ms out_exit=60 held=0.316ms held_exit=60
+21:50:30.373 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:30.373 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:30.373 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:31.796 processor 0 id=0 state=guest exits=211451 out=0.323ms out_exit=60 held=0.323ms held_exit=60
+21:50:31.796 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:31.796 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:31.796 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:33.108 processor 0 id=0 state=guest exits=211847 out=0.314ms out_exit=60 held=0.314ms held_exit=60
+21:50:33.108 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:33.108 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:33.108 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:34.484 processor 0 id=0 state=guest exits=212259 out=0.324ms out_exit=60 held=0.324ms held_exit=60
+21:50:34.484 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:34.484 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:34.484 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:35.781 processor 0 id=0 state=guest exits=212669 out=0.325ms out_exit=60 held=0.325ms held_exit=60
+21:50:35.781 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:35.781 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:35.781 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:37.170 processor 0 id=0 state=guest exits=213195 out=0.661ms out_exit=60 held=0.661ms held_exit=60
+21:50:37.170 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:37.170 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:37.170 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:38.483 processor 0 id=0 state=guest exits=213685 out=0.377ms out_exit=64 held=0.377ms held_exit=64
+21:50:38.483 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:38.483 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:38.483 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:39.779 processor 0 id=0 state=guest exits=214089 out=0.312ms out_exit=60 held=0.312ms held_exit=60
+21:50:39.779 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:39.779 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:39.779 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:41.154 processor 0 id=0 state=guest exits=214527 out=0.325ms out_exit=60 held=0.325ms held_exit=60
+21:50:41.154 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:41.154 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:41.154 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:42.420 processor 0 id=0 state=guest exits=215099 out=0.327ms out_exit=60 held=0.327ms held_exit=60
+21:50:42.420 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:42.420 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:42.420 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:43.794 processor 0 id=0 state=guest exits=215551 out=0.333ms out_exit=60 held=0.333ms held_exit=60
+21:50:43.794 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:43.794 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:43.794 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:45.155 processor 0 id=0 state=guest exits=216013 out=0.325ms out_exit=60 held=0.325ms held_exit=60
+21:50:45.155 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:45.155 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:45.155 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:46.435 processor 0 id=0 state=guest exits=216425 out=0.314ms out_exit=60 held=0.314ms held_exit=60
+21:50:46.435 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:46.435 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:46.435 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:47.778 processor 0 id=0 state=guest exits=216867 out=0.314ms out_exit=60 held=0.313ms held_exit=60
+21:50:47.778 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:47.778 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:47.778 processor 3 id=3 state=guest exits=1112 out=none held=none
+21:50:49.138 processor 0 id=0 state=guest exits=217309 out=0.327ms out_exit=60 held=0.327ms held_exit=60
+21:50:49.138 processor 1 id=1 state=guest exits=1121 out=none held=none
+21:50:49.138 processor 2 id=2 state=guest exits=1173 out=none held=none
+21:50:49.138 processor 3 id=3 state=guest exits=1112 out=none held=none
