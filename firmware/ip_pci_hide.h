@@ -1,9 +1,10 @@
 /** @file PCI devices that the in-place hypervisor's guest does not find: the serial card with
  * the log, or in a test image a device chosen by its class.
  *
- * What is hidden is always a whole device, all eight functions: without function 0 the others
- * would show that something is missing. A guest has two ways to a configuration register and
- * finds all ones on both, as where nothing answers:
+ * What is hidden is a whole device, all eight functions: without function 0 the others would
+ * show that something is missing. But of the device with the hypervisor's own IOMMU (HV_IP_IOMMU)
+ * only that function is, for the others are the machine's: ip_pci_hide_unit(). A guest has two ways
+ * to a configuration register and finds all ones on both, as where nothing answers:
  *  - by memory, in the range that the MCFG table names. The pages of the hidden functions lead
  *    to one page of ones, read-only, so a read has no exit. A write is a nested page fault,
  *    and ends without effect: ip_pci_store();
@@ -74,12 +75,15 @@ enum {
 /** Numbers only (ip_image.h). A place is bus << 8 | device << 3 | function. */
 typedef struct {
     volatile long lock;            /**< for CF8h and CFCh. Held for one access, with GIF 0 */
-    uint32_t devices;              /**< entries of `device`; 0: nothing is hidden or watched */
+    uint32_t devices;              /**< entries of `device` */
     uint16_t device[IpPciDevices]; /**< places with function 0; the one that was chosen first */
     uint16_t port, ports;          /**< the card's I/O ports; ports 0: none */
     uint64_t memory;               /**< address of the page of place 0; whole MiB */
 #if HV_IP_LINK || HV_IP_LOOK
     IpShut shut;                   /**< what else is closed, and the bridges that are watched */
+#endif
+#if HV_IP_IOMMU || HV_IP_LOOK
+    uint32_t unit;                 /**< 10000h | place of the one function of the IOMMU; 0: none */
 #endif
 } IpPciHide;
 
@@ -157,6 +161,20 @@ static inline const char *ip_pci_hide_class(IpPciRead read, void *ctx, uint32_t 
     return "HIDE CLASS NOT FOUND";
 }
 
+#if HV_IP_IOMMU || HV_IP_LOOK
+/** Hide the function of the hypervisor's own IOMMU and leave the others of its device as they are. A function with an
+ * IOMMU has no other purpose and no BARs (48882 Rev. 3.11, physical p. 205), so nothing else goes with it.
+ * @param at its place.
+ * @return NULL; "IOMMU FUNCTION 0": it is the first of several. Without it a system would not look for the
+ *         others, or would find them without a first one. */
+static inline const char *ip_pci_hide_unit(IpPciRead read, void *ctx, uint32_t at, IpPciHide *h)
+{
+    if (!(at & 7) && ip_pci_functions(read, ctx, at) != 1) return "IOMMU FUNCTION 0";
+    h->unit = 0x10000u | at;
+    return 0;
+}
+#endif
+
 /** Take the memory range of the configuration space from the ACPI table MCFG.
  *
  * Behind a header of 36 and 8 reserved bytes it has entries of 16: base address, segment group
@@ -164,9 +182,9 @@ static inline const char *ip_pci_hide_class(IpPciRead read, void *ctx, uint32_t 
  * Specification, as EDK II has it in MemoryMappedConfigurationSpaceAccessTable.h: the base is
  * that of bus 0, whichever bus is the first. The caller compares a register read both ways.
  * Function n of a place is 4 KiB: bus from bit 20, device 15, function 12 (PPR p. 40).
- * @param h with its devices.
+ * @param h with all that is to be hidden.
  * @return NULL; "PCI MCFG": not such a table, or a base that is not whole MiB below 2^47;
- *         "PCI MCFG BUS": no entry of segment 0 holds all hidden devices. */
+ *         "PCI MCFG BUS": no entry of segment 0 holds all of it. */
 static inline const char *ip_pci_mcfg(const uint8_t *table, uint32_t len, IpPciHide *h)
 {
     if (len < 44 + 16 || (len - 44) % 16) return "PCI MCFG";
@@ -176,6 +194,9 @@ static inline const char *ip_pci_mcfg(const uint8_t *table, uint32_t len, IpPciH
         int holds = !entry[8] && !entry[9];
         for (uint32_t i = 0; i < h->devices; ++i)
             if (h->device[i] >> 8 < entry[10] || h->device[i] >> 8 > entry[11]) holds = 0;
+#if HV_IP_IOMMU || HV_IP_LOOK
+        if (h->unit && ((h->unit >> 8 & 0xff) < entry[10] || (h->unit >> 8 & 0xff) > entry[11])) holds = 0;
+#endif
         if (!holds) continue;
         if ((base & 0xfffff) || base >> 47) return "PCI MCFG";
         h->memory = base;
@@ -188,9 +209,18 @@ static inline const char *ip_pci_mcfg(const uint8_t *table, uint32_t len, IpPciH
 /** Address of the page of a place. */
 static inline uint64_t ip_pci_page(const IpPciHide *h, uint32_t at) { return h->memory + ((uint64_t)at << 12); }
 
+/** Is anything hidden? If not, no access of the guest is looked at. */
+#if HV_IP_IOMMU || HV_IP_LOOK
+static inline int ip_pci_hides(const IpPciHide *h) { return h->unit || h->devices; }
+#else
+#define ip_pci_hides(h) ((h)->devices) /* a function here changes the bytes of the other images */
+#endif
 /** Is the function at this place hidden? */
 static inline int ip_pci_hidden(const IpPciHide *h, uint32_t at)
 {
+#if HV_IP_IOMMU || HV_IP_LOOK
+    if (h->unit == (0x10000u | at)) return 1;
+#endif
     for (uint32_t i = 0; i < h->devices; ++i) if ((at & 0xfff8) == h->device[i]) return 1;
 #if HV_IP_LINK || HV_IP_LOOK
     return ip_shut_place(&h->shut, at);
@@ -202,7 +232,7 @@ static inline int ip_pci_hidden(const IpPciHide *h, uint32_t at)
 static inline int ip_pci_by_memory(const IpPciHide *h, uint64_t where)
 {
     const uint64_t place = (where - h->memory) >> 12;
-    return h->devices && place < 0x10000 && ip_pci_hidden(h, (uint32_t)place);
+    return ip_pci_hides(h) && place < 0x10000 && ip_pci_hidden(h, (uint32_t)place);
 }
 
 /** The guest wrote to such a page: the write is lost, as where no function answers. The PPR says
@@ -272,7 +302,7 @@ static inline const char *ip_pci_trapped(const uint64_t trap[5])
  * @param map as ip_iopm_build() left it. */
 static inline void ip_pci_iopm(uint8_t *map, const IpPciHide *h)
 {
-    if (!h->devices) return;
+    if (!ip_pci_hides(h)) return;
     map[IpPciAddress >> 3] |= (uint8_t)(1u << (IpPciAddress & 7));
     map[IpPciData >> 3] |= (uint8_t)(0xfu << (IpPciData & 7));
 }
@@ -281,7 +311,7 @@ static inline void ip_pci_iopm(uint8_t *map, const IpPciHide *h)
 static inline int ip_pci_port_mine(const IpPciHide *h, uint64_t info1)
 {
     const uint32_t port = (uint32_t)(info1 >> 16) & 0xffff, end = port + ((uint32_t)(info1 >> 4) & 7);
-    if (!h->devices) return 0;
+    if (!ip_pci_hides(h)) return 0;
     return (port < IpPciData + 4 && end > IpPciAddress) || (port < (uint32_t)h->port + h->ports && end > h->port);
 }
 

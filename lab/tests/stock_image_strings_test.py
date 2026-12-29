@@ -773,6 +773,7 @@ HOST_CASES = (
     ('ip_hmac', ''), ('ip_hmac', '/O1 /GS-'),  # as the firmware is built: what stays on the stack depends on it
     ('ip_fixture_delivery', ''), ('ip_fixture_delivery', '/DHV_IP_SCREEN=1'),  # INT1 is the last kind there
     ('ip_iommu_take', ''), ('ip_iommu_take', '/DHV_INPLACE=1 /DHV_IP_IOMMU=2'), ('ip_iommu_take', '/DHV_INPLACE=1 /DHV_IP_IOMMU=3'),
+    ('ip_pci_hide', ''), ('ip_pci_hide', '/DHV_INPLACE=1 /DHV_IP_IOMMU=1'),
     ('stock_clock_fault', ''),
     ('stock_hypercall', ''), ('stock_hypercall', '/DHV_STOCK_SMP=2'),
     ('stock_hypercall', '/DHV_STOCK_SMP=2 /DHV_DBG_BOOT=0'),
@@ -839,6 +840,8 @@ HOST_CASES = (
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_COPY=3 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xb8 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_IOMMU=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x8d /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_IOMMU=3 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x8f /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_IOMMU=4 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x97 /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_IOMMU=5 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x98 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_NET=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc0 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_NET=2 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc1 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_NET=3 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xbf /DEXPECT_RESET=0'),
@@ -997,7 +1000,8 @@ INVALID_CASES = (
     ('/DHV_INPLACE=1 /DHV_IP_COPY=1 /DHV_IP_TRACK=1', 'hv_config.h: HV_IP_COPY is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_COPY=1 /DHV_IP_COST=1', 'hv_config.h: HV_IP_COST is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_COPY=1 /DHV_WIRE=0', 'hv_config.h: HV_IP_COPY needs HV_WIRE = 1'),
-    ('/DHV_INPLACE=1 /DHV_IP_IOMMU=4', 'hv_config.h: HV_IP_IOMMU is 0 to 3'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_IOMMU=6', 'hv_config.h: HV_IP_IOMMU is 0 to 5'),
+    ('/DHV_INPLACE=1 /DHV_IP_IOMMU=4', 'hv_config.h: HV_IP_IOMMU for the system on the disk is built with HV_WIRE = 0'),
     ('/DHV_IP_IOMMU=1', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1 and no other variant'),
     ('/DHV_INPLACE=1 /DHV_IP_IOMMU=1 /DHV_IP_COPY=1', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_IOMMU=1 /DHV_IP_HIDE_CLASS=0x0403', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1'),
@@ -1687,7 +1691,8 @@ class Rules(unittest.TestCase):
             '(0xcb + HV_IP_VIEW)': range(1, 5),       # 5 has a line of its own
             '(0xb8 + HV_IP_TRACK)': range(1, 5),      # 5 has a line of its own
             '(0xb5 + HV_IP_COPY)': upto('HV_IP_COPY'),
-            '(0x8c + HV_IP_IOMMU)': upto('HV_IP_IOMMU'),
+            '(0x8c + HV_IP_IOMMU)': range(1, 4),      # 4 and 5 in the branch above it
+            '(0x93 + HV_IP_IOMMU)': range(4, 6),
             '(0xbf + HV_IP_NET)': range(1, 3),        # 3 and 4 have a line of their own
             '(0xd0 + HV_FAULT_IP)': range(17),        # from 17 on the branch below it
             '(0xea + HV_FAULT_IP)': range(17, 19),    # 19 has two lines of its own

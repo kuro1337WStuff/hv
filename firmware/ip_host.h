@@ -925,6 +925,8 @@ static uint64_t ip_answer(const IpCpu *c, uint64_t what)
     case IpAskMapTables: return hv->map.pool.used;
 #if HV_IP_LINK
     case IpAskHidden: return 0x10000u | hv->hide.shut.place[0].at; /* device[0] may be the log card */
+#elif HV_IP_IOMMU
+    case IpAskHidden: return hv->hide.unit;
 #else
     case IpAskHidden: return hv->hide.devices ? 0x10000u | hv->hide.device[0] : 0;
 #endif
@@ -943,6 +945,7 @@ static uint64_t ip_answer(const IpCpu *c, uint64_t what)
     case IpAskShut: return hv->unit.demand.closed[0].start;
     case IpAskShutFaults: ip_unit_events(&ip_hv->unit); return hv->unit.faults;
     case IpAskUnit: return hv->unit.demand.registers;
+    case IpAskUnitOthers: ip_unit_events(&ip_hv->unit); return hv->unit.others;
 #endif
     default: return 0;
     }

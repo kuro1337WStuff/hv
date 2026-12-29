@@ -6,6 +6,10 @@
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_iommu_take_test.c, run without arguments. With /DHV_INPLACE=1 and
  * /DHV_IP_IOMMU=2 or 3 the two negatives, for which the page of the hypervisor has to be open. */
 #define HV_NPT_HOST_TYPES
+#ifndef HV_IP_IOMMU
+#define HV_INPLACE 1
+#define HV_IP_IOMMU 1
+#endif
 #include <intrin.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -221,6 +225,8 @@ static IpMapCpu memory;
 static IpMap map;
 static uint8_t *ones;
 static uint64_t closed_at;
+#define UNIT_PAGE UINT64_C(0xe0010000) /* the configuration space of 00:02.0 */
+static IpPciHide hide;
 static uint32_t tables, nested;
 /** All of the loader's steps, with the block at this place of the region. @return as they. */
 static const char *built(uint64_t offset)
@@ -242,7 +248,10 @@ static const char *built(uint64_t offset)
     const StockNptPool pool = {(UINT64 *)nested_at, nested_at, nested, 0};
     why = ip_map_build(&map, &memory, hidden, 2, pool);
     if (!why) why = unit_build(&mine, &wants, hidden, part, tables, closed_at);
-    if (!why) why = unit_close(&map, ones, &mine.demand);
+    memset(&hide, 0, sizeof hide);
+    hide.unit = 0x10000u | unit_found.at >> 8;
+    hide.memory = 0xe0000000;
+    if (!why) why = unit_close(&map, ones, &mine.demand, &hide);
     return why;
 }
 static uint64_t nested_entry(uint64_t gpa)
@@ -266,6 +275,9 @@ static void the_block(void)
         for (uint32_t n = 0; n < 0x1000; ++n) if (ones[n] != 0xff) { CHECK(!"the page of ones"); break; }
         for (uint64_t at = UNIT_AT; at < UNIT_AT + 0x4000; at += 0x1000)
             CHECK(nested_entry(at) == ((uint64_t)ones | 0x25 | STOCK_NPT_NX));
+        CHECK(nested_entry(UNIT_PAGE) == ((uint64_t)ones | 0x25 | STOCK_NPT_NX) && strstr(said, "HV:IP:IOMMU:HIDDEN=10:PAGE=E0010000\r\n"));
+        CHECK((nested_entry(UNIT_PAGE - 0x1000) & STOCK_NPT_FRAME) == UNIT_PAGE - 0x1000 && nested_entry(UNIT_PAGE - 0x1000) & 2);
+        CHECK((nested_entry(UNIT_PAGE + 0x1000) & STOCK_NPT_FRAME) == UNIT_PAGE + 0x1000 && nested_entry(UNIT_PAGE + 0x1000) & 2);
         CHECK((nested_entry(UNIT_AT - 0x1000) & STOCK_NPT_FRAME) == UNIT_AT - 0x1000 && nested_entry(UNIT_AT - 0x1000) & 2);
         CHECK((nested_entry(UNIT_AT + 0x4000) & STOCK_NPT_FRAME) == UNIT_AT + 0x4000 && nested_entry(UNIT_AT + 0x4000) & 2);
         CHECK(ip_unit_register(&mine, UNIT_AT) && ip_unit_register(&mine, UNIT_AT + 0x3fff) &&
@@ -291,8 +303,8 @@ static void the_room(void)
     for (uint64_t bytes = Fixed; bytes < Fixed + 0x200000; bytes += 0x1000) {
         uint32_t t = 0, n = 0, need_t = 0, need_n = 0, first = 0;
         const char *why = unit_room(&memory, bytes, &wants, &t, &n);
-        CHECK(!why && !ip_map_pages(&memory, bytes + 0x1000 + UNIT_PART(t), 2, IpMapLaterPlaces + 1, &need_n) &&
-              !ip_map_pages(&memory, bytes + 0x1000 + UNIT_PART(0), 2, IpMapLaterPlaces + 1, &first) &&
+        CHECK(!why && !ip_map_pages(&memory, bytes + 0x1000 + UNIT_PART(t), 2, IpMapLaterPlaces + 2, &need_n) &&
+              !ip_map_pages(&memory, bytes + 0x1000 + UNIT_PART(0), 2, IpMapLaterPlaces + 2, &first) &&
               !ip_iommu_pages(wants.misc, bytes + 0x2000 + ((uint64_t)n << 12), 2, 1, 0, &need_t));
         if (n < need_n || t < need_t) {
             printf("FAIL: room for %llX: %u and %u tables, needed %u and %u\n", (unsigned long long)bytes, t, n, need_t, need_n);

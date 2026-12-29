@@ -5,9 +5,11 @@
 #include <stdio.h>
 #include <string.h>
 #define HV_NPT_HOST_TYPES 1
+#define HV_INPLACE 1
+#define HV_IP_IOMMU 1 /* for stock_memory_writable() */
 #include "../../firmware/stock_memory_type.h"
 
-#define CHECK(e) do { if (!(e)) { fprintf(stderr,"line %d: %s\n",__LINE__,#e); return 1; } } while (0)
+#define CHECK(e) do { if (!(e)) { fprintf(stderr,"FAIL: line %d: %s\n",__LINE__,#e); return 1; } } while (0)
 #define PAT_RESET 0x0007040600070406ull
 enum { Pwt=1<<3, Pcd=1<<4, PatSmall=1<<7, PatLarge=1<<12, Large=1<<7 };
 
@@ -109,9 +111,30 @@ static int unmapped(void)
     return 0;
 }
 
+/* Read-only at one level is enough (pp. 626, 627), at each leaf size. */
+static int by_rights(void)
+{
+    const struct { UINT64 pa, *entry[4]; } way[]={
+        {0x5000,{&table[0][0],&table[1][0],&table[2][0],&table[3][5]}},
+        {0x600000,{&table[0][0],&table[1][0],&table[2][3],0}},{0x40003000,{&table[0][0],&table[1][1],0,0}}};
+    for (unsigned w=0;w<3;++w) {
+        machine(); CHECK(stock_memory_writable(&view,way[w].pa));
+        for (unsigned n=0;n<4 && way[w].entry[n];++n) {
+            machine(); *way[w].entry[n]&=~2ull; CHECK(!stock_memory_writable(&view,way[w].pa));
+            CHECK(stock_memory_pat_index(&view,way[w].pa)==0); /* it can be read all the same */
+        }
+    }
+    machine(); table[3][5]&=~2ull; CHECK(stock_memory_writable(&view,0x4000) && stock_memory_writable(&view,0x6000));
+    machine(); table[3][5]=0; CHECK(!stock_memory_writable(&view,0x5000));
+    machine(); table[3][5]=0x6000|3; CHECK(!stock_memory_writable(&view,0x5000));
+    machine(); view.cr4|=1u<<12; CHECK(!stock_memory_writable(&view,0x600000));
+    CHECK(!wild);
+    return 0;
+}
+
 int main(void)
 {
-    if (by_mtrr() || by_pat() || unmapped()) return 1;
-    puts("stock memory type: PASS (writeback by fixed, variable and default MTRR type and by PAT at each leaf size; nested tables by PA0; first other page named)");
+    if (by_mtrr() || by_pat() || unmapped() || by_rights()) return 1;
+    puts("stock memory type: PASS (writeback by fixed, variable and default MTRR type and by PAT at each leaf size; nested tables by PA0; first other page named; writable only by all levels)");
     return 0;
 }

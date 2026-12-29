@@ -64,6 +64,22 @@ static inline int stock_memory_pat_index(const StockMemoryView *v, UINT64 pa)
     }
 }
 
+#if HV_IP_IOMMU || HV_IP_LOOK /* even an unused inline function here changes the bytes of the other images */
+/** May a program at CPL 0 write to the page at `pa`, which L1 has to map to itself, with CR0.WP = 1? Then R/W, bit 1,
+ * has to be set in every entry of the walk (5.6.2 and 5.6.4, physical p. 627). */
+static inline int stock_memory_writable(const StockMemoryView *v, UINT64 pa)
+{
+    UINT64 table=v->cr3&STOCK_NPT_FRAME;
+    if (stock_memory_pat_index(v,pa)<0) return 0; /* every table below was read there */
+    for (unsigned shift=39;;shift-=9) {
+        const UINT64 e=v->read(v->ctx,table,(unsigned)(pa>>shift)&511u);
+        if (!(e&2)) return 0;
+        if (shift==12 || (e&0x80)) return 1;
+        table=e&STOCK_NPT_FRAME;
+    }
+}
+#endif
+
 /** Judge every page of the spans, in order.
  * @return 1 if all are WB; 0 with the first other page in *bad. */
 static inline int stock_memory_wb(const StockMemoryView *v, const StockMemorySpan *span, unsigned spans,

@@ -520,9 +520,14 @@ rem copy is a fixture on its own medium whose processors keep pages of a process
 rem equal while it is copied: ip_fixture_copy.c, HV_IP_COPY. copy-open and
 rem copy-held are its negatives; the last one needs two processors.
 rem iommu is a fixture on its own medium whose hypervisor takes the machine's
-rem IOMMU for itself: a disk controller tries to write to a page of it
-rem (ip_fixture_iommu.h, HV_IP_IOMMU). unit-off and hole-open are its negatives.
+rem IOMMU for itself: it looks for the unit, and a disk controller tries to write
+rem to a page of the hypervisor (ip_fixture_iommu.h, HV_IP_IOMMU). unit-off and
+rem hole-open are its negatives. own-iommu is the same hypervisor alone on its
+rem medium, build\hv-inplace-own-iommu.iso, and starts the system on the disk;
+rem ivrs-left is its negative, whose system still finds the table IVRS (HV_WIRE=0).
 rem The bench needs a unit, vvtd.enable, or the loader refuses with NO IOMMU.
+rem With it VMware's firmware sets x2APIC mode, and own-iommu refuses with X2APIC
+rem MODE WITHOUT IVRS unless the VM hides that mode (CPUID 1 ECX bit 21).
 rem The word hide-<class> is for a test on a machine without the serial card: the
 rem first PCI device of this class and subclass, four hexadecimal digits, is
 rem hidden from the guest (HV_IP_HIDE_CLASS). Alone it is build\hv-inplace-hide-
@@ -776,10 +781,16 @@ if defined COPY (
 if /i "%~2"=="iommu" set "IOMMU=1"
 if /i "%~2"=="unit-off" set "IOMMU=2"
 if /i "%~2"=="hole-open" set "IOMMU=3"
+if /i "%~2"=="own-iommu" set "IOMMU=4"
+if /i "%~2"=="ivrs-left" set "IOMMU=5"
 if defined IOMMU (
   set "IP_FAULT=0"
-  set "IP_TAG=I%IOMMU%"
   set "EFI=IPLOADI%IOMMU%"
+  set "ISO=hv-inplace-%~2"
+  set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_IOMMU=%IOMMU% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+  if "%IOMMU%"=="4" exit /b 0
+  if "%IOMMU%"=="5" exit /b 0
+  set "IP_TAG=I%IOMMU%"
   set "ISO=hv-inplace-fixture-%~2"
   set "BOOT_MANAGER=build\IPFIXI%IOMMU%.EFI"
   set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_IOMMU=%IOMMU% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
@@ -929,6 +940,7 @@ cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64"
 cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\IPFIX%IP_TAG%.obj firmware\ip_fixture.c || exit /b 1
 set "IPX_PCI="
 if defined HIDE_OPEN set "IPX_PCI=build\ipl_ip_pci_access.obj build\ipl_ip_msr_access.obj"
+if defined IOMMU set "IPX_PCI=build\ipl_ip_pci_access.obj build\ipl_ip_msr_access.obj"
 set "IPX_DELIVERY="
 if defined IP_LINK (
   ml64 /nologo /c /Fo"build\ipx_link.obj" firmware\ip_fixture_link.asm || exit /b 1
