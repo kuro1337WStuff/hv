@@ -521,7 +521,7 @@ class HvOrderTest(unittest.TestCase):
         class Ends(Board):
             def _answer(self, kind, words):
                 got = super()._answer(kind, words)
-                if kind == h.CALLED:
+                if kind == h.WATCHING:  # the last answer before the memory is asked for
                     self.on = False
                 return got
 
@@ -532,6 +532,7 @@ class HvOrderTest(unittest.TestCase):
         analyst = h.Analyst(self.session(board), self.lines.append)
         with self.assertRaisesRegex(h.Refused, '^calls: the session had ended'):
             analyst.do('calls')
+        self.assertIn(h.MEMORY, [order[0] for order in board.done])
         self.assertFalse([line for line in self.lines if line.startswith('call function=')])
 
     def test_call_in_front(self):
