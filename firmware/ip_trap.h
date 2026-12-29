@@ -51,14 +51,19 @@
 #include <stdint.h>
 #include "ip_debug.h"
 
+/* IP_TRAP_TAKERS: what ip_trap_judge() can pause, which is each page and, with HV_CALLS, the call view behind them. It is
+ * a macro so that an image without HV_CALLS has no name more than before: see IpTrackLeaves in ip_track_map.h. */
+#if HV_CALLS
+#define IP_TRAP_TAKERS (IpTrapPages + 1)
+#else
+#define IP_TRAP_TAKERS IpTrapPages
+#endif
+
 /** Starting values, none of them measured, but for those that follow from the processor. */
 enum {
     IpTrapPages = 16,
 #if HV_CALLS
-    IpTrapTakers = IpTrapPages + 1, /**< what ip_trap_judge() can pause: each page, and behind them the call view */
     IpTrapOfCalls = -1,     /**< IpTrapPage.id of the call view. No site has it */
-#else
-    IpTrapTakers = IpTrapPages,
 #endif
     IpTrapEach = 4,         /**< sites of a page: as many as there are registers */
     IpTrapSites = IpTrapPages * IpTrapEach,
@@ -108,7 +113,7 @@ typedef struct {
     int64_t window;         /**< and the window of ip_trap_judge() */
     volatile uint64_t way;  /**< ticks from a visit to the hit of its first instruction, 0: not seen yet */
     volatile uint64_t least[2]; /**< the fewest ticks behind a way into a page or out of it, and behind a hit; 0: none yet */
-    IpTrapPage page[IpTrapTakers]; /**< behind IpTrapPages: only `id`, `took`, `sum` and `cost`, and never a site */
+    IpTrapPage page[IP_TRAP_TAKERS]; /**< behind IpTrapPages: only `id`, `took`, `sum` and `cost`, and never a site */
 } IpTraps;
 
 /** What one processor has counted at one site. Only that processor writes it. */
@@ -401,16 +406,16 @@ static inline int ip_trap_go(const IpTraps *t, IpTrapCpu *c, uint64_t frame, uin
  * @return 0, or the IpTrapPage.id of the page that has to be paused. */
 static inline long ip_trap_judge(IpTraps *t, int64_t ran, int64_t now, int64_t hz)
 {
-    int64_t its[IpTrapTakers], all = 0, sum = 0, greatest = 0;
+    int64_t its[IP_TRAP_TAKERS], all = 0, sum = 0, greatest = 0;
     long hot = 0;
-    for (unsigned p = 0; p < IpTrapTakers; ++p) all += its[p] = _InterlockedExchange64(&t->page[p].took, 0);
+    for (unsigned p = 0; p < IP_TRAP_TAKERS; ++p) all += its[p] = _InterlockedExchange64(&t->page[p].took, 0);
     /* An exit counts for 1/IpTrapRate s at most, so behind a rest the beat is long, and only that much of it was busy. */
     const int64_t window = now - t->window, span = hz / IpTrapBeats + hz / IpTrapRate, most = ran < span ? ran : span;
     const int64_t passed = all < most ? all : most;
-    if (ran > 0 && all) for (unsigned p = 0; p < IpTrapTakers; ++p) t->page[p].sum += its[p] * passed / all;
+    if (ran > 0 && all) for (unsigned p = 0; p < IP_TRAP_TAKERS; ++p) t->page[p].sum += its[p] * passed / all;
     if (ran > 0 && window >= 0 && window < IpTrapWindow * hz) return 0;
     t->window = now;
-    for (unsigned p = 0; p < IpTrapTakers; ++p) {
+    for (unsigned p = 0; p < IP_TRAP_TAKERS; ++p) {
         const int64_t of = _InterlockedExchange64(&t->page[p].cost, 0);
         sum += t->page[p].sum;
         t->page[p].sum = 0;
