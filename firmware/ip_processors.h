@@ -265,6 +265,9 @@ static void ip_map_give(int changed)
 {
 #if HV_TRACKS
     ip_track_roots(&ip_hv->map, &ip_hv->view, ip_hv->track);
+#if HV_TRAPS
+    ++ip_hv->track->traps.epoch;
+#endif
 #elif HV_VIEWS && HV_IP_VIEW != 5 /* view-old: ip_watch() does it, and nobody else */
     ip_view_sync(&ip_hv->map, &ip_hv->view);
 #endif
@@ -512,6 +515,9 @@ static int ip_leave(IpCpu *c)
 #if HV_TRACKS
 static const char *ip_track_enter(IpCpu *c, int port); /* ip_tracking.h */
 #endif
+#if HV_TRAPS
+static void ip_trap_enter(IpCpu *c); /* ip_trapping.h */
+#endif
 /** The last thing before VMRUN, on every way to it.
  * @return 0: enter. 1: the processor waits for a real INIT. */
 static int ip_enter(IpCpu *c)
@@ -546,6 +552,9 @@ static int ip_enter(IpCpu *c)
     /* `inside` is set: whoever changes the watch waits for this processor from here on. */
     if (ip_view_enter(c->vmcb, &hv->map, &hv->view, &c->view)) ip_flush(c);
 #endif
+#if HV_TRAPS
+    ip_trap_enter(c); /* behind whatever has loaded a root, and before the registers of its page */
+#endif
 #if HV_SITES
     IpListen listens = IpListenNo;
 #if HV_TRACKS
@@ -565,6 +574,9 @@ static int ip_enter(IpCpu *c)
     if (!why && several) why = ip_smp_entry_gate(s, c->vmcb, epoch);
 #if HV_VIEWS
     if (!why) why = ip_view_gate(c->vmcb, &c->view);
+#endif
+#if HV_TRAPS
+    if (!why) why = ip_trap_gate(c->vmcb, &c->trap);
 #endif
 #if HV_TRACKS
     if (!why) why = ip_track_gate(hv->track, &c->track, c->vmcb);

@@ -112,9 +112,11 @@
 #define SHUT_NEXT(why, name, value)
 #include "ip_shut_ask.h"
 #endif
-_Static_assert(IP_HV_BYTES + 0x1000 <= IpLookShared && IP_CPU_BYTES + sizeof(IpSmpCpu) <= IpLookEach &&
-               IpHostPool * 0x1000 <= IpLookTables && IP_TRACK_BYTES <= IpLookTrack &&
+_Static_assert(IP_HV_BYTES + 0x1000 <= IpLookShared && IpHostPool * 0x1000 <= IpLookTables &&
                IP_TRACK_TABLES * 0x1000 <= IpLookTrackTables, "the look program judges no less memory than is taken here");
+/* Both sides grow by the same amount with each processor, so none and the most of them stand for all between. */
+_Static_assert(IP_TRACK_BYTES <= IpLookTrack && IP_TRACK_BYTES + AskCpus * (IP_CPU_BYTES + sizeof(IpSmpCpu)) <=
+               IpLookTrack + AskCpus * (size_t)IpLookEach, "nor for the stores and the processors together");
 #if HV_IP_COST
 #include "ip_cost_run.h"
 #endif

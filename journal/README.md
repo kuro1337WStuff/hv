@@ -8,6 +8,24 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[579 · Page traps on the merged revision: eight boots as declared](trials/579.md) — `feature/page-traps` at `b09feb15`.** Declared. The images of trial 602 with 1, 2 and 4 processors, three negatives, and the orders over the serial line. As declared.
+
+**[614 · Page traps in Windows: the hits fit the calls, and the page of a loop is paused](trials/614.md) — `feature/page-traps` at `b09feb15`.** Nothing declared. Two sessions, both to their end with the same results. It stands in the place of trial 603, which was posted and not run.
+
+**[602 · A page whose traps cost too much is paused, and one with rests is not](trials/602.md) — `feature/page-traps` at `aa3b1e71`.** Nothing declared. Eight boots. The new negative, which never pauses a page, stops in the part for it.
+
+**[597 · Page traps in Windows for the first time: the hits fit the calls, and a loop does not end](trials/597.md) — `feature/page-traps` at `9ec9fc51`.** Nothing declared. Two sessions. The bound for a pause was a count that this machine did not reach.
+
+**[595 · Page traps with the third repair and main merged: the counts of trial 592 again](trials/595.md) — `feature/page-traps` at `9ec9fc51`.** Nothing declared. Seven boots.
+
+**[592 · Page traps with the repairs of the second review: the counts of trial 578 again](trials/592.md) — `feature/page-traps` at `1fc04ddc`.** Nothing declared. Seven boots.
+
+**[578 · Page traps behind their first review: a page that comes back, an older translation, system calls](trials/578.md) — `feature/page-traps` at `e9ec921b`.** Nothing declared. Seven boots with three new parts.
+
+**[575 · Page traps: interrupts between a hit and its instruction, and a count of what ran unseen](trials/575.md) — `feature/page-traps` at `9fadff2f`.** Nothing declared. Seven boots. The case that trial 574 did not reach came up.
+
+**[574 · More breakpoints than debug registers: the first boots of page traps](trials/574.md) — `feature/page-traps` at `144644e5`.** Nothing declared. Seven boots, two of them negatives.
+
 **[606 · Windows works, restarts and is reset above the hypervisor's own IOMMU, with its update installer locked](trials/606.md) — `feature/own-iommu-windows` at `08f584c3`.** Declared. Four sessions, all as declared.
 
 **[600 · The guest does not find the hypervisor's IOMMU, and no disk writes to the hypervisor, on the merged revision](trials/600.md) — `feature/own-iommu-windows` at `08f584c3`.** The fixture and the two negatives of trial 570 with new images. Five boots as declared.

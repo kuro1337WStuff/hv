@@ -39,11 +39,11 @@ enum {
     Spare = 200     /* each reading of the clock is one tick more */
 };
 static uint64_t made_clock = 1000000, readings;
-static uint32_t runs; /* the processor that this is */
+static uint32_t this_cpu; /* the processor that this is */
 static unsigned rounds;
 static jmp_buf stopped;
 static uint64_t gdt_of(uint32_t cpu);
-static void made_gdtr(void *to) { const uint64_t at = gdt_of(runs); memcpy((uint8_t *)to + 2, &at, 8); }
+static void made_gdtr(void *to) { const uint64_t at = gdt_of(this_cpu); memcpy((uint8_t *)to + 2, &at, 8); }
 static uint64_t made_tsc(void)
 {
     if (++readings > 1000000) longjmp(stopped, 1); /* a wait that nobody ends */
@@ -115,7 +115,7 @@ static void machine(uint32_t cpus)
 /** The guest of this processor has run, and exits. @return as IpExit(). */
 static int leaves(uint32_t cpu, uint64_t code)
 {
-    IpCpu *c = ip_cpu_at(ip_hv, runs = cpu);
+    IpCpu *c = ip_cpu_at(ip_hv, this_cpu = cpu);
     made_clock += Guest;
     ip_vmcb_put64(c->vmcb, 0x070, code);
     ip_vmcb_put64(c->vmcb, 0x578, 0x1000);
@@ -161,7 +161,7 @@ static int check(uint32_t cpus)
 int main(void)
 {
     if (setjmp(stopped)) {
-        printf("failed: the hypervisor has stopped on processor %u: %.400s\n", runs, ip_log.ring);
+        printf("failed: the hypervisor has stopped on processor %u: %.400s\n", this_cpu, ip_log.ring);
         return 1;
     }
     if (check(1) || check(2)) return 1;

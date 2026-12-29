@@ -49,7 +49,13 @@
 #include "ip_exit.h"
 
 enum {
+#if HV_TRAPS /* one more name changes the order in which cl lays out the constants of other images */
+    IpDebugPlain = 4,            /**< for ip_debug_arm(): as many as there are registers */
+    IpDebugSites = IpDebugPlain + 4, /**< and behind them those of the page that a processor is in: ip_trap.h */
+#else
+#define IpDebugPlain IpDebugSites
     IpDebugSites = 4,            /**< as many as there are registers */
+#endif
     IpDebugRegisters = 16,       /**< general registers in a record, by their number */
     IpDebugWords = 4,            /**< of the stack in a record */
     IpDebugRecords = 64,         /**< that wait for their reader; a power of two */
@@ -130,6 +136,11 @@ typedef struct {
     uint8_t merged;              /**< the VMCB has the processor's DR6 and DR7, not the guest's */
     uint8_t resume;              /**< the instruction at `at` still has to run behind its hit */
     uint8_t hit;                 /**< bit s: the hit that is resumed was one of site s */
+#if HV_TRAPS
+    uint32_t pages;              /**< which pages the sites behind IpDebugPlain are of, 0 for none: by the caller,
+                                  *   before ip_debug_stale() */
+    uint32_t pages_were;         /**< `pages` when the list was loaded */
+#endif
     IpDebugSite site[IpDebugSites]; /**< of the list; one that waits for `in` is not armed here */
     IpDebugReal own;             /**< the guest's values of the held registers */
     uint64_t dr6, dr7;           /**< the guest's while `merged` */
@@ -160,6 +171,9 @@ typedef struct {
     volatile long state;         /**< 0: free, or still being written. Else IpDebugWhole, the flags,
                                   *   and above them the number of the record */
     uint8_t site, cpl, words;    /**< words: how many of `stack` could be read */
+#if HV_TRAPS
+    uint8_t silent;              /**< 1: no hit. The instruction ran with RF = 1: ip_trap_silent() */
+#endif
     long id;                     /**< of the site */
 } IpDebugRecord;
 
@@ -180,17 +194,17 @@ static inline void ip_debug_change(IpDebugList *list) { list->number = list->num
  *         4 KiB within 52 bits; "SITE PRIVILEGE"; "SITE TWICE"; "SITE LIST FULL". */
 static inline const char *ip_debug_arm(IpDebugList *list, uint64_t process, unsigned cpl, uint64_t address, unsigned *which)
 {
-    unsigned free = IpDebugSites;
+    unsigned free = IpDebugPlain;
     if ((address + (UINT64_C(1) << 47)) >> 48) return "SITE ADDRESS";
     if (!process || (process & ~IP_CR3_BASE)) return "SITE PROCESS";
     if (cpl > 3) return "SITE PRIVILEGE";
-    for (unsigned s = IpDebugSites; s-- > 0;) {
+    for (unsigned s = IpDebugPlain; s-- > 0;) {
         const IpDebugSite *site = &list->site[s];
         if (!site->armed) {
-            if (free == IpDebugSites || site->down != IpDebugDownRepeated || list->site[free].down == IpDebugDownRepeated) free = s;
+            if (free == IpDebugPlain || site->down != IpDebugDownRepeated || list->site[free].down == IpDebugDownRepeated) free = s;
         } else if (site->process == process && site->cpl == cpl && site->address == address) return "SITE TWICE";
     }
-    if (free == IpDebugSites) return "SITE LIST FULL";
+    if (free == IpDebugPlain) return "SITE LIST FULL";
     list->site[free].process = process;
     list->site[free].address = address;
     list->site[free].cpl = (uint8_t)cpl;
@@ -262,6 +276,9 @@ static inline uint64_t ip_debug_merged(uint64_t guest, uint32_t held)
 static inline int ip_debug_stale(const IpDebugCpu *d, long number, uint64_t dr7)
 {
     if (d->number != number || (d->views && d->in != d->was)) return 1;
+#if HV_TRAPS
+    if (d->pages != d->pages_were) return 1;
+#endif
     if (!d->watch) return 0;
     const uint32_t used = ip_debug_enabled(dr7);
     return (d->held & used) || (d->waiting && (used | d->held) != 0xf);
@@ -283,6 +300,9 @@ static inline unsigned ip_debug_load(IpDebugCpu *d, const IpDebugList *list, uin
     }
     d->watch = d->waiting = d->views = 0;
     d->was = d->in;
+#if HV_TRAPS
+    d->pages_were = d->pages;
+#endif
     for (unsigned s = 0; s < IpDebugSites; ++s) {
         d->site[s] = list->site[s];
         if (d->site[s].armed && d->site[s].view) {

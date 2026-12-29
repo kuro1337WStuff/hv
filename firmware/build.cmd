@@ -38,6 +38,7 @@ set "ORDERS="
 set "PACKETS="
 set "VIEW="
 set "TRACK="
+set "TRAP="
 set "COPY="
 set "IOMMU="
 set "IP_COST="
@@ -516,6 +517,9 @@ rem track is a fixture on its own medium whose watched process unpacks three
 rem layers, each of which has to be copied before it runs: ip_fixture_track.c,
 rem HV_IP_TRACK. track-one-root, track-no-open, track-no-flush and
 rem track-no-compare are its negatives.
+rem trap is a fixture on its own medium whose watched process has more hidden
+rem breakpoints than the processor has registers: ip_fixture_trap.c, HV_IP_TRAP.
+rem trap-late, trap-kept and trap-endless are its negatives.
 rem copy is a fixture on its own medium whose processors keep pages of a process
 rem equal while it is copied: ip_fixture_copy.c, HV_IP_COPY. copy-open and
 rem copy-held are its negatives; the last one needs two processors.
@@ -771,6 +775,19 @@ if defined TRACK (
   set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_TRACK=%TRACK% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
   exit /b 0
 )
+if /i "%~2"=="trap" set "TRAP=1"
+if /i "%~2"=="trap-late" set "TRAP=2"
+if /i "%~2"=="trap-kept" set "TRAP=3"
+if /i "%~2"=="trap-endless" set "TRAP=4"
+if defined TRAP (
+  set "IP_FAULT=0"
+  set "IP_TAG=G%TRAP%"
+  set "EFI=IPLOADG%TRAP%"
+  set "ISO=hv-inplace-fixture-%~2"
+  set "BOOT_MANAGER=build\IPFIXG%TRAP%.EFI"
+  set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_TRAP=%TRAP% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+  exit /b 0
+)
 if /i "%~2"=="copy" set "COPY=1"
 if /i "%~2"=="copy-open" set "COPY=2"
 if /i "%~2"=="copy-held" set "COPY=3"
@@ -984,6 +1001,12 @@ if defined TRACK (
   ml64 /nologo /c /Fo"build\ipx_delivery.obj" firmware\ip_fixture_delivery.asm || exit /b 1
   cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\ipx_c_track.obj firmware\ip_fixture_track.c || exit /b 1
   set "IPX_DELIVERY=build\ipx_c_track.obj build\ipx_delivery.obj"
+)
+if defined TRAP (
+  ml64 /nologo /c /Fo"build\ipx_delivery.obj" firmware\ip_fixture_delivery.asm || exit /b 1
+  ml64 /nologo /c /Fo"build\ipx_trap.obj" firmware\ip_fixture_trap.asm || exit /b 1
+  cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\ipx_c_trap.obj firmware\ip_fixture_trap.c || exit /b 1
+  set "IPX_DELIVERY=build\ipx_c_trap.obj build\ipx_trap.obj build\ipx_delivery.obj"
 )
 if defined COPY (
   ml64 /nologo /c /Fo"build\ipx_delivery.obj" firmware\ip_fixture_delivery.asm || exit /b 1

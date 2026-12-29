@@ -30,18 +30,25 @@ typedef enum {
                      *   processor 0 only */
     IpCallWatch,    /**< a: the frame of the top page table of the process that gets a nested root of
                      *   its own (ip_view.h), 0: none any more; b: that of its second one, or 0.
-                     *   HV_IP_VIEW and HV_IP_TRACK only */
+                     *   HV_IP_VIEW, HV_IP_TRACK and HV_IP_TRAP only */
     IpCallSeen,     /**< a: number of a quadword of IpViewSeen, of the processor that asks; the answer
-                     *   is its value. HV_IP_VIEW and HV_IP_TRACK only */
+                     *   is its value. HV_IP_VIEW, HV_IP_TRACK and HV_IP_TRAP only */
     IpCallTrack,    /**< a: IpTrackKeep, to copy what the watched process writes and runs (ip_track.h);
-                     *   0: no longer. HV_IP_TRACK only */
+                     *   0: no longer. HV_IP_TRACK and HV_IP_TRAP only */
     IpCallTold,     /**< a: an IpTrackTell; b, c: which one, and the quadword in it; the answer is its
-                     *   value, all ones if there is none. HV_IP_TRACK only */
+                     *   value, all ones if there is none. HV_IP_TRACK and HV_IP_TRAP only */
     IpCallCopy,     /**< a: the frame of the top page table of a process, b, c: from and to: copy its
                      *   memory as it is now (ip_copy_process()). a is 0: b, c: the frame of the first
                      *   page and how many (ip_copy_frames()). The answer is 1, or 0 if it was refused with
                      *   ip_copy_soon. HV_IP_COPY only */
     IpCallPart,     /**< a: an IpCopyTell; b, c: as for IpCallTold, about the last copy. HV_IP_COPY only */
+#if HV_IP_TRAP /* as for IpCallFrame */
+    IpCallTrap,     /**< a: an IpTrapOrder of ip_trap.h; b: the address, or the number of the site; c: the
+                     *   privilege level in bits 7:0 and above them the records that it may make. The answer is
+                     *   the number of the site. A refusal stops the machine by its name */
+    IpCallTrapTold, /**< a: from which site on, the first is 0; b: number of a quadword of IpTrapTold; the answer
+                     *   is its value, all ones if there is no site from there on */
+#endif
 #if HV_IP_PACKETS >= 2 /* one name more changes other fixtures' images, though they do not use it */
     IpCallFrame     /**< the guest is the cable of the hypervisor's network port, and the PC at its other end.
                      *   a: an IpFrameCall of ip_net_guest.h; b, c, d: as it says there. Processor 0 only */

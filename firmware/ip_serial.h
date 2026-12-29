@@ -17,7 +17,7 @@
  * Host test: lab/tests/ip_serial_test.c, for the looks and that pause.
  *
  * Reasons why an order is refused, beside those of ip_order.h, ip_debug.h, ip_view.h, ip_watch(),
- * ip_track_order(), ip_copy_process() and ip_copy_frames():
+ * ip_track_order(), ip_trap_order(), ip_copy_process() and ip_copy_frames():
  *   ORDER PROCESSOR         there is no processor with this number
  *   PROCESSOR NOT IN GUEST  it has not started, or it is about to start anew
  *   SITE NUMBER, SITE NOT ARMED, SITE NO DECODE
@@ -38,10 +38,12 @@
  * many exits. */
 #define IP_SERIAL_LOOK UINT64_C(10000)
 
-/** What a processor has in its registers, 49 words: exit code; the guest's TSC now; privilege level;
+/** What a processor has in its registers, 51 words: exit code; the guest's TSC now; privilege level;
  * the sixteen general registers by their numbers; RIP; RFLAGS; CR0; CR2; CR3; CR4; EFER; DR6; DR7; for
  * ES, CS, SS, DS, FS, GS, GDTR, LDTR, IDTR and TR two words each, selector, attributes and limit as they
- * are in the VMCB (pp. 1247-1248), then the base; KernelGsBase (p. 1249).
+ * are in the VMCB (pp. 1247-1248), then the base; KernelGsBase, LSTAR and CSTAR (p. 1249), as VMSAVE has
+ * stored them at the exit (p. 990). A SYSCALL enters at LSTAR from 64-bit code and at CSTAR from compatibility
+ * mode (p. 639), so a page trap at CPL 0 there sees those of the watched process.
  *
  * The processor is outside the guest. If it was there already, and not for a kick (61h), it may be in
  * the middle of its exit: then a register can have a result while RIP is still at the instruction. */
@@ -63,6 +65,8 @@ static void ip_serial_registers(IpSerialAnswer *a, const IpCpu *of)
         ip_answer_word(a, ip_vmcb64(v, at + 8));
     }
     ip_answer_word(a, ip_vmcb64(v, 0x620));
+    ip_answer_word(a, ip_vmcb64(v, 0x608));
+    ip_answer_word(a, ip_vmcb64(v, 0x610));
 }
 
 /** One of the two longest stretches of a processor, for the answer: ticks and exit code. It begins anew. */
@@ -208,14 +212,14 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
         const IpDebugSite want = {.process = first, .address = o->word[1], .cpl = (uint8_t)(level > 3 ? 4 : level),
                                   .view = (o->word[2] & IpSerialView) != 0};
         uint64_t site[2] = {first, 0};
-        if (!arms && first >= IpDebugSites) { why = "SITE NUMBER"; break; }
+        if (!arms && first >= IpDebugPlain) { why = "SITE NUMBER"; break; }
         why = ip_site_change(c, arms ? &want : 0, o->kind == IpSerialAgain, site);
         ip_answer_word(a, site[0]);
         ip_answer_word(a, site[1]);
         break;
     }
     case IpSerialSite: {
-        if (first >= IpDebugSites) { why = "SITE NUMBER"; break; }
+        if (first >= IpDebugPlain) { why = "SITE NUMBER"; break; }
         const IpDebugSite *site = &hv->sites.site[first];
         ip_answer_word(a, site->down);
         ip_answer_word(a, (uint64_t)site->id);
@@ -238,7 +242,7 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
     case IpSerialRecord: {
         IpDebugRecord record;
         uint64_t down = 0;
-        for (unsigned i = 0; i < IpDebugSites; ++i) down |= (uint64_t)hv->sites.site[i].down << 8 * i;
+        for (unsigned i = 0; i < IpDebugPlain; ++i) down |= (uint64_t)hv->sites.site[i].down << 8 * i;
         ip_answer_word(a, (uint64_t)hv->hits.lost);
         ip_answer_word(a, down);
         if (!ip_debug_take(&hv->hits, &record)) break;
@@ -312,6 +316,32 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
             ++at;
         }
         ip_serial_put(next, p ? at : 0, 8);
+        ip_map_done(0);
+        break;
+    }
+    case IpSerialTrap:
+    case IpSerialUntrap:
+    case IpSerialTrapAgain: {
+        uint64_t site[2] = {0, 0};
+        why = ip_trap_order(c, o->kind == IpSerialTrap ? IpTrapArm : o->kind == IpSerialUntrap ? IpTrapDisarm : IpTrapAgain,
+                            first, (unsigned)(o->word[1] > 3 ? 4 : o->word[1]), o->word[2], site);
+        ip_answer_word(a, site[0]);
+        ip_answer_word(a, site[1]);
+        break;
+    }
+    case IpSerialTraps: {
+        if (!ip_map_take(c, 1)) return;
+        uint8_t *next = ip_answer_room(a, 8), *to;
+        uint64_t which = first;
+        IpTrapTold told;
+        int more;
+        ip_answer_word(a, t->traps.over);
+        ip_answer_word(a, t->traps.gone);
+        while ((more = ip_trap_tell(&which, &told)) != 0 && (to = ip_answer_room(a, sizeof told)) != 0) {
+            __movsb(to, (const unsigned char *)&told, sizeof told);
+            ++which;
+        }
+        ip_serial_put(next, more ? which : 0, 8);
         ip_map_done(0);
         break;
     }
