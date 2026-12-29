@@ -51,8 +51,33 @@ static int ask_all;     /* every processor of the MADT was judged, and none refu
  * MSR 841h (APM vol. 2, 24593 Rev. 3.46, physical p. 1152). */
 static struct { uint64_t control; uint32_t id; } ask_apic[AskCpus];
 static uint32_t ask_judged;
-static int ask_control; /* the first one has read it without a fault */
-#define ASK_UNREAD (UINT64_C(1) << 63) /* in place of 410h, which has 32 bits */
+/** In place of 410h, which has 32 bits: why it was not read. Bit 2 is clear in each. */
+enum { AskXapic, AskNoSpace, AskFault, AskUntried };
+#define ASK_UNREAD(why) (UINT64_C(1) << 63 | (why))
+static const char *const ask_unread[] = {"XAPIC MODE", "NO EXTENDED REGISTERS", "FAULT", "NOT TRIED"};
+
+/** Register 410h of the first processor, under the gate of probe_begin(). It is there with bit 31 of the version (p. 1126).
+ * Outside x2APIC mode both MSRs raise #GP (p. 1151), and nobody has asked whether the tables map the APIC's page, so there
+ * it is not read. */
+static uint64_t ask_control_first(void)
+{
+    uint64_t value;
+    if (ip_msr_read(0x1b, &value) || !(value >> 10 & 1)) return ASK_UNREAD(AskXapic);
+    if (ip_msr_read(0x803, &value)) return ASK_UNREAD(AskFault);
+    if (!(value >> 31 & 1)) return ASK_UNREAD(AskNoSpace);
+    return ip_msr_read(0x841, &value) ? ASK_UNREAD(AskFault) : value;
+}
+/** The same of the processor this runs on. Another one than the first reads only what the first has read without a fault. */
+static uint64_t ask_control(const IpAlike *p)
+{
+    const uint64_t first = ask_apic[0].control;
+    if (!ask_judged) return first;
+    if (!(p->msr[IpAlikeApic] >> 10 & 1)) return ASK_UNREAD(AskXapic);
+    if (first == ASK_UNREAD(AskFault)) return first;
+    if (first == ASK_UNREAD(AskXapic)) return ASK_UNREAD(AskUntried);
+    if (!(__readmsr(0x803) >> 31 & 1)) return ASK_UNREAD(AskNoSpace);
+    return first == ASK_UNREAD(AskNoSpace) ? ASK_UNREAD(AskUntried) : __readmsr(0x841);
+}
 #endif
 
 /** Fill the record of the processor this runs on. On another one no IDT of ours is loaded, so it
@@ -78,10 +103,8 @@ static void ask_record(IpAlike *p)
         p->type_value = value;
     }
 #if ASK_MODES
-    /* 410h is there with bit 31 of the version (p. 1126). Outside x2APIC mode both MSRs raise #GP (p. 1151), and nobody has
-     * asked whether the tables of this processor map the APIC's page, so there it is not read. */
     ask_apic[ask_judged].id = p->apic;
-    ask_apic[ask_judged].control = ask_control && p->msr[IpAlikeApic] >> 10 & 1 && __readmsr(0x803) >> 31 & 1 ? __readmsr(0x841) : ASK_UNREAD;
+    ask_apic[ask_judged].control = ask_control(p);
 #endif
 }
 static uint64_t ask_tsc(void)
@@ -144,7 +167,7 @@ static const char *ask_processors(EFI_BOOT_SERVICES *bs, const IpMapCpu *m, cons
         ask_types.value[ask_types.count++] = value;
     }
 #if ASK_MODES
-    ask_control = !ip_msr_read(0x841, &value);
+    ask_apic[0].control = ask_control_first();
 #endif
     ask_record(&ask_first);
 #if HV_IP_REFUSE == 1
@@ -230,8 +253,14 @@ static const char ask_try[] = "X2APIC MODE CAN BE TRIED";
  * 57896 Rev. 3.00, physical p. 64; p. 184 says the same of MSR 841h). It is the one that receives which compares, so one
  * with the bit clear is enough, and then no ID may be above 14. One whose register was not read counts as clear.
  *
- * Lines CPUS:X2APIC:CONTROL=, with the APIC ID: the register of the first processor, and of each one that has another
- * value. NOT READ: that processor is in xAPIC mode or has no such register, or the first one could not read its own. */
+ * Lines CPUS:X2APIC:CONTROL=, with the APIC ID: of the first processor, and of each one with another answer. The register
+ * and in words its bit 2, or NOT READ and why:
+ *   NO EXTENDED REGISTERS  bit 31 of its version is clear
+ *   FAULT                  the first processor's read raised #GP, so no other one has tried
+ *   XAPIC MODE             it is in that mode
+ *   NOT TRIED              it may have the register, but the first one is in xAPIC mode or has none
+ * A Family 1Ah Model 44h processor in x2APIC mode has to give a number: its version has bit 31 set (PPR 57896 Rev. 3.00,
+ * physical p. 175) and MSR 841h can be read, 0 after a reset (p. 184). */
 static int ask_astray(void)
 {
     int high = 0, narrow = 0;
@@ -240,8 +269,8 @@ static int ask_astray(void)
         high |= ask_apic[i].id > 14;
         narrow |= !(control >> 2 & 1);
         if (i && control == ask_apic[0].control) continue;
-        if (control == ASK_UNREAD) ASK_TEXT(ASK_HEAD "CPUS:X2APIC:CONTROL=NOT READ");
-        else ASK_FIELD(ASK_HEAD "CPUS:X2APIC:CONTROL=", control);
+        if (control >> 63) { ASK_TEXT(ASK_HEAD "CPUS:X2APIC:CONTROL=NOT READ:"); ASK_TEXT(ask_unread[control & 3]); }
+        else { ASK_FIELD(ASK_HEAD "CPUS:X2APIC:CONTROL=", control); ASK_TEXT(control >> 2 & 1 ? ":BIT2=SET" : ":BIT2=CLEAR"); }
         ASK_FIELD(":APIC=", ask_apic[i].id); ASK_END();
     }
     return high && narrow;

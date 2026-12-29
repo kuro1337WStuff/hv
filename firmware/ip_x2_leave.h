@@ -39,8 +39,8 @@
  * INIT clears it, and EDK II sends one in front of each call if its processors wait in HLT.
  *
  * Lines, none of them on a machine in xAPIC mode:
- *   HV:IP:CPUS:X2APIC:CONTROL=  register 410h of the first processor, and of each one that has another value, in front of
- *                               any change (ask_astray() of ip_ask.h)
+ *   HV:IP:CPUS:X2APIC:CONTROL=  register 410h of the first processor, and of each one with another answer, or why it was not
+ *                               read, in front of any change (ask_astray() of ip_ask.h)
  *   HV:IP:CPUS:X2APIC:STAYS=    why the mode was not left, in front of X2APIC MODE WITHOUT IVRS (also ask_leave()); APIC
  *                               is the processor. FAULT: a write raised #GP. MODE: MSR 1Bh IS not what was written, WAS.
  *                               APIC ID: another one in xAPIC mode. REGISTERS: the MSR of one that is not as it WAS, and
@@ -49,8 +49,7 @@
  *                               probe_begin(). NO TICK: the firmware's timer events do not come, in front of the
  *                               change or, with LEFT in front of it, behind it. A second line STAYS: why the first one
  *                               could not go out once more for x2_back()
- *   HV:IP:CPUS:X2APIC:LEFT=     how many processors were changed; BASE, MSR 1Bh of the first one now; CONTROL, its
- *                               register 410h, 0 if it has none
+ *   HV:IP:CPUS:X2APIC:LEFT=     how many processors were changed; BASE, MSR 1Bh of the first one now
  *   HV:IP:CPUS:X2APIC:TIMER=    SET ANEW: a tick was lost, and the firmware's timer was given its period again
  *   HV:IP:CPUS:X2APIC:BACK=     how many of them (OF) are in x2APIC mode again, behind a refusal
  *   HV:IP:CPUS:X2APIC:NOTBACK=  one that is not, by its APIC ID; its MSR 1Bh was BASE and is NOW. TIMER: they all are, but
@@ -320,8 +319,7 @@ static const char *x2_leave(EFI_BOOT_SERVICES *bs, const IpMapCpu *m, const uint
     if (!why) why = x2_change(bs, x2_cpu);
     if (why) return why;
     for (uint32_t i = 0; i < x2_count; ++i) left += x2_cpu[i].state == X2Left;
-    ASK_FIELD(ASK_HEAD "CPUS:X2APIC:LEFT=", left); ASK_FIELD(":BASE=", __readmsr(X2Base));
-    ASK_FIELD(":CONTROL=", x2_cpu->value[X2Open]); ASK_END();
+    ASK_FIELD(ASK_HEAD "CPUS:X2APIC:LEFT=", left); ASK_FIELD(":BASE=", __readmsr(X2Base)); ASK_END();
     if (!x2_ticks(bs, 1)) return x2_stays(0, "NO TICK");
     why = ask_processors(bs, m, ids, count, 1);
     return why ? why : ask_modes();

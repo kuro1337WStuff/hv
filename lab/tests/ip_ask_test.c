@@ -470,8 +470,8 @@ static int no_for(const char *reason)
 /** The IDs of xAPIC mode have to be told apart by what each processor compares.
  * @param n, id  this one has another ID than machine() gives it.
  * @param clear  processor i has bit 2 of 410h clear where bit i is set.
- * @param how    0: so; 1: it has no extended registers; 2: it is in xAPIC mode, where nobody reads them. Then not the
- *               first one; 3: the first one has no such register although its version says so. */
+ * @param how    0: so; 1: it has no extended registers; 2: it is in xAPIC mode, where nobody reads them. Then not all of
+ *               them; 3: the first one has no such register although its version says so. */
 static void widths(unsigned n, uint32_t id, unsigned clear, unsigned how)
 {
     char wanted[512], line[96];
@@ -487,17 +487,21 @@ static void widths(unsigned n, uint32_t id, unsigned clear, unsigned how)
     CHECK(!ask_machine(Cpus));
     unsigned count = 0;
     for (unsigned i = 0; i < Cpus; ++i) count += how != 2 || !(clear >> i & 1);
-    if (how == 3 || (how == 1 && clear >> First & 1)) clear = All; /* what the first one cannot read nobody else tries */
+    static const char *const cleared[] = {"0:BIT2=CLEAR", "NOT READ:NO EXTENDED REGISTERS", "NOT READ:XAPIC MODE"};
+    const int first_off = how == 3 || clear >> First & 1;
     sprintf_s(wanted, sizeof wanted, "HV:IP:CPUS:X2APIC=%X\n", count);
     for (unsigned k = 0; k < Cpus; ++k) { /* the first one, then the others as the firmware counts them */
         const unsigned i = !k ? First : k <= First ? k - 1 : k;
-        const int off = clear >> i & 1;
-        if (k && off == (int)(clear >> First & 1)) continue;
-        sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:CONTROL=%s:APIC=%X\n", !off ? "4" : how ? "NOT READ" : "0", ids[i]);
+        const int off = how == 3 || clear >> i & 1;
+        if (k && off == first_off) continue;
+        /* what the first one cannot read nobody else tries */
+        const char *is_there = !off ? how && first_off ? "NOT READ:NOT TRIED" : "4:BIT2=SET" :
+                               how == 3 ? "NOT READ:FAULT" : cleared[how];
+        sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:CONTROL=%s:APIC=%X\n", is_there, ids[i]);
         strcat_s(wanted, sizeof wanted, line);
     }
-    const int refused = clear && highest > 14;
-    if (refused) strcat_s(wanted, sizeof wanted, STAYS "APIC ID WIDTH\n");
+    const int inside = how == 2 && first_off, refused = inside || ((clear || how == 3) && highest > 14);
+    if (refused) strcat_s(wanted, sizeof wanted, inside ? STAYS "FIRST PROCESSOR\n" : STAYS "APIC ID WIDTH\n");
     const char *why = could();
     CHECK((refused ? is(why, REFUSAL) : why == ask_try) && !strcmp(said, wanted) && none_written());
     if (refused) return;
@@ -551,7 +555,7 @@ static void questions(void)
         for (unsigned n = 0; n < Cpus; ++n)
             for (unsigned clear = 0; clear <= All; ++clear)
                 for (unsigned how = 0; how < 4; ++how)
-                    if (how != 2 || !(clear >> First & 1)) widths(n, high[h], clear, how);
+                    if (how != 2 || clear != All) widths(n, high[h], clear, how);
 }
 
 /* ---- the way out and back ---- */
@@ -567,7 +571,7 @@ static void ways(void)
         const char *why = leave();
 #if HV_IP_IOMMU == 7
         if (x2 >> (Cpus - 1) & 1) {     /* the last one was forgotten: it is noticed, and the others go back */
-            sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:LEFT=%X:BASE=FEE00900:CONTROL=4\n", count - 1);
+            sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:LEFT=%X:BASE=FEE00900\n", count - 1);
             CHECK(is(why, REFUSAL) && has(line) && has("HV:IP:CPUS:X2APIC=1\n"));
             CHECK(made_cpu[Cpus - 1].modes == 0);
             sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:BACK=%X:OF=%X\n", count - 1, count - 1);
@@ -576,7 +580,7 @@ static void ways(void)
         }
 #endif
         CHECK(!why && !has("STAYS") && !has("TIMER") && pools == 1 && !events);
-        sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:LEFT=%X:BASE=FEE00900:CONTROL=4\n", count);
+        sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:LEFT=%X:BASE=FEE00900\n", count);
         CHECK(has(line) && has("HV:IP:CPUS:MADT=4:RAN=4"));
         for (unsigned i = 0; i < Cpus; ++i) {
             CHECK(as_found(i, Ae));
@@ -745,7 +749,7 @@ static void ways(void)
     for (Timer loses = Once; loses < Dead; ++loses) { /* also if one more comes, whose handler does not end */
         machine(All);
         made_loses = loses;
-        CHECK(!leave() && has(":CONTROL=4\nHV:IP:CPUS:X2APIC:TIMER=SET ANEW\n") && !has("STAYS") && periods == 1);
+        CHECK(!leave() && has(":BASE=FEE00900\nHV:IP:CPUS:X2APIC:TIMER=SET ANEW\n") && !has("STAYS") && periods == 1);
         made_loses = Ticks;
         CHECK(!back() && !strcmp(said, "HV:IP:CPUS:X2APIC:BACK=4:OF=4\n") && periods == 1 && all_as_found());
     }
