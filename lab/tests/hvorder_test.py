@@ -472,7 +472,9 @@ class HvOrderTest(unittest.TestCase):
             'call function=0x7007 back=0x7ffabc count=8 first=1.000000 last=2.000000 the return address lies in a library'])
         self.assertEqual(out[first + 9:first + 11], ['calls again id=3 libraries=2', 'uncalls id=3 libraries=2'])
         for state, name in ((2, 'PAUSED'), (3, 'order'), (4, 'tracking ended')):
-            out = self.main(board(state, 6500, 1, 0), 'calls')[1]
+            still = board(state, 6500, 1, 0)
+            out = self.main(still, 'calls')[1]
+            self.assertEqual(any(order[0] == h.MEMORY for order in still.done), name == 'PAUSED', name)
             self.assertIn(f'calls {name}: counted until 1.500000, and nothing since. id=3 libraries=2 places=5 calls=12 unplaced=1 '
                           'returns=9 began=1.000000 pauses=1 missed=0.000ms', out)
         self.assertIn('calls nothing so far', self.main(Board(), 'calls')[1])
@@ -491,6 +493,28 @@ class HvOrderTest(unittest.TestCase):
         board.places = [struct.pack('<6Q', 0x7000 + n, 0, 1, 6000, 7000, 0) for n in range(3)]
         code, out = self.main(board, 'calls')
         self.assertEqual((code, sum(line.startswith('call function=') for line in out)), (1, 2))
+
+    def test_calls_behind_the_end(self):
+        """Another process is watched by then. Its memory says nothing about a return address in the first one."""
+        other = 0x2CD000
+
+        class Two(Board):
+            def _answer(self, kind, words):
+                if kind == h.MEMORY:
+                    return (b'\xE8' if words[0] == PROCESS else b'\0') * words[2]
+                if kind == h.WATCH:
+                    self.watch = (1, 0, words[0]) + (0,) * 20
+                if kind in (h.CALLS, h.UNWATCH):
+                    self.calls_seen = (3, 1 if kind == h.CALLS else 4) + (0,) * 9
+                return super()._answer(kind, words)
+
+        board = Two()
+        board.places = [struct.pack('<6Q', 0x7000, 0x401105, 1, 6000, 7000, 0)]
+        code, out = self.main(board, f'watch {PROCESS:#x}', 'track', 'calls 0x7ff000 0x801000', 'calls', 'unwatch', f'watch {other:#x}', 'calls')
+        place = 'call function=0x7000 back=0x401105 count=1 first=1.000000 last=2.000000'
+        self.assertEqual((code, [line for line in out if line.startswith('call function=')]),
+                         (0, [place, f'{place} not looked for a CALL in front of the return address: the view is over']))
+        self.assertEqual({order[1] for order in board.done if order[0] == h.MEMORY}, {PROCESS})
 
     def test_calls_in_a_session_that_ends(self):
         """The memory in front of a return address is not unreadable then: nobody has looked."""
@@ -523,6 +547,11 @@ class HvOrderTest(unittest.TestCase):
             self.assertIs(h.call_in_front(bytes(7) + bytes.fromhex(form)), False, form)
         for code in (b'', b'\0', bytes(6)):
             self.assertIs(h.call_in_front(code), None)
+
+    def test_version(self):
+        """Both sides have to change it together."""
+        with open(os.path.join(os.path.dirname(h.__file__), '..', 'firmware', 'ip_order.h'), encoding='utf-8') as file:
+            self.assertEqual(re.findall(r'\bIpSerialVersion = (\d+),', file.read()), [str(h.VERSION)])
 
     def test_registers(self):
         code, out = self.main(Board(), 'registers 1')

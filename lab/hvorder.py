@@ -171,7 +171,8 @@ standard input, one in a line, and the session is kept until its end.
                                has called it and it ended with a jump. In front of each other return
                                address this program looks for a CALL, as the memory is now, and marks where
                                there is none. Without a mark it need not be a call: other bytes can look
-                               like one. No name is guessed.
+                               like one. Behind the end of the counting nobody looks, for another process
+                               can be watched by then: each place says so. No name is guessed.
                                calls= has all, unplaced= those of them beyond 6144 different places, and
                                returns= counts the ways from a library into the program. Calls and traps have
                                one budget of time, that of `traps`. If the calls have cost the most when it is
@@ -1293,21 +1294,24 @@ class Analyst:
             self.called()
 
     def called(self):
-        """The counts, each with what lies in front of its return address now."""
-        process = words(self.s.ask(WATCHING))[2]
-        at, view, marks = 0, None, {0: ' the top of the stack could not be read'}
+        """The counts, each with what lies in front of its return address now. Behind the end of the view another process can be watched,
+        and the answer does not say whose the counts are: then nobody looks."""
+        at, view, process, marks = 0, None, None, {0: ' the top of the stack could not be read'}
         while True:
             body = self.s.ask(CALLED, at)
             at, *seen = words(body[:FORMS[CALLED][0]])
             if view is None:
                 view = seen[0]
                 self.out(calls_line(seen, self.s.tsc, self.s.hz))
+                if down_name(seen[1], CALLS_STATE) in ('on', 'PAUSED'):
+                    process = words(self.s.ask(WATCHING))[2]
             elif view != seen[0]:
                 raise Refused('calls: another view has begun, and the counts of the one before are gone')
             for p in call_places(body):
                 if p.back not in marks and not p.library:
-                    found = call_in_front(self.in_front(process, p.back))
-                    marks[p.back] = ('' if found else ' the memory in front of the return address could not be read' if found is None
+                    found = None if process is None else call_in_front(self.in_front(process, p.back))
+                    marks[p.back] = (' not looked for a CALL in front of the return address: the view is over' if process is None
+                                     else '' if found else ' the memory in front of the return address could not be read' if found is None
                                      else ' no CALL in front of the return address')
                 self.out(place_line(p, marks.get(p.back, ''), self.s.tsc, self.s.hz))
             if not at:
