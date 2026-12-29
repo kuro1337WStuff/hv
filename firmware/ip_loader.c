@@ -565,6 +565,8 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     /* The tables of the tracking are hidden as well, and are no part of an answer: they come on top of the last one. */
     const uint64_t hidden_bytes = fixed + 0x1000 + IP_TRACK_TABLES * UINT64_C(0x1000);
     why = ip_map_pages(&memory, hidden_bytes, 2, IpMapLaterPlaces, &nested);
+    const StockMemoryView view = {table_entry, 0, &memory.mtrr, memory.pat, __readcr3(), __readcr4(),
+                                  stock_smp_host_table_limit(memory.mtrr.phys_bits, UINT64_C(1) << 47)};
 #if HV_IP_LINK /* the ranges of the closed device cut leaves as well */
     static IpShutSleep sleep;
     uint64_t link_base = 0;
@@ -572,8 +574,6 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     if (!why) why = ip_map_pages(&memory, hidden_bytes, 2, IpMapLaterPlaces + shut_cuts(&hide.shut), &nested);
 #endif
     nested += IP_TRACK_TABLES;
-    const StockMemoryView view = {table_entry, 0, &memory.mtrr, memory.pat, __readcr3(), __readcr4(),
-                                  stock_smp_host_table_limit(memory.mtrr.phys_bits, UINT64_C(1) << 47)};
     if (!why) why = ask_hide(ip_log.found == IpLogCard ? &card : 0, admit.svm_edx, memory.pat, guest.hwcr, &view, rsdp,
                              &memory_map, &hide, &way);
 #if HV_IP_LINK
