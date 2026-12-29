@@ -1,0 +1,4 @@
+# A capture is stored as it was received.
+*-serial.txt -text
+*-hvorder.txt -text
+*-witness.txt -text

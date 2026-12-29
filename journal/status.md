@@ -54,6 +54,10 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 598 · The time outside the guest, checked](trials/598.md).** `processors` tells how long the hypervisor had each processor in one piece. The fixtures compare that with a wait of known length, and two images with a planted defect fail that check. On the bench only.
+
+**[Trial 590 · Windows stands still for a moment on one processor](trials/590.md).** In five of six boots that processor did not leave the guest in that time, so no exit made the gap. What did is not shown. On the bench only.
+
 **[Trial 583 · The delivery fixture with 2, 8 and 24 processors](trials/583.md).** The test guest repeats a lost STARTUP, after [trial 580](trials/580.md) had stopped with 32 processors. The one boot in which a repeated STARTUP was sent is [586](trials/586.md). On the bench only.
 
 **[Trial 581 · Windows above the plain image with 8, 16 and 24 processors](trials/581.md).** Until then four were the most. One session of each, on the bench only.
