@@ -8,6 +8,14 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[633 · The declared series of the kernel questions again: as declared](trials/633.md) — `feature/ask-cpu` at `89080213`.** Declared. Three boots, all as declared. The two differences on every processor and the counts of trial 630 again. The line on which trial 632 failed had a bound this time and was 8 again on four processors.
+
+**[632 · The declared series of the kernel questions: not as declared](trials/632.md) — `feature/ask-cpu` at `89080213`.** Declared. Three boots. Every answer came as declared. On four processors the hypervisor had counted 8 exits before the loader's first call, and the plan had pinned 1, a number that an interrupt can change.
+
+**[630 · The kernel questions again, with a count of what was not compared](trials/630.md) — `feature/ask-cpu` at `fa6f799c`.** Nothing declared. Three boots. The two differences of trial 627 again. On the first processor 990 answers were compared and equal, and 587 values were not compared.
+
+**[627 · The same questions in kernel mode before and behind the entry: the first boots](trials/627.md) — `feature/ask-cpu` at `4614c156`.** Nothing declared. Three boots. Two answers differ on every processor, the two that were posted before. The posted count of equal answers said too much and is corrected in the record.
+
 **[622 · Windows above the repaired image with a closed port](trials/622.md) — `fix/link-track-tables` at `78b5f30b`.** Nothing declared. One session to its end, with the tables there. By its runner's rules it is not good: a rule did not know the present form of the lines about the processors. All four were above the hypervisor.
 
 **[621 · Without the repair the same tracking runs out of tables](trials/621.md) — `main` at `2a6d2bee` with the test guest of `fix/link-track-tables`.** Nothing declared. The negative of trial 618, two boots. The tracking ended with `OFF=TABLES` in both.
