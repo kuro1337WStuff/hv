@@ -306,7 +306,10 @@ static const char *ip_exit_breakpoint(IpCpu *c)
     const int same = ip_debug_same(d, ip_vmcb64(v, 0x578), reg);
     if (all & ~plain) {
         if (same) ip_trap_hot(c, "BREAKPOINT REPEATED");
-        else if (ip_trap_many(&c->trap, __rdtsc(), ip_hv->clock.hz)) ip_trap_hot(c, "TRAP HOT");
+        else {
+            c->trap.hot = ip_trap_many(&ip_hv->track->traps, &c->trap, 1, ip_vmcb64(v, 0x578), __rdtsc(), ip_hv->clock.hz);
+            if (c->trap.hot) ip_trap_hot(c, "TRAP HOT");
+        }
     }
     if (same && (all & plain)) ip_site_down(c, all & plain, IpDebugDownRepeated);
     else if (many & plain) ip_site_down(c, many & plain, IpDebugDownForeign);

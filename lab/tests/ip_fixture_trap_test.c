@@ -215,6 +215,11 @@ static int check_verdicts(void)
     CHECK(is(pt_order(8, 8, &(PtSeen){8, 0, 0, 8, 0, 0}, &first), "TRAP ORDER")); /* missed, and not for RF */
     CHECK(is(pt_order(8, 7, &(PtSeen){8, 8, 0, 8, 0, 0}, &first), "TRAP PASSES"));
     CHECK(is(pt_order(8, 8, &(PtSeen){8, 0, 0, 8, 8, 1}, &first), "TRAP WAITS"));
+
+    const uint64_t t = PtTurn;
+    CHECK(!pt_hot(5 * t, 4 * t, 5) && !pt_hot(5 * t, 5 * t, 5) && !pt_hot(t, 1, 1));
+    CHECK(is(pt_hot(5 * t, 4 * t - 1, 5), "TRAP MISSED") && is(pt_hot(5 * t, 5 * t + 1, 5), "TRAP TWICE"));
+    CHECK(is(pt_hot(5 * t - 1, 5 * t - 1, 5), "TRAP PASSES") && is(pt_hot(0, 0, 0), "TRAP PASSES"));
     return 0;
 }
 

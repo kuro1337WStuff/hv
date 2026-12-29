@@ -507,17 +507,17 @@ static int check_hot(void)
     OK(visiting());
     ip_trap_leave(&one.trap);
     CHECK(!enter(&one, 1));
-    one.trap.window = clock_now;
-    one.trap.events = IpTrapHotMost - 1;
+    clock_now = IpTrapWindow * Hz;
+    store.traps.page[0].took = IpTrapWindow * Hz;
     told[0] = 0;
-    CHECK(fetch(&one, frame_of(0), LINEAR) && !strcmp(steps, "tgftcGf") && !one.trap.code[0] && !one.trap.events);
+    CHECK(fetch(&one, frame_of(0), LINEAR) && !strcmp(steps, "tgftcGf") && !one.trap.code[0] && !one.trap.hot);
     CHECK(is(told, "HV:IP:TRAP:PAUSED=40:ID=1:CPU=0:N=2:AT=400000:FRAME=204000:WHY=TRAP HOT\r\n"));
     CHECK(store.traps.page[0].hot && !store.traps.page[0].frame && !wrong);
     two.vmcb[0x05c] = 3;
     CHECK(!enter(&one, 1) && !enter(&two, 1) && root_of(&one) == board.view.table[0]);
     /* Set again, it is found at once, as it has run. */
     CHECK(!order(IpTrapAgain, 0x40, 0) && !strcmp(steps, "tcGf") && store.traps.page[0].frame == frame_of(0));
-    CHECK(is(order(IpTrapAgain, 0x40, 0), "TRAP NOT PAUSED"));
+    CHECK(is(order(IpTrapAgain, 0x40, 0), "TRAP NOT PAUSED") && !store.traps.page[0].took);
     /* An INIT comes first: nothing changes. */
     leaves = 1;
     ip_trap_hot(&one, "TRAP HOT");
@@ -542,6 +542,18 @@ static int check_hot(void)
     told[0] = 0;
     ip_trap_hot(&one, "TRAP HOT");
     CHECK(strstr(told, ":PAUSED=40:") && strstr(told, ":PAUSED=44:") && store.traps.page[0].hot && store.traps.page[1].hot && !wrong);
+    /* The page that took the most is paused, also from another one: the processor stays where it is. */
+    OK(visiting());
+    CHECK(!order(IpTrapArm, LINEAR + 0x1010, 1) && answer[0] == 0x44);
+    CHECK(fetch(&one, frame_of(1), LINEAR + 0x1000)); /* its first run */
+    two.vmcb[0x05c] = 3;
+    CHECK(!enter(&one, 1) && !enter(&two, 1));
+    clock_now = IpTrapWindow * Hz;
+    store.traps.page[0].took = IpTrapWindow * Hz;
+    told[0] = 0;
+    CHECK(fetch(&one, frame_of(1), LINEAR + 0x1000) && strstr(told, ":PAUSED=40:") && !strstr(told, ":PAUSED=44:"));
+    CHECK(store.traps.page[0].hot && !store.traps.page[1].hot && one.trap.code[0] == frame_of(1) && !one.trap.hot);
+    CHECK(!enter(&one, 1) && root_of(&one) == one.trap.table[0] && runs(frame_of(0)) && !runs(frame_of(1)) && !wrong);
     return 0;
 }
 

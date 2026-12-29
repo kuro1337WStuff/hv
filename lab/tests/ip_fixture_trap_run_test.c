@@ -8,8 +8,8 @@
  * Which comes first at one instruction, the guest's breakpoint or the fetch fault, is not known, so the machine is
  * made both ways, and the part ORDER has to name the right one. Nor is it known whether a processor goes on with a
  * translation whose entry has changed, so there is one that does and one that does not, and OLDER has to say so. At
- * last one processor runs as the images trap-late and trap-kept do, and the fixture has to end in TRAP MISSED and TRAP
- * NOT LEFT.
+ * last one processor runs as the images trap-late, trap-kept and trap-endless do, and the fixture has to end in TRAP
+ * MISSED, TRAP NOT LEFT and TRAP NOT PAUSED.
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_fixture_trap_run_test.c */
 #include <intrin.h>
 #include <setjmp.h>
@@ -60,7 +60,7 @@ static void id_read(int r[4]) { r[0] = r[1] = r[2] = r[3] = 0; } /* APIC ID 0 */
 /* ---- the machine ---- */
 enum {
     Most = 8, Hz = 10000000,
-    ExitTicks = 50, CallTicks = 100, /* an instruction is one */
+    ExitTicks = 500, CallTicks = 100, /* an instruction is one */
     Period = 40,                    /* of PtCount: less than the exit into a page, as in trial 574 */
     Between = 97,                   /* instructions until the next processor goes on */
     Start = 0x8000, Kernel = 0x1000 /* a frame of code without a site */
@@ -91,7 +91,7 @@ static struct {
     int on;              /* tracking */
     int first;           /* the guest's #DB comes before the fetch fault */
     int older;           /* a processor uses the translation that it has, whatever the tables say by now */
-    int late, kept;      /* HV_IP_TRAP == 2 and 3 */
+    int late, kept, endless; /* HV_IP_TRAP == 2, 3 and 4 */
     size_t used;
     char log[0x2000];
 } mc;
@@ -151,7 +151,20 @@ static void enters(Cpu *me)
     ip_trap_waits(trap, &list, ip_debug_load(&me->debug, &list, me->dr7, &me->real));
 }
 static void exits(Cpu *me) { ++me->exits; mc.tsc += ExitTicks; }
-static void many(Cpu *me) { if (ip_trap_many(&me->trap, mc.tsc, Hz)) lost("a page would be paused"); }
+/** ip_trap_hot(): in HOT, and in no other part. */
+static void many(Cpu *me, int hit)
+{
+    const long hot = ip_trap_many(&mc.traps, &me->trap, hit, me->flags & DlRf ? 0 : me->rip, mc.tsc, Hz);
+    if (!hot || mc.endless) return;
+    if (strcmp(part, "HOT")) lost("a page is paused");
+    for (unsigned p = 0; p < IpTrapPages; ++p) {
+        const uint64_t frame = mc.traps.page[p].id == hot ? mc.traps.page[p].frame : 0;
+        if (!ip_trap_pause(&mc.traps, &mc.list, frame)) continue;
+        if (me->trap.code[0] == frame) ip_trap_leave(&me->trap);
+        return;
+    }
+    lost("the page that has to be paused is not there");
+}
 static void records(unsigned which) { (void)ip_trap_record(&mc.traps.page[which / IpTrapEach].site[which % IpTrapEach]); }
 /** A fetch. In O everything runs. @param other the frame of RIP.
  * @return 1: there was a fault. */
@@ -163,14 +176,16 @@ static int fetch(Cpu *me, uint64_t frame, uint64_t linear, uint64_t other)
     if (!may || *may == 1) {
         const int sites = ip_trap_has(&mc.traps, frame);
         if (code[0] ? frame == code[0] || frame == code[1] || (mc.kept && !sites) : !sites) return 0;
+        exits(me);
         const unsigned words = me->cpl || me->rip == me->syscall[2] ? 0 : IpDebugWords;
         if (me->trap.at) ip_trap_left(&mc.traps, &me->trap, me->rip, me->cpl, me->rsp, me->word, words);
         if (!ip_trap_go(&mc.traps, &me->trap, frame, other, me->cr3, me->flags)) lost("a fault without a reason");
         const unsigned silent = ip_trap_silent(&mc.traps, &me->trap, me->rip, me->cpl, me->rsp, me->flags);
         if (silent) records(silent - 1);
-        if (code[0]) many(me);
+        many(me, 0);
     } else {
         IpTrapPage *page = ip_trap_wants(&mc.traps, linear, frame);
+        exits(me);
         *may = 1;
         if (page) { /* ip_trap_found() */
             if (page->frame) *ran_at(page->frame) = 2;
@@ -179,7 +194,6 @@ static int fetch(Cpu *me, uint64_t frame, uint64_t linear, uint64_t other)
         }
     }
     me->page = 0; /* the access is made again with an empty TLB */
-    exits(me);
     enters(me);
     return 1;
 }
@@ -269,7 +283,7 @@ static int breaks(Cpu *me, uint64_t rip)
     for (unsigned s = 0; s < IpDebugSites; ++s) if (hits_at(me, s, rip)) {
         if (s < IpDebugPlain || d->site[s].process != me->cr3) lost("a hit of a site that is not of this process");
         records(ip_trap_hit(&me->trap, s, d->site[s].id, me->rsp, guest));
-        many(me);
+        many(me, 1);
     }
     if (guest) {
         me->trap.hit = 0;
@@ -422,10 +436,11 @@ static uint64_t trap_order(uint64_t what, uint64_t b, uint64_t c)
     unsigned which = (unsigned)(b - IpTrapFirst);
     if (!mc.on) lost("TRAP NO TRACK");
     if (what == IpTrapArm) why = ip_trap_arm(&mc.traps, &mc.list, b, c & 0xff, c >> 8, &which);
+    else if (what == IpTrapAgain) why = ip_trap_again(&mc.traps, &mc.list, which);
     else if (what != IpTrapDisarm || !ip_trap_disarm(&mc.traps, &mc.list, which, &gone)) why = "SITE NOT ARMED";
     if (why) lost(why);
     IpTrapPage *page = &mc.traps.page[which / IpTrapEach];
-    if (what == IpTrapArm && !page->frame) { /* ip_trap_place(): has it run already? */
+    if (what != IpTrapDisarm && !page->frame) { /* ip_trap_place(): has it run already? */
         const uint64_t frame = (uint64_t)mem(mc.watched, page->linear);
         if (frame && *ran_at(frame)) page->frame = frame;
     }
@@ -446,7 +461,7 @@ uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
         mc.used += strlen(mc.log + mc.used);
         break;
     case IpCallStop:
-        if (!mc.late && !mc.kept) lost((const char *)text);
+        if (!mc.late && !mc.kept && !mc.endless) lost((const char *)text);
         strcpy_s(stop_name, sizeof stop_name, (const char *)text);
         longjmp(stopped, 1);
     case IpCallAsk: value = a == IpAskClock ? mc.tsc : me->exits; break; /* the clock has 10 MHz too */
@@ -493,10 +508,10 @@ static uint64_t value_of(const char *name, const char *what)
 int main(void)
 {
     static const char *const parts[] = {"HALF:", "RING:", "LOOP:", "CALL:", "EDGE:", "TIMER:", "BETWEEN:", "MOVED:", "BACK:", "OTHER:",
-                                        "LESS:", "FAULT:", "ORDER:", "OLDER:", "SYSCALL:", "END:"};
+                                        "LESS:", "FAULT:", "ORDER:", "OLDER:", "SYSCALL:", "HOT:", "COOL:", "END:"};
     static const uint32_t machines[] = {1, 4, Most};
     static const uint32_t ids[Most] = {0, 1, 2, 3, 4, 5, 6, 7};
-    static const struct { const char *part, *stop; } wrong[2] = {{"HALF:", "TRAP MISSED"}, {"CALL:", "TRAP NOT LEFT"}};
+    static const struct { const char *part, *stop; } wrong[] = {{"HALF:", "TRAP MISSED"}, {"CALL:", "TRAP NOT LEFT"}, {"HOT:", "TRAP NOT PAUSED"}};
     void *const fiber = ConvertThreadToFiber(0);
     IpFixtureSmp with = {.start_page = Start, .memory = (uint64_t)memory, .memory_bytes = sizeof memory, .ids = ids};
     for (unsigned i = 0; i < 512; ++i) {
@@ -523,10 +538,11 @@ int main(void)
     }
 
     with.cpus = 1;
-    for (volatile int n = 0; n < 2; ++n) {
+    for (volatile int n = 0; n < 3; ++n) {
         anew(1, 0, 0, fiber);
         mc.late = !n;
-        mc.kept = n;
+        mc.kept = n == 1;
+        mc.endless = n == 2;
         if (!setjmp(stopped)) {
             ip_fixture_trap(&with, send);
             lost("a defect has changed nothing");
@@ -534,6 +550,6 @@ int main(void)
         const char *line = strstr(mc.log, "IP:TRAP:FAIL:PART=");
         if (!line || strncmp(line + 18, wrong[n].part, strlen(wrong[n].part)) || strcmp(stop_name, wrong[n].stop)) lost(stop_name);
     }
-    puts("ip_fixture_trap_run: all parts on 1, 4 and 8 processors, in both orders, with and without older translations, and both defects");
+    puts("ip_fixture_trap_run: all parts on 1, 4 and 8 processors, in both orders, with and without older translations, and three defects");
     return 0;
 }

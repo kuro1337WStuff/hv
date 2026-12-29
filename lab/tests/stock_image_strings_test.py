@@ -839,6 +839,7 @@ HOST_CASES = (
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_COPY=3 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xb8 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_TRAP=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x99 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_TRAP=3 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x9b /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_TRAP=4 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x9e /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_IOMMU=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x8d /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_IOMMU=3 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x8f /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_NET=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc0 /DEXPECT_RESET=0'),
@@ -999,7 +1000,7 @@ INVALID_CASES = (
     ('/DHV_INPLACE=1 /DHV_IP_COPY=1 /DHV_IP_TRACK=1', 'hv_config.h: HV_IP_COPY is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_COPY=1 /DHV_IP_COST=1', 'hv_config.h: HV_IP_COST is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_COPY=1 /DHV_WIRE=0', 'hv_config.h: HV_IP_COPY needs HV_WIRE = 1'),
-    ('/DHV_INPLACE=1 /DHV_IP_TRAP=4', 'hv_config.h: HV_IP_TRAP is 0 to 3'),
+    ('/DHV_INPLACE=1 /DHV_IP_TRAP=5', 'hv_config.h: HV_IP_TRAP is 0 to 4'),
     ('/DHV_IP_TRAP=1', 'hv_config.h: HV_IP_TRAP is built with HV_INPLACE = 1 and no other variant'),
     ('/DHV_INPLACE=1 /DHV_IP_TRAP=1 /DHV_IP_TRACK=1', 'hv_config.h: HV_IP_TRAP is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_TRAP=1 /DHV_IP_COST=1', 'hv_config.h: HV_IP_COST is built with HV_INPLACE = 1'),
@@ -1694,7 +1695,7 @@ class Rules(unittest.TestCase):
             '(0xcb + HV_IP_VIEW)': range(1, 5),       # 5 has a line of its own
             '(0xb8 + HV_IP_TRACK)': range(1, 5),      # 5 has a line of its own
             '(0xb5 + HV_IP_COPY)': upto('HV_IP_COPY'),
-            '(0x98 + HV_IP_TRAP)': upto('HV_IP_TRAP'),
+            '(0x98 + HV_IP_TRAP)': range(1, 4),       # 4 has a line of its own
             '(0x8c + HV_IP_IOMMU)': upto('HV_IP_IOMMU'),
             '(0xbf + HV_IP_NET)': range(1, 3),        # 3 and 4 have a line of their own
             '(0xd0 + HV_FAULT_IP)': range(17),        # from 17 on the branch below it

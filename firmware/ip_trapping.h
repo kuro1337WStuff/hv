@@ -8,10 +8,13 @@
  * change rights in W, and take every processor out.
  * The time of a visit counts as that of any other fault of the tracking does: ip_track_spent(). So visits that
  * hold the lock for five seconds in all, within one or two of its windows, end the tracking as BUSY, and the traps
- * with it. ip_trap_many() is meant to come before that. It counts what a processor does in all pages with sites
- * together, and the page that the processor is in at the last of these visits is paused. It does not count the fetch
- * that says by which address a frame runs (ip_trap_asked()), and that one takes every processor out. So a system
- * that keeps changing the frame behind the address of a trap can end the tracking before the page is paused.
+ * with it. ip_trap_many() is meant to come before that: it pauses the page whose traps take the most time. The
+ * tracking can end first all the same:
+ * - if more than two thirds of a trap's time are spent with the lock held, traps that take a little less than three
+ *   quarters of the time are enough for that, and pause nothing;
+ * - one page is paused in three seconds, so a loop through many pages with sites goes on for longer;
+ * - the fetch that says by which address a frame runs (ip_trap_asked()) is not counted by ip_trap_many(), and it takes
+ *   every processor out. So a system that keeps changing the frame behind the address of a trap can come first.
  *
  * Nothing that the guest does ends in a stop here. Its lines:
  *
@@ -123,9 +126,9 @@ static void ip_trap_unseen(IpCpu *c, unsigned which)
 /** Exit 400h, with the lock held, before the tracking judges it: a fetch from a frame that it lets run was
  * stopped, so it is a way into A, out of it, or on to another page there; or the frame has IpTrackAsk.
  * @param flush set if a right in W is taken away.
- * @param pause written: NULL, or why the pages in A have to be paused by ip_trap_hot(): "TRAP HOT", there were too
- *              many visits; "TRAP FRAME 0": the program goes on in frame 0, which ip_track.h cannot name, so it has
- *              no right in A. An instruction that lies there and in a page with a site would go round for ever.
+ * @param pause written: NULL, or why ip_trap_hot() has to follow: "TRAP HOT", the traps take too much time; "TRAP
+ *              FRAME 0": the program goes on in frame 0, which ip_track.h cannot name, so it has no right in A. An
+ *              instruction that lies there and in a page with a site would go round for ever.
  * @return 0: it is none; 1: ip_trap_enter() loads the root. */
 static int ip_trap_fault(IpCpu *c, const IpTrackFault *f, BOOLEAN *flush, const char **pause)
 {
@@ -168,22 +171,32 @@ static int ip_trap_fault(IpCpu *c, const IpTrackFault *f, BOOLEAN *flush, const 
     if (!ip_trap_go(&t->traps, own, f->frame, other, ip_view_watched(v, &c->view) ? f->process : 0, flags)) return 0;
     const unsigned silent = ip_trap_silent(&t->traps, own, at, f->cpl, ip_vmcb64(v, 0x5d8), flags);
     if (silent) ip_trap_unseen(c, silent - 1);
-    if (own->code[0] && ip_trap_many(own, __rdtsc(), ip_hv->clock.hz)) *pause = "TRAP HOT";
+    own->hot = ip_trap_many(&t->traps, own, 0, flags & IP_FLAG_RF ? 0 : f->rip, __rdtsc(), ip_hv->clock.hz);
+    if (own->hot) *pause = "TRAP HOT";
     return 1;
 }
-/** Pause the pages that this processor has in A, and leave it: they cost too much, or the program makes no progress
- * there. Tried again at the next one if an INIT comes first. Each page has a line. */
+/** Pause the page that IpTrapCpu.hot names, as its traps cost too much; if it names none, those that this processor
+ * has in A, where the program makes no progress. If an INIT comes first nothing is paused, until the next reason.
+ * Each page has a line. */
 static void ip_trap_hot(IpCpu *c, const char *why)
 {
     IpHv *hv = ip_hv;
     IpTraps *t = &hv->track->traps;
     BOOLEAN flush = FALSE;
     struct { uint64_t number, id, linear, frame; } paused[IpTrapPages];
+    uint64_t frames[IpTrapCode] = {c->trap.code[0], c->trap.code[1]};
+    const long hot = c->trap.hot;
     unsigned n = 0;
+    c->trap.hot = 0;
     if (!ip_map_take(c, 1)) return;
     if (hv->cpus > 1) ip_map_close(c);
+    if (hot) {
+        frames[0] = frames[1] = 0;
+        for (unsigned p = 0; p < IpTrapPages; ++p) if (t->page[p].sites && t->page[p].id == hot) frames[0] = t->page[p].frame;
+    }
+    const int here = !hot || (frames[0] && (frames[0] == c->trap.code[0] || frames[0] == c->trap.code[1]));
     for (unsigned k = 0; k < IpTrapCode; ++k) {
-        const uint64_t code = c->trap.code[k];
+        const uint64_t code = frames[k];
         for (unsigned p = 0; p < IpTrapPages; ++p) if (ip_trap_has(t, code) && t->page[p].sites && t->page[p].frame == code) {
             unsigned s = 0; /* the first one that is armed: `again` takes its number */
             while (!(t->page[p].sites >> s & 1)) ++s;
@@ -194,8 +207,7 @@ static void ip_trap_hot(IpCpu *c, const char *why)
         }
         if (ip_trap_pause(t, &hv->sites, code)) ip_trap_free(code, &flush);
     }
-    ip_trap_leave(&c->trap); /* also if its sites were disarmed meanwhile */
-    c->trap.events = 0;
+    if (here) ip_trap_leave(&c->trap); /* also if its sites were disarmed meanwhile */
     ip_map_give(flush);
     if (flush) ip_flush(c);
     for (unsigned i = 0; i < n; ++i)

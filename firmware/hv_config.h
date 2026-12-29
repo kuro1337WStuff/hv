@@ -764,12 +764,13 @@
  * processors run through more sites than there are registers. 1: as it is. The negatives, each with the stop
  * that it has to end in:
  *   2  trap-late  the registers of a page are loaded one exit too late: TRAP MISSED
- *   3  trap-kept  whatever runs in W runs in the root of a trap too, so nobody leaves it: TRAP NOT LEFT */
+ *   3  trap-kept  whatever runs in W runs in the root of a trap too, so nobody leaves it: TRAP NOT LEFT
+ *   4  trap-endless  no page is paused, however much its traps cost: TRAP NOT PAUSED */
 #ifndef HV_IP_TRAP
 #define HV_IP_TRAP 0
 #endif
-#if HV_IP_TRAP < 0 || HV_IP_TRAP > 3
-#error hv_config.h: HV_IP_TRAP is 0 to 3
+#if HV_IP_TRAP < 0 || HV_IP_TRAP > 4
+#error hv_config.h: HV_IP_TRAP is 0 to 4
 #endif
 #if HV_IP_TRAP && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                    HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
@@ -1056,8 +1057,8 @@ enum {
  * C9h the same beneath its fixture, CAh, CBh and 9Ch the negatives (HV_IP_ORDERS 1 to 5); CCh the one
  * with a second nested root, CDh to CFh and C2h its negatives (HV_IP_VIEW 1 to 5); B9h the one that
  * copies written pages, BAh to BCh and 9Fh its negatives (HV_IP_TRACK 1 to 5); B6h the one that copies a
- * process, B7h and B8h its negatives (HV_IP_COPY 1 to 3); 99h the one with page traps, 9Ah and 9Bh its
- * negatives (HV_IP_TRAP 1 to 3);
+ * process, B7h and B8h its negatives (HV_IP_COPY 1 to 3); 99h the one with page traps, 9Ah, 9Bh and 9Eh its
+ * negatives (HV_IP_TRAP 1 to 4);
  * C0h the program for the network port alone, C1h and BFh its negatives, 95h the one for an AQtion port
  * (HV_IP_NET 1 to 4);
  * A3h the in-place hypervisor that closes everything around its device, A4h the same beneath its
@@ -1157,6 +1158,8 @@ enum {
 #define HV_CFG_FIXTURE (0xb8 + HV_IP_TRACK)
 #elif HV_IP_COPY
 #define HV_CFG_FIXTURE (0xb5 + HV_IP_COPY)
+#elif HV_IP_TRAP == 4
+#define HV_CFG_FIXTURE 0x9e
 #elif HV_IP_TRAP
 #define HV_CFG_FIXTURE (0x98 + HV_IP_TRAP)
 #elif HV_IP_NET == 4

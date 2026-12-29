@@ -177,6 +177,7 @@ static void step(PtCpu *me, PtGo what)
         break;
     case PtGoOlder: if (!index) older(me); break;
     case PtGoSyscall: syscalls(me); break;
+    case PtGoTurn: enter(me, PtWatched, PtCall, PtTurn); break;
     }
 }
 static uint64_t changes(void)
@@ -209,18 +210,40 @@ void dl_main(DlHead *head)
 }
 
 /* ---- on processor 0 ---- */
-static void all(PtGo what)
+static void anew_all(void)
 {
     for (uint32_t i = 0; i < cpus; ++i) {
         PtCpu *c = cpu_of(i);
         for (unsigned p = 0; p < PtEach; ++p) c->passes[p] = 0;
         c->own = c->ticks = 0;
     }
+}
+static void wait_for(uint32_t i)
+{
+    for (const uint64_t begin = ask(IpAskClock); cpu_of(i)->go; wait_us(50))
+        if (ask(IpAskClock) - begin > ms(60000)) fail(i, "TRAP STUCK", 0, cpu_of(i)->go, 0);
+}
+/** Nobody has a trap for `units` of the clock. */
+static void rest(uint64_t units)
+{
+    for (const uint64_t begin = ask(IpAskClock); ask(IpAskClock) - begin < units;) _mm_pause();
+}
+static void all(PtGo what)
+{
+    const uint64_t begin = ask(IpAskClock);
+    anew_all();
     for (uint32_t i = 1; i < cpus; ++i) cpu_of(i)->go = (uint32_t)what;
     run(cpu_of(0), what);
-    for (uint32_t i = 1; i < cpus; ++i)
-        for (const uint64_t begin = ask(IpAskClock); cpu_of(i)->go; wait_us(50))
-            if (ask(IpAskClock) - begin > ms(60000)) fail(i, "TRAP STUCK", 0, cpu_of(i)->go, 0);
+    for (uint32_t i = 1; i < cpus; ++i) wait_for(i);
+    rest(ask(IpAskClock) - begin);
+}
+/** The n-th turn: one processor runs CALL, and the others wait. */
+static void turn(uint64_t n)
+{
+    const uint32_t i = (uint32_t)(n % cpus);
+    if (!i) { run(cpu_of(0), PtGoTurn); return; }
+    cpu_of(i)->go = PtGoTurn;
+    wait_for(i);
 }
 static uint64_t passes_of(unsigned page)
 {
@@ -306,6 +329,60 @@ static void check(const char *name, PtGo go)
     if (go == PtGoOlder) field(":MET=", visits - passes);
     ip_say("\r\n");
 }
+static void turns_line(uint64_t hits, uint64_t turns, uint64_t time)
+{
+    ip_say("IP:TRAP:"); ip_say(part); field(":PASSES=", passes_of(PtCall)); field(":HITS=", hits); field(":TURNS=", turns);
+    field(":TIME=", time); ip_say("\r\n");
+}
+/** HOT and COOL begin with a window of their own.
+ * @return the site of PtCall. */
+static unsigned begin_turns(const char *name)
+{
+    unsigned n = 0;
+    while (pt_site(n).page != PtCall) ++n;
+    part = name;
+    rest(ms(1000 * IpTrapWindow));
+    anew_all();
+    return n;
+}
+static void check_hot(void)
+{
+    const unsigned n = begin_turns("HOT");
+    uint64_t turns = 0, time = 0;
+    const uint64_t before = TOLD(n, hits), begin = ask(IpAskClock);
+    while (!TOLD(n, hot)) {
+        if (time > ms(PtHotMs)) fail(0, "TRAP NOT PAUSED", 0, TOLD(n, hits) - before, turns);
+        turn(turns++);
+        time = ask(IpAskClock) - begin;
+    }
+    const uint64_t hits = TOLD(n, hits) - before;
+    const char *why = pt_hot(passes_of(PtCall), hits, turns);
+    if (why) fail(0, why, 0, hits, passes_of(PtCall));
+    turns_line(hits, turns, time);
+    turn(turns); /* paused, and it runs */
+    if (TOLD(n, hits) != before + hits || !TOLD(n, hot)) fail(0, "TRAP TOLD", 0, TOLD(n, hits), before + hits);
+    ip_call(IpCallTrap, IpTrapAgain, number[n], 0, 0);
+    turn(turns);
+    if (TOLD(n, hits) != before + hits + PtTurn || TOLD(n, hot)) fail(0, "TRAP MISSED", 0, TOLD(n, hits), before + hits + PtTurn);
+    if (passes_of(PtCall) != (turns + 2) * PtTurn) fail(0, "TRAP PASSES", 0, passes_of(PtCall), turns);
+}
+static void check_cool(void)
+{
+    const unsigned n = begin_turns("COOL");
+    uint64_t turns = 0, time = 0;
+    const uint64_t before = TOLD(n, hits), begin = ask(IpAskClock);
+    while (time < ms(PtCoolMs)) {
+        const uint64_t from = ask(IpAskClock);
+        turn(turns++);
+        rest((ask(IpAskClock) - from) * 3 / 4);
+        time = ask(IpAskClock) - begin;
+        if (TOLD(n, hot)) fail(0, "TRAP PAUSED", 0, TOLD(n, hits) - before, turns);
+    }
+    const uint64_t hits = TOLD(n, hits) - before;
+    if (passes_of(PtCall) != turns * PtTurn) fail(0, "TRAP PASSES", 0, passes_of(PtCall), turns);
+    if (hits != passes_of(PtCall)) fail(0, hits < passes_of(PtCall) ? "TRAP MISSED" : "TRAP TWICE", 0, hits, passes_of(PtCall));
+    turns_line(hits, turns, time);
+}
 /** The tracking ends while the sites are armed: none is left, and the ring costs what the watch costs. */
 static void check_end(void)
 {
@@ -379,6 +456,8 @@ void ip_fixture_trap(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_
     disarm(PtOlderEnd);
     arm(PtKernel, PtKernel + 1);
     check("SYSCALL", PtGoSyscall);
+    check_hot();
+    check_cool();
     check_end();
     ip_call(IpCallWatch, 0, 0, 0, 0);
     sg_load(gdtr, idtr, 0);

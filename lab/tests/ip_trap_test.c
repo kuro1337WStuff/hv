@@ -280,26 +280,107 @@ static int check_silent(void)
     CHECK(!cpu.at && back(&cpu, CODE, Stack, Rf) == 1 && cpu.count[0].silent == 1);
     return 0;
 }
+/* ---- what the traps cost: a TSC of 1 GHz, so that a tick is 1 ns ---- */
+enum { Hz = 1000000000, Us = 1000, Movers = 4 };
+#define SECONDS(n) ((uint64_t)(n) * Hz)
+static IpTrapCpu mover[Movers];
+static uint64_t now;
+/** Calls of a function with a site, by a thread that is on another processor after each. */
+typedef struct {
+    unsigned page;       /* of the function */
+    uint64_t change, hit; /* what a way in or out costs, and a hit */
+    uint64_t own;        /* the program's time behind each call, */
+    unsigned burst;      /* or only behind so many */
+    unsigned movers;     /* processors */
+    uint64_t before;     /* instructions of the function before its site: their time */
+    int64_t ahead;       /* the TSC of each processor against the one before it */
+    uint64_t after;      /* the rest of the function, behind the site */
+} Calls;
+static long many(const Calls *k, uint32_t cpu_index, int hit, uint64_t rip)
+{
+    return ip_trap_many(&traps, &mover[cpu_index], hit, rip, now + (uint64_t)(k->ahead * (int64_t)cpu_index), Hz);
+}
+/** @param id written: the page that has to be paused. @return ticks until then, 0: not in that time. */
+static uint64_t calls(const Calls *k, uint64_t time, long *id)
+{
+    const uint64_t begin = now;
+    for (unsigned n = 0; now - begin < time; ++n) {
+        const uint32_t on = n % k->movers;
+        IpTrapCpu *c = &mover[on];
+        c->page = (uint8_t)(1 + k->page);
+        c->came = 1;
+        if ((*id = many(k, on, 0, CODE)) != 0) return now - begin;
+        now += k->change + k->before;
+        if ((*id = many(k, on, 1, CODE + (k->before != 0))) != 0) return now - begin;
+        now += k->hit + k->after;
+        c->came = 0;
+        if ((*id = many(k, on, 0, 0x5000)) != 0) return now - begin;
+        now += k->change;
+        if (!k->burst || n % k->burst == k->burst - 1) now += k->own;
+    }
+    return 0;
+}
+static void quiet(void)
+{
+    anew();
+    memset(mover, 0, sizeof mover);
+    now = SECONDS(100);
+    for (unsigned p = 0; p < IpTrapPages; ++p) traps.page[p].id = 11 + (long)p;
+}
 static int check_many(void)
 {
-    enum { Hz = 1000000 };
-    anew();
-    for (unsigned n = 1; n < IpTrapHotMost; ++n) CHECK(!ip_trap_many(&cpu, 10 + n, Hz));
-    CHECK(ip_trap_many(&cpu, Hz - 1, Hz));
-    CHECK(!ip_trap_many(&cpu, Hz, Hz) && cpu.events == 1); /* the next second, and it had a rest */
-    /* A slow machine: 2000 in a second, and nothing else runs. No second has many, and the page is paused all the same. */
-    uint64_t now = 5 * Hz;
-    anew();
-    for (unsigned n = 1; n < IpTrapHotMost; ++n) CHECK(!ip_trap_many(&cpu, now += Hz / 2000, Hz));
-    CHECK(ip_trap_many(&cpu, now += Hz / 2000, Hz));
-    /* The same with a rest of 20 ms behind each 40 ms: a third of the time. It goes on for ever. */
-    anew();
-    for (unsigned n = 1; n < 4 * IpTrapHotMost; ++n) CHECK(!ip_trap_many(&cpu, now += n % 80 ? Hz / 2000 : Hz / 50, Hz));
-    /* 20 ms behind each 180 ms are too little. */
-    unsigned most = 0;
-    anew();
-    while (most < 2 * IpTrapHotMost && !ip_trap_many(&cpu, now += ++most % 360 ? Hz / 2000 : Hz / 50, Hz)) {}
-    CHECK(most == IpTrapHotMost);
+    enum { Slow = 400 * Us, Fast = 4 * Us };
+    /* Loops: on a slow machine and on a fast one, where a hit costs as much as a change of the root and where it costs
+     * a thirtieth, on one processor and on four, with TSCs that differ, and with the site behind the first instruction. */
+    static const Calls loop[] = {
+        {3, Slow, Slow, 0, 0, 1, 0, 0}, {3, Fast, Fast, 0, 0, 1, 0, 0}, {3, Slow, Slow / 30, 0, 0, 1, 0, 0}, {3, Fast, Fast / 4, 0, 0, 1, 0, 0},
+        {3, Slow, Slow, 0, 0, Movers, 0, 0}, {3, Fast, Fast, 0, 0, Movers, 0, 0}, {3, Slow, Slow / 30, 0, 0, Movers, 0, 50 * Us},
+        {3, Fast, Fast, 0, 0, Movers, 0, -50 * Us}, {3, Slow, Slow / 30, 0, 0, 1, 10 * Us, 0}, {3, Fast, Fast, 0, 0, Movers, 1 * Us, 0}};
+    /* What goes on for ever: an even rate that costs little, also with exits that are slow; 1000 calls in a second whose
+     * page has its site behind the first instruction; a function that runs for 1 ms behind its site, called at once
+     * again; the rounds of trial 597, with 31 ms of traps and 33 ms of sleep; and fewer than 300 exits in a second,
+     * with no short time that would say what one costs. */
+    static const Calls even[] = {
+        {3, Fast, Fast, 88 * Us, 0, 1, 0, 0}, {3, Fast, Fast, 88 * Us, 0, Movers, 0, 50 * Us}, {3, Slow, Slow, 9000 * Us, 0, 1, 0, 0},
+        {3, Fast, Fast, 990 * Us, 0, 1, 1 * Us, 0}, {3, Fast, Fast, 0, 0, 1, 0, 0, 1000 * Us}, {3, Slow + 20 * Us, Slow + 20 * Us, 33000 * Us, 24, 1, 0, 0},
+        {3, 3400 * Us, 3400 * Us, 0, 0, 1, 0, 0}};
+    long id = 0;
+    for (unsigned i = 0; i < sizeof loop / sizeof loop[0]; ++i) {
+        quiet();
+        const uint64_t first = calls(&loop[i], SECONDS(10), &id);
+        CHECK(first >= SECONDS(9) / 4 && first < SECONDS(3) + SECONDS(9) / 4 + 10 * Slow && id == 14);
+        /* The count is new then, and so it is at the end of a rest. */
+        const uint64_t second = calls(&loop[i], SECONDS(10), &id);
+        CHECK(second >= SECONDS(3) - 10 * Slow && second < SECONDS(3) + 10 * Slow && id == 14);
+        now += SECONDS(60);
+        const uint64_t third = calls(&loop[i], SECONDS(10), &id);
+        CHECK(third >= SECONDS(3) && third < SECONDS(3) + 10 * Slow);
+    }
+    for (unsigned i = 0; i < sizeof even / sizeof even[0]; ++i) {
+        quiet();
+        CHECK(!calls(&even[i], SECONDS(60), &id) && !id);
+    }
+    /* A loop of 2.2 s, whenever the window has begun. */
+    for (unsigned rest = 0; rest < 12; ++rest) {
+        quiet();
+        for (unsigned n = 0; n < 4; ++n) {
+            CHECK(!calls(&loop[0], SECONDS(22) / 10, &id));
+            now += SECONDS(3) + SECONDS(rest) / 4;
+        }
+    }
+    /* Two pages: the one with the loop is paused, whichever is run at that moment, and what it took is forgotten. */
+    const Calls other = {5, Fast, Fast, 0, 0, 1, 0, 0};
+    quiet();
+    id = 0;
+    for (unsigned n = 0; n < 40000 && !id; ++n) {
+        (void)calls(&loop[1], 100 * Us, &id);
+        if (!id) (void)calls(&other, 10 * Us, &id);
+    }
+    CHECK(id == 14 && !traps.page[3].took && !traps.page[5].took);
+    /* 23000 exits in a second that cost 4 us each, evenly: as many as are never too much. */
+    const Calls most = {3, Fast, Fast, 3 * (Hz / 23000 - Fast), 0, 1, 0, 0};
+    quiet();
+    CHECK(!calls(&most, SECONDS(60), &id));
     return 0;
 }
 

@@ -133,9 +133,10 @@ standard input, one in a line, and the session is kept until its end.
                                Each has a record too, one of the N, marked `silent`. The program can have a
                                breakpoint of its own there, which hides this one, or the page was not present
                                and that system has brought it: the hypervisor does not know which. They end with
-                               the tracking. When a processor has made 50,000 visits and hits, in all pages with
-                               sites together, and had less than a quarter of that time free of them, the page that
-                               it is in at that moment is paused. So is one
+                               the tracking. When the traps take more than three quarters of the time over three
+                               seconds, on all processors together, the page that takes the most of it is paused:
+                               a loop over a site comes to that within about five seconds, and fewer than 300
+                               visits, hits and ways out in a second never do. So is one
                                from which the program goes on in the first page of physical memory. `traps`
                                says so and `records` does not; `again SITE` sets its sites again, and until then
                                another `trap` in that page is refused as TRAP PAUSED.

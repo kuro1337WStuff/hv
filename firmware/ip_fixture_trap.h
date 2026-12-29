@@ -43,14 +43,25 @@
  *           PtOlders tries: the hypervisor finds by the tables a frame that is not the one that ran, and the way
  *           around costs one visit more. MET=0: the case has not come up, and the part has shown nothing about it
  *   SYSCALL a site at CPL 0 where LSTAR leads to. SYSCALL clears RF (p. 1815), so each one is a visit and a hit
+ *   HOT     CALL without a rest until the page is paused (ip_trap_many()): a visit, a hit and a way out in each pass.
+ *           The processors take turns, as a thread does that a system moves. No pass is lost by it. Paused, the page
+ *           runs without a hit, and set again it hits as often as it runs
+ *   COOL    the same turns for PtCoolMs, with a rest behind each that is three quarters as long as the turn. So the
+ *           traps take 4/7 of the time, and what counts for the last exit of each turn; 3/4 are too much, and the page
+ *           is not paused
  *   END     the tracking has ended, and the sites with it: RING exits for the watch only
+ *
+ * HOT and COOL have a line of their own. TIME is in units of 100 ns, and in HOT it ends with the pause:
+ *
+ *   IP:TRAP:<part>:PASSES=:HITS=:TURNS=:TIME=
  *
  * A failure is a line IP:TRAP:FAIL and a stop: "TRAP PASSES" (the program itself went wrong), "TRAP NOT LEFT" (too
  * few visits), "TRAP VISITS" (too many), "TRAP MISSED", "TRAP TWICE" (hits against passes), "TRAP RESUMED",
  * "TRAP NOT INTERRUPTED" (BETWEEN has not met what it is for), "TRAP SILENT" (a hit is said to be missing where none
  * is), "TRAP WAITS", "TRAP ORDER" (now one first and now the other), "TRAP VECTOR" (an event that nobody has
- * raised), "TRAP TOLD" (a site is missing or paused, or has not the records that it should), "TRAP STUCK",
- * "TRAP NOT STARTED", "TRAP MEMORY", or a name of ip_watch(), ip_track_order(), ip_trap_order() or ip_start_build().
+ * raised), "TRAP TOLD" (a site is missing or paused, or has not the records that it should), "TRAP NOT PAUSED" (HOT),
+ * "TRAP PAUSED" (COOL), "TRAP STUCK", "TRAP NOT STARTED", "TRAP MEMORY", or a name of ip_watch(), ip_track_order(),
+ * ip_trap_order() or ip_start_build().
  * @param send one message: the APIC ID and the low half of the ICR. */
 void ip_fixture_trap(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_t low));
 
@@ -193,20 +204,26 @@ static inline PtSite pt_site(unsigned n)
 /* ---- the parts ---- */
 /** What a processor does next. */
 typedef enum {
-    PtGoRing = 1, PtGoLoop, PtGoCall, PtGoEdge, PtGoTimer, PtGoBetween, PtGoOther, PtGoFault, PtGoOrder, PtGoOlder, PtGoSyscall
+    PtGoRing = 1, PtGoLoop, PtGoCall, PtGoEdge, PtGoTimer, PtGoBetween, PtGoOther, PtGoFault, PtGoOrder, PtGoOlder, PtGoSyscall,
+    PtGoTurn
 } PtGo;
-/** How often each processor does it. All parts together make fewer visits and hits than pause a page
- * (IpTrapHotMost), so no verdict depends on how fast the machine is. */
+/** How often each processor does it. Behind each part all rest for as long as it took, so in three seconds a part of
+ * T seconds makes 1.5 s + T/2 of traps at most, and 2.25 s are too much (ip_trap_many()). The longest part, CALL, makes
+ * 3000 exits. So only HOT pauses a page, unless an exit takes more than 0.5 ms. In trial 595 it was 0.21 ms at most on
+ * one processor: the time of the whole fixture by its exits. A slower machine ends in TRAP TOLD. */
 enum {
-    PtRounds = 100,  /**< through the ring */
+    PtRounds = 50,   /**< through the ring */
     PtLoops = 2000, PtCalls = 1000, PtEdges = 1000, PtFaults = 200, PtOrders = 200, PtSyscalls = 200,
     PtOlders = 7,    /**< each with a frame in another 2 MiB, where nothing has run: regions 2 to 8 of the fixture */
+    PtTurn = 1000,   /**< passes in a turn of HOT and COOL */
+    PtHotMs = 10000, /**< until the page has to be paused */
+    PtCoolMs = 13000, /**< three windows, whenever the first one begins */
     PtTicks = 200,   /**< timer interrupts at most: with one always waiting the program would never get on */
     PtCount = 20000  /**< of the timer for the first one. Each has so much more time than the one before: with equal
                       *   times all of trial 574 came in the exit that leads back into the page, and none at a hit */
 };
-_Static_assert(6 * PtRounds * (PtRing + PtRingSites) + 2 * PtLoops + 2 * PtCalls + PtEdges + 3 * (PtFaults + PtOrders + 2 * PtTicks) +
-                   2 * PtSyscalls + 3 * (PtOlders + 1) + 16 < IpTrapHotMost, "no page is paused");
+_Static_assert(PtRounds * (PtRing + PtRingSites) + 3 * PtTicks <= 3 * PtCalls && PtLoops + 3 * PtTicks <= 3 * PtCalls, "CALL is the longest part");
+_Static_assert(PtCoolMs > 4 * 1000 * IpTrapWindow && PtHotMs > 2 * 1000 * IpTrapWindow, "both last for whole windows");
 
 /* ---- the verdict ---- */
 /** Of one page with its sites, for all processors, since the part began. */
@@ -271,5 +288,12 @@ static inline const char *pt_order(uint64_t runs, uint64_t own, const PtSeen *s,
     if (s->waits) return "TRAP WAITS";
     if (!s->hits) return s->resumed == runs && s->silent == runs ? 0 : "TRAP ORDER";
     return s->hits - s->interrupted == runs && !s->silent ? 0 : "TRAP ORDER";
+}
+/** The part HOT, when the page is paused: each pass of all turns but the last one has hit, and some of that one.
+ * @return NULL or the name of a stop. */
+static inline const char *pt_hot(uint64_t passes, uint64_t hits, uint64_t turns)
+{
+    if (!turns || passes != turns * PtTurn) return "TRAP PASSES";
+    return hits < passes - PtTurn ? "TRAP MISSED" : hits > passes ? "TRAP TWICE" : 0;
 }
 #endif

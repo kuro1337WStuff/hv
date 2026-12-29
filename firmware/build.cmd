@@ -519,7 +519,7 @@ rem HV_IP_TRACK. track-one-root, track-no-open, track-no-flush and
 rem track-no-compare are its negatives.
 rem trap is a fixture on its own medium whose watched process has more hidden
 rem breakpoints than the processor has registers: ip_fixture_trap.c, HV_IP_TRAP.
-rem trap-late and trap-kept are its negatives.
+rem trap-late, trap-kept and trap-endless are its negatives.
 rem copy is a fixture on its own medium whose processors keep pages of a process
 rem equal while it is copied: ip_fixture_copy.c, HV_IP_COPY. copy-open and
 rem copy-held are its negatives; the last one needs two processors.
@@ -768,6 +768,7 @@ if defined TRACK (
 if /i "%~2"=="trap" set "TRAP=1"
 if /i "%~2"=="trap-late" set "TRAP=2"
 if /i "%~2"=="trap-kept" set "TRAP=3"
+if /i "%~2"=="trap-endless" set "TRAP=4"
 if defined TRAP (
   set "IP_FAULT=0"
   set "IP_TAG=G%TRAP%"
