@@ -379,7 +379,10 @@ static inline int ip_trap_go(const IpTraps *t, IpTrapCpu *c, uint64_t frame, uin
  *   less than 3/32 of the time together: at 4 us each, 23000 in a second.
  *
  * `until` and `window` are compared with the TSC of another processor, as in ip_track_since(). A difference between
- * the two counts once and does not add up.
+ * the two counts once and does not add up. The guest's TSC ratio changes nothing here, as `now` is read in host mode
+ * (24593 Rev. 3.46, physical p. 1072). With Microsoft's hypervisor beneath, a TSC can jump forward or backward (TLFS
+ * 6.0b, section 8.7, physical p. 83). Behind a jump back nothing is counted until the TSC is there again, and only
+ * ip_track_spent() is left, which ends the tracking.
  * @param hit 1: a hit; 0: behind ip_trap_go().
  * @param rip where it hit, or where the fetch was stopped; 0: with RF = 1, so the instruction does not hit.
  * @param hz  ticks of the TSC in a second.

@@ -515,9 +515,25 @@ static int check_hot(void)
     CHECK(store.traps.page[0].hot && !store.traps.page[0].frame && !wrong);
     two.vmcb[0x05c] = 3;
     CHECK(!enter(&one, 1) && !enter(&two, 1) && root_of(&one) == board.view.table[0]);
-    /* Set again, it is found at once, as it has run. */
+    /* Set again, it is found at once, as it has run, and what it took before does not count. */
+    store.traps.page[0].took = 1;
     CHECK(!order(IpTrapAgain, 0x40, 0) && !strcmp(steps, "tcGf") && store.traps.page[0].frame == frame_of(0));
     CHECK(is(order(IpTrapAgain, 0x40, 0), "TRAP NOT PAUSED") && !store.traps.page[0].took);
+    /* Behind a hit too, and at once if nothing runs between two of them. */
+    for (int same = 0; same < 2; ++same) {
+        OK(visiting());
+        told[0] = 0;
+        if (!same) {
+            ip_trap_behind(&one, 0);
+            CHECK(!told[0] && !store.traps.page[0].hot && one.trap.code[0] == frame_of(0));
+            clock_now = IpTrapWindow * Hz;
+            store.traps.page[0].took = IpTrapWindow * Hz;
+        }
+        ip_trap_behind(&one, same);
+        CHECK(strstr(told, ":PAUSED=40:") && strstr(told, same ? ":WHY=BREAKPOINT REPEATED\r\n" : ":WHY=TRAP HOT\r\n"));
+        CHECK(store.traps.page[0].hot && !one.trap.code[0] && !one.trap.hot && !wrong);
+    }
+    OK(visiting());
     /* An INIT comes first: nothing changes. */
     leaves = 1;
     ip_trap_hot(&one, "TRAP HOT");

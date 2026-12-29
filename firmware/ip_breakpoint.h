@@ -25,7 +25,7 @@ static const char *ip_refuse_msr(IpCpu *c, uint32_t msr, int write, uint64_t val
 #if HV_TRAPS
 /* ip_trapping.h */
 static void ip_trap_note(IpCpu *c, unsigned s, const uint64_t reg[IpDebugRegisters], int guest_first);
-static void ip_trap_hot(IpCpu *c, const char *why);
+static void ip_trap_behind(IpCpu *c, int same);
 #endif
 
 /* ---- the registers ---- */
@@ -304,13 +304,7 @@ static const char *ip_exit_breakpoint(IpCpu *c)
     /* The sites behind IpDebugPlain are not in the list: their page is paused as a whole. */
     const unsigned all = whose.mine | whose.foreign, plain = (1u << IpDebugPlain) - 1;
     const int same = ip_debug_same(d, ip_vmcb64(v, 0x578), reg);
-    if (all & ~plain) {
-        if (same) ip_trap_hot(c, "BREAKPOINT REPEATED");
-        else {
-            c->trap.hot = ip_trap_many(&ip_hv->track->traps, &c->trap, 1, ip_vmcb64(v, 0x578), __rdtsc(), ip_hv->clock.hz);
-            if (c->trap.hot) ip_trap_hot(c, "TRAP HOT");
-        }
-    }
+    if (all & ~plain) ip_trap_behind(c, same);
     if (same && (all & plain)) ip_site_down(c, all & plain, IpDebugDownRepeated);
     else if (many & plain) ip_site_down(c, many & plain, IpDebugDownForeign);
 #else

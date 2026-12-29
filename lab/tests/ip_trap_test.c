@@ -377,6 +377,17 @@ static int check_many(void)
         if (!id) (void)calls(&other, 10 * Us, &id);
     }
     CHECK(id == 14 && !traps.page[3].took && !traps.page[5].took);
+    /* One pass that was a hundred times faster does not hide what a way in or out costs from then on. */
+    quiet();
+    CHECK(!calls(&loop[1], 3 * Fast, &id) && mover[0].cost[0] == Fast);
+    CHECK(calls(&loop[2], SECONDS(10), &id) && id == 14);
+    /* The TSC jumps back by 5 s, one second into a loop: nothing counts until it is there again, and then the rest of
+     * the window does. */
+    quiet();
+    CHECK(!calls(&loop[1], SECONDS(1), &id));
+    now -= SECONDS(5);
+    const uint64_t later = calls(&loop[1], SECONDS(20), &id);
+    CHECK(later >= SECONDS(7) - 10 * Slow && later < SECONDS(7) + 10 * Slow && id == 14);
     /* 23000 exits in a second that cost 4 us each, evenly: as many as are never too much. */
     const Calls most = {3, Fast, Fast, 3 * (Hz / 23000 - Fast), 0, 1, 0, 0};
     quiet();

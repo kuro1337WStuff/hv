@@ -229,6 +229,15 @@ static void ip_trap_note(IpCpu *c, unsigned s, const uint64_t reg[IpDebugRegiste
     ip_hit_record(c, s, reg, guest_first);
 }
 
+/** Behind a hit of a page's site: is its page paused?
+ * @param same it is the last hit again, and nothing has run in between: ip_debug_same(). */
+static void ip_trap_behind(IpCpu *c, int same)
+{
+    if (same) { ip_trap_hot(c, "BREAKPOINT REPEATED"); return; }
+    c->trap.hot = ip_trap_many(&ip_hv->track->traps, &c->trap, 1, ip_vmcb64(c->vmcb, 0x578), __rdtsc(), ip_hv->clock.hz);
+    if (c->trap.hot) ip_trap_hot(c, "TRAP HOT");
+}
+
 /** Before each entry, behind everything that loads a root: load the one that belongs to ip_trap_go(). W cannot
  * change from here to the VMRUN, as whoever changes it waits for this processor. */
 static void ip_trap_enter(IpCpu *c)
