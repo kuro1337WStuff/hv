@@ -1,0 +1,22 @@
+10:13:08.658 hvcalls begin pid=5284 base=7ff6246a0000 bytes=33000
+10:13:08.659 place=one from=7ff6246c0000 library=ntdll function=RtlCrc64 address=7ff8299c6400
+10:13:08.659 place=two from=7ff6246c0030 library=ntdll function=RtlCrc64 address=7ff8299c6400
+10:13:08.659 place=scale from=7ff6246c0060 library=kernel32 function=MulDiv address=7ff8281f5780
+10:13:08.659 place=search from=7ff6246c008c library=ntdll function=bsearch address=7ff82995ee00
+10:13:08.659 place=net from=7ff6246c0110 library=ws2_32 function=htonl address=7ff828a22520
+10:13:08.659 place=wait from=7ff6246c0134 library=kernel32 function=Sleep address=7ff8281eb530
+10:13:08.659 place=fast from=7ff6246c0158 library=ntdll function=RtlCrc64 address=7ff8299c6400
+10:13:08.660 hvcalls ready
+10:13:10.981 round=1 passes=2000 one=2000 two=4000 scale=2000 search=2000 net=2000 wait=0 came=7ff82995ee81:5140,7ff82995eeb4:1372 more=0 sum=57a57747f63523f3
+10:13:11.101 fast=1 calls=5000000 sum=637cbdb5f827b44d
+10:13:43.199 round=2 passes=1000 one=1000 two=2000 scale=1000 search=1000 net=1000 wait=1000 came=7ff82995ee81:2565,7ff82995eeb4:683 more=0 sum=5750101ea738e7ae
+10:13:43.244 spin=1
+10:13:50.239 spin=0
+10:13:51.427 round=3 passes=2000 one=2000 two=4000 scale=2000 search=2000 net=2000 wait=0 came=7ff82995ee81:5140,7ff82995eeb4:1372 more=0 sum=57a57747f63523f3
+10:14:24.555 round=4 passes=1000 one=1000 two=2000 scale=1000 search=1000 net=1000 wait=1000 came=7ff82995ee81:2565,7ff82995eeb4:683 more=0 sum=5750101ea738e7ae
+10:14:30.509 fast=2 calls=5000000 sum=637cbdb5f827b44d
+10:14:33.009 round=5 passes=2000 one=2000 two=4000 scale=2000 search=2000 net=2000 wait=0 came=7ff82995ee81:5140,7ff82995eeb4:1372 more=0 sum=57a57747f63523f3
+10:14:35.846 round=6 passes=2000 one=2000 two=4000 scale=2000 search=2000 net=2000 wait=0 came=7ff82995ee81:5140,7ff82995eeb4:1372 more=0 sum=57a57747f63523f3
+10:14:37.829 round=7 passes=2000 one=2000 two=4000 scale=2000 search=2000 net=2000 wait=0 came=7ff82995ee81:5140,7ff82995eeb4:1372 more=0 sum=57a57747f63523f3
+10:14:39.372 round=8 passes=2000 one=2000 two=4000 scale=2000 search=2000 net=2000 wait=0 came=7ff82995ee81:5140,7ff82995eeb4:1372 more=0 sum=57a57747f63523f3
+10:14:39.479 hvcalls-v1 result=DONE calls=10086000

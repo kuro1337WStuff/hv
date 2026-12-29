@@ -77,7 +77,7 @@ typedef struct { uint64_t from, to; } IpCallRange; /**< linear; `to` is behind t
 /** The PC reads it as it is. */
 typedef struct {
     uint64_t function;
-    uint64_t back;        /**< the top of the stack; 0: it could not be read */
+    uint64_t back;        /**< the top of the stack; 0: it could not be read, or it is 0 */
     uint64_t count;       /**< 0: a free place */
     uint64_t first, last; /**< TSC. Two processors can differ a little, and `last` never goes back */
 } IpCallPlace;

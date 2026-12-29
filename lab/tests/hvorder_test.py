@@ -57,6 +57,7 @@ class Board:
         self.part, self.parts = ((0,) * 20, [], {}), []  # the last copy of a process, as part() makes them; those to come
         self.soon = 0  # so many orders for a copy come before that machine has run long enough
         self.places, self.calls_seen = [], (0,) * 11  # places as struct.pack('<6Q') makes them; IpCallsSeen
+        self.calls_cost = (0, 0)  # IpTraps.share and least[0]
         self.traps, self.traps_end = [], (0, 0)  # sites as trap_told() makes them; IpTrapOver, and how many ended with the tracking
 
     def write(self, data):
@@ -144,7 +145,8 @@ class Board:
             return struct.pack('<2Q', 3, 2)
         if kind == h.CALLED:  # two in one answer
             at = words[0]
-            return struct.pack('<12Q', at + 2 if at + 2 < len(self.places) else 0, *self.calls_seen) + b''.join(self.places[at:at + 2])
+            return (struct.pack('<14Q', at + 2 if at + 2 < len(self.places) else 0, *self.calls_seen, *self.calls_cost) +
+                    b''.join(self.places[at:at + 2]))
         if kind == h.TRACKING:
             return struct.pack('<34Q', *self.track)
         if kind == h.CAUGHT:  # two in one answer
@@ -447,6 +449,7 @@ class HvOrderTest(unittest.TestCase):
             made = Calls()
             made.watch = (1, 0, PROCESS) + (0,) * 20
             made.calls_seen = (3, state, 2, 5, 12, 1, 9, 6000, *seen)
+            made.calls_cost = (738, 11652)
             made.places = [struct.pack('<6Q', 0x7000 + n, back, n + 1, 6000, 7000, back == 0x7FFABC)
                            for n, back in enumerate((0x401105, 0x401206, 0x401300, 0x401002, 0, 0x401105, 0x401005, 0x7FFABC))]
             return made
@@ -458,7 +461,10 @@ class HvOrderTest(unittest.TestCase):
                          [(39, 0x7FF000, 0x801000), (42, 0), (42, 2), (42, 4), (42, 6), (41,), (40,)])
         self.assertEqual(sum(order[:3] == (h.MEMORY, PROCESS, 0x4010FE) for order in on.done), 1)  # each address once
         self.assertFalse([order for order in on.done if order[0] == h.MEMORY and order[2] >= 0x7FF000])  # nor one in a library
-        first = out.index('calls on id=3 libraries=2 places=5 calls=12 unplaced=1 returns=9 began=1.000000 pauses=0 missed=0.000ms')
+        head = ('calls on id=3 libraries=2 places=5 calls=12 unplaced=1 returns=9 began=1.000000 pauses=0 missed=0.000ms '
+                'share=0.738 least=11652')
+        self.assertIn(head, out)
+        first = out.index(head)
         self.assertEqual(out[first - 1], 'calls id=3 libraries=2')
         self.assertEqual(out[first + 1:first + 9], [
             'call function=0x7000 back=0x401105 count=1 first=1.000000 last=2.000000',
@@ -466,7 +472,7 @@ class HvOrderTest(unittest.TestCase):
             'call function=0x7002 back=0x401300 count=3 first=1.000000 last=2.000000 no CALL in front of the return address',
             'call function=0x7003 back=0x401002 count=4 first=1.000000 last=2.000000 '
             'the memory in front of the return address could not be read',
-            'call function=0x7004 back=? count=5 first=1.000000 last=2.000000 the top of the stack could not be read',
+            'call function=0x7004 back=? count=5 first=1.000000 last=2.000000 the top of the stack could not be read, or is 0',
             'call function=0x7005 back=0x401105 count=6 first=1.000000 last=2.000000',
             'call function=0x7006 back=0x401005 count=7 first=1.000000 last=2.000000',
             'call function=0x7007 back=0x7ffabc count=8 first=1.000000 last=2.000000 the return address lies in a library'])
@@ -476,7 +482,7 @@ class HvOrderTest(unittest.TestCase):
             out = self.main(still, 'calls')[1]
             self.assertEqual(any(order[0] == h.MEMORY for order in still.done), name == 'PAUSED', name)
             self.assertIn(f'calls {name}: counted until 1.500000, and nothing since. id=3 libraries=2 places=5 calls=12 unplaced=1 '
-                          'returns=9 began=1.000000 pauses=1 missed=0.000ms', out)
+                          'returns=9 began=1.000000 pauses=1 missed=0.000ms share=0.738 least=11652', out)
         self.assertIn('calls nothing so far', self.main(Board(), 'calls')[1])
         for wrong in ('calls 0x1000', 'calls once', 'calls 1 2 3', 'uncalls 1', 'calls nothing.exe 0x1000'):
             self.assertEqual(self.main(Board(), wrong)[0], 1, wrong)
@@ -521,7 +527,7 @@ class HvOrderTest(unittest.TestCase):
         class Ends(Board):
             def _answer(self, kind, words):
                 got = super()._answer(kind, words)
-                if kind == h.CALLED:
+                if kind == h.WATCHING:  # the last answer before the memory is asked for
                     self.on = False
                 return got
 
@@ -532,6 +538,7 @@ class HvOrderTest(unittest.TestCase):
         analyst = h.Analyst(self.session(board), self.lines.append)
         with self.assertRaisesRegex(h.Refused, '^calls: the session had ended'):
             analyst.do('calls')
+        self.assertIn(h.MEMORY, [order[0] for order in board.done])
         self.assertFalse([line for line in self.lines if line.startswith('call function=')])
 
     def test_call_in_front(self):
@@ -1537,7 +1544,8 @@ class HvOrderTest(unittest.TestCase):
                                        (h.UNTRAP, 'untrap 64', 8), (h.TRAPS, 'traps', 0),
                                        (h.TRAPS, 'traps', 100),  # cut in the middle of a site
                                        (h.CALLS, 'calls 0x1000 0x2000', 8), (h.CALLS_AGAIN, 'calls again', 0), (h.UNCALLS, 'uncalls', 8),
-                                       (h.CALLED, 'calls', 0), (h.CALLED, 'calls', 100)):  # and of a place
+                                       (h.CALLED, 'calls', 0), (h.CALLED, 'calls', 96),
+                                       (h.CALLED, 'calls', 116)):  # and of a place
             board = Short()
             board.short, board.body = short, bytes(length)
             board.track[6] = 1  # a record, or `caught` would not ask for it

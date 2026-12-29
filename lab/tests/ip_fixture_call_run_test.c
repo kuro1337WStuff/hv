@@ -151,6 +151,7 @@ static int blocked(const Cpu *me, const Frame *f)
 /** ip_calls_cost(), and ip_calls_hot(). */
 static void cost(Cpu *me)
 {
+    ip_trap_seen(&mc.traps, &me->trap, me->calls.library, mc.tsc);
     const long hot = ip_trap_many_calls(&mc.traps, &me->trap, mc.tsc, Hz);
     if (mc.defect == Busy && !strcmp(part, "HOT")) { track_over(IpTrackOverBusy); return; }
     if (!hot || mc.defect == Endless) return;
@@ -344,6 +345,10 @@ uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
         p = ip_calls_next(&mc.calls, &a);
         value = !p ? ~UINT64_C(0) : b ? ((const uint64_t *)p)[b - 1] : a;
         break;
+    case IpCallCallsCost:
+        value = ip_trap_cost_word(&mc.traps, a);
+        if (value == ~UINT64_C(0)) lost("a number that is not there");
+        break;
     default: lost("a call that nobody knows");
     }
     others();
@@ -366,6 +371,20 @@ static uint64_t value_of(const char *line, const char *what)
     const char *at = strstr(line, what);
     if (!at || at > strchr(line, '\n')) lost(what);
     return strtoull(at + strlen(what), 0, 16);
+}
+/** The lines IP:CALL:COST and IP:CALL:GAPS. @param gaps the sums of IN and OUT. @param lowest the first length that any
+ * gap had. @return behind them. */
+static const char *cost_lines(const char *line, uint64_t gaps[2], unsigned *lowest)
+{
+    if (strncmp(line, "IP:CALL:COST:", 13)) lost("HOT without the numbers of the rule");
+    gaps[0] = gaps[1] = 0;
+    *lowest = IpTrapGaps;
+    while (!strncmp(line = strchr(line, '\n') + 1, "IP:CALL:GAPS:", 13)) {
+        if (*lowest == IpTrapGaps) *lowest = (unsigned)value_of(line, ":BITS=");
+        gaps[0] += value_of(line, ":IN=");
+        gaps[1] += value_of(line, ":OUT=");
+    }
+    return line;
 }
 int main(void)
 {
@@ -392,6 +411,16 @@ int main(void)
         ip_fixture_call(&with, send);
         const char *line_at = mc.log;
         for (unsigned i = 0; i < sizeof parts / sizeof parts[0]; ++i) {
+            uint64_t before[2] = {0}, gaps[2] = {0};
+            if (!strcmp(parts[i].name, "HOT:")) {
+                unsigned lowest;
+                const char *const second = cost_lines(line_at, before, &lowest);
+                line_at = cost_lines(second, gaps, &lowest);
+                const uint64_t least = value_of(second, ":LEAST="), window = value_of(second, ":WINDOW=");
+                if (!(least >> (lowest - 1))) lost("LEAST is shorter than every gap");
+                if (window < IpTrapWindow * Hz || value_of(second, ":SUM=") <= window - window / IpTrapFree) lost("paused below the limit");
+                if (value_of(second, ":AT=") > value_of(second, ":JUDGED=")) lost("LEAST was made shorter behind the pause");
+            }
             if (strncmp(line_at, "IP:CALL:", 8) || strncmp(line_at + 8, parts[i].name, strlen(parts[i].name))) lost(parts[i].name);
             const uint64_t passes = value_of(line_at, ":PASSES="), calls = value_of(line_at, ":CALLS="), returns = value_of(line_at, ":RETURNS=");
             const int hot = !strcmp(parts[i].name, "HOT:"), full = !strcmp(parts[i].name, "FULL:");
@@ -399,6 +428,8 @@ int main(void)
             if (value_of(line_at, ":PLACES=") != parts[i].places) lost("the places of a part");
             if (!hot && (passes != want || calls != passes * parts[i].calls || returns != passes * parts[i].returns)) lost("the numbers of a part");
             if (hot && (calls > 3 * passes || returns > calls || calls - returns > 1)) lost("the numbers of HOT");
+            /* A way in ends a gap behind a way out, and the other way round. */
+            if (hot && (gaps[1] - before[1] != calls || gaps[0] - before[0] != returns)) lost("the gaps of HOT");
             line_at = strchr(line_at, '\n') + 1;
         }
         if (*line_at) lost("more lines than parts");
@@ -418,6 +449,14 @@ int main(void)
         }
         const char *line_at = strstr(mc.log, "IP:CALL:FAIL:PART=");
         if (!line_at || strncmp(line_at + 18, wrong[n].part, strlen(wrong[n].part)) || strcmp(stop_name, wrong[n].stop)) lost(stop_name);
+        if (wrong[n].defect == Endless) { /* the numbers come in front of the stop, and say that the rule asked for a pause */
+            uint64_t gaps[2];
+            unsigned lowest;
+            const char *const first = strstr(mc.log, "IP:CALL:COST:"), *const second = first ? cost_lines(first, gaps, &lowest) : 0;
+            if (!second || cost_lines(second, gaps, &lowest) != line_at) lost("a stop in HOT without the numbers of the rule");
+            const uint64_t window = value_of(second, ":WINDOW=");
+            if (!window || value_of(second, ":SUM=") <= window - window / IpTrapFree) lost("numbers that say no pause was due");
+        }
     }
     puts("ip_fixture_call_run: all parts on 1, 2, 4 and 8 processors, with quick and slow exits, and nine defects, each with its stop");
     return 0;

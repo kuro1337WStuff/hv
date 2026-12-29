@@ -55,6 +55,7 @@ typedef enum {
     IpCallCallsSeen, /**< a: number of a quadword of IpCallsSeen; the answer is its value */
     IpCallCallsPlace, /**< a: from which place on, the first is 0; b: 0 for its number, or 1 + the number of a quadword of
                      *   IpCallPlace. The answer is the value, all ones if there is no place from there on */
+    IpCallCallsCost, /**< a: which number of ip_trap_cost_word(); the answer is its value, all ones if there is none */
 #endif
 #if HV_IP_PACKETS >= 2 /* one name more changes other fixtures' images, though they do not use it */
     IpCallFrame     /**< the guest is the cable of the hypervisor's network port, and the PC at its other end.

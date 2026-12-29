@@ -8,6 +8,32 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[635 · The call view in Windows with the repaired pause: paused in the loop and nowhere else](trials/635.md) — `feature/call-view` at `5504f605`.** Nothing declared. One session on four processors, the course of trial 626 again. No call of the program is missing, and 7 more were counted than it made, within the number that was posted before.
+
+**[634 · The declared series of the call view with the repaired pause: as declared](trials/634.md) — `feature/call-view` at `5504f605`.** Declared, and as declared. All seventeen boots ended as posted, with the breakpoints in pages and five negative images among them. No short gap came in the loop, so the repair was not put to the test again.
+
+**[633 · The declared series of the kernel questions again: as declared](trials/633.md) — `feature/ask-cpu` at `89080213`.** Declared. Three boots, all as declared. The two differences on every processor and the counts of trial 630 again. The line on which trial 632 failed had a bound this time and was 8 again on four processors.
+
+**[632 · The declared series of the kernel questions: not as declared](trials/632.md) — `feature/ask-cpu` at `89080213`.** Declared. Three boots. Every answer came as declared. On four processors the hypervisor had counted 8 exits before the loader's first call, and the plan had pinned 1, a number that an interrupt can change.
+
+**[631 · The loop of calls is paused in all twenty boots, with short gaps in eight of them](trials/631.md) — `feature/call-view` at `7f9dd855`.** Nothing declared. The boots of trial 629 again, with the repaired rule for the pause. Eight of the ten on two processors had the very short gaps that had hidden the loop before.
+
+**[630 · The kernel questions again, with a count of what was not compared](trials/630.md) — `feature/ask-cpu` at `fa6f799c`.** Nothing declared. Three boots. The two differences of trial 627 again. On the first processor 990 answers were compared and equal, and 587 values were not compared.
+
+**[629 · Why a loop of calls was not paused: a few very short gaps hid what an exit costs](trials/629.md) — `feature/call-view` at `e190f465`.** Nothing declared. Twenty boots with the old rule. On two processors five of ten were not paused, on four all ten were. The five had taken a gap of 7 to 9 ticks for the cost of an exit.
+
+**[628 · The declared series of the call view: not as declared, one loop was not paused](trials/628.md) — `feature/call-view` at `3c151bd9`.** Declared, and not as declared. Ten of eleven boots ended as posted. Boot 2 stopped with `CALL NOT PAUSED`, and the cause was not known when the record was written.
+
+**[627 · The same questions in kernel mode before and behind the entry: the first boots](trials/627.md) — `feature/ask-cpu` at `4614c156`.** Nothing declared. Three boots. Two answers differ on every processor, the two that were posted before. The posted count of equal answers said too much and is corrected in the record.
+
+**[626 · The call view in Windows for the first time: no call of the program is missing](trials/626.md) — `feature/call-view` at `3c151bd9`.** Nothing declared. One session on four processors. A program of our own counted its calls too. 18 more were counted than it made, within the number that was posted before.
+
+**[625 · The call view: the negatives, and the older orders beneath version 10](trials/625.md) — `feature/call-view` at `6d5c017b`.** Nothing declared. The seven boots that trial 624 could not run. Each ended as its text had expected.
+
+**[624 · Which functions a program calls: the first boots of the call view](trials/624.md) — `feature/call-view` at `6d5c017b`.** Nothing declared. Four of eleven boots ran, with the numbers that were posted before. For the fifth the PC had no memory left.
+
+**[623 · The call view: the VM did not start](trials/623.md) — `feature/call-view` at `6d5c017b`.** Nothing declared. No image ran, so there is no result.
+
 **[622 · Windows above the repaired image with a closed port](trials/622.md) — `fix/link-track-tables` at `78b5f30b`.** Nothing declared. One session to its end, with the tables there. By its runner's rules it is not good: a rule did not know the present form of the lines about the processors. All four were above the hypervisor.
 
 **[621 · Without the repair the same tracking runs out of tables](trials/621.md) — `main` at `2a6d2bee` with the test guest of `fix/link-track-tables`.** Nothing declared. The negative of trial 618, two boots. The tracking ended with `OFF=TABLES` in both.
