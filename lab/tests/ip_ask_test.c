@@ -602,7 +602,7 @@ static void ways(void)
         for (unsigned i = 0; i < Cpus; ++i) CHECK(as_found(i, i < n && i != First ? Ae : Ae | Extd));
 
         /* It stops on the way and does not come back by itself: with a register that is lost both ways, or disabled. It is
-         * not in the mode of the others, so nobody calls it; they come back, and no system starts. */
+         * not in xAPIC mode, so nobody calls it; the others come back, and no system starts. */
         for (unsigned off = 0; off < 2; ++off) {
             const unsigned good = before ? before + 1 : 0; /* with the first one, that goes out once more to call them */
             if (!off && !made_resets) continue;            /* nothing is lost */

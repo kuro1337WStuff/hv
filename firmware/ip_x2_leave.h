@@ -5,14 +5,16 @@
  *               again, alone: that shows whether this machine allows it. Then the others go, and the first one last,
  *               for it sends the calls. Then every processor is asked once more, over calls in the new mode.
  *   x2_back()   for refuse(). Only the processors that were changed, each from the state it is in, and the first one
- *               last again. Behind a stop halfway the first one goes out once more in front of that. A processor that
- *               is not in the first one's mode then is not called, and that is the case NOTBACK.
+ *               last again. Behind a stop halfway the first one goes out once more in front of that, if there is one
+ *               to call. Only a processor in xAPIC mode is called; another one is NOTBACK.
  *
- * So neither of the two calls a processor that its record shows in another mode. No page that was read says that such a
- * message arrives. For Family 1Ah Model 44h a disabled APIC, as at reset, takes "only SMI, NMI, INIT, and ExtInt" (PPR
- * 57896 Rev. 3.00, physical p. 55). EDK II waits for the called one without a limit (WaitApWakeup() in MpLib.c). Two
- * such calls remain: ask_processors() makes one in the negative iommu-one-stays, and behind NO ANSWER EDK II wakes the
- * processor itself (ResetProcessorToIdleState()).
+ * So x2_back() calls no processor that its record shows in another mode. No page that was read says that such a message
+ * arrives. For Family 1Ah Model 44h a disabled APIC, as at reset, takes "only SMI, NMI, INIT, and ExtInt" (PPR 57896
+ * Rev. 3.00, physical p. 55). EDK II (edk2-stable202502, MpLib.c) waits for the called one without a limit, in
+ * WaitApWakeup(). Calls between two modes that remain: those of ask_processors() in the negative iommu-one-stays; those
+ * on a machine that the firmware left in both modes, where ask_processors() has had an answer to the same calls before;
+ * and one that EDK II makes itself when a processor gives no answer in time, in front of its return
+ * (ResetProcessorToIdleState()): if it hangs there, no line says so.
  *
  * "p." is a physical page of AMD APM vol. 2, 24593 Rev. 3.46. The way out leads through the disabled APIC; the way back
  * is one write from xAPIC mode and two from the disabled APIC (pp. 1149, 1150). Not every processor allows the first
@@ -38,8 +40,8 @@
  *                               what it IS. OTHER MAP: CR3 (MSR=0) or the PAT is not the first processor's. INTERRUPT
  *                               WAITS, NO ANSWER, NO WAY BACK (the first one's try), NO MEMORY, or a name of
  *                               probe_begin(). NO TICK: the firmware's timer events do not come, in front of the
- *                               change or, with LEFT in front of it, behind it. In front of NOTBACK: why the first one
- *                               could not go out once more
+ *                               change or, with LEFT in front of it, behind it. A second line STAYS: why the first one
+ *                               could not go out once more for x2_back()
  *   HV:IP:CPUS:X2APIC:LEFT=     how many processors were changed; BASE, MSR 1Bh of the first one now; CONTROL, its
  *                               register 410h, 0 if it has none
  *   HV:IP:CPUS:X2APIC:TIMER=    SET ANEW: a tick was lost, and the firmware's timer was given its period again
@@ -233,7 +235,7 @@ static const char *x2_stays(const X2Cpu *c, const char *why)
  * too, and whoever waits for an event waits for ever. Two ticks, for the second one shows that the handler has ended the
  * first one (EOI), in the mode that is set now.
  * The timer's protocol is not meant for a loader: by PI 1.9, volume 2, it "may only be consumed by the DXE Foundation or
- * DXE drivers that produce other DXE Architectural Protocols". It is used only where the ticks have stopped already.
+ * DXE drivers that produce other DXE Architectural Protocols". It is used only if an event did not come within a second.
  * @param anew if they do not come, give the timer its own period again and look once more: that starts it in EDK II. */
 static int x2_ticks(EFI_BOOT_SERVICES *bs, int anew)
 {
