@@ -18,6 +18,16 @@ Each COMMAND is one argument, "arm calls.exe!target" for example. Without any th
 standard input, one in a line, and the session is kept until its end.
 
     state | processors | processes | registers CPU
+                               `processors` has for each the longest time outside that machine's system since
+                               the last `processors`, in one piece: out=, in which nothing of that system ran
+                               there, and held=, the longest piece of such a time that held back NMI, INIT and
+                               external SMI too. It can be of a time whose out= is only in the next answer.
+                               Behind each is the code of the exit (AMD APM vol. 2, 24593 Rev. 3.46, Table C-1,
+                               physical pp. 1262 to 1264). A stop of that system that is longer than out= was
+                               not made by one exit; many short ones in a row show in exits= only. The time
+                               that this question itself takes is in the next answer. With more than 73
+                               processors the two do not fit into one answer: they are left out for all, and
+                               the first line says so
     physical ADDRESS BYTES | memory PROCESS ADDRESS BYTES
     find FILE [SECONDS]        the process that executes this program; looks again until it is met.
                                Of several it takes the one met last, and names the others
@@ -175,7 +185,7 @@ REFUSED = 0xFF
 KEEP, SILENCE = 1, 2  # of Bye
 VIEW = 0x100  # beside the privilege level of a site
 KEEP_FIRST, KEEP_LAST = 1, 2  # of Track
-VERSION, PAGE = 6, 0x1000
+VERSION, PAGE = 7, 0x1000
 LONGEST = 8 * (PAGE + 8) // 6  # six-bit values of the longest answer: a page of memory
 NAMES = {HELLO: 'hello', BYE: 'bye', STATE: 'state', PROCESSORS: 'processors', REGISTERS: 'registers', PHYSICAL: 'physical',
          MEMORY: 'memory', PROCESSES: 'processes', RESUME: 'resume', ARM: 'arm', DISARM: 'disarm', AGAIN: 'again', SITE: 'site', RECORD: 'record',
@@ -479,7 +489,7 @@ class Session:
             got, number, body = answer
             if got == kind | 0x80:
                 self.last = time.monotonic()
-                return checked(kind, body)
+                return checked(kind, body, self.cpus)
             why = body[1:].decode('ascii', 'replace')
             if number:
                 self.last = time.monotonic()
@@ -554,19 +564,26 @@ class Session:
 
 # ---- answers ----
 # Bytes of a body: so many, and then any number of pieces of the second size.
-FORMS = {HELLO: (48, 0), RESUME: (48, 0), BYE: (0, 0), STATE: (72, 0), PROCESSORS: (0, 24), PROCESSES: (8, 32),
+FORMS = {HELLO: (48, 0), RESUME: (48, 0), BYE: (0, 0), STATE: (72, 0), PROCESSORS: (0, 8), PROCESSES: (8, 32),
          REGISTERS: (392, 0), ARM: (16, 0), DISARM: (16, 0), AGAIN: (16, 0), SITE: (40, 48), RECORD: (16, 208),
          WATCH: (8, 0), UNWATCH: (8, 0), WATCHING: (40, 72), TRACK: (8, 0), UNTRACK: (8, 0), TRACKING: (48 + 8 * len(SEEN), 0),
          CAUGHT: (8, 136), COPY: (PAGE, 0), OPENED: (8, 104), PART: (8 * len(TOLD), 0), FRAMES: (8 * len(TOLD), 0),
          PART_NOW: (8 * len(TOLD), 0), PART_LIST: (0, 40), PART_PAGE: (PAGE, 0)}
 
 
-def checked(kind, body):
+def row_words(cpus):
+    """Words for each processor in the answer to PROCESSORS: ip_serial_row() in firmware/ip_order.h."""
+    return 7 if 56 * (cpus or 0) <= PAGE else 3
+
+
+def checked(kind, body, cpus=None):
     """The body, if an answer to this order can have its length. A good sum says only that it came as it
-    was sent."""
+    was sent. @param cpus from the answer to Hello; None: not known."""
     least, piece = FORMS.get(kind, (0, 1))
     more = len(body) - least
-    if more and (more < 0 or not piece or more % piece):
+    row = 8 * row_words(cpus)
+    if (more and (more < 0 or not piece or more % piece) or
+            kind == PROCESSORS and (len(body) != row * cpus if cpus else len(body) % row)):
         raise Refused(f'{NAMES.get(kind, kind)}: an answer of {len(body)} bytes')
     return body
 
@@ -739,8 +756,9 @@ def not_up(body):
     return {site: down_name(down) for site, down in enumerate(body[8:16]) if down}
 
 
-def show(kind, body, address=0, since=None, hz=None, window=1):
-    """The lines for an answer. @param window from the answer to Hello: 0 with packets, else 1 at least."""
+def show(kind, body, address=0, since=None, hz=None, window=1, cpus=None):
+    """The lines for an answer. @param window from the answer to Hello: 0 with packets, else 1 at least.
+    @param cpus from there too; None: not known."""
     if kind == REFUSED:
         yield f'refused {NAMES.get(body[0], body[0]) if body else "?"}: {body[1:].decode("ascii", "replace")}'
         return
@@ -753,8 +771,15 @@ def show(kind, body, address=0, since=None, hz=None, window=1):
     elif kind == STATE:
         yield 'state ' + ' '.join(f'{name}={value}' for name, value in zip(COUNTS + (BYTES if window else PACKETS), w))
     elif kind == PROCESSORS:
-        for i in range(0, len(w), 3):
-            yield f'processor {i // 3} id={w[i]} state={STATES[w[i + 1]] if w[i + 1] < len(STATES) else w[i + 1]} exits={w[i + 2]}'
+        row = row_words(cpus)
+        if row == 3:
+            yield f'processors: out= and held= are left out, for {cpus} processors they do not fit into one answer'
+        for i in range(0, len(w), row):
+            ident, state, exits, *longest = w[i:i + row]
+            line = f'processor {i // row} id={ident} state={STATES[state] if state < len(STATES) else state} exits={exits}'
+            for name, ticks, code in zip(('out', 'held'), longest[::2], longest[1::2]):
+                line += f' {name}={time_text(ticks, hz)} {name}_exit={code:x}' if ticks else f' {name}=none'
+            yield line
     elif kind == REGISTERS:
         yield f'exit={w[0]:x} tsc={w[1]} cpl={w[2]}'
         named = [f'{name}={value:016x}' for name, value in zip(GENERAL + OTHERS, w[3:28])]
@@ -922,7 +947,7 @@ class Analyst:
             self.tracked, = words(body)
         elif kind == UNTRACK:
             self.tracked = None
-        for line in show(kind, body, address, self.s.tsc, self.s.hz, self.s.window):
+        for line in show(kind, body, address, self.s.tsc, self.s.hz, self.s.window, self.s.cpus):
             self.out(line)
         if kind == STATE and self.s.dropped:
             self.out('state here ' + ' '.join(f'{name.replace(" ", "_")}={count}' for name, count in self.s.dropped.items()))
@@ -1467,7 +1492,7 @@ def read_lines(lines):
 
 def replay(path, out=print):
     """What a file of --raw says, without a hypervisor. The orders are not in it, so memory is shown from
-    address 0 on."""
+    address 0 on. Of a session with another version of the orders only the log is shown, and 1 is returned."""
     def text(data):
         line = data.decode('ascii').rstrip('\r\n')
         if line:
@@ -1475,23 +1500,30 @@ def replay(path, out=print):
 
     ear = Ear(text)
     tsc = hz = None
-    window = 1
+    window, version, cpus, foreign = 1, VERSION, None, False
     with open(path, 'rb') as file:
         for line in file.read().splitlines(True):
             for kind, number, body in ear.hear(line):
+                hello = kind in (HELLO | 0x80, RESUME | 0x80)
+                if version != VERSION and not hello:
+                    continue  # its answers can have another form, and the same length
                 try:
-                    body = body if kind == REFUSED else checked(kind & 0x7F, body)
+                    body = body if kind == REFUSED else checked(kind & 0x7F, body, cpus)
                 except Refused as error:
                     out(f'#{number} {error}')
                     ear.damaged += 1
                     continue
-                if kind in (HELLO | 0x80, RESUME | 0x80):
-                    window, _, hz, tsc = words(body)[1:5]
-                for shown in show(kind, body, 0, tsc, hz, window):
+                if hello:
+                    version, window, cpus, hz, tsc = words(body)[:5]
+                for shown in show(kind, body, 0, tsc, hz, window, cpus):
                     out(f'#{number} {shown}')
+                if version != VERSION:
+                    out(f'the hypervisor had version {version} of the orders, this program has {VERSION}: '
+                        'its answers are left out, only its log is shown')
+                    foreign = True
     if ear.damaged:
         out(f'frames damaged={ear.damaged}')
-    return 1 if ear.damaged else 0
+    return 1 if ear.damaged or foreign else 0
 
 
 def connect(name, wait):

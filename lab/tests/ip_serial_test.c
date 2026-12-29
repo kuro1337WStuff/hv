@@ -134,9 +134,27 @@ static int check_rests(void)
     return 0;
 }
 
+/** The longest stretches go out while there is room for those of all. Else none is told, and none is taken: one that
+ * the PC never hears of must not be begun anew. */
+static int check_rows(void)
+{
+    fresh(0);
+    send(IpSerialHello, 0, 0, 0);
+    CHECK(answered());
+    for (board.cpus = 73; board.cpus <= 74; ++board.cpus) {
+        const int whole = board.cpus == 73;
+        ip_outside_note(&other.outside.out, 5000, 0x61);
+        ip_outside_note(&other.outside.held, 300, 0x61);
+        send(IpSerialProcessors, 0, 0, 0);
+        CHECK(answered() && board.line.answer.bytes == IpSerialFrame + 8 * (whole ? 7 : 3) * board.cpus);
+        CHECK(!other.outside.out == whole && !other.outside.held == whole);
+    }
+    return 0;
+}
+
 int main(void)
 {
-    if (check_half() || check_rests()) return 1;
+    if (check_half() || check_rests() || check_rows()) return 1;
     puts("ip_serial: whatever the PC orders, the machine runs for half of the time");
     return 0;
 }
