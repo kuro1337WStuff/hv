@@ -62,13 +62,16 @@ static inline void ip_acpi_seal(uint8_t *t, uint32_t bytes, uint32_t check)
 /** Copies begin at multiples of 64. */
 static inline uint32_t ip_acpi_round(uint32_t bytes) { return (bytes + 63) & ~63u; }
 
-/** Count the entries of one list that lead to such a table, and ask whether each can be overwritten. */
+/** Count the entries of one list that lead to such a table, and ask whether each can be overwritten. One that cannot be
+ * read could be such a table, and would stay in the copy. An entry of 0 leads to none. */
 static inline const char *ip_acpi_list_ask(const uint8_t *list, uint32_t bytes, uint32_t entry, const IpAcpiMemory *m,
                                            const char *signature, uint32_t *named)
 {
     for (uint32_t i = 36; i < bytes; i += entry) {
         const uint64_t pa = ip_acpi_entry(list, i, entry);
+        if (!pa) continue;
         const uint8_t *t = m->at(m->ctx, pa, 36);
+        if (!t) return "ACPI TABLE NOT READ";
         if (!ip_acpi_is(t, signature)) continue;
         ++*named;
         const uint32_t len = stock_smp_le32(t + 4);
@@ -80,11 +83,12 @@ static inline const char *ip_acpi_list_ask(const uint8_t *list, uint32_t bytes, 
 /** Find the lists and the tables with this signature. Nothing is written but *l.
  * @param rsdp_pa   physical address of the RSDP, of revision 2 or later.
  * @param signature 4 characters.
- * @param l         `named` counts also with a name of the last two kinds.
+ * @param l         `named` counts also with a name of the last three kinds: those up to the refusal.
  * @return NULL, also if there is no such table; "NO RSDP" and "NO XSDT" of ip_acpi_find(); "ACPI RSDT": the RSDP names
- *         one, and it cannot be read or is damaged, so nobody could say what an older system finds there; "ACPI TABLE":
- *         a table with the signature has a length that is none, or cannot be read; "ACPI TABLE NOT WRITABLE". Its
- *         checksum is not judged. */
+ *         one, and it cannot be read or is damaged, so nobody could say what an older system finds there; "ACPI TABLE
+ *         NOT READ": a list names a table that the mapper refuses, so nobody could say what it is; "ACPI TABLE": a table
+ *         with the signature has a length that is none, or cannot be read whole; "ACPI TABLE NOT WRITABLE". Its checksum
+ *         is not judged. */
 static inline const char *ip_acpi_lists(uint64_t rsdp_pa, const IpAcpiMemory *m, const char *signature, IpAcpiLists *l)
 {
     const uint8_t *found = 0;
@@ -111,7 +115,7 @@ static inline const char *ip_acpi_lists(uint64_t rsdp_pa, const IpAcpiMemory *m,
     return why ? why : ip_acpi_list_ask(l->rsdt, l->rsdt_bytes, 4, m, signature, &l->named);
 }
 
-/** Copy one list, all entries but those that lead to such a table. An entry that the mapper refuses stays. */
+/** Copy one list, all entries but those that lead to such a table. */
 static inline void ip_acpi_list_without(uint8_t *to, const uint8_t *list, uint32_t bytes, uint32_t entry,
                                         const IpAcpiMemory *m, const char *signature)
 {

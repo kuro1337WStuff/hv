@@ -448,7 +448,7 @@ static const struct { const char *code, *what; } stays[] = {
      "    if (!a.why) a.why = ask_unit(view, rsdp, &memory_map, unit[0].at >> 8, &hide);\n"
      "    if (!a.why) a.why = ivrs_ask(&tables, rsdp, &lists);\n"
      "    if (!a.why && link_processors && ip_look_same(link_processors, \"CF8 TRAPS\")) a.why = link_processors;\n"
-     "    if (!a.why) a.why = ask_modes();\n"
+     "    if (!a.why) a.why = ask_leave(view, rsdp, &memory_map);\n"
      "    text(\"HV:LOOK:WOULD:IOMMU=\"); text(a.why ? a.why : \"OK\");\n",
      "OK about the IOMMU stands only where nothing refused, also not what the loader asks besides"},
     {"        why = link_processors = ask_processors(bs, &memory, ids, census.count, 1);\n"
@@ -568,9 +568,23 @@ static void check_never(void)
     }
     /* All that can be asked is asked before memory is taken, which a refusal may not undo whole. */
     static const char *const asks[] = {"why = ask_hide(", "why = ask_state(", "why = look_steady(", "why = volumes_ask(", "why = ask_processors(",
-                                       "why = unit_ask(", "why = unit_room(", "why = ask_unit(", "why = ivrs_ask(", "why = ask_modes("};
+                                       "why = unit_ask(", "why = unit_room(", "why = ask_unit(", "why = ivrs_ask(", "why = ask_leave("};
     const char *loader = source("firmware/ip_loader.c", 1);
-    for (unsigned i = 0; i < sizeof asks / sizeof asks[0]; ++i) CHECK(before(loader, asks[i], "AllocatePages("));
+    /* The mode of the APICs is changed behind all of them, and what was read in the old mode is read again. */
+    for (unsigned i = 0; i < sizeof asks / sizeof asks[0]; ++i) CHECK(before(loader, asks[i], "why = x2_leave("));
+    CHECK(before(loader, "why = x2_leave(", "AllocatePages("));
+    /* A call to a processor that never returns leaves this as the last text on the screen. */
+    CHECK(before(loader, "        screen(\"HV:IP: leaving x2APIC mode, one processor after the other ...\");", "why = x2_leave("));
+    CHECK(strstr(loader, "        why = x2_leave(bs, &memory, ids, cpus);\n        if (!why) screen(\" done\\r\\n\");\n"
+                         "        if (!why) why = look_at(&look_before, 1);\n"
+                         "        if (!why) why = probe_begin(&probe);\n        if (!why) {\n            ip_msr_guest_init(&cpu, &guest);\n"
+                         "            probe_end(&probe);\n            apic_base = __readmsr(0x1b);\n"));
+    /* A refusal sets it back before anything else, and goes no further if that fails. */
+    CHECK(strstr(loader, "static EFI_STATUS refuse(const char *name)\n{\n#if ASK_MODES\n"
+                         "    if (x2_cpu) screen(\"\\r\\nHV:IP: setting back what was changed on the processors ...\");\n"
+                         "    const char *worse = x2_back(bs);\n"));
+    CHECK(before(loader, "        for (;;) bs->Stall(1000000);\n", "wait_for_key(system_table);"));
+    CHECK(before(loader, "        (void)bs->SetWatchdogTimer(0, 0x10000, 0, 0);", "        for (;;) bs->Stall(1000000);\n"));
     /* Behind every driver that the loader has the firmware start, for each can install the table anew. */
     CHECK(before(loader, "    (void)connect_all();\n", "why = ivrs_out(") && before(loader, "why = ivrs_out(", "bs->StartImage("));
     /* The look program names the reason that the loader would meet first. */
@@ -707,6 +721,16 @@ static int is_distance(const uint8_t *efi, uint32_t start, uint32_t length, uint
     const int64_t target = (int64_t)i + 4 + (int32_t)le32(efi + i);
     return target >= (int64_t)start && target < (int64_t)start + length;
 }
+/** The same for a 64-bit LEA of an address in the image: REX.W, 8Dh, and a ModRM byte with mod 0 and r/m 5, behind which
+ * the distance from the next instruction stands. 48 8D 3D 0F 22 FF FF is no MOV to a control register.
+ * @param rva of the byte at `i`. @param image SizeOfImage. */
+static int is_address(const uint8_t *efi, uint32_t start, uint32_t length, uint32_t i, uint32_t rva, uint32_t image)
+{
+    if (i < start + 3 || i + 4 > start + length) return 0;
+    if ((efi[i - 3] & 0xf8) != 0x48 || efi[i - 2] != 0x8d || (efi[i - 1] & 0xc7) != 5) return 0;
+    const int64_t target = (int64_t)rva + 4 + (int32_t)le32(efi + i);
+    return target >= 0 && target < (int64_t)image;
+}
 /** The assembly that is linked in, before any distance is in it: every WRMSR of the code counts here, also
  * one that is_distance() would take for a part of a CALL. Of C code the source is checked. */
 static void check_access(void)
@@ -747,7 +771,8 @@ static void check_image(const uint8_t *efi, size_t size)
         ++code;
         for (uint32_t i = start; i + 3 <= start + length && i + 3 <= size; ++i)
             for (unsigned o = 0; o < sizeof op / sizeof op[0]; ++o)
-                counted[o] += !memcmp(efi + i, op[o].byte, op[o].length) && !is_distance(efi, start, length, i);
+                counted[o] += !memcmp(efi + i, op[o].byte, op[o].length) && !is_distance(efi, start, length, i) &&
+                              !is_address(efi, start, length, i, le32(h + 12) + (i - start), le32(efi + pe + 24 + 56));
     }
     CHECK(code);
     for (unsigned o = 0; o < sizeof op / sizeof op[0]; ++o)

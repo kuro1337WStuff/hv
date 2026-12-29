@@ -530,8 +530,13 @@ rem hole-open are its negatives. own-iommu is the same hypervisor alone on its
 rem medium, build\hv-inplace-own-iommu.iso, and starts the system on the disk;
 rem ivrs-left is its negative, whose system still finds the table IVRS (HV_WIRE=0).
 rem The bench needs a unit, vvtd.enable, or the loader refuses with NO IOMMU.
-rem With it VMware's firmware sets x2APIC mode, and own-iommu refuses with X2APIC
-rem MODE WITHOUT IVRS unless the VM hides that mode (CPUID 1 ECX bit 21).
+rem With it VMware's firmware sets x2APIC mode, unless the VM hides that mode
+rem (CPUID 1 ECX bit 21). own-iommu then leaves the mode in front of the start
+rem (ip_x2_leave.h), or refuses with X2APIC MODE WITHOUT IVRS. iommu-xapic is
+rem iommu with the same step, and iommu-one-stays its negative: one processor
+rem stays in the mode, so the loader has to refuse and set the others back. It
+rem needs two processors. The loader calls that one from xAPIC mode, and where
+rem such a call does not arrive it may hang instead: for the bench only.
 rem The word hide-<class> is for a test on a machine without the serial card: the
 rem first PCI device of this class and subclass, four hexadecimal digits, is
 rem hidden from the guest (HV_IP_HIDE_CLASS). Alone it is build\hv-inplace-hide-
@@ -800,6 +805,8 @@ if /i "%~2"=="unit-off" set "IOMMU=2"
 if /i "%~2"=="hole-open" set "IOMMU=3"
 if /i "%~2"=="own-iommu" set "IOMMU=4"
 if /i "%~2"=="ivrs-left" set "IOMMU=5"
+if /i "%~2"=="iommu-xapic" set "IOMMU=6"
+if /i "%~2"=="iommu-one-stays" set "IOMMU=7"
 if defined IOMMU (
   set "IP_FAULT=0"
   set "EFI=IPLOADI%IOMMU%"

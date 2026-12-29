@@ -45,7 +45,8 @@ static const uint8_t *ivrs_change(void *ctx, uint64_t pa, uint32_t len)
         if (!stock_memory_writable(&m->view, at)) return 0;
     return ivrs_at(ctx, pa, len);
 }
-/** Which lists name the table? @return as ip_acpi_lists(). */
+/** Which lists name the table? @return as ip_acpi_lists(). "ACPI TABLE NOT READ" counts here most: a table that is passed
+ * over in front of the start, where the memory map decides, could still be read when boot services end. */
 static const char *ivrs_ask(IvrsMemory *m, uint64_t rsdp, IpAcpiLists *l)
 {
     const IpAcpiMemory own = {ivrs_at, ivrs_change, m};

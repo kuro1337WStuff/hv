@@ -41,11 +41,43 @@ enum { AskCpus = 255, AskTypes = 64 };
 static IpAlike ask_first, ask_other;
 static uint32_t ask_have; /* bit i: the first processor read ip_alike_msr[i] without a fault */
 static struct { uint64_t value[AskTypes]; uint32_t msr[AskTypes], count; } ask_types; /* the first one's */
-/** Only the image own-iommu refuses by the mode of the APICs (ask_modes()), and the look program says so. */
-#define ASK_MODES (HV_IP_IOMMU == 4 || HV_IP_LOOK)
+/** Images that take IVRS away and do not start in x2APIC mode: they leave it (ip_x2_leave.h) or refuse. The look program
+ * says what it can know of that. */
+#define ASK_MODES (HV_IP_IOMMU == 4 || HV_IP_IOMMU > 5 || HV_IP_LOOK)
 #if ASK_MODES
 static uint32_t ask_x2; /* how many of the processors that were judged are in x2APIC mode */
 static int ask_all;     /* every processor of the MADT was judged, and none refused */
+/** Of each processor that was judged, the first one in front: its APIC ID, and its register 410h, which it reads itself as
+ * MSR 841h (APM vol. 2, 24593 Rev. 3.46, physical p. 1152). */
+static struct { uint64_t control; uint32_t id; } ask_apic[AskCpus];
+static uint32_t ask_judged;
+/** In place of 410h, which has 32 bits: why it was not read. Bit 2 is clear in each. */
+enum { AskXapic, AskNoSpace, AskFault, AskUntried };
+#define ASK_UNREAD(why) (UINT64_C(1) << 63 | (why))
+static const char *const ask_unread[] = {"XAPIC MODE", "NO EXTENDED REGISTERS", "FAULT", "NOT TRIED"};
+
+/** Register 410h of the first processor, under the gate of probe_begin(). It is there with bit 31 of the version (p. 1126).
+ * Outside x2APIC mode both MSRs raise #GP (p. 1151), and nobody has asked whether the tables map the APIC's page, so there
+ * it is not read. */
+static uint64_t ask_control_first(void)
+{
+    uint64_t value;
+    if (ip_msr_read(0x1b, &value) || !(value >> 10 & 1)) return ASK_UNREAD(AskXapic);
+    if (ip_msr_read(0x803, &value)) return ASK_UNREAD(AskFault);
+    if (!(value >> 31 & 1)) return ASK_UNREAD(AskNoSpace);
+    return ip_msr_read(0x841, &value) ? ASK_UNREAD(AskFault) : value;
+}
+/** The same of the processor this runs on. Another one than the first reads only what the first has read without a fault. */
+static uint64_t ask_control(const IpAlike *p)
+{
+    const uint64_t first = ask_apic[0].control;
+    if (!ask_judged) return first;
+    if (!(p->msr[IpAlikeApic] >> 10 & 1)) return ASK_UNREAD(AskXapic);
+    if (first == ASK_UNREAD(AskFault)) return first;
+    if (first == ASK_UNREAD(AskXapic)) return ASK_UNREAD(AskUntried);
+    if (!(__readmsr(0x803) >> 31 & 1)) return ASK_UNREAD(AskNoSpace);
+    return first == ASK_UNREAD(AskNoSpace) ? ASK_UNREAD(AskUntried) : __readmsr(0x841);
+}
 #endif
 
 /** Fill the record of the processor this runs on. On another one no IDT of ours is loaded, so it
@@ -70,6 +102,10 @@ static void ask_record(IpAlike *p)
         p->type_msr = ask_types.msr[i];
         p->type_value = value;
     }
+#if ASK_MODES
+    ask_apic[ask_judged].id = p->apic;
+    ask_apic[ask_judged].control = ask_control(p);
+#endif
 }
 static uint64_t ask_tsc(void)
 {
@@ -86,6 +122,7 @@ static const char *ask_judge(const IpAlike *p, int several, int hides)
 {
 #if ASK_MODES
     ask_x2 += (uint32_t)(p->msr[IpAlikeApic] >> 10 & 1); /* EXTD (APM vol. 2, 24593 Rev. 3.46, physical p. 1124) */
+    ++ask_judged;
 #endif
     const char *why = ip_alike_alone(p, several);
     if (!why && hides) why = ip_pci_trapped(&p->msr[IpAlikeTrap]);
@@ -121,6 +158,7 @@ static const char *ask_processors(EFI_BOOT_SERVICES *bs, const IpMapCpu *m, cons
 #if ASK_MODES
     ask_x2 = 0;
     ask_all = 0;
+    ask_judged = 0;
 #endif
     for (unsigned i = 0; i < IpAlikeMsrs; ++i) if (!ip_msr_read(ip_alike_msr[i], &value)) ask_have |= 1u << i;
     for (unsigned i = 0; (msr = ip_map_cpu_msr(m, i)) != 0 && ask_types.count < AskTypes; ++i) {
@@ -128,6 +166,9 @@ static const char *ask_processors(EFI_BOOT_SERVICES *bs, const IpMapCpu *m, cons
         ask_types.msr[ask_types.count] = msr;
         ask_types.value[ask_types.count++] = value;
     }
+#if ASK_MODES
+    ask_apic[0].control = ask_control_first();
+#endif
     ask_record(&ask_first);
 #if HV_IP_REFUSE == 1
     ask_first.msr[IpAlikeSyscfg] |= 1u << 23;
@@ -205,6 +246,73 @@ static const char *ask_modes(void)
     if (!ask_x2) return 0;
     ASK_FIELD(ASK_HEAD "CPUS:X2APIC=", ask_x2); ASK_END();
     return "X2APIC MODE WITHOUT IVRS";
+}
+static const char ask_try[] = "X2APIC MODE CAN BE TRIED";
+/** Could a message of xAPIC mode reach a processor that it is not for? With bit 2 of its register 410h clear a processor
+ * compares only bits 3:0 of a physical destination with its ID, and takes each one that ends in Fh for a broadcast (PPR
+ * 57896 Rev. 3.00, physical p. 64; p. 184 says the same of MSR 841h). It is the one that receives which compares, so one
+ * with the bit clear is enough, and then no ID may be above 14. One whose register was not read counts as clear.
+ *
+ * A set bit answers for the loader's own calls only. An INIT puts 410h back to 0 (APM p. 1125; PPR 57896, physical p. 55),
+ * and the hypervisor sends one to each processor that the system starts (ip_serve()). Nobody sets the bit again.
+ *
+ * Lines CPUS:X2APIC:CONTROL=, with the APIC ID: of the first processor, and of each one with another answer. The register
+ * and in words its bit 2, or NOT READ and why:
+ *   NO EXTENDED REGISTERS  bit 31 of its version is clear
+ *   FAULT                  the first processor's read raised #GP, so no other one has tried
+ *   XAPIC MODE             it is in that mode
+ *   NOT TRIED              it may have the register, but the first one is in xAPIC mode or has none
+ * A physical Family 1Ah Model 44h processor in x2APIC mode should give a number: by PPR 57896 Rev. 3.00 bit 31 of its
+ * version is set (physical p. 175), and MSR 841h can be read and is 0 after a reset (p. 184). The processor of a VMware VM
+ * says the same family and model, and there the register could not be read (trial 619). */
+static int ask_astray(void)
+{
+    int high = 0, narrow = 0;
+    for (uint32_t i = 0; i < ask_judged; ++i) {
+        const uint64_t control = ask_apic[i].control;
+        high |= ask_apic[i].id > 14;
+        narrow |= !(control >> 2 & 1);
+        if (i && control == ask_apic[0].control) continue;
+        if (control >> 63) { ASK_TEXT(ASK_HEAD "CPUS:X2APIC:CONTROL=NOT READ:"); ASK_TEXT(ask_unread[control & 3]); }
+        else { ASK_FIELD(ASK_HEAD "CPUS:X2APIC:CONTROL=", control); ASK_TEXT(control >> 2 & 1 ? ":BIT2=SET" : ":BIT2=CLEAR"); }
+        ASK_FIELD(":APIC=", ask_apic[i].id); ASK_END();
+    }
+    return high && narrow;
+}
+/** ask_modes(), and if the mode stands in the way: could it be left? All that can be known without trying. Whether the
+ * processor allows the change is not among it (ip_x2_leave.h). A line CPUS:X2APIC:STAYS= in front of the refusal says
+ * why not:
+ *   FIRST PROCESSOR  it is in xAPIC mode itself, and the try is made on it
+ *   MADT TYPE 9      an enabled processor has the entry that is made for the x2APIC interrupt model (ACPI 6.6, physical
+ *                    pp. 213, 214). A system that finds xAPIC mode may not take it: that is not known
+ *   APIC PAGE        the firmware's tables do not map the APIC's page to itself, writable
+ *   APIC PAGE TYPE   it would not be uncached: UC in the MTRRs gives UC unless the PAT has WC (APM p. 694, Table 7-11)
+ *   LVT ENTRIES      fewer than the six that are kept; bits 23:16 of the version have the number less one (APM p. 1126)
+ *   APIC ID WIDTH    ask_astray(): in xAPIC mode a call to one processor could reach another one, also the one that calls.
+ *                    Other sources let the processor compare eight bits whatever the bit says (ip_x2_leave.h), so a
+ *                    machine may be refused here that would do it right
+ * @param view of this processor. That the others have the same tables is asked there.
+ * @return as ask_modes(), or ask_try, which is neither a yes nor a refusal. */
+static const char *ask_leave(const StockMemoryView *view, uint64_t rsdp, FirmwareMap *map)
+{
+    const char *why = ask_modes(), *stays = 0;
+    if (!why || !ask_all) return why;
+    const int astray = ask_astray();
+    const uint64_t base = ask_first.msr[IpAlikeApic], page = base & UINT64_C(0x000ffffffffff000);
+    const uint8_t *madt = 0;
+    uint32_t len = 0;
+    if (!(base >> 10 & 1)) stays = "FIRST PROCESSOR";
+    if (!stays) stays = ip_acpi_find(rsdp, acpi_at, map, "APIC", &madt, &len);
+    for (uint32_t off = 44; !stays && off < len; off += madt[off + 1]) /* ip_acpi_processors() has checked the lengths */
+        if (madt[off] == 9 && madt[off + 8] & 1) stays = "MADT TYPE 9";
+    if (!stays && !stock_memory_writable(view, page)) stays = "APIC PAGE";
+    if (!stays && (stock_mtrr_type(view->mtrr, page) & 7 || (view->pat >> 8 * stock_memory_pat_index(view, page) & 7) == StockMtrrWc))
+        stays = "APIC PAGE TYPE";
+    if (!stays && (__readmsr(0x803) >> 16 & 0xff) < 5) stays = "LVT ENTRIES";
+    if (!stays && astray) stays = "APIC ID WIDTH";
+    if (!stays) return ask_try;
+    ASK_TEXT(ASK_HEAD "CPUS:X2APIC:STAYS="); ASK_TEXT(stays); ASK_END();
+    return why;
 }
 #endif
 
