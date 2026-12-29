@@ -10,7 +10,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#define HV_TRAPS 1 /* as hv_config.h has it with the orders */
+#define HV_TRAPS 1 /* as hv_config.h has them with the orders */
+#define HV_CALLS 1
+#include "../../firmware/ip_calls.h"
 #include "../../firmware/ip_clock.h"
 #include "../../firmware/ip_copy.h"
 #include "../../firmware/ip_debug.h"
@@ -110,6 +112,18 @@ static const char *ip_trap_order(IpCpu *c, IpTrapOrder what, uint64_t first, uns
     return 0;
 }
 static int ip_trap_tell(uint64_t *which, IpTrapTold *to) { return ip_trap_next(&ip_hv->track->traps, which, to); }
+static IpCalls counts;
+static struct { IpCallsOrder what; uint64_t from, to; } called; /* the last one that was asked for */
+static const IpCalls *ip_calls_store(const IpHv *hv) { (void)hv; return &counts; }
+static const char *ip_calls_order(IpCpu *c, IpCallsOrder what, uint64_t from, uint64_t to)
+{
+    (void)c;
+    called.what = what;
+    called.from = from;
+    called.to = to;
+    shut();
+    return 0;
+}
 static const char *ip_copy_process(IpCpu *c, uint64_t process, uint64_t from, uint64_t to)
 {
     (void)c; (void)process; (void)from; (void)to;
@@ -157,7 +171,8 @@ static void board_new(uint64_t closing)
 static const struct { uint8_t kind; uint64_t word[3]; } closes[] = {
     {IpSerialRegisters, {1}}, {IpSerialProcesses, {0}}, {IpSerialArm, {0x1000, 0x2000, 3}}, {IpSerialAgain, {0}}, {IpSerialDisarm, {0}},
     {IpSerialWatch, {0x1000, 0}}, {IpSerialTrack, {1}}, {IpSerialTrap, {0x2000, 3, 16}}, {IpSerialTrapAgain, {IpTrapFirst}},
-    {IpSerialUntrap, {IpTrapFirst}}, {IpSerialUntrack, {0}}, {IpSerialUnwatch, {0}}, {IpSerialPart, {0x1000, 0, 0x1000}},
+    {IpSerialUntrap, {IpTrapFirst}}, {IpSerialCalls, {0x7000, 0x9000}}, {IpSerialCallsAgain, {0}}, {IpSerialUncalls, {0}},
+    {IpSerialUntrack, {0}}, {IpSerialUnwatch, {0}}, {IpSerialPart, {0x1000, 0, 0x1000}},
     {IpSerialFrames, {0x1000, 1}}, {IpSerialHello, {0}}};
 enum { Closes = sizeof closes / sizeof closes[0] };
 #endif

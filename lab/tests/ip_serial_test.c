@@ -152,6 +152,60 @@ static int check_traps(void)
     return 0;
 }
 
+/** Each order of the call view asks for what it says, and a list that is longer than one answer comes whole: each place
+ * once, in its order, with what was counted in front of it. */
+static int check_calls(void)
+{
+    enum { Places = 150, Fit = 83, Seen = 11, Head = 14, Each = 48 }; /* 14 quadwords, and 83 places with a word more: 4096 bytes */
+    uint64_t word[Head], from = 0;
+    unsigned got = 0, answers = 0;
+    fresh(20000);
+    memset(&counts, 0, sizeof counts);
+    for (unsigned i = 0; i < Seen; ++i) ((uint64_t *)&counts.seen)[i] = 1000 + i;
+    track.traps.share = 1000 + Seen;
+    track.traps.least[0] = 1001 + Seen;
+    track.traps.least[1] = track.traps.way = 1;
+    counts.seen.ranges = 200;
+    counts.range[199].from = 0x401000 + 60; /* the return addresses of the places 60 to 89 lie in it */
+    counts.range[199].to = 0x401000 + 90;
+    for (unsigned i = 0; i < Places; ++i) {
+        IpCallPlace *p = &counts.place[i + 1 < Places ? 7 + 50 * i : IpCallPlaces - 1]; /* with gaps, up to the last one */
+        p->function = 0x7000 + i;
+        p->back = 0x401000 + i;
+        p->count = 1 + i;
+        p->first = 5000 + i;
+        p->last = 6000 + i;
+    }
+    send(IpSerialHello, 0, 0, 0);
+    CHECK(answered());
+    send(IpSerialCalls, 0x7000, 0x9000, 0);
+    CHECK(answered() && called.what == IpCallsName && called.from == 0x7000 && called.to == 0x9000);
+    memcpy(word, board.line.answer.byte + 4, 16);
+    CHECK(board.line.answer.bytes == 4 + 16 + 4 && word[0] == 1000 && word[1] == 200);
+    send(IpSerialCallsAgain, 0, 0, 0);
+    CHECK(answered() && called.what == IpCallsAgain && board.line.answer.bytes == 4 + 16 + 4);
+    send(IpSerialUncalls, 0, 0, 0);
+    CHECK(answered() && called.what == IpCallsEnd && board.line.answer.bytes == 4 + 16 + 4);
+    do {
+        const unsigned here = Places - got < Fit ? Places - got : Fit;
+        send(IpSerialCalled, from, 0, 0);
+        CHECK(answered() && board.line.answer.bytes == 4 + 8 * Head + Each * here + 4);
+        memcpy(word, board.line.answer.byte + 4, sizeof word);
+        for (unsigned i = 1; i < Head; ++i) CHECK(word[i] == (i == 3 ? 200 : 999 + i));
+        for (unsigned i = 0; i < here; ++i, ++got) {
+            uint64_t place[6];
+            memcpy(place, board.line.answer.byte + 4 + 8 * Head + Each * i, sizeof place);
+            CHECK(place[0] == 0x7000 + got && place[1] == 0x401000 + got && place[2] == 1 + got && place[3] == 5000 + got &&
+                  place[4] == 6000 + got && place[5] == (got >= 60 && got < 90));
+        }
+        CHECK(!word[0] == (got == Places) && (!word[0] || word[0] > from));
+        from = word[0];
+        ++answers;
+    } while (from);
+    CHECK(got == Places && answers == 2);
+    return 0;
+}
+
 /** The last words of the registers: KernelGsBase, LSTAR and CSTAR (AMD APM vol. 2, 24593 Rev. 3.46, physical p. 1249). */
 static int check_registers(void)
 {
@@ -194,7 +248,7 @@ static int check_rows(void)
 
 int main(void)
 {
-    if (check_half() || check_rests() || check_traps() || check_registers() || check_rows()) return 1;
+    if (check_half() || check_rests() || check_traps() || check_calls() || check_registers() || check_rows()) return 1;
     puts("ip_serial: whatever the PC orders, the machine runs for half of the time");
     return 0;
 }

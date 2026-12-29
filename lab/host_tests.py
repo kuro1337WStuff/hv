@@ -61,8 +61,8 @@ from stock_image_strings_test import HOST_CASES, INVALID_CASES, refused_cases  #
 # cl /std:c11 /O2 /W4 /WX, one program, run without arguments.
 C_O2 = """amd_vi_ivrs com_pm1_scalar_io exit_budget fexit_fixture fp_cold
 ip_acpi ip_acpi_without ip_admit ip_alike ip_apic_store ip_clock ip_cost ip_cost_run ip_event ip_exit ip_fixture_delivery ip_fixture_smp ip_gate ip_image ip_log ip_log_pci ip_look ip_look_boot ip_look_iommu ip_look_link ip_look_net ip_look_page ip_look_shut ip_look_smbios ip_mov_store ip_pci_hide ip_pci_way ip_port ip_reset ip_screen ip_smp ip_start_page
-ip_debug ip_fixture_breakpoint ip_fixture_serial ip_fixture_track ip_fixture_track_run ip_fixture_trap ip_fixture_trap_run ip_fixture_view ip_listen ip_order ip_orders ip_state ip_tables ip_uart
- ip_copy ip_copying ip_fixture_copy_run ip_serial ip_track ip_tracking ip_trap ip_trapping ip_view ip_volume ip_walk ip_watch
+ip_debug ip_fixture_breakpoint ip_fixture_call ip_fixture_call_run ip_fixture_serial ip_fixture_track ip_fixture_track_run ip_fixture_trap ip_fixture_trap_run ip_fixture_view ip_listen ip_order ip_orders ip_state ip_tables ip_uart
+ ip_calls ip_copy ip_copying ip_fixture_copy_run ip_serial ip_track ip_track_roots ip_tracking ip_trap ip_trap_calls ip_trapping ip_view ip_volume ip_walk ip_watch
  ip_fixture_aml ip_shut ip_shut_moves ip_shut_port ip_shut_record
  ip_shut_alone
 linux_acpi_layout nested_npt nested_reflect nested_svm nested_vmcb optical_discovery optical_read10
@@ -150,6 +150,7 @@ STAGED = {
                                    '/DHV_IP_LINK_SHARED=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1',
                                    '/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_LINK=1 '
                                    '/DHV_IP_PACKETS=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1')),
+    'ip_loader_link_test.py': ((EDK2,), ('',)),
     'stock_vcpu_cold_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
     'stock_vcpu_init_test.c': (HARNESS, ('',)),
     'stock_vcpu_state_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
@@ -475,6 +476,9 @@ def missing_inputs(name):
 
 
 def test_staged(name, tmp):
+    if name.endswith('.py'):
+        test_py_script(name, tmp)
+        return
     stem = name[:-len('_test.c')]
     msg, out, objs = None, '', []
     if name in STAGED_GUEST:

@@ -792,7 +792,7 @@ static int check_roots(void)
         CHECK(rights(TOP, 7, 5));
         CHECK(!ip_map_open_write(&map, TOP + 0x7000));
         CHECK(!ip_map_rights(&map, TOP + 0x7000, 7, &flush));
-        ip_track_sync(&map, &view);
+        ip_track_sync(&map, &view, &t);
         OK(others(at, 4, 0));
 
         /* no table for one more: nothing changes, and what has its tables goes on */

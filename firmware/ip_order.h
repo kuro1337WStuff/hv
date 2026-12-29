@@ -82,7 +82,7 @@
 
 enum { IpSerialBegin = 0xc0, IpSerialEnd = 0xc1, IpSerialTaken = 0xe0 };
 enum {
-    IpSerialVersion = 9,
+    IpSerialVersion = 10,
     IpSerialWindow = 15,       /**< the 16 bytes of a FIFO, less one: 16 would look like 0 */
     IpSerialWords = 3,         /**< of an order at most */
     IpSerialFrame = 4 + 4,     /**< what a frame has beside its body */
@@ -169,9 +169,19 @@ typedef enum {
     IpSerialUntrap,     /**< number of the site: the same; its ID */
     IpSerialTrapAgain,  /**< number of a site whose page is paused: the same; its ID. All sites of that page
                          *   are set again */
-    IpSerialTraps       /**< from which site on, 0 at first: the same for the next order, 0 behind the last;
+    IpSerialTraps,      /**< from which site on, 0 at first: the same for the next order, 0 behind the last;
                          *   IpTrapOver; sites that have ended with the last tracking; then an IpTrapTold for
                          *   each armed site, as many as fit */
+    IpSerialCalls,      /**< from, to: ID of the call view (ip_calls.h); its libraries. The pages from `from` up to
+                         *   `to` of the watched process are a library from now on. The first one begins a view, and
+                         *   what the one before has counted is gone. It needs a tracking and ends with it */
+    IpSerialUncalls,    /**< -: the same two. The view ends, and its counts stay until the next one begins */
+    IpSerialCallsAgain, /**< -: the same two. A paused view counts again */
+    IpSerialCalled      /**< from which place on, 0 at first: the same for the next order, 0 behind the last; then
+                         *   IpCallsSeen, as it is now; IpTraps.share and least[0]; then the IpCallPlaces from there
+                         *   on, as many as fit, each with a word more, 1: its return address lies in one of the
+                         *   libraries. If `number` is another one than in the answer before, the places are of
+                         *   another view */
 } IpSerialKind;
 
 /** @return the words of an order; -1: there is no such order. */
@@ -180,11 +190,12 @@ static inline int ip_serial_words(unsigned kind)
     switch (kind) {
     case IpSerialHello: case IpSerialResume: case IpSerialState: case IpSerialProcessors: case IpSerialProcesses:
     case IpSerialRecord: case IpSerialUnwatch: case IpSerialWatching: case IpSerialUntrack: case IpSerialTracking:
-    case IpSerialPartNow: return 0;
+    case IpSerialPartNow: case IpSerialUncalls: case IpSerialCallsAgain: return 0;
     case IpSerialBye: case IpSerialRegisters: case IpSerialDisarm: case IpSerialAgain: case IpSerialSite:
     case IpSerialTrack: case IpSerialCaught: case IpSerialCopy: case IpSerialOpened: case IpSerialUntrap:
-    case IpSerialTrapAgain: case IpSerialTraps: return 1;
-    case IpSerialPhysical: case IpSerialWatch: case IpSerialFrames: case IpSerialPartList: case IpSerialPartPage: return 2;
+    case IpSerialTrapAgain: case IpSerialTraps: case IpSerialCalled: return 1;
+    case IpSerialPhysical: case IpSerialWatch: case IpSerialFrames: case IpSerialPartList: case IpSerialPartPage:
+    case IpSerialCalls: return 2;
     case IpSerialMemory: case IpSerialArm: case IpSerialPart: case IpSerialTrap: return 3;
     default: return -1;
     }

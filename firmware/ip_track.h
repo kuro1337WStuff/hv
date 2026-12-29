@@ -205,6 +205,15 @@ enum {
     IpTrackLeft = 8,   /**< the end had no time to compare it: ip_track_leave() */
     IpTrackAsk = 16    /**< it does not run in W before a fetch has said by which address: ip_trap_ask() */
 };
+#if HV_CALLS
+/** Also of `flags`, and in force while there is a second root. Neither: the frame runs in both. */
+enum {
+    IpTrackProgram = 32, /**< it runs in W only */
+    IpTrackLibrary = 64, /**< it runs in the second root only */
+    IpTrackBoth = 128    /**< its content has run below CPL 3, or an instruction reaches into it from the other side: it has
+                          *   neither of the two. The first run behind a write says it anew */
+};
+#endif
 _Static_assert(sizeof(IpTrackFrame) == 104, "the PC knows this layout");
 
 typedef struct {
@@ -265,6 +274,9 @@ typedef struct {
     volatile long opens;  /**< pages open now. Read without the lock as a hint */
     uint32_t takes;       /**< goes up when a right is taken away: ip_track_gate() */
     uint64_t free;        /**< first table page that nobody uses, by its address; 0: none */
+#if HV_CALLS
+    uint64_t second;      /**< N_CR3 of a root beside W, 0: there is none. ip_track_map.h */
+#endif
     uint64_t window, busy, before; /**< ip_track_spent() */
     uint64_t rest;        /**< TSC before which no page is compared in turn: ip_track_rest() */
     uint32_t turn[2];     /**< where to go on in `used`, for pages with a copy and for those without */

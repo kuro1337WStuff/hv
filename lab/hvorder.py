@@ -152,6 +152,43 @@ standard input, one in a line, and the session is kept until its end.
                                at this one later. An instruction that raises a page fault hits once: behind
                                the handler it goes on with RF set, which is a visit more. Each visit and each
                                hit takes time, which the program can notice
+    calls [FROM TO] | calls again | uncalls
+                               while tracking is on: which functions of its libraries the watched process
+                               calls, from where, and how often. `calls FROM TO` names a library by its first
+                               address and the one behind its last, in whole pages, up to 256 of them. All
+                               other code is the program. `calls` shows each function together with its
+                               return address: count=, and the times of the first and of the last call. There
+                               is no record of a single call. Not seen: calls from one library to another,
+                               calls into one that has not been named yet, and library code that the program
+                               has copied.
+                               What a count is worth: the hypervisor sees that a processor goes from the
+                               program into a library, and not why. So a thread switch, an exception or an
+                               APC can look like a call, and so does the way back into a library from a
+                               function of the program that it has called. So does a thread that has waited
+                               in a system call, each time that another process has run meanwhile. Its
+                               return address is a true one, but it lies in the library that has called:
+                               such a place is marked. The program has not called there, unless a library
+                               has called it and it ended with a jump. In front of each other return
+                               address this program looks for a CALL, as the memory is now, and marks where
+                               there is none. Without a mark it need not be a call: other bytes can look
+                               like one. Behind the end of the counting nobody looks, for another process
+                               can be watched by then: each place says so. No name is guessed.
+                               calls= has all, unplaced= those of them beyond 6144 different places, and
+                               returns= counts the ways from a library into the program. Calls and traps have
+                               one budget of time, that of `traps`. If the calls have cost the most when it is
+                               used up, all of them are paused: the first line of `calls` says PAUSED and
+                               until when was counted, and nothing is counted before `calls again`. missed=
+                               is how long such pauses were. share= is what the last window of 3 s or more came
+                               to by the rule of that pause: the part of the time that calls and traps counted
+                               for together. Above 0.750 one of them is paused. Only a call or a hit ends a
+                               window, so behind a rest it is an old one. It is 0 before the first one is over.
+                               least= is how many ticks of the TSC an exit is taken to cost, as long as no hit
+                               of a trap has shown it, 0 before the first one. The pause can fail to come. The
+                               sign is a program that crawls while the share stays below 0.750. A `least` of a
+                               few ticks where it was thousands makes the share too small, but it is seldom
+                               seen: some thousand exits later it is back. `uncalls` ends the counting.
+                               The counts stay behind it and behind the end of the tracking, until the next
+                               `calls FROM TO`
     records [SECONDS]          those that wait, and those that come in that time. Says at once that a site
                                of this session is not up any more, paused for example, and fails at the
                                end for it, which is at once if none is up. Behind that time it takes at
@@ -214,11 +251,12 @@ BEGIN, END, TAKEN = 0xC0, 0xC1, 0xE0
 HELLO, BYE, STATE, PROCESSORS, REGISTERS, PHYSICAL, MEMORY, PROCESSES, RESUME = range(1, 10)
 ARM, DISARM, AGAIN, SITE, RECORD, WATCH, UNWATCH, WATCHING, TRACK, UNTRACK, TRACKING, CAUGHT, COPY, OPENED = range(16, 30)
 PART, FRAMES, PART_NOW, PART_LIST, PART_PAGE, TRAP, UNTRAP, TRAP_AGAIN, TRAPS = range(30, 39)
+CALLS, UNCALLS, CALLS_AGAIN, CALLED = range(39, 43)
 REFUSED = 0xFF
 KEEP, SILENCE = 1, 2  # of Bye
 VIEW = 0x100  # beside the privilege level of a site
 KEEP_FIRST, KEEP_LAST = 1, 2  # of Track
-VERSION, PAGE = 9, 0x1000
+VERSION, PAGE = 10, 0x1000
 TRAP_FIRST = 64    # the number of the first site of `trap` (IpTrapFirst). Those of `arm` are below
 TRAP_RECORDS = 16  # of a site, if the command names no other number
 LONGEST = 8 * (PAGE + 8) // 6  # six-bit values of the longest answer: a page of memory
@@ -227,7 +265,7 @@ NAMES = {HELLO: 'hello', BYE: 'bye', STATE: 'state', PROCESSORS: 'processors', R
          WATCH: 'watch', UNWATCH: 'unwatch', WATCHING: 'watching', TRACK: 'track', UNTRACK: 'untrack', TRACKING: 'tracking',
          CAUGHT: 'caught', COPY: 'copy', OPENED: 'opened', PART: 'part', FRAMES: 'frames', PART_NOW: 'last part',
          PART_LIST: 'list of a part', PART_PAGE: 'page of a part', TRAP: 'trap', UNTRAP: 'untrap', TRAP_AGAIN: 'trap again',
-         TRAPS: 'traps'}
+         TRAPS: 'traps', CALLS: 'calls', UNCALLS: 'uncalls', CALLS_AGAIN: 'calls again', CALLED: 'list of calls'}
 STATES = ('foreign', 'inited', 'starting', 'guest', 'leaving', 'ready', 'reset', 'stopped')  # IpSmpState
 DOWN = ('up', 'order', 'paused: breakpoint repeated', 'foreign hits', 'session', 'watch ended')  # IpDebugDown
 OVER = ('on', 'order', 'too many writes from outside', 'session')                            # IpViewOver
@@ -245,6 +283,9 @@ WHAT = ('?', 'kept', 'zero', 'absent', 'refused')                               
 PAGE_LINE = 'address frame entry pages size rights copy changing'.split()                    # page_line()
 TRAPPED = 'number id address frame cpl hot most made hits interrupted waits visits resumed silent'  # IpTrapTold
 TRAP_ENDED = ('on', 'order', 'tracking ended')                                               # IpTrapOver
+CALLS_SEEN = ('number state ranges places calls unplaced returns began stopped pauses missed '  # IpCallsSeen
+              'share least').split()                                                         # of IpTraps
+CALLS_STATE = ('never', 'on', 'PAUSED', 'order', 'tracking ended')                           # IpCallsState
 BEHIND = 'it ran without a hit, behind a breakpoint of the program itself or a page fault there'  # `silent`
 UNKNOWN = 2**64 - 1  # `moved`, if the last copy was of something else
 COUNTS = 'session orders damaged listened looks busy'.split()                                # of State,
@@ -608,7 +649,8 @@ FORMS = {HELLO: (48, 0), RESUME: (48, 0), BYE: (0, 0), STATE: (72, 0), PROCESSOR
          WATCH: (8, 0), UNWATCH: (8, 0), WATCHING: (40, 72), TRACK: (8, 0), UNTRACK: (8, 0), TRACKING: (48 + 8 * len(SEEN), 0),
          CAUGHT: (8, 136), COPY: (PAGE, 0), OPENED: (8, 104), PART: (8 * len(TOLD), 0), FRAMES: (8 * len(TOLD), 0),
          PART_NOW: (8 * len(TOLD), 0), PART_LIST: (0, 40), PART_PAGE: (PAGE, 0), TRAP: (16, 0), UNTRAP: (16, 0),
-         TRAP_AGAIN: (16, 0), TRAPS: (24, 112)}
+         TRAP_AGAIN: (16, 0), TRAPS: (24, 112), CALLS: (16, 0), UNCALLS: (16, 0), CALLS_AGAIN: (16, 0),
+         CALLED: (8 + 8 * len(CALLS_SEEN), 48)}
 
 
 def row_words(cpus):
@@ -714,6 +756,57 @@ def trap_line(t):
             f'hits={t.hits} interrupted={t.interrupted} records={t.made} of {t.most} visits={t.visits} resumed={t.resumed} '
             f'waits={t.waits} silent={t.silent}' + (' paused' if t.hot else '' if t.frame else ' waits until its page runs') +
             (f': {BEHIND}' if t.silent else ''))
+
+
+Place = collections.namedtuple('Place', 'function back count first last library')
+
+
+def call_places(body):
+    """The IpCallPlaces in an answer to CALLED, 40 bytes each, and behind each a word: does its return address lie in a library?"""
+    return [Place(*struct.unpack_from('<6Q', body, at)) for at in range(FORMS[CALLED][0], len(body), FORMS[CALLED][1])]
+
+
+def moment(tsc, since=None, hz=None):
+    return f'{(tsc - since) / hz:.6f}' if hz else f'{tsc}'
+
+
+def calls_line(seen, since=None, hz=None):
+    """The first line of `calls`. A view that does not count says until when it did."""
+    s = dict(zip(CALLS_SEEN, seen))
+    if not s['number']:
+        return 'calls nothing so far'
+    state = down_name(s['state'], CALLS_STATE)
+    until = '' if state == 'on' else f': counted until {moment(s["stopped"], since, hz)}, and nothing since.'
+    return (f'calls {state}{until} id={s["number"]} libraries={s["ranges"]} places={s["places"]} calls={s["calls"]} '
+            f'unplaced={s["unplaced"]} returns={s["returns"]} began={moment(s["began"], since, hz)} pauses={s["pauses"]} '
+            f'missed={time_text(s["missed"], hz)} share={s["share"] / 1000:.3f} least={s["least"]}')
+
+
+def place_line(p, mark='', since=None, hz=None):
+    return (f'call function={p.function:#x} back={f"{p.back:#x}" if p.back else "?"} count={p.count} '
+            f'first={moment(p.first, since, hz)} last={moment(p.last, since, hz)}'
+            f'{" the return address lies in a library" if p.library else mark}')
+
+
+CALL_MOST = 7  # bytes of a near CALL without its prefixes
+
+
+def call_in_front(code):
+    """Do these bytes end with a near CALL of 32-bit or 64-bit code? That is E8 with four bytes, or FF /2 (AMD APM vol. 3,
+    24594 Rev. 3.39, physical p. 1463) as long as its ModRM and SIB bytes make it (pp. 1349-1350).
+    @return None: no, but CALL_MOST bytes would be needed to say so."""
+    if len(code) >= 5 and code[-5] == 0xE8:
+        return True
+    for size in range(2, min(len(code), CALL_MOST) + 1):
+        first, modrm, sib = (code[-size:] + b'\0')[:3]
+        mod, rm = modrm >> 6, modrm & 7
+        if first != 0xFF or modrm >> 3 & 7 != 2:
+            continue
+        has_sib = mod != 3 and rm == 4
+        far = mod == 2 or mod == 0 and (sib & 7 if has_sib else rm) == 5
+        if size == 2 + has_sib + (4 if far else mod == 1):
+            return True
+    return False if len(code) >= CALL_MOST else None
 
 
 Page = collections.namedtuple('Page', 'linear frame entry pages copy what rights shift changing')
@@ -851,6 +944,12 @@ def show(kind, body, address=0, since=None, hz=None, window=1, cpus=None):
             yield f'processes replaced={w[0]}'
     elif kind in (ARM, DISARM, AGAIN, TRAP, UNTRAP, TRAP_AGAIN):
         yield f'{NAMES[kind]} site={w[0]} id={w[1]}'
+    elif kind in (CALLS, UNCALLS, CALLS_AGAIN):
+        yield f'{NAMES[kind]} id={w[0]} libraries={w[1]}'
+    elif kind == CALLED:
+        yield calls_line(w[1:], since, hz)
+        for p in call_places(body):
+            yield place_line(p, '', since, hz)
     elif kind == SITE:
         yield (f'site {down_name(w[0])} id={w[1]} process={w[2]:#x} address={w[3]:#x} cpl={w[4] & ~VIEW} hits={sum(w[6::6])}'
                + (' view' if w[4] & VIEW else ''))
@@ -1194,6 +1293,57 @@ class Analyst:
         else:
             self.out(f'traps {down_name(over, TRAP_ENDED)} sites={count}' + (f' ended={gone}' if over == 2 else ''))
 
+    def calls(self, *rest):
+        if rest == ('again',):
+            self.show(CALLS_AGAIN)
+        elif len(rest) == 2:
+            self.show(CALLS, *map(self.number, rest))
+        elif rest:
+            raise Refused('calls: [FROM TO], or again')
+        else:
+            self.called()
+
+    def called(self):
+        """The counts, each with what lies in front of its return address now. Behind the end of the view another process can be watched,
+        and the answer does not say whose the counts are: then nobody looks."""
+        at, view, process, marks = 0, None, None, {0: ' the top of the stack could not be read, or is 0'}
+        while True:
+            body = self.s.ask(CALLED, at)
+            at, *seen = words(body[:FORMS[CALLED][0]])
+            if view is None:
+                view = seen[0]
+                self.out(calls_line(seen, self.s.tsc, self.s.hz))
+                if down_name(seen[1], CALLS_STATE) in ('on', 'PAUSED'):
+                    process = words(self.s.ask(WATCHING))[2]
+            elif view != seen[0]:
+                raise Refused('calls: another view has begun, and the counts of the one before are gone')
+            for p in call_places(body):
+                if p.back not in marks and not p.library:
+                    found = None if process is None else call_in_front(self.in_front(process, p.back))
+                    marks[p.back] = (' not looked for a CALL in front of the return address: the view is over' if process is None
+                                     else '' if found else ' the memory in front of the return address could not be read' if found is None
+                                     else ' no CALL in front of the return address')
+                self.out(place_line(p, marks.get(p.back, ''), self.s.tsc, self.s.hz))
+            if not at:
+                return
+
+    def in_front(self, process, address):
+        """The bytes in front of an address of the process, CALL_MOST or as many as can be read up to there."""
+        code = b''
+        if not process or address < PAGE:  # the watch is over; or no program has code there
+            return code
+        page = address - 1 & ~(PAGE - 1)
+        for low, high in ((max(address - CALL_MOST, page), address), (address - CALL_MOST, page)):
+            if low >= high:
+                break
+            try:
+                code = self.s.ask(MEMORY, process, low, high - low) + code
+            except Refused as error:
+                if 'ORDER ALONE' in str(error):
+                    raise
+                break
+        return code
+
     def watch(self, process, second='0'):
         self.show(WATCH, self.process(process), self.number(second))
 
@@ -1528,10 +1678,10 @@ class Analyst:
         name, *rest = (word.strip('"') for word in shlex.split(line, posix=False))
         plain = {'state': (STATE, 0), 'processors': (PROCESSORS, 0), 'processes': (PROCESSES, 0), 'registers': (REGISTERS, 1),
                  'disarm': (DISARM, 1), 'site': (SITE, 1), 'unwatch': (UNWATCH, 0), 'watching': (WATCHING, 0),
-                 'untrack': (UNTRACK, 0), 'untrap': (UNTRAP, 1)}
+                 'untrack': (UNTRACK, 0), 'untrap': (UNTRAP, 1), 'uncalls': (UNCALLS, 0)}
         more = {'physical': (self.physical, 2, 2), 'memory': (self.memory, 3, 3), 'find': (self.find, 1, 2),
                 'arm': (self.arm, 1, 4), 'watch': (self.watch, 1, 2), 'records': (self.records, 0, 1),
-                'again': (self.again, 1, 1), 'trap': (self.trap, 1, 4), 'traps': (self.traps, 0, 0),
+                'again': (self.again, 1, 1), 'trap': (self.trap, 1, 4), 'traps': (self.traps, 0, 0), 'calls': (self.calls, 0, 2),
                 'track': (self.track, 0, 1), 'tracking': (self.tracking, 0, 0), 'caught': (self.caught, 0, 1), 'save': (self.save, 1, 99),
                 'copy': (self.copy, 2, 4), 'frames': (self.frames, 3, 4),
                 'sleep': (lambda seconds: self.s.sleep(float(seconds)), 1, 1), 'leave': (self.leave, 1, 2), 'quiet': (self.quiet, 0, 0)}

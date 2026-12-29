@@ -127,6 +127,9 @@ static void ip_field(const char *name, uint64_t value);
 #include "ip_track_map.h"
 #if HV_TRAPS
 #include "ip_trap_map.h"
+#if HV_CALLS
+#include "ip_calls.h"
+#endif
 #endif
 #endif
 #if HV_COPIES
@@ -218,6 +221,9 @@ typedef struct {
     IpTrackCpu track;
 #if HV_TRAPS
     IpTrapCpu trap;
+#if HV_CALLS
+    IpCallCpu calls;
+#endif
 #endif
 #endif
     char line[IpLineMost]; /**< goes to the log as a whole, so that no two lines mix */
@@ -288,6 +294,9 @@ typedef struct {
     volatile long track_lines;     /**< of ip_track_line(), with those that were not printed */
 #if HV_TRAPS
     volatile long trap_lines;      /**< of ip_trap_line(), with those that were not printed */
+#if HV_CALLS
+    volatile long calls_lines;     /**< of ip_calls_hot(), the same */
+#endif
 #endif
 #endif
 #if HV_ORDERS /* ip_serial.h; processor 0 only */
@@ -329,14 +338,19 @@ _Static_assert(offsetof(IpHv, block) % 0x1000 == 0, "pages are whole");
 #else
 #define IP_NET_BYTES ((size_t)0)
 #endif
-/** What the tracking needs in the block: its record, with the store of ip_copy.h and the rings of the network
- * port behind it, and nested tables beside those of ip_map_pages(). */
+#if HV_CALLS
+#define IP_CALLS_BYTES ((sizeof(IpCalls) + 0xfff) & ~(size_t)0xfff)
+#else
+#define IP_CALLS_BYTES ((size_t)0)
+#endif
+/** What the tracking needs in the block: its record, with the stores of ip_copy.h and ip_calls.h and the rings of the
+ * network port behind it, and nested tables beside those of ip_map_pages(). */
 #if HV_TRACKS
 #define IP_TRACK_OWN ((sizeof(IpTrack) + 0xfff) & ~(size_t)0xfff)
 #if HV_COPIES
-#define IP_TRACK_BYTES (IP_TRACK_OWN + ((sizeof(IpCopy) + 0xfff) & ~(size_t)0xfff) + IP_NET_BYTES)
+#define IP_TRACK_BYTES (IP_TRACK_OWN + ((sizeof(IpCopy) + 0xfff) & ~(size_t)0xfff) + IP_CALLS_BYTES + IP_NET_BYTES)
 #else
-#define IP_TRACK_BYTES IP_TRACK_OWN
+#define IP_TRACK_BYTES (IP_TRACK_OWN + IP_CALLS_BYTES)
 #endif
 #define IP_TRACK_TABLES ((uint32_t)IpTrackTables)
 #else
@@ -706,6 +720,9 @@ static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }
 #include "ip_processors.h"
 #if HV_TRACKS
 #if HV_TRAPS
+#if HV_CALLS
+#include "ip_calling.h"
+#endif
 #include "ip_trapping.h"
 #endif
 #include "ip_tracking.h"
@@ -1027,7 +1044,7 @@ static int ip_exit_call(IpCpu *c)
         return 1;
     }
 #endif
-#if HV_IP_VIEW || HV_IP_TRACK || HV_IP_TRAP
+#if HV_IP_VIEW || HV_IP_TRACK || HV_IP_TRAP || HV_IP_CALLS
     case IpCallWatch: {
         const uint64_t top[IpViewTops] = {part[0], part[1]};
         const char *why = ip_watch(c, part[0] ? top : 0, IpViewOverOrder);
@@ -1039,7 +1056,7 @@ static int ip_exit_call(IpCpu *c)
         ip_vmcb_put64(c->vmcb, 0x5f8, ((const uint64_t *)&c->view.seen)[part[0]]);
         return 1;
 #endif
-#if HV_IP_TRACK || HV_IP_TRAP
+#if HV_IP_TRACK || HV_IP_TRAP || HV_IP_CALLS
     case IpCallTrack: {
         const char *why = ip_track_order(c, part[0]);
         if (why) ip_stop(why);
@@ -1052,7 +1069,7 @@ static int ip_exit_call(IpCpu *c)
         return 1;
     }
 #endif
-#if HV_IP_TRAP
+#if HV_IP_TRAP || HV_IP_CALLS
     case IpCallTrap: {
         uint64_t answer[2] = {0, 0};
         const char *why = ip_trap_order(c, (IpTrapOrder)part[0], part[1], (unsigned)part[2] & 0xff, part[2] >> 8, answer);
@@ -1069,6 +1086,29 @@ static int ip_exit_call(IpCpu *c)
         ip_vmcb_put64(c->vmcb, 0x5f8, value);
         return 1;
     }
+#endif
+#if HV_IP_CALLS
+    case IpCallCalls: {
+        const char *why = ip_calls_order(c, (IpCallsOrder)part[0], part[1], part[2]);
+        if (why) ip_stop(why);
+        return 1;
+    }
+    case IpCallCallsSeen:
+        if (part[0] >= sizeof(IpCallsSeen) / 8) return 0;
+        ip_vmcb_put64(c->vmcb, 0x5f8, ((const uint64_t *)&ip_calls_store(hv)->seen)[part[0]]);
+        return 1;
+    case IpCallCallsPlace: {
+        uint64_t which = part[0], value = ~UINT64_C(0);
+        if (!ip_map_take(c, 1)) return 1;
+        const IpCallPlace *p = part[1] <= sizeof *p / 8 ? ip_calls_next(ip_calls_store(hv), &which) : 0;
+        if (p) value = part[1] ? ((const uint64_t *)p)[part[1] - 1] : which;
+        ip_map_done(0);
+        ip_vmcb_put64(c->vmcb, 0x5f8, value);
+        return 1;
+    }
+    case IpCallCallsCost:
+        ip_vmcb_put64(c->vmcb, 0x5f8, ip_trap_cost_word(&hv->track->traps, part[0]));
+        return 1;
 #endif
 #if HV_IP_COPY
     case IpCallCopy: {

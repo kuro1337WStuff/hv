@@ -51,9 +51,20 @@
 #include <stdint.h>
 #include "ip_debug.h"
 
+/* IP_TRAP_TAKERS: what ip_trap_judge() can pause, which is each page and, with HV_CALLS, the call view behind them. It is
+ * a macro so that an image without HV_CALLS has no name more than before: see IpTrackLeaves in ip_track_map.h. */
+#if HV_CALLS
+#define IP_TRAP_TAKERS (IpTrapPages + 1)
+#else
+#define IP_TRAP_TAKERS IpTrapPages
+#endif
+
 /** Starting values, none of them measured, but for those that follow from the processor. */
 enum {
     IpTrapPages = 16,
+#if HV_CALLS
+    IpTrapOfCalls = -1,     /**< IpTrapPage.id of the call view. No site has it */
+#endif
     IpTrapEach = 4,         /**< sites of a page: as many as there are registers */
     IpTrapSites = IpTrapPages * IpTrapEach,
     IpTrapCode = 2,         /**< pages that run in A at the same time: an instruction lies in two at most */
@@ -62,6 +73,7 @@ enum {
     IpTrapFree = 4,         /**< of which one part in so many has to be free of them, or a page is paused */
     IpTrapApart = 8,        /**< an exit of a trap counts for so many times what one of its kind has cost, */
     IpTrapRate = 400,       /**< and for 1/400 s at most */
+    IpTrapForget = 1024,    /**< `least` grows by one part in so many with each exit of its kind that took longer */
     IpTrapBeats = 512,      /**< so often in a second the processors are added up */
     IpTrapFirst = 0x40,     /**< the number of site 0 for whoever asks. Those of ip_debug_arm() are below */
     IpTrapOpen = 8,         /**< threads of a site that are in a handler and have not run its instruction yet */
@@ -93,6 +105,19 @@ typedef struct {
     volatile int64_t cost;  /**< what its exits have cost in this window, on all processors together */
     IpTrapSite site[IpTrapEach];
 } IpTrapPage;
+#if HV_IP_CALLS
+enum { IpTrapGaps = 40 };   /**< lengths of a gap that IpTrapSeen tells apart */
+/** What ip_trap_many() had to judge by, for the fixture of the call view: ip_trap_cost_word(). The rule reads none of it.
+ * Quadwords only. */
+typedef struct {
+    uint64_t sum;           /**< ticks that counted in the last window that was judged, */
+    uint64_t window;        /**< its length, */
+    uint64_t judged;        /**< and the TSC at its end */
+    uint64_t at;            /**< the TSC when `least` of a way was last made shorter */
+    uint64_t gap[2][IpTrapGaps]; /**< how many gaps had n significant bits, the last one: or more. [0]: behind a way into a
+                             *   library; [1]: behind one out of it */
+} IpTrapSeen;
+#endif
 /** One for all processors. Zeroed: no trap. */
 typedef struct {
     uint32_t epoch;         /**< goes up with each change of W's tables: an A that was built before is old */
@@ -100,9 +125,17 @@ typedef struct {
     uint32_t gone;          /**< sites that the last ip_trap_end() has taken away */
     volatile int64_t beat;  /**< the TSC when the beat of ip_trap_many() began, */
     int64_t window;         /**< and the window of ip_trap_judge() */
+#if HV_CALLS
+    volatile uint64_t share; /**< thousandths of the last window that was judged, for which the exits of traps and calls
+                              *   counted together. 0 also as long as none was since the view began or went on */
+#endif
     volatile uint64_t way;  /**< ticks from a visit to the hit of its first instruction, 0: not seen yet */
-    volatile uint64_t least[2]; /**< the fewest ticks behind a way into a page or out of it, and behind a hit; 0: none yet */
-    IpTrapPage page[IpTrapPages];
+    volatile uint64_t least[2]; /**< few ticks behind a way into a page or out of it, and behind a hit: the fewest, but for
+                                 *   what IpTrapForget adds; 0: none yet */
+    IpTrapPage page[IP_TRAP_TAKERS]; /**< behind IpTrapPages: only `id`, `took`, `sum` and `cost`, and never a site */
+#if HV_IP_CALLS
+    IpTrapSeen seen;
+#endif
 } IpTraps;
 
 /** What one processor has counted at one site. Only that processor writes it. */
@@ -167,6 +200,14 @@ static inline unsigned ip_trap_registers(const IpTraps *t)
     }
     return most;
 }
+#if HV_CALLS
+/** The first trap, or a view without one beside it: what an exit costs is measured anew. Traps and the call view measure
+ * it together, so a short time in an earlier view would hide the cost of the first exits behind it. */
+static inline void ip_trap_anew(IpTraps *t)
+{
+    if (!ip_trap_registers(t)) t->way = t->least[0] = t->least[1] = 0;
+}
+#endif
 static inline unsigned ip_trap_plain(const IpDebugList *list)
 {
     unsigned n = 0;
@@ -229,8 +270,13 @@ static inline const char *ip_trap_arm(IpTraps *t, IpDebugList *list, uint64_t ad
     page->site[s].made = 0;
     __stosq((unsigned long long *)page->site[s].open, 0, IpTrapOpen);
     page->site[s].cpl = (uint8_t)cpl;
+#if HV_CALLS
+    ip_trap_anew(t); /* in front of the site. `over` does not say what the call view has measured */
+#endif
     page->sites |= (uint8_t)(1u << s);
+#if !HV_CALLS
     if (t->over != IpTrapOn) t->way = t->least[0] = t->least[1] = 0; /* the first one: what a trap costs is measured anew */
+#endif
     t->over = IpTrapOn;
     *which = (unsigned)(page - t->page) * IpTrapEach + s;
     return 0;
@@ -372,12 +418,32 @@ static inline int ip_trap_go(const IpTraps *t, IpTrapCpu *c, uint64_t frame, uin
  * - nor do fewer than 300 exits in a second, whatever their cost is taken for, nor those whose cost is known and is
  *   less than 3/32 of the time together: at 4 us each, 23000 in a second. Spread evenly, more than that can be paused:
  *   an exit counts for up to IpTrapApart times its cost.
- * It can be wrong
- * - as long as no processor has seen a short time behind an exit. Then a site deep in a function that is called more
- *   than 100 times in a second is taken for a costly one. An interrupt soon behind an exit is enough to end that;
- * - with a loop whose site is not at the first instruction, or that hits without leaving the page: one time that was a
- *   tenth of the others hides their cost, until all sites are gone and one is set again;
- * - with a way out that takes more than eleven times as long as a way in: such a loop is not paused.
+ * It can be wrong where `least` stands for the cost, which is with the call view, with a site that is not at the first
+ * instruction, and with a page that hits without being left:
+ * - it pauses what costs little, if there are more than 300 exits in a second and no short time behind any of them yet,
+ *   or none behind the last 4000 to 6000 at 4 us each. With more than about 1500 exits in a second a short time now and
+ *   then is not enough: in a host model an even program is paused with one in 2152 exits at 10000 in a second, and with
+ *   one in 362 at 20000. For the page traps an interrupt soon behind an exit gives such a time. For the call view it
+ *   does not, as what has run below CPL 3 is in both roots (ip_calls_side()) and makes no exit here. That is concluded
+ *   from the code, and no trial has shown it;
+ * - it pauses a loop later, if a time was short by chance. One that was 1/20 of the others changes nothing for a loop
+ *   that takes 0.4 ms for an exit, and one of 1/1000 makes it 6 s. Ten of 1/20 in each second hide that loop for good;
+ * - it does not pause a loop whose way out takes more than eleven times as long as its way in.
+ *
+ * Such short times come in numbers. In trial 629 (VMware nested SVM) a loop of calls had 56 to 295 gaps below 64 ticks
+ * among 0.7 to 1.1 million, in six of ten boots on two processors and in none of ten on four. The shortest of these was
+ * 7 to 9 ticks, and that of the other boots above 11000, but for one of 4305. In that image the TSC is read seven times
+ * from a way in to the exit behind it, and eight times from a way out. So it went on by about one with each reading,
+ * while whole exits ran. That VMware held it back is an inference: beneath a hypervisor our RDTSC is a guest's, which
+ * it can intercept or give an offset (24593 Rev. 3.46, physical pp. 1241, 1244). `least` never grew in that image, and
+ * five of the six were not paused. With what IpTrapForget adds, a host model with the counts of those boots pauses them
+ * if the short gaps come behind each other, or none before the time that the logs give for the first one. The order of
+ * the rest is not in the logs. The weak case is single ones, spread evenly over the whole window: with 150 in a million
+ * 0.82 to 0.87 of it count, and it is paused; with 240 to 270 only 0.71 to 0.75, and it is not.
+ *
+ * It leans towards the pause. A pause that was not due is told, with its time, and costs the analyst the order to go on
+ * and what the program did there meanwhile. One that is missing is not told: the program crawls, and can see it in its
+ * own timing.
  *
  * The beat and the window can begin on one processor and end on another. The manual promises the order of its values
  * for one TSC, and a constant rate with TscInvariant (24593 Rev. 3.46, physical pp. 887, 888); that two agree is not
@@ -391,20 +457,24 @@ static inline int ip_trap_go(const IpTraps *t, IpTrapCpu *c, uint64_t frame, uin
  * One processor at a time is here, unless it is held up for a whole beat. Then a window can be judged wrongly or begin
  * anew, and the next one is whole. One that is held up between its reading of the TSC and the exchange of `beat` comes
  * with a `now` from before a beat that another one has begun. That is no jump, and ip_trap_many() leaves it out.
+ *
+ * With the call view, `share` keeps how near the last window came to a pause, for a loop that is not paused is not told.
+ * Where `least` is far too short the share is too small as well: 0.24 to 0.59 in the five boots of trial 629 that were
+ * not paused.
  * @param ran ticks of this beat; below 0: the TSC has jumped back by IpTrapWindow seconds or more.
  * @return 0, or the IpTrapPage.id of the page that has to be paused. */
 static inline long ip_trap_judge(IpTraps *t, int64_t ran, int64_t now, int64_t hz)
 {
-    int64_t its[IpTrapPages], all = 0, sum = 0, greatest = 0;
+    int64_t its[IP_TRAP_TAKERS], all = 0, sum = 0, greatest = 0;
     long hot = 0;
-    for (unsigned p = 0; p < IpTrapPages; ++p) all += its[p] = _InterlockedExchange64(&t->page[p].took, 0);
+    for (unsigned p = 0; p < IP_TRAP_TAKERS; ++p) all += its[p] = _InterlockedExchange64(&t->page[p].took, 0);
     /* An exit counts for 1/IpTrapRate s at most, so behind a rest the beat is long, and only that much of it was busy. */
     const int64_t window = now - t->window, span = hz / IpTrapBeats + hz / IpTrapRate, most = ran < span ? ran : span;
     const int64_t passed = all < most ? all : most;
-    if (ran > 0 && all) for (unsigned p = 0; p < IpTrapPages; ++p) t->page[p].sum += its[p] * passed / all;
+    if (ran > 0 && all) for (unsigned p = 0; p < IP_TRAP_TAKERS; ++p) t->page[p].sum += its[p] * passed / all;
     if (ran > 0 && window >= 0 && window < IpTrapWindow * hz) return 0;
     t->window = now;
-    for (unsigned p = 0; p < IpTrapPages; ++p) {
+    for (unsigned p = 0; p < IP_TRAP_TAKERS; ++p) {
         const int64_t of = _InterlockedExchange64(&t->page[p].cost, 0);
         sum += t->page[p].sum;
         t->page[p].sum = 0;
@@ -412,6 +482,14 @@ static inline long ip_trap_judge(IpTraps *t, int64_t ran, int64_t now, int64_t h
         greatest = of;
         hot = t->page[p].id;
     }
+#if HV_CALLS
+    t->share = window < 1000 ? 0 : (uint64_t)(sum / (window / 1000));
+#endif
+#if HV_IP_CALLS
+    t->seen.sum = (uint64_t)sum;
+    t->seen.window = (uint64_t)window;
+    t->seen.judged = (uint64_t)now;
+#endif
 #if HV_IP_TRAP == 4 /* trap-endless: nothing is ever too much */
     hot = 0;
 #endif
@@ -428,8 +506,12 @@ static inline long ip_trap_judge(IpTraps *t, int64_t ran, int64_t now, int64_t h
  * - a visit whose first instruction has the site hits before anything of the program has run. That time is all cost:
  *   `way`, for a way in or out, as both load another root. Something else can come in between, so a longer one makes
  *   it twice as much at most;
- * - as long as there was no such visit, the shortest time behind a way in or out is taken: `least`;
- * - a hit loads no other root and flushes nothing. It costs the shortest time behind a hit, and never more than a way.
+ * - as long as there was no such visit, a short time behind a way in or out is taken: `least`. A shorter one replaces it
+ *   at once. One that was short by chance must not hide the cost of all others for good, so with each longer one it
+ *   grows by 1/IpTrapForget and a tick, but not above that one. Two processors can do so at the same time. Each load and
+ *   each store is whole (24593 Rev. 3.46, section 7.3.2, physical p. 659), and the value of one of them stays;
+ * - a hit loads no other root and flushes nothing. It costs a short time behind a hit, found in the same way, and never
+ *   more than a way.
  * An exit counts for the time until the next one on its processor, but for IpTrapApart times its cost at most, as
  * others of its kind can take longer, and never for more than 1/IpTrapRate s. So a loop counts in full, also if its
  * thread moves.
@@ -441,8 +523,8 @@ static inline long ip_trap_many(IpTraps *t, IpTrapCpu *c, int hit, uint64_t rip,
 {
     if (c->was_page) {
         const uint64_t longest = hz / IpTrapRate, since = now - c->last, gap = since < longest ? since : longest;
-        const uint64_t least = t->least[c->was_hit], way = t->way;
-        if (!least || gap < least) t->least[c->was_hit] = gap;
+        const uint64_t least = t->least[c->was_hit], grown = least + least / IpTrapForget + 1, way = t->way;
+        t->least[c->was_hit] = least && grown < gap ? grown : gap;
         if (hit && rip == c->entered) t->way = way && gap / 2 > way ? 2 * way : gap;
         uint64_t each = t->way ? t->way : t->least[0];
         if (c->was_hit && (!each || t->least[1] < each)) each = t->least[1];
@@ -459,6 +541,54 @@ static inline long ip_trap_many(IpTraps *t, IpTrapCpu *c, int hit, uint64_t rip,
     if (_InterlockedCompareExchange64(&t->beat, (int64_t)now, began) != began) return 0; /* another one judges */
     return ip_trap_judge(t, ran, (int64_t)now, (int64_t)hz);
 }
+#if HV_CALLS
+/** The call view (ip_calls.h) begins, or goes on behind a pause: what it has cost before does not count, and without a
+ * trap beside it what one of its exits costs is measured anew. */
+static inline void ip_trap_calls_begin(IpTraps *t)
+{
+    IpTrapPage *view = &t->page[IpTrapPages];
+    view->id = IpTrapOfCalls;
+    view->took = view->sum = view->cost = 0;
+    ip_trap_anew(t);
+    t->share = 0;
+#if HV_IP_CALLS
+    __stosq((unsigned long long *)&t->seen, 0, sizeof t->seen / 8);
+#endif
+}
+/** An exit of the call view: a way into a library or out of it, which loads another root as a way into a page does.
+ * Calls and traps have one budget, so two that are bearable alone can be too much together. Then the one that has cost
+ * the most is paused, and the call view counts as one.
+ * @return as ip_trap_many(); IpTrapOfCalls: the call view has to be paused. */
+static inline long ip_trap_many_calls(IpTraps *t, IpTrapCpu *c, uint64_t now, uint64_t hz)
+{
+    c->came = 0; /* no site is at the first instruction there, so the next hit does not say what a way costs */
+    c->page = 1 + IpTrapPages;
+    return ip_trap_many(t, c, 0, 0, now, hz);
+}
+#endif
+#if HV_IP_CALLS
+/** In front of ip_trap_many_calls(), with the lock of the map held: how long was the gap that ends with this exit?
+ * @param library 1: the exit is a way into a library, so the gap lies behind one out of it. */
+static inline void ip_trap_seen(IpTraps *t, const IpTrapCpu *c, int library, uint64_t now)
+{
+    const uint64_t since = now - c->last;
+    unsigned long highest;
+    if (!c->was_page) return;
+    if (!t->least[0] || since < t->least[0]) t->seen.at = now;
+    const unsigned bits = _BitScanReverse64(&highest, since) ? 1 + highest : 0;
+    ++t->seen.gap[library != 0][bits < IpTrapGaps ? bits : IpTrapGaps - 1];
+}
+/** The numbers of ip_trap_cost_word(): `way`, both of `least`, and from IpTrapCostSeen on the quadwords of IpTrapSeen. */
+enum { IpTrapCostWay, IpTrapCostLeast, IpTrapCostHit, IpTrapCostSeen };
+/** @return all ones: there is no such number. */
+static inline uint64_t ip_trap_cost_word(const IpTraps *t, uint64_t which)
+{
+    if (which == IpTrapCostWay) return t->way;
+    if (which < IpTrapCostSeen) return t->least[which - IpTrapCostLeast];
+    which -= IpTrapCostSeen;
+    return which < sizeof t->seen / 8 ? ((const uint64_t *)&t->seen)[which] : ~UINT64_C(0);
+}
+#endif
 /** The counts of a site, from 0 if they were those of an earlier one.
  * @param id of the site that this processor has loaded. The one in IpTraps can be another one by now. */
 static inline IpTrapCount *ip_trap_count(IpTrapCpu *c, unsigned which, long id)

@@ -841,6 +841,8 @@ HOST_CASES = (
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_TRAP=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x99 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_TRAP=3 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x9b /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_TRAP=4 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x9e /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_CALLS=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x76 /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_CALLS=3 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x78 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_IOMMU=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x8d /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_IOMMU=3 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x8f /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_IOMMU=4 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x97 /DEXPECT_RESET=0'),
@@ -853,6 +855,8 @@ HOST_CASES = (
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_NET=2 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc1 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_NET=3 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xbf /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_NET=4 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x95 /DEXPECT_RESET=0'),
+    ('ip_outside_run', '/DHV_IP_TRAP=1 /DHV_CALLS=1'),  # a second root in an image without orders and without copies
+    ('ip_trapping', '/DHV_CALLS=1'),  # and this the exits of the call view
 )
 # Defines hv_config.h must refuse to compile, with the start of its #error text.
 INVALID_CASES = (
@@ -1012,15 +1016,23 @@ INVALID_CASES = (
     ('/DHV_INPLACE=1 /DHV_IP_TRAP=1 /DHV_IP_TRACK=1', 'hv_config.h: HV_IP_TRAP is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_TRAP=1 /DHV_IP_COST=1', 'hv_config.h: HV_IP_COST is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_TRAP=1 /DHV_WIRE=0', 'hv_config.h: HV_IP_TRAP needs HV_WIRE = 1'),
+    ('/DHV_INPLACE=1 /DHV_IP_CALLS=4', 'hv_config.h: HV_IP_CALLS is 0 to 3'),
+    ('/DHV_IP_CALLS=1', 'hv_config.h: HV_IP_CALLS is built with HV_INPLACE = 1 and no other variant'),
+    ('/DHV_INPLACE=1 /DHV_IP_CALLS=1 /DHV_IP_TRAP=1', 'hv_config.h: HV_IP_CALLS is built with HV_INPLACE = 1'),
+    ('/DHV_INPLACE=1 /DHV_IP_CALLS=1 /DHV_IP_COST=1', 'hv_config.h: HV_IP_COST is built with HV_INPLACE = 1'),
+    ('/DHV_INPLACE=1 /DHV_IP_CALLS=1 /DHV_WIRE=0', 'hv_config.h: HV_IP_CALLS needs HV_WIRE = 1'),
+    ('/DHV_INPLACE=1 /DHV_CALLS=1', 'hv_config.h: HV_CALLS needs HV_TRAPS'),
     ('/DHV_INPLACE=1 /DHV_IP_ASK_CPU=3', 'hv_config.h: HV_IP_ASK_CPU is 0 to 2'),
     ('/DHV_IP_ASK_CPU=1', 'hv_config.h: HV_IP_ASK_CPU is built with HV_INPLACE = 1 and no other variant'),
     ('/DHV_INPLACE=1 /DHV_IP_ASK_CPU=1 /DHV_IP_COST=1', 'hv_config.h: HV_IP_ASK_CPU is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_ASK_CPU=1 /DHV_IP_IOMMU=1', 'hv_config.h: HV_IP_ASK_CPU is built with HV_INPLACE = 1'),
+    ('/DHV_INPLACE=1 /DHV_IP_ASK_CPU=1 /DHV_IP_CALLS=1', 'hv_config.h: HV_IP_ASK_CPU is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_IOMMU=8', 'hv_config.h: HV_IP_IOMMU is 0 to 7'),
     ('/DHV_INPLACE=1 /DHV_IP_IOMMU=4', 'hv_config.h: HV_IP_IOMMU for the system on the disk is built with HV_WIRE = 0'),
     ('/DHV_IP_IOMMU=1', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1 and no other variant'),
     ('/DHV_INPLACE=1 /DHV_IP_IOMMU=1 /DHV_IP_COPY=1', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_IOMMU=1 /DHV_IP_TRAP=1', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1'),
+    ('/DHV_INPLACE=1 /DHV_IP_IOMMU=1 /DHV_IP_CALLS=1', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_IOMMU=1 /DHV_IP_HIDE_CLASS=0x0403', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_NET=5', 'hv_config.h: HV_IP_NET is 0 to 4'),
     ('/DHV_IP_NET=1', 'hv_config.h: HV_IP_NET is built with HV_INPLACE = 1 and no other variant'),
@@ -1709,6 +1721,7 @@ class Rules(unittest.TestCase):
             '(0xb8 + HV_IP_TRACK)': range(1, 5),      # 5 has a line of its own
             '(0xb5 + HV_IP_COPY)': upto('HV_IP_COPY'),
             '(0x98 + HV_IP_TRAP)': range(1, 4),       # 4 has a line of its own
+            '(0x75 + HV_IP_CALLS)': upto('HV_IP_CALLS'),
             '(0x8c + HV_IP_IOMMU)': range(1, 4),      # from 4 on in the two branches above it
             '(0x93 + HV_IP_IOMMU)': range(4, 6),
             '(0x78 + HV_IP_IOMMU)': upto('HV_IP_IOMMU', 6),

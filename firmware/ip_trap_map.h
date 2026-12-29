@@ -15,7 +15,7 @@
  *
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46.
  *
- * Pure. Host test: lab/tests/ip_trap_test.c. */
+ * Pure. Host tests: lab/tests/ip_trap_test.c, and ip_track_roots_test.c with a second root. */
 #ifndef HV_IP_TRAP_MAP_H
 #define HV_IP_TRAP_MAP_H
 #include "ip_track_map.h"
@@ -80,23 +80,29 @@ static inline void ip_trap_build(const IpMap *map, const IpView *view, IpTrack *
 /** Has A to be built before this processor enters with it? */
 static inline int ip_trap_old(const IpTraps *t, const IpTrapCpu *c) { return c->built != c->moves || c->epoch != t->epoch; }
 
-/** Take a tracked frame the right to run in W, or give it back. The caller has the gate closed.
- * @param runs 1: it runs in W, if its state says so.
+/** Take a tracked frame the right to run in every root of the process, or give it back. A is not one of them. The caller
+ * has the gate closed.
+ * @param runs 1: it runs there, if its state says so.
  * @param flush set if a right is taken away. */
 static inline void ip_trap_right(const IpMap *map, const IpView *view, IpTrack *t, const IpTrackFrame *p, int runs,
                                  BOOLEAN *flush)
 {
-    UINT64 *table = stock_npt_pool_at(&map->pool, view->table[0]);
-    for (unsigned shift = 39; shift > 12; shift -= 9)
-        table = stock_npt_pool_at(&map->pool, table[p->frame >> shift & 511] & STOCK_NPT_FRAME);
-    volatile UINT64 *leaf = &table[p->frame >> 12 & 511];
-    const UINT64 now = *leaf, entry = runs && ip_track_may(p->state, IpTrackFetch) ? now & ~STOCK_NPT_NX : now | STOCK_NPT_NX;
-    ++t->traps.epoch;
-    if (entry == now) return;
-    *leaf = entry;
-    if (!stock_npt_edit_narrows(now, entry)) return;
-    ++t->takes;
-    *flush = TRUE;
+    IP_TRACK_EACH_ROOT(n, t) {
+        UINT64 *table = stock_npt_pool_at(&map->pool, ip_track_root(view, t, n));
+        for (unsigned shift = 39; shift > 12; shift -= 9)
+            table = stock_npt_pool_at(&map->pool, table[p->frame >> shift & 511] & STOCK_NPT_FRAME);
+        volatile UINT64 *leaf = &table[p->frame >> 12 & 511];
+        const UINT64 now = *leaf, entry = ip_track_sided(
+            runs && ip_track_may(p->state, IpTrackFetch) ? now & ~STOCK_NPT_NX : now | STOCK_NPT_NX, t, p, n);
+        ++t->traps.epoch; /* once for each root is as good as once: it is only asked whether it is another one */
+        if (entry != now) {
+            *leaf = entry;
+            if (stock_npt_edit_narrows(now, entry)) {
+                ++t->takes; /* the same */
+                *flush = TRUE;
+            }
+        }
+    }
 }
 
 /** This frame has run at the address of a trap, and another one is there now, or none. It can come back with the same

@@ -39,6 +39,7 @@ set "PACKETS="
 set "VIEW="
 set "TRACK="
 set "TRAP="
+set "CALLS="
 set "COPY="
 set "IOMMU="
 set "IP_COST="
@@ -522,6 +523,9 @@ rem track-no-compare are its negatives.
 rem trap is a fixture on its own medium whose watched process has more hidden
 rem breakpoints than the processor has registers: ip_fixture_trap.c, HV_IP_TRAP.
 rem trap-late, trap-kept and trap-endless are its negatives.
+rem call is a fixture on its own medium whose watched process calls into libraries,
+rem and each call has to be counted: ip_fixture_call.c, HV_IP_CALLS. call-one-way
+rem and call-unasked are its negatives.
 rem copy is a fixture on its own medium whose processors keep pages of a process
 rem equal while it is copied: ip_fixture_copy.c, HV_IP_COPY. copy-open and
 rem copy-held are its negatives; the last one needs two processors.
@@ -796,6 +800,18 @@ if defined TRAP (
   set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_TRAP=%TRAP% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
   exit /b 0
 )
+if /i "%~2"=="call" set "CALLS=1"
+if /i "%~2"=="call-one-way" set "CALLS=2"
+if /i "%~2"=="call-unasked" set "CALLS=3"
+if defined CALLS (
+  set "IP_FAULT=0"
+  set "IP_TAG=A%CALLS%"
+  set "EFI=IPLOADA%CALLS%"
+  set "ISO=hv-inplace-fixture-%~2"
+  set "BOOT_MANAGER=build\IPFIXA%CALLS%.EFI"
+  set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_CALLS=%CALLS% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+  exit /b 0
+)
 if /i "%~2"=="copy" set "COPY=1"
 if /i "%~2"=="copy-open" set "COPY=2"
 if /i "%~2"=="copy-held" set "COPY=3"
@@ -1022,6 +1038,11 @@ if defined TRAP (
   ml64 /nologo /c /Fo"build\ipx_trap.obj" firmware\ip_fixture_trap.asm || exit /b 1
   cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\ipx_c_trap.obj firmware\ip_fixture_trap.c || exit /b 1
   set "IPX_DELIVERY=build\ipx_c_trap.obj build\ipx_trap.obj build\ipx_delivery.obj"
+)
+if defined CALLS (
+  ml64 /nologo /c /Fo"build\ipx_delivery.obj" firmware\ip_fixture_delivery.asm || exit /b 1
+  cl /nologo /c /TC /std:c11 %OPT% /GS- /Zl /W4 /WX %CASE_FLAGS% /I"%INC_EDK%\X64" /I"%INC_EDK%" /Fobuild\ipx_c_call.obj firmware\ip_fixture_call.c || exit /b 1
+  set "IPX_DELIVERY=build\ipx_c_call.obj build\ipx_delivery.obj"
 )
 if defined COPY (
   ml64 /nologo /c /Fo"build\ipx_delivery.obj" firmware\ip_fixture_delivery.asm || exit /b 1
