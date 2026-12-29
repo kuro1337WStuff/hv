@@ -104,6 +104,23 @@ static int check_counts(void)
     CHECK(p && p->count == 1 && p->first == 4000 && p->last == 4000);
     CHECK(place(LIBRARY + 0x10, PROGRAM) && place(LIBRARY + 0x10, 0) && calls.seen.places == 4 && calls.seen.calls == 6 && adds_up());
 
+    /* Two return addresses whose search begins at the same place of the table are two places all the same. */
+    CHECK(!anew());
+    ip_calls_count(&calls, LIBRARY, PROGRAM, 1);
+    uint64_t slot = 0, twin = 0;
+    CHECK(ip_calls_next(&calls, &slot));
+    for (uint64_t back = PROGRAM + 1; !twin && back < PROGRAM + 1000000; ++back) {
+        memset(calls.place, 0, sizeof calls.place);
+        calls.seen.places = 0;
+        ip_calls_count(&calls, LIBRARY, back, 1);
+        if (calls.place[slot].count) twin = back;
+    }
+    CHECK(twin && !anew());
+    ip_calls_count(&calls, LIBRARY, PROGRAM, 1);
+    ip_calls_count(&calls, LIBRARY, twin, 2);
+    CHECK(calls.seen.places == 2 && place(LIBRARY, PROGRAM) && place(LIBRARY, PROGRAM)->count == 1);
+    CHECK(place(LIBRARY, twin) && place(LIBRARY, twin)->count == 1 && adds_up());
+
     /* A full table: every place that it has goes on counting, and the rest is counted as such. */
     CHECK(!anew());
     for (uint64_t round = 0; round < 2; ++round)
