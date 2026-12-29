@@ -27,7 +27,10 @@
  * looks for a CALL, as the top of the stack can be any word.
  *
  * What it does not see: calls from one library to another; library code that the program has copied; calls into a
- * library that has not been named yet; and what happens while the view is paused.
+ * library that has not been named yet; calls into a page that runs in both roots, as one of a library also does behind
+ * an instruction of the program that reaches into it, until it is written; and what happens while the view is paused.
+ * Behind ip_calls_again() a processor is on the side that it had before the pause, so `returns` can have one too many
+ * for each of them.
  *
  * The view is paused as a whole when its exits and those of the page traps take too much of the time. What was
  * counted until then stays, with the time at which it stopped: IpCallsSeen.stopped. Behind ip_calls_again() the
@@ -179,7 +182,8 @@ static inline IpCallSide ip_calls_side(const IpCalls *c, uint64_t linear, int be
     return ip_calls_named(c, linear) ? IpCallLibrary : IpCallProgram;
 }
 /** A fetch was stopped. Where does this processor go on?
- * @param side of the frame in which the instruction at RIP begins. */
+ * @param side of the frame that was fetched from.
+ * @param cpl  another one than 3: it is neither a call nor a return. */
 static inline IpCallWay ip_calls_go(IpCalls *c, IpCallCpu *own, IpCallSide side, unsigned cpl)
 {
     if (side == IpCallBoth || own->library == (side == IpCallLibrary)) return IpCallStays;

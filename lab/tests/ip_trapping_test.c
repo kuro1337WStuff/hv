@@ -880,6 +880,35 @@ static int check_edges(void)
     return 0;
 }
 
+/** An instruction that begins in a page of both roots and reaches into a page of one side is no call and no return. One of
+ * 15 bytes, the most there are, reaches over from offset FF2h on. */
+static int check_reach(void)
+{
+    OK(viewing());
+    CHECK(in_both(2) && fetch(&one, frame_of(8), LINEAR + 0x2ffe) && !strcmp(steps, "tgf") && library_only(8));
+    CHECK(!enter(&one, 1) && root_of(&one) == store.second);
+    CHECK(fetch(&one, frame_of(0), LINEAR + 0x2ffe) && program_only(0) && !enter(&one, 1) && root_of(&one) == board.view.table[0]);
+    CHECK(!counts.seen.calls && !counts.seen.returns);
+    CHECK(fetch(&one, frame_of(7), LINEAR + 0x7000) && program_only(7) && again());
+    CHECK(fetch(&one, frame_of(8), LINEAR + 0x7ff2) && in_both(8) && again() && !counts.seen.calls && !wrong);
+    return 0;
+}
+
+/** Another process in W changes the side, as it could not go on otherwise, and counts nothing. In O the view has no say. */
+static int check_others(void)
+{
+    OK(viewing());
+    put(&one, 0x550, 0x7000);
+    CHECK(fetch(&one, frame_of(8), LIBRARY + 0x10) && !enter(&one, 1) && root_of(&one) == store.second);
+    CHECK(fetch(&one, frame_of(0), BACK) && !enter(&one, 1) && root_of(&one) == board.view.table[0]);
+    CHECK(!counts.seen.calls && !counts.seen.returns && !counts.seen.places);
+    put(&one, 0x550, TOP);
+    CHECK(!enter(&one, 0) && root_of(&one) == board.map.root);
+    (void)fetch(&one, frame_of(8), LIBRARY + 0x10);
+    CHECK(!counts.seen.calls && !one.calls.library && !wrong);
+    return 0;
+}
+
 /** A site in a page of the library. */
 static int check_trapped(void)
 {
@@ -962,11 +991,13 @@ static int check_over(void)
     store.traps.page[IpTrapPages].took = 7;
     CHECK(!ip_calls_order(&one, IpCallsName, LIBRARY, LIBRARY + 0x1000) && counts.seen.number == 2 && !counts.seen.calls);
     CHECK(library_only(8) && again() && !store.traps.page[IpTrapPages].took);
+    CHECK(root_of(&one) == board.view.table[0] && !one.calls.library); /* it was in the library when the last one ended */
     store.traps.page[IpTrapPages].took = 7;
     CHECK(!ip_calls_order(&one, IpCallsName, LINEAR, LINEAR + 0x1000) && counts.seen.number == 2 && counts.seen.ranges == 2);
     CHECK(library_only(0) && again() && store.traps.page[IpTrapPages].took == 7);
     /* The tracking ends while a processor is in the second root: no processor enters with it. */
     const uint64_t second = store.second;
+    CHECK(fetch(&one, frame_of(8), LIBRARY + 0x10) && !enter(&one, 1));
     CHECK(root_of(&one) == second && one.calls.library);
     CHECK(!ip_track_order(&one, 0) && !store.second && counts.seen.state == IpCallsOverTrack);
     CHECK(again() && root_of(&one) == board.view.table[0] && root_of(&one) != second && !one.calls.library && !wrong);
@@ -1001,7 +1032,8 @@ int main(void)
     if (check_visit() || check_older() || check_moved() || check_absent() || check_address() || check_twice() ||
         check_asked() || check_zero() || check_hot() || check_orders() || check_note() || check_silent() || check_calls()) return 1;
 #if HV_CALLS
-    if (check_ways() || check_edges() || check_trapped() || check_sides() || check_dear() || check_over() || check_refused()) return 1;
+    if (check_ways() || check_edges() || check_reach() || check_others() || check_trapped() || check_sides() || check_dear() ||
+        check_over() || check_refused()) return 1;
 #endif
     puts("ip_trapping: all checks passed");
     return 0;

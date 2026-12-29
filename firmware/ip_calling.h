@@ -61,20 +61,24 @@ static int ip_calls_fault(IpCpu *c, const IpTrackFault *f, BOOLEAN *flush)
     if (!p || !ip_track_may(p->state, IpTrackFetch) || (p->flags & IpTrackAsk) || !(p->flags & Sides)) return 0;
     const int is_64 = (ip_vmcb32(v, 0x4d0) >> 10 & 1) && (ip_vmcb32(v, 0x410) >> 25 & 1); /* as ip_track_linear() */
     const uint64_t at = is_64 ? f->rip : (uint32_t)(f->rip + ip_vmcb64(v, 0x418));
+    /* Another process can be in W too, until its next CR3 write (ip_view.h). It changes the side and counts nothing. */
+    unsigned cpl = ip_view_watched(v, &c->view) ? f->cpl : 0;
     if ((at & 0xfff) > 0x1000 - IpTrapLongest) {
         IpWalk w;
         const int found = ip_guest_walk(c, ip_walk_begin(v, at, &w), &w) == IpWalkDone;
         ip_guest_done(c);
-        const IpTrackFrame *first = found ? ip_track_find(t, w.at & ~UINT64_C(0xfff), 0) : 0;
-        if (first && first != p && (first->flags & Sides) && (first->flags & Sides) != (p->flags & Sides)) {
+        const uint64_t begins = found ? w.at & ~UINT64_C(0xfff) : p->frame;
+        const IpTrackFrame *first = begins != p->frame ? ip_track_find(t, begins, 0) : 0;
+        if (first && (first->flags & Sides) && (first->flags & Sides) != (p->flags & Sides)) {
             if (hv->cpus > 1) ip_map_close(c);
             p->flags |= IpTrackBoth;
             ip_calls_sort(p);
             (void)ip_track_put(&hv->map, &hv->view, t, p->frame, (IpTrackState)p->state, flush); /* it has its tables */
             return 1;
         }
+        if (begins != p->frame) cpl = 0; /* it only reaches into this page: RIP is no function of it, and no way back */
     }
-    const IpCallWay way = ip_calls_go(s, &c->calls, p->flags & IpTrackLibrary ? IpCallLibrary : IpCallProgram, f->cpl);
+    const IpCallWay way = ip_calls_go(s, &c->calls, p->flags & IpTrackLibrary ? IpCallLibrary : IpCallProgram, cpl);
     if (way == IpCallStays) return 0;
     if (way == IpCallComes) {
         uint64_t word[IpDebugWords];
@@ -136,7 +140,10 @@ static const char *ip_calls_order(IpCpu *c, IpCallsOrder what, uint64_t from, ui
     } else if (what == IpCallsAgain) why = ip_calls_again(s, ip_calls_now(c));
     else if (!ip_calls_end(s, IpCallsOverOrder, ip_calls_now(c))) why = "CALLS NONE";
     if (!why) {
-        if (what == IpCallsAgain || s->seen.number != number) ip_trap_calls_begin(&t->traps);
+        const int anew = s->seen.number != number;
+        if (what == IpCallsAgain || anew) ip_trap_calls_begin(&t->traps);
+        /* The root of the view before may be the same one. Each view begins on the program's side. */
+        for (uint32_t i = 0; anew && i < hv->cpus; ++i) ip_cpu_at(hv, i)->calls.library = 0;
         ip_calls_sort_all(&flush);
     }
     ip_map_give(flush);
