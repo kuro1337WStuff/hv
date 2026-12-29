@@ -16,12 +16,12 @@ static int is(const char *got, const char *want) { return got && !strcmp(got, wa
 enum { Region = 0x40000000, Stack = 8 };
 static uint64_t region[CfRegion * 512], from[512], stack[Stack + 1];
 static uint8_t block[0x1000];
-static const CfPlaces at = {0x1f8, 0x2b0, 0x2b8}; /* the place of CfEdge has another second byte than the first */
+static const CfPlaces at = {0x1f8, 0x2b0, 0x2b8, 0x2c0, 0x2c8}; /* the place of CfEdge has another second byte than the first */
 static IpCalls calls;
 static IpCallCpu own;
 static uint8_t both[64]; /* IpTrackBoth, by the place of a page */
 static uint64_t tsc;
-static unsigned sp;
+static unsigned sp, cpl;
 static int one_way;      /* as call-one-way: the program runs on the side of the libraries too */
 
 static uint64_t top(unsigned process) { return Region + 0x1000ull * CfTables * process; }
@@ -43,6 +43,7 @@ static uint8_t *mem(uint64_t table, uint64_t linear)
 static void fetch(uint64_t rip, unsigned bytes)
 {
     const unsigned first = place_of(rip), last = place_of(rip + bytes - 1);
+    if (cpl != 3) both[first] = 1;
     const IpCallSide side = ip_calls_side(&calls, rip, both[first]);
     if (!(one_way && own.library && side == IpCallProgram) && ip_calls_go(&calls, &own, side, 3) == IpCallComes)
         ip_calls_count(&calls, rip, stack[sp], ++tsc);
@@ -54,6 +55,7 @@ static void fetch(uint64_t rip, unsigned bytes)
 static uint64_t run(unsigned process, uint64_t rip)
 {
     int zero = 0;
+    uint64_t rax = 0, rcx = 0;
     for (unsigned n = 0; n < 1000000; ++n) {
         uint8_t i[8];
         int32_t near4, mid4, far4;
@@ -64,7 +66,9 @@ static uint64_t run(unsigned process, uint64_t rip)
         memcpy(&near4, i + 1, 4);
         memcpy(&mid4, i + 2, 4);
         memcpy(&far4, i + 3, 4);
-        const unsigned size = i[0] == 0xc3 || i[0] == 0x58 ? 1 : i[0] == 0xe8 || i[0] == 0xe9 ? 5 : i[0] == 0x0f || i[0] == 0xff ? 6 : 7;
+        const int enters = i[0] == 0x0f && i[1] == 5, returns = !memcmp(i, "\x48\x0f\x07", 3), loads = !memcmp(i, "\x0f\x22\xd8", 3);
+        const unsigned size = i[0] == 0xc3 || i[0] == 0x58 ? 1 : enters ? 2 : returns || loads ? 3 :
+                              i[0] == 0xe8 || i[0] == 0xe9 ? 5 : i[0] == 0x0f || i[0] == 0xff ? 6 : 7;
         if (i[0] == 0xcd) return rip;
         if (process == CfWatched) fetch(rip, size);
         rip += size;
@@ -74,6 +78,12 @@ static uint64_t run(unsigned process, uint64_t rip)
         else if (i[0] == 0x58 && sp < Stack) ++sp;
         else if (i[0] == 0xff && i[1] == 0xb3 && sp) stack[--sp] = *word(mid4);
         else if (i[0] == 0x0f && i[1] == 0x85) { if (!zero) rip += mid4; }
+        else if (enters && cpl == 3) { rcx = rip; rip = cf_linear(CfKernel); cpl = 0; }
+        else if (returns && !cpl) { rip = rcx; cpl = 3; }
+        else if (loads && !cpl && (rax == top(CfWatched) || rax == top(CfUnwatched))) {
+            process = rax == top(CfWatched) ? CfWatched : CfUnwatched;
+            if (process != CfWatched) own.library = 0; /* ip_enter() in O */
+        } else if (!memcmp(i, "\x48\x8b\x83", 3)) rax = *word(far4);
         else if (!memcmp(i, "\x48\xff\x83", 3)) ++*word(far4);
         else if (!memcmp(i, "\x48\xff\x8b", 3)) zero = !--*word(far4);
         else return rip - size;
@@ -103,6 +113,9 @@ static int go(unsigned process, unsigned page, uint64_t left)
     memset(block, 0, sizeof block);
     own.library = 0;
     sp = Stack;
+    cpl = 3;
+    *word(at.home) = top(process);
+    *word(at.away) = top(process == CfWatched ? CfUnwatched : CfWatched);
     *word(at.left) = left;
     *word(at.word) = UINT64_C(1) << 32;
     const uint8_t *p = mem(top(process), run(process, cf_linear(page)));
@@ -139,7 +152,8 @@ static int check_memory(void)
 }
 static int check_programs(void)
 {
-    static const struct { CfGo go; CfPage page; } part[] = {{CfGoMain, CfMain}, {CfGoBack, CfBack}, {CfGoJump, CfJump}, {CfGoEdge, CfEdge}};
+    static const struct { CfGo go; CfPage page; } part[] = {{CfGoMain, CfMain}, {CfGoBack, CfBack}, {CfGoJump, CfJump}, {CfGoEdge, CfEdge},
+                                                            {CfGoWait, CfWaits}};
     build();
     for (unsigned n = 0; n < sizeof part / sizeof part[0]; ++n) {
         CHECK(begin() && go(CfWatched, part[n].page, CfRounds) && !judge(part[n].go, part[n].page, 1));
@@ -179,6 +193,12 @@ static int check_verdicts(void)
     CHECK(is(cf_verdict(CfGoMain, n, 1, &s), "CALL TWICE"));
     s = good; --s.returns;
     CHECK(is(cf_verdict(CfGoMain, n, 1, &s), "CALL RETURNS"));
+    s = (CfSeen){.passes = n, .calls = 2 * n, .returns = n, .way = {[7] = n, [8] = n}};
+    CHECK(!cf_verdict(CfGoWait, n, 1, &s));
+    s.returns = 2 * n;
+    CHECK(is(cf_verdict(CfGoWait, n, 1, &s), "CALL RETURNS"));
+    s.returns = n; ++s.way[7]; ++s.calls; /* the wait has added to the place of the program */
+    CHECK(is(cf_verdict(CfGoWait, n, 1, &s), "CALL TWICE"));
 
     const uint64_t t = CfTurn;
     CHECK(!cf_hot(5 * t, 12 * t, 5) && !cf_hot(5 * t, 15 * t, 5) && !cf_hot(t, 1, 1));

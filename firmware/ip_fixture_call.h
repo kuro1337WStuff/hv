@@ -23,6 +23,9 @@
  *   BACK    a library function calls one of the program. The way back into the library looks like a call: its function is
  *           the instruction behind the CALL in the library, and the top of the stack is still the outer return address
  *   JUMP    the program jumps into a library. The top of the stack is the return address of the CALL before the jump
+ *   WAIT    a library function makes a system call, and the kernel runs the second process before it comes back, as a
+ *           system does with a thread that waits. The RET behind the SYSCALL looks like a call then, with a place of its
+ *           own. The program's place must not have more than its calls
  *   EARLY   calls into a library that nobody has named: no count
  *   LATE    the same calls behind its name, though its page has run before
  *   OTHER   MAIN in the second process: no count
@@ -46,17 +49,18 @@ void ip_fixture_call(const IpFixtureSmp *with, void (*send)(uint32_t id, uint32_
 typedef enum { CfWatched, CfUnwatched, CfProcesses } CfProcess;
 /** Pages of a process, for all processors. */
 typedef enum {
-    CfMain, CfBack, CfJump, CfCallsLate, CfMany,
+    CfMain, CfBack, CfJump, CfCallsLate, CfMany, CfWaits,
     CfCalled,             /**< of the program, for the library: a RET */
     CfEdge,
     CfPrograms,           /**< all before this one are the program's */
     CfLibrary = CfPrograms,
     CfLate,               /**< a library with a name of its own */
     CfEdgeEnd,            /**< a library behind CfEdge in the linear addresses: cf_linear() */
+    CfKernel,             /**< at CPL 0, where LSTAR leads to */
     CfEach
 } CfPage;
 /** Functions of CfLibrary, by their place in the page. */
-enum { CfOne = 0, CfCallsBack = 0x10, CfTwo = 0x20, CfPops = 0x30 };
+enum { CfOne = 0, CfCallsBack = 0x10, CfTwo = 0x20, CfPops = 0x30, CfWait = 0x40 };
 enum {
     CfTables = 4,                       /**< of a process: top, and one on each level below */
     CfFrames = CfTables * CfProcesses,  /**< where the pages begin in the region */
@@ -86,8 +90,9 @@ static inline void cf_tables(uint64_t *at, uint64_t phys, const uint64_t *from, 
 
 /* ---- the programs ---- */
 /** Places in the block of a processor, which RBX has: dl_go(). `passes` has a quadword for each page. `word` is the
- * last top of the stack that CfMany has made. */
-typedef struct { uint32_t passes, left, word; } CfPlaces;
+ * last top of the stack that CfMany has made. `home` and `away` have the top tables of the process that runs and of the
+ * other one, for CfKernel. */
+typedef struct { uint32_t passes, left, word, home, away; } CfPlaces;
 
 /** CALL or JMP with a signed displacement of 32 bits: 5 bytes. @param from the address of the instruction. */
 static inline volatile uint8_t *cf_go(volatile uint8_t *to, unsigned opcode, uint64_t from, uint64_t target)
@@ -96,11 +101,12 @@ static inline volatile uint8_t *cf_go(volatile uint8_t *to, unsigned opcode, uin
 }
 /** The program of a page. Each one but CfMany begins with a CALL, so the return address is 5 bytes behind its start.
  * MAIN: again: call CfOne; call CfOne; call CfTwo; inc [passes]; dec [left]; jnz again; int DlEnd.
- * BACK, CALLSLATE: again: call CfCallsBack, or CfLate; the rest as MAIN.
+ * BACK, CALLSLATE, WAITS: again: call CfCallsBack, or CfLate, or CfWait; the rest as MAIN.
  * JUMP: again: call t; the rest as MAIN; t: jmp CfTwo.
  * MANY: again: inc [word]; push [word]; jmp CfPops; behind: the rest as MAIN.
  * EDGE: jmp again; four bytes before the end of the page again: inc [passes]; in CfEdgeEnd the rest as MAIN.
- * LIBRARY: CfOne: ret. CfCallsBack: call CfCalled; ret. CfTwo: ret. CfPops: pop rax; jmp behind.
+ * LIBRARY: CfOne: ret. CfCallsBack: call CfCalled; ret. CfTwo: ret. CfPops: pop rax; jmp behind. CfWait: syscall; ret.
+ * KERNEL: mov rax, [away]; mov cr3, rax; mov rax, [home]; mov cr3, rax; sysretq. Both processes have it at this address.
  * CALLED, LATE: ret. */
 static inline void cf_program(uint8_t *page, unsigned which, const CfPlaces *in)
 {
@@ -116,7 +122,8 @@ static inline void cf_program(uint8_t *page, unsigned which, const CfPlaces *in)
         break;
     case CfBack:
     case CfCallsLate:
-        to = cf_go(to, 0xe8, at, which == CfBack ? library + CfCallsBack : cf_linear(CfLate));
+    case CfWaits:
+        to = cf_go(to, 0xe8, at, which == CfBack ? library + CfCallsBack : which == CfWaits ? library + CfWait : cf_linear(CfLate));
         pt_again(pt_step(to, 0, passes), in->left, -25);
         break;
     case CfJump:
@@ -139,6 +146,12 @@ static inline void cf_program(uint8_t *page, unsigned which, const CfPlaces *in)
         (void)pt_put(cf_go(page + CfCallsBack, 0xe8, at + CfCallsBack, cf_linear(CfCalled)), 0xc3, 1);
         (void)pt_put(page + CfTwo, 0xc3, 1);
         (void)cf_go(pt_put(page + CfPops, 0x58, 1), 0xe9, at + CfPops + 1, cf_linear(CfMany) + 18);
+        (void)pt_put(page + CfWait, 0xc3050f, 3);
+        break;
+    case CfKernel:
+        to = pt_put(pt_put(pt_put(to, 0x838b48, 3), in->away, 4), 0xd8220f, 3);
+        to = pt_put(pt_put(pt_put(to, 0x838b48, 3), in->home, 4), 0xd8220f, 3);
+        (void)pt_put(to, 0x070f48, 3);
         break;
     case CfCalled:
     case CfLate: (void)pt_put(to, 0xc3, 1); break;
@@ -147,7 +160,7 @@ static inline void cf_program(uint8_t *page, unsigned which, const CfPlaces *in)
 
 /* ---- the parts ---- */
 /** What a processor does next. */
-typedef enum { CfGoMain = 1, CfGoBack, CfGoJump, CfGoLate, CfGoOther, CfGoEdge, CfGoMany, CfGoTurn } CfGo;
+typedef enum { CfGoMain = 1, CfGoBack, CfGoJump, CfGoWait, CfGoLate, CfGoOther, CfGoEdge, CfGoMany, CfGoTurn } CfGo;
 /** How often each processor does it. A call is two exits, one into the library and one out of it. Behind each part all
  * rest for as long as it took, so only HOT pauses the view, unless an exit takes far more than the 0.5 ms for which the
  * trap fixture is made: PtRounds. A slower machine ends in CALL PAUSED. */
@@ -160,8 +173,9 @@ enum {
     CfHotMs = PtHotMs,    /**< until the view has to be paused */
     CfStuckMs = 60000
 };
-/** A place that the call view has to show: a function, and where it was called from. */
-typedef struct { uint8_t go, page, library; uint16_t back, function; } CfWay;
+/** A place that the call view has to show: a function, and where it was called from. `away`: the processor leaves the
+ * process from there, so no way back into the program follows. */
+typedef struct { uint8_t go, page, library; uint16_t back, function; uint8_t away; } CfWay;
 static const CfWay cf_way[] = {
     {CfGoMain, CfMain, CfLibrary, 5, CfOne},
     {CfGoMain, CfMain, CfLibrary, 10, CfOne},
@@ -170,6 +184,8 @@ static const CfWay cf_way[] = {
     {CfGoBack, CfBack, CfLibrary, 5, CfCallsBack + 5}, /* the way back from CfCalled */
     {CfGoJump, CfJump, CfLibrary, 5, CfTwo},
     {CfGoLate, CfCallsLate, CfLate, 5, 0},
+    {CfGoWait, CfWaits, CfLibrary, 5, CfWait, 1},
+    {CfGoWait, CfWaits, CfLibrary, 5, CfWait + 2}, /* the RET behind the SYSCALL, with the return address of the call */
 };
 enum { CfWays = sizeof cf_way / sizeof cf_way[0] };
 static inline uint64_t cf_function(unsigned way) { return cf_linear(cf_way[way].library) + cf_way[way].function; }
@@ -195,11 +211,12 @@ typedef struct {
  *         library misses the next call too. */
 static inline const char *cf_verdict(CfGo go, uint64_t passes, int named, const CfSeen *s)
 {
-    uint64_t all = 0;
+    uint64_t all = 0, out = 0;
     if (s->passes != passes) return "CALL PASSES";
     for (unsigned n = 0; n < CfWays; ++n) {
         const uint64_t want = named && cf_way[n].go == go ? passes : 0;
         all += want;
+        if (!cf_way[n].away) out += want;
         if (s->way[n] < want) return "CALL MISSED";
     }
     for (unsigned n = 0; n < CfWays; ++n)
@@ -207,7 +224,7 @@ static inline const char *cf_verdict(CfGo go, uint64_t passes, int named, const 
     if (s->strange) return "CALL PLACE";
     if (s->unplaced) return "CALL UNPLACED";
     if (s->calls != all) return s->calls < all ? "CALL MISSED" : "CALL TWICE";
-    return s->returns != all ? "CALL RETURNS" : 0;
+    return s->returns != out ? "CALL RETURNS" : 0;
 }
 /** The part HOT, when the view is paused: each call of all turns but the last one is counted, and some of that one.
  * @return NULL or the name of a stop. */
