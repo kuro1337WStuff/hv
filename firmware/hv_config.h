@@ -786,6 +786,8 @@
 #define HV_TRACKS (HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || HV_ORDERS)
 /** And page traps (ip_trapping.h). Each such image has HV_TRACKS. */
 #define HV_TRAPS (HV_IP_TRAP || HV_ORDERS)
+/** And a second root of the watched process (ip_track_map.h). No image has it yet. */
+#define HV_CALLS 0
 /** And the copy of a process (ip_copying.h). Each such image has HV_TRACKS. */
 #define HV_COPIES (HV_IP_COPY || HV_ORDERS)
 

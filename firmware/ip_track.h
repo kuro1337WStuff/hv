@@ -265,6 +265,9 @@ typedef struct {
     volatile long opens;  /**< pages open now. Read without the lock as a hint */
     uint32_t takes;       /**< goes up when a right is taken away: ip_track_gate() */
     uint64_t free;        /**< first table page that nobody uses, by its address; 0: none */
+#if HV_CALLS
+    uint64_t second;      /**< N_CR3 of a root beside W, 0: there is none. ip_track_map.h */
+#endif
     uint64_t window, busy, before; /**< ip_track_spent() */
     uint64_t rest;        /**< TSC before which no page is compared in turn: ip_track_rest() */
     uint32_t turn[2];     /**< where to go on in `used`, for pages with a copy and for those without */

@@ -1,4 +1,9 @@
-/** @file The rights of ip_track.h in the nested tables of both roots.
+/** @file The rights of ip_track.h in the nested tables of all roots.
+ *
+ * O is the map's own root, and everybody but the watched process runs in it. The process runs in W. With HV_CALLS
+ * it can have a second root (IpTrack.second), whose rights follow the states of the frames as those of W do. No image
+ * has it yet. What is said of W here holds for each root of the process, and whoever writes an entry of W goes
+ * through ip_track_root(): a right that is taken away in one root and stays in another would let a page run unseen.
  *
  * In W nothing may run that has not faulted. NX in an entry of an upper table holds for everything
  * below it (p. 620), so W's own tables (ip_view.h) get it in each entry that leads into a table or a
@@ -22,11 +27,28 @@
  *
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46.
  *
- * Pure. Host test: lab/tests/ip_track_test.c. */
+ * Pure. Host tests: lab/tests/ip_track_test.c, and ip_track_roots_test.c with a second root. */
 #ifndef HV_IP_TRACK_MAP_H
 #define HV_IP_TRACK_MAP_H
 #include "ip_track.h"
 #include "ip_view.h"
+
+/* IP_TRACK_EACH_ROOT(n, t) goes in front of a block, which is done for each root that the process has now.
+ * ip_track_root(): the N_CR3 of root n, 0 is W. IpTrackLeaves: an entry in each root, and ip_track_in() is the one in
+ * root n. Without HV_CALLS there is no loop, no n and no array, and an image has the code that it had without all this:
+ * so no `break` and no `continue` in such a block, and n only as an argument of these two. IpTrackLeaves is no type
+ * there, for with one more type name the compiler puts the constants of some images in another order. */
+#if HV_CALLS
+typedef UINT64 *IpTrackLeaves[2];
+#define IP_TRACK_EACH_ROOT(n, t) for (unsigned n = 0; n < ((t)->second ? 2u : 1u); ++n)
+#define ip_track_root(view, t, n) ((n) ? (t)->second : (view)->table[0])
+#define ip_track_in(leaves, n) ((leaves)[n])
+#else
+#define IpTrackLeaves UINT64 *
+#define IP_TRACK_EACH_ROOT(n, t)
+#define ip_track_root(view, t, n) ((view)->table[0])
+#define ip_track_in(leaves, n) (leaves)
+#endif
 
 /** Does W's entry of an upper table lead to a table of W, where O has `o`? */
 static inline int ip_track_own(UINT64 o, UINT64 w)
@@ -54,20 +76,21 @@ static inline void ip_track_follow(const IpMap *map, const IpView *view, UINT64 
     }
 }
 /** In place of ip_view_sync() while tracking is on. */
-static inline void ip_track_sync(const IpMap *map, const IpView *view)
+static inline void ip_track_sync(const IpMap *map, const IpView *view, const IpTrack *t)
 {
-    ip_track_follow(map, view, map->root, view->table[0], 39, 0);
+    (void)t; /* without HV_CALLS */
+    IP_TRACK_EACH_ROOT(n, t) { ip_track_follow(map, view, map->root, ip_track_root(view, t, n), 39, 0); }
 }
 /** Behind any work on O: W follows it. While tracking is on it must not get back what it may not run. */
 static inline void ip_track_roots(const IpMap *map, const IpView *view, const IpTrack *t)
 {
-    if (t->on) ip_track_sync(map, view);
+    if (t->on) ip_track_sync(map, view, t);
     else ip_view_sync(map, view);
 }
-/** Tracking begins, behind an ip_view_sync(): nothing may run in W. */
+/** Tracking begins, behind an ip_view_sync(): nothing may run in any root of the process. */
 static inline void ip_track_deny(const IpMap *map, const IpView *view, IpTrack *t, BOOLEAN *flush)
 {
-    ip_track_follow(map, view, map->root, view->table[0], 39, 1);
+    IP_TRACK_EACH_ROOT(n, t) { ip_track_follow(map, view, map->root, ip_track_root(view, t, n), 39, 1); }
 #if HV_TRAPS
     ++t->traps.epoch;
 #endif
@@ -87,64 +110,72 @@ static inline UINT64 ip_track_take(IpMap *map, IpTrack *t)
     }
     return page;
 }
-/** Are there tables enough to give this frame rights of its own in both roots? Only W can use those that a
+/** Are there tables enough to give this frame rights of its own in all roots? O cannot use those that a
  * tracking has left. What the map keeps for itself in the pool stays there: without it a write of an MTRR
  * would stop the machine ("MAP PAGES OUT"), and a program must not be able to bring that about. */
 static inline int ip_track_room(const IpMap *map, const IpView *view, const IpTrack *t, UINT64 gpa)
 {
     UINT32 pages = 0, mine = 0, left = 0;
-    const UINT64 *o = stock_npt_pool_at(&map->pool, map->root), *w = stock_npt_pool_at(&map->pool, view->table[0]);
-    for (unsigned shift = 39; shift > 12; shift -= 9) {
-        const UINT64 from = o ? o[gpa >> shift & 511] : 0, to = w ? w[gpa >> shift & 511] : 0;
-        const int own = w && (!o || ip_track_own(from, to));
-        if (o && (from & IP_MAP_PS)) o = 0;
-        else if (o) o = stock_npt_pool_at(&map->pool, from & STOCK_NPT_FRAME);
-        pages += !o;
-        mine += !own;
-        w = own ? stock_npt_pool_at(&map->pool, to & STOCK_NPT_FRAME) : 0;
+    IP_TRACK_EACH_ROOT(n, t) {
+        pages = 0; /* O is split once for all of them, so each root counts the same */
+        const UINT64 *o = stock_npt_pool_at(&map->pool, map->root);
+        const UINT64 *w = stock_npt_pool_at(&map->pool, ip_track_root(view, t, n));
+        for (unsigned shift = 39; shift > 12; shift -= 9) {
+            const UINT64 from = o ? o[gpa >> shift & 511] : 0, to = w ? w[gpa >> shift & 511] : 0;
+            const int own = w && (!o || ip_track_own(from, to));
+            if (o && (from & IP_MAP_PS)) o = 0;
+            else if (o) o = stock_npt_pool_at(&map->pool, from & STOCK_NPT_FRAME);
+            pages += !o;
+            mine += !own;
+            w = own ? stock_npt_pool_at(&map->pool, to & STOCK_NPT_FRAME) : 0;
+        }
     }
     for (UINT64 page = t->free; page && left < mine; page = *stock_npt_pool_at(&map->pool, page)) ++left;
     pages += mine - left;
     return pages <= ip_map_room(map) && pages <= IpTrackTables - t->pages;
 }
 
-/** W's entry for a 4 KiB page. O is split down to it, and W has tables of its own on the way behind
- * this call. */
-static inline const char *ip_track_leaf(IpMap *map, const IpView *view, IpTrack *t, UINT64 gpa, UINT64 **leaf, UINT64 *from,
-                                        BOOLEAN *flush)
+/** The entry for a 4 KiB page in each root of the process. O is split down to it, and each of them has tables of its
+ * own on the way behind this call.
+ * @param from what O has there. */
+static inline const char *ip_track_leaf(IpMap *map, const IpView *view, IpTrack *t, UINT64 gpa, IpTrackLeaves *leaf,
+                                        UINT64 *from, BOOLEAN *flush)
 {
     UINT64 *slot;
     const UINT32 used = map->pool.used;
     const char *why = ip_map_leaf(map, gpa, &slot, flush);
     if (why) return why;
     t->pages += map->pool.used - used;
-    const UINT64 *o = stock_npt_pool_at(&map->pool, map->root);
-    UINT64 *w = stock_npt_pool_at(&map->pool, view->table[0]);
-    for (unsigned shift = 39; shift > 12; shift -= 9) {
-        const unsigned at = gpa >> shift & 511;
-        const UINT64 *next = stock_npt_pool_at(&map->pool, o[at] & STOCK_NPT_FRAME);
-        if (!ip_track_own(o[at], w[at])) {
-            const UINT64 page = ip_track_take(map, t);
-            UINT64 *own = stock_npt_pool_at(&map->pool, page);
-            for (unsigned i = 0; i < 512; ++i) own[i] = next[i] ? next[i] | STOCK_NPT_NX : 0;
-            *(volatile UINT64 *)&w[at] = page | IP_MAP_TABLE;
-            *flush = TRUE;
+    IP_TRACK_EACH_ROOT(n, t) {
+        const UINT64 *o = stock_npt_pool_at(&map->pool, map->root);
+        UINT64 *w = stock_npt_pool_at(&map->pool, ip_track_root(view, t, n));
+        for (unsigned shift = 39; shift > 12; shift -= 9) {
+            const unsigned at = gpa >> shift & 511;
+            const UINT64 *next = stock_npt_pool_at(&map->pool, o[at] & STOCK_NPT_FRAME);
+            if (!ip_track_own(o[at], w[at])) {
+                const UINT64 page = ip_track_take(map, t);
+                UINT64 *own = stock_npt_pool_at(&map->pool, page);
+                for (unsigned i = 0; i < 512; ++i) own[i] = next[i] ? next[i] | STOCK_NPT_NX : 0;
+                *(volatile UINT64 *)&w[at] = page | IP_MAP_TABLE;
+                *flush = TRUE;
+            }
+            w = stock_npt_pool_at(&map->pool, w[at] & STOCK_NPT_FRAME);
+            o = next;
         }
-        w = stock_npt_pool_at(&map->pool, w[at] & STOCK_NPT_FRAME);
-        o = next;
+        ip_track_in(*leaf, n) = &w[gpa >> 12 & 511];
     }
-    *leaf = &w[gpa >> 12 & 511];
     *from = *slot;
     return 0;
 }
 
-/** Give a frame the rights of its state in both roots.
+/** Give a frame the rights of its state in all roots.
  * @param flush set if a right is taken away or a table is another one.
  * @return NULL; "TRACK TABLES OUT", and nothing has changed. */
 static inline const char *ip_track_put(IpMap *map, const IpView *view, IpTrack *t, UINT64 frame, IpTrackState state,
                                        BOOLEAN *flush)
 {
-    UINT64 *leaf, from;
+    IpTrackLeaves leaf;
+    UINT64 from;
     BOOLEAN taken = FALSE;
     if (!ip_track_room(map, view, t, frame)) return "TRACK TABLES OUT";
     const char *why = ip_track_leaf(map, view, t, frame, &leaf, &from, &taken);
@@ -157,7 +188,7 @@ static inline const char *ip_track_put(IpMap *map, const IpView *view, IpTrack *
 #endif
         why = ip_map_rights(map, frame, rights, &taken);
         if (why) return why;
-        from = (*leaf & STOCK_NPT_FRAME) | 0x25 | (state == IpTrackRun ? 0 : 0x42);
+        from = (*ip_track_in(leaf, 0) & STOCK_NPT_FRAME) | 0x25 | (state == IpTrackRun ? 0 : 0x42);
     } else if (frame == view->top[0] || frame == view->top[1]) from |= 0x42;
     if (state == IpTrackNot || state == IpTrackWritten) from |= STOCK_NPT_NX;
 #if HV_TRAPS
@@ -165,13 +196,16 @@ static inline const char *ip_track_put(IpMap *map, const IpView *view, IpTrack *
     if (ip_trap_has(&t->traps, frame) || (p && (p->flags & IpTrackAsk))) from |= STOCK_NPT_NX; /* ip_trap_map.h */
     ++t->traps.epoch;
 #endif
-    if (stock_npt_edit_narrows(*leaf, from)) taken = TRUE;
-    *(volatile UINT64 *)leaf = from;
+    IP_TRACK_EACH_ROOT(n, t) {
+        if (stock_npt_edit_narrows(*ip_track_in(leaf, n), from)) taken = TRUE;
+        *(volatile UINT64 *)ip_track_in(leaf, n) = from;
+    }
     if (taken) { ++t->takes; *flush = TRUE; }
     return 0;
 }
 
-/** The tables of W below one of its own that are not the watch's: nobody uses them any more. */
+/** One of the tables of a root of the process and all below it, but for those of the watch: nobody uses them any more.
+ * The watch has none in a second root, so all of that go. */
 static inline void ip_track_drop(const IpMap *map, const IpView *view, IpTrack *t, UINT64 from, UINT64 own, unsigned shift)
 {
     const UINT64 *o = stock_npt_pool_at(&map->pool, from), *w = stock_npt_pool_at(&map->pool, own);
@@ -183,13 +217,16 @@ static inline void ip_track_drop(const IpMap *map, const IpView *view, IpTrack *
     *stock_npt_pool_at(&map->pool, own) = t->free;
     t->free = own;
 }
-/** Tracking ends: every frame gets its rights in O back, and W the ones of O. Needs no table, so it
- * cannot fail. */
+/** Tracking ends: every frame gets its rights in O back, and W the ones of O. A second root ends with it. Needs no
+ * table, so it cannot fail. */
 static inline void ip_track_end(IpMap *map, const IpView *view, IpTrack *t, IpTrackOver over, BOOLEAN *flush)
 {
     for (unsigned i = 0; i < IpTrackPlaces; ++i)
         if (t->frame[i].frame && t->frame[i].state == IpTrackRun) (void)ip_map_open_write(map, t->frame[i].frame);
-    ip_track_drop(map, view, t, map->root, view->table[0], 39);
+    IP_TRACK_EACH_ROOT(n, t) { ip_track_drop(map, view, t, map->root, ip_track_root(view, t, n), 39); }
+#if HV_CALLS
+    t->second = 0;
+#endif
     ip_view_sync(map, view);
     ip_track_finish(t, over);
 #if HV_TRAPS
