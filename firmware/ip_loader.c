@@ -63,7 +63,6 @@
 #include <Protocol/LoadedImage.h>
 #include <Protocol/MpService.h>
 #include <Protocol/SimpleFileSystem.h>
-#include <Protocol/Timer.h>
 #include <intrin.h>
 #include "hv_config.h"
 #if HV_IP_SCREEN
@@ -83,6 +82,7 @@
 #include "ip_ask.h"
 #include "ip_same.h"
 #if ASK_MODES
+#include <Protocol/Timer.h>
 #include "ip_x2_leave.h"
 #endif
 #if HV_IP_PACKETS
