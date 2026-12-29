@@ -26,7 +26,7 @@ typedef enum {
                      *   processor leaves the guest for a moment. HV_IP_DELIVERY and HV_IP_VIEW only */
     IpCallPort,     /**< the guest is the other end of the serial line (ip_serial.h). a: bytes that it
                      *   sends, the lowest first; b: how many, at most 8. The answer: up to 7 that
-                     *   have come, and their number in bits 63:56. HV_IP_ORDERS 2 to 4 and
+                     *   have come, and their number in bits 63:56. HV_IP_ORDERS 2 to 5 and
                      *   processor 0 only */
     IpCallWatch,    /**< a: the frame of the top page table of the process that gets a nested root of
                      *   its own (ip_view.h), 0: none any more; b: that of its second one, or 0.
