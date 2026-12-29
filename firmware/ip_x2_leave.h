@@ -9,9 +9,9 @@
  *               is not in the first one's mode then is not called, and that is the case NOTBACK.
  *
  * So neither of the two calls a processor that its record shows in another mode. No page that was read says that such a
- * message arrives; with its APIC disabled, as at reset, a processor accepts "only SMI, NMI, INIT, and ExtInt" (PPR 57896
- * Rev. 3.00, physical p. 55); and EDK II waits for the called one without a limit (WaitApWakeup() in MpLib.c). Two such
- * calls remain: ask_processors() makes one in the negative iommu-one-stays, and behind NO ANSWER EDK II wakes the
+ * message arrives. For Family 1Ah Model 44h a disabled APIC, as at reset, takes "only SMI, NMI, INIT, and ExtInt" (PPR
+ * 57896 Rev. 3.00, physical p. 55). EDK II waits for the called one without a limit (WaitApWakeup() in MpLib.c). Two
+ * such calls remain: ask_processors() makes one in the negative iommu-one-stays, and behind NO ANSWER EDK II wakes the
  * processor itself (ResetProcessorToIdleState()).
  *
  * "p." is a physical page of AMD APM vol. 2, 24593 Rev. 3.46. The way out leads through the disabled APIC; the way back

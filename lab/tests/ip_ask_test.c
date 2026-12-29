@@ -616,6 +616,22 @@ static void ways(void)
             CHECK(has(line));
             for (unsigned i = 0; i < Cpus; ++i) CHECK(i == n || as_found(i, Ae | Extd));
         }
+        /* It stops on the way and stays in xAPIC mode, for the write that sets x2APIC mode raises #GP. That is the mode of
+         * the first one once it is out, so it is called: the second time the write works, or it never does. */
+        for (unsigned never = 0; never < 2; ++never) {
+            machine(All);
+            made_cpu[n].id_xapic = 0x55;
+            made_cpu[n].no_x2 = 1;
+            CHECK(is(leave(), REFUSAL) && has(STAYS "APIC ID:APIC=") && as_found(n, Ae));
+            made_cpu[n].no_x2 = (int)never;
+            const char *half = back();
+            CHECK((never ? is(half, "X2APIC MODE NOT BACK") : !half) && !made_mixed);
+            sprintf_s(line, sizeof line, "NOTBACK=%X:BASE=FEE00C00:NOW=FEE00800\n", made_cpu[n].id);
+            CHECK(has(line) == (int)never);
+            sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:BACK=%X:OF=%X\n", before + 2 - never, before + 2);
+            CHECK(has(line));
+            for (unsigned i = 0; i < Cpus; ++i) CHECK(as_found(i, never && i == n ? Ae : Ae | Extd));
+        }
 
         /* It leaves the mode, but the firmware has given it up by then: it is taken back like the others. */
         machine(All);
