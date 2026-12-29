@@ -1025,6 +1025,7 @@ INVALID_CASES = (
     ('/DHV_IP_IOMMU=1', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1 and no other variant'),
     ('/DHV_INPLACE=1 /DHV_IP_IOMMU=1 /DHV_IP_COPY=1', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_IOMMU=1 /DHV_IP_TRAP=1', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1'),
+    ('/DHV_INPLACE=1 /DHV_IP_IOMMU=1 /DHV_IP_CALLS=1', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_IOMMU=1 /DHV_IP_HIDE_CLASS=0x0403', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_NET=5', 'hv_config.h: HV_IP_NET is 0 to 4'),
     ('/DHV_IP_NET=1', 'hv_config.h: HV_IP_NET is built with HV_INPLACE = 1 and no other variant'),

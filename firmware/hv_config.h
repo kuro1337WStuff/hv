@@ -964,8 +964,8 @@
 #endif
 #if HV_IP_IOMMU && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                     HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
-                    HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || HV_IP_COST || HV_IP_NET || \
-                    HV_IP_PACKETS || HV_IP_LINK || HV_IP_PORT_ID)
+                    HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || HV_IP_CALLS || HV_IP_COST || \
+                    HV_IP_NET || HV_IP_PACKETS || HV_IP_LINK || HV_IP_PORT_ID)
 #error hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1 and no other variant
 #endif
 
