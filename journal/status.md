@@ -54,6 +54,8 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**Windows above the hypervisor's own IOMMU: [606](trials/606.md), on the bench only.** The hypervisor has the machine's IOMMU for itself and Windows does not find it. In xAPIC mode with four processors Windows reached its logon, worked, restarted, started again behind a hard reset and switched the machine off. The declared trial 606 passed, with Windows' update installer locked. [589](trials/589.md), declared before it, has no verdict: in both of its complete runs Windows switched that installer on again, which its rules do not allow. In x2APIC mode the image refuses by name.
+
 **[Trial 598 · The time outside the guest, checked](trials/598.md).** `processors` tells how long the hypervisor had each processor in one piece. The fixtures compare that with a wait of known length, and two images with a planted defect fail that check. On the bench only.
 
 **[Trial 590 · Windows stands still for a moment on one processor](trials/590.md).** In five of six boots that processor did not leave the guest in that time, so no exit made the gap. What did is not shown. On the bench only.

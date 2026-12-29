@@ -1,0 +1,138 @@
+PREFLIGHT good
+22:16:41 start 0 
+22:17:20 without system 0
+22:17:30 without processors 0
+22:17:40 without sleep 0
+22:17:50 without dirty 0
+22:18:01 without shutdowns 0
+22:18:11 without whea 0
+22:18:21 without dumps 0
+22:18:33 without tables 0
+22:18:44 without pci 0
+22:18:55 without guard 0
+22:19:05 without com1 0
+22:19:22 without load-1 0
+22:19:34 without disk-1 0
+22:19:55 without net-1 0
+22:20:21 without load-2 0
+22:20:33 without disk-2 0
+22:20:54 without net-2 0
+22:21:15 without events 0
+22:21:26 without booted 0
+22:21:36 without shutdown 0
+SESSION without: to its end, gaps [], settings back True
+22:24:18 start 0 
+22:25:15 with system 0
+22:25:26 with processors 0
+22:25:36 with sleep 0
+22:25:46 with dirty 0
+22:25:57 with shutdowns 0
+22:26:07 with whea 0
+22:26:18 with dumps 0
+22:26:31 with tables 0
+22:26:44 with pci 0
+22:26:56 with guard 0
+22:27:07 with com1 0
+22:27:30 with load-1 0
+22:27:43 with disk-1 0
+22:28:05 with net-1 0
+22:28:39 with load-2 0
+22:28:52 with disk-2 0
+22:29:14 with net-2 0
+22:29:36 with restart 0
+22:34:51 stop 0 
+SESSION with: no logon behind the restart, gaps [], settings back True
+22:35:01 start 0 
+22:35:58 ivrs-left system 0
+22:36:09 ivrs-left processors 0
+22:36:19 ivrs-left sleep 0
+22:36:30 ivrs-left dirty 0
+22:36:40 ivrs-left shutdowns 0
+22:36:51 ivrs-left whea 0
+22:37:01 ivrs-left dumps 0
+22:37:15 ivrs-left tables 0
+22:37:28 ivrs-left pci 0
+22:37:40 ivrs-left guard 0
+22:37:50 ivrs-left com1 0
+22:38:14 ivrs-left load-1 0
+22:38:27 ivrs-left disk-1 0
+22:38:49 ivrs-left net-1 0
+22:39:23 ivrs-left load-2 0
+22:39:36 ivrs-left disk-2 0
+22:39:58 ivrs-left net-2 0
+22:40:20 ivrs-left events 0
+22:40:33 ivrs-left booted 0
+22:40:43 ivrs-left shutdown 0
+22:43:48 stop 0 
+SESSION ivrs-left: Windows did not switch the machine off, gaps [], settings back True
+22:43:55 start 0 
+22:45:14 refused tables 0
+22:45:24 refused dirty 0
+22:45:38 refused scan 0
+22:45:48 refused shutdown 0
+SESSION refused: to its end, gaps [], settings back True
+== without: as it has to be
+   ended: to its end
+   disk kept: False
+   starts: []
+   Windows: 46 functions, {'bytes of IVRS': 384, 'DMA protection': True, 'with an error': []}
+   answers: {'load': ['files=557 all=ADF4173299CD58A41EA34F588D4756490A9DD9C9748814B86FD9A3A872063DD0 kernel=3A7BBE1C5FE0CD115EDE21A01341F9E2BE30B4BDF81FEB89E982DE5630CE883F'], 'disk': ['disk=7052ED058919ECB5F9F7AFFD80D904D54159AC1F509E0823F32B481ED0867A5F DD11C1729F82BCD9D43249E3E2D09325BB753E105446B76026F581FB2D07448A 78659ACAA7C2219E4F62D06E02DE20B054256BA563ECE9D661B5E1D8C2885B73 2ED2DF500CB629DE87215A26CBC20D4E6CB76C25BED6684181FF9AC0BDEA9AE7']}
+   dirty: Volume - C: is NOT Dirty
+   scan: 
+   unit: {}
+   hardware errors: 0
+   dumps: ['122126-5546-01.dmp', '122326-4640-01.dmp', '122326-5265-01.dmp', '122326-7031-01.dmp', '122526-7265-01.dmp', 'MEMORY.DMP']
+   com1: ice Parameters
+    EnablePowerManagement    REG_DWORD    0x1
+   kernel: None
+== with: NOT: no logon behind the restart; 1 starts of the image, not 3; unit, restart: no look; unit, reset: no look; tables-restart.txt: IVRS is there, or no answer; tables-reset.txt: IVRS is there, or no answer
+   ended: ['no logon behind the restart']
+   disk kept: False
+   starts: [{'joined': 3, 'x2APIC mode': 0, 'stops': [], 'bad lines': [], 'unit': ['HV:IP:IOMMU:ON=0000000000000001:CONTROL=0000000000001405', 'HV:IP:IOMMU:LISTS=000000000FBE0000:NAMED=0000000000000002']}]
+   Windows: 46 functions, {'bytes of IVRS': 0, 'DMA protection': False, 'with an error': []}
+   answers: {'load': ['files=557 all=ADF4173299CD58A41EA34F588D4756490A9DD9C9748814B86FD9A3A872063DD0 kernel=3A7BBE1C5FE0CD115EDE21A01341F9E2BE30B4BDF81FEB89E982DE5630CE883F'], 'disk': ['disk=7052ED058919ECB5F9F7AFFD80D904D54159AC1F509E0823F32B481ED0867A5F DD11C1729F82BCD9D43249E3E2D09325BB753E105446B76026F581FB2D07448A 78659ACAA7C2219E4F62D06E02DE20B054256BA563ECE9D661B5E1D8C2885B73 2ED2DF500CB629DE87215A26CBC20D4E6CB76C25BED6684181FF9AC0BDEA9AE7']}
+   dirty: Volume - C: is NOT Dirty
+   scan: 
+   unit: {'start': {'mark': 'D57D000', 'mark kept': True, 'last number asked for': 1, 'number that the unit wrote': 1, 'records': []}}
+   hardware errors: 0
+   dumps: ['122126-5546-01.dmp', '122326-4640-01.dmp', '122326-5265-01.dmp', '122326-7031-01.dmp', '122526-7265-01.dmp', 'MEMORY.DMP']
+   com1: ice Parameters
+    EnablePowerManagement    REG_DWORD    0x1
+   kernel: {'base': 'FFFFF8046E200000', 'table': '1AD000', 'same file': True, 'NtBuildNumber': 'F0004A64', 'InitializationPhase': '2', 'KeNumberProcessors': '4', 'KiHardwareTrigger': '0', 'HalpApicX2Mode': '0', 'HalpApicUsingMsrs': '0', 'HalpApicGuestX2Mode': '0', 'HalpInterruptX2ApicPolicy': '0', 'IommuRemappingPolicy': '0', 'HalpIommuPolicy': '0', 'HalpInterruptLastProblem': '0', 'bugcheck': ['0', '0', '0', '0', '0'], 'iommus in the list': 'none', 'stack, inner first': [], 'stack, all': ['3D2A6E', '212109', '211611', '9B8074', '212109', '298BC1', '212109', '212109', '349B99', '212109', '212109', '211611', '2A6033', '212109', '212109', '298BC1', '212714', '211611', '212109', '212109', '211611', '9B8074', '211611', '216D22', '31BB3A', '21752E', '2726CC', '29F856', '2721E3', '27219D', '219F5F', '32AF20', '31D8E0', '2193E6', '27219D', '218BC1', '2FAD7B', '219F5F', '31D8E0', '22595B', '2723AE', '9B8074', '272228', '220200', '27219D', '3654F0', '2A3B0F', '244D36', '243AF4', '4014F4']}
+== ivrs-left: as it has to be
+   ended: ['Windows did not switch the machine off']
+   disk kept: False
+   starts: [{'joined': 3, 'x2APIC mode': 0, 'stops': [], 'bad lines': [], 'unit': ['HV:IP:IOMMU:ON=0000000000000001:CONTROL=0000000000001405']}]
+   Windows: 46 functions, {'bytes of IVRS': 384, 'DMA protection': True, 'with an error': []}
+   answers: {'load': ['files=557 all=ADF4173299CD58A41EA34F588D4756490A9DD9C9748814B86FD9A3A872063DD0 kernel=3A7BBE1C5FE0CD115EDE21A01341F9E2BE30B4BDF81FEB89E982DE5630CE883F'], 'disk': ['disk=7052ED058919ECB5F9F7AFFD80D904D54159AC1F509E0823F32B481ED0867A5F DD11C1729F82BCD9D43249E3E2D09325BB753E105446B76026F581FB2D07448A 78659ACAA7C2219E4F62D06E02DE20B054256BA563ECE9D661B5E1D8C2885B73 2ED2DF500CB629DE87215A26CBC20D4E6CB76C25BED6684181FF9AC0BDEA9AE7']}
+   dirty: Volume - C: is NOT Dirty
+   scan: 
+   unit: {'start': {'mark': 'D579000', 'mark kept': True, 'last number asked for': 1, 'number that the unit wrote': 1, 'records': []}}
+   hardware errors: 0
+   dumps: ['122126-5546-01.dmp', '122326-4640-01.dmp', '122326-5265-01.dmp', '122326-7031-01.dmp', '122526-7265-01.dmp', 'MEMORY.DMP']
+   com1: ice Parameters
+    EnablePowerManagement    REG_DWORD    0x1
+   kernel: None
+== refused: NOT: 2 starts; processors in x2APIC mode: ['0000000000000004', '0000000000000004']
+   ended: to its end
+   disk kept: False
+   starts: [{'joined': 0, 'x2APIC mode': 1, 'stops': ['HV:IP:STOP=X2APIC MODE WITHOUT IVRS', 'HV:STOCK:STOP:X2APIC MODE WITHOUT IVRS'], 'bad lines': [], 'unit': []}, {'joined': 0, 'x2APIC mode': 1, 'stops': ['HV:IP:STOP=X2APIC MODE WITHOUT IVRS', 'HV:STOCK:STOP:X2APIC MODE WITHOUT IVRS'], 'bad lines': [], 'unit': []}]
+   Windows: 0 functions, {'bytes of IVRS': 384, 'DMA protection': None, 'with an error': []}
+   answers: {'load': [], 'disk': []}
+   dirty: Volume - C: is NOT Dirty
+   scan: KB in bad sectors.
+    410384 KB in use by the system.
+     65536 KB occupied by the log file.
+  46251112 KB available on disk.
+
+      4096 bytes in each allocation unit.
+  15567925 total allocation units on disk.
+  11562778 allocation units available on disk.
+Total duration: 3.22 seconds (3228 ms).
+   unit: {}
+   hardware errors: 0
+   dumps: []
+   com1: 
+   kernel: None
+   afterwards: {'Windows without us': True}
+XAPIC WINDOWS EXIT good=False

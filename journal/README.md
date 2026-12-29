@@ -8,6 +8,24 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[606 · Windows works, restarts and is reset above the hypervisor's own IOMMU, with its update installer locked](trials/606.md) — `feature/own-iommu-windows` at `08f584c3`.** Declared. Four sessions, all as declared.
+
+**[600 · The guest does not find the hypervisor's IOMMU, and no disk writes to the hypervisor, on the merged revision](trials/600.md) — `feature/own-iommu-windows` at `08f584c3`.** The fixture and the two negatives of trial 570 with new images. Five boots as declared.
+
+**[601 · The images of trial 600 for the first time](trials/601.md) — `feature/own-iommu-windows` at `08f584c3`.** Nothing declared. Five boots, all as the plan of trial 600 says.
+
+**[589 · No verdict: Windows works above the hypervisor's own IOMMU, but switches its update installer on again](trials/589.md) — `feature/own-iommu-windows` at `08f584c3`.** Declared. Two complete runs, and in both only the point about the installer did not hold. The course is given up.
+
+**[599 · Windows restarts and is reset above the hypervisor's own IOMMU, with updates held off](trials/599.md) — `feature/own-iommu-windows`, images of `1ee2c4e9`.** Nothing declared. Four sessions, each to its end. Two rules of the runner did not fit, so by them it is not good.
+
+**[596 · In a shutdown with an update in work Windows goes on working above the hypervisor, with its own IOMMU and without](trials/596.md) — images of trials 549 and 588.** Nothing declared. Three arms. By the rules written before, the times of two of them cannot be used.
+
+**[588 · Windows works above the hypervisor's own IOMMU, but does not come behind its restart](trials/588.md) — `feature/own-iommu-windows` at `1ee2c4e9`.** Nothing declared. The course gave up while Windows was getting ready.
+
+**[577 · Windows ends itself in x2APIC mode when no IOMMU is listed, also without a hypervisor](trials/577.md) — `feature/own-iommu-windows` at `b82536be`.** Nothing declared. Seven sessions. In xAPIC mode Windows reaches its logon above the hypervisor's own unit.
+
+**[571 · The first Windows above the hypervisor's own IOMMU does not reach its logon](trials/571.md) — `feature/own-iommu-windows` at `b82536be`.** Nothing declared. Trial 577 has the cause.
+
 **[598 · The time outside the guest on the merged revision: ten boots as declared](trials/598.md) — `feature/dark-report` at `2ecda44f`.** The fixtures of trial 591 with 1, 2 and 4 processors, and its two negatives with 2 and 4. As declared.
 
 **[591 · The fixtures check the time outside the guest, and two negatives fail as they should](trials/591.md) — `feature/dark-report` at `6fe5ec76`.** Nothing declared. Twelve boots with 1, 2 and 4 processors. With one processor the negatives show nothing.
