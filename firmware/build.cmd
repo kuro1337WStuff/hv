@@ -42,6 +42,7 @@ set "TRAP="
 set "COPY="
 set "IOMMU="
 set "IP_COST="
+set "ASK_CPU="
 set "BOOT_MANAGER="
 set "BOOT_NAME=bootmgfw.efi"
 set "LINK_START="
@@ -243,6 +244,7 @@ if /i "%~1"=="l2" (
   set "SRC=ip_loader"
   set "EXTRA_ASM=ip_entry ip_msr_access ip_call ip_selectors ip_pci_access"
   if defined IP_COST set "EXTRA_ASM=ip_entry ip_msr_access ip_call ip_selectors ip_pci_access ip_cost"
+  if defined ASK_CPU set "EXTRA_ASM=ip_entry ip_msr_access ip_call ip_selectors ip_pci_access ip_ask_cpu"
   set "EXTRA_OBJ_PREFIX=build\ipl_"
 ) else if defined LINUX_MEDIA (
   set "SRC=l1_handoff"
@@ -586,6 +588,9 @@ rem wire-stop is alone as well, build\hv-inplace-wire-stop.iso (HV_FAULT_IP=18).
 rem cost: the loader starts nothing, times instructions before and behind the
 rem entry on the first processor and stops with COST DONE (ip_cost_run.h):
 rem build\hv-inplace-cost.iso.
+rem ask-cpu: the loader starts nothing, asks every processor the questions of
+rem ip_ask_cpu.h before and behind the entry and stops with ASK DONE:
+rem build\hv-inplace-ask-cpu.iso. For the VM only. ask-cpu-changed is its negative.
 :inplace_config
 rem The dash in front keeps the variable defined: a substring of none is no syntax.
 set "HIDE_WORD=-%~2"
@@ -648,6 +653,9 @@ if /i "%~2"=="wire-stop" (
   exit /b 0
 )
 if /i "%~2"=="cost" goto :inplace_cost
+if /i "%~2"=="ask-cpu" set "ASK_CPU=1"
+if /i "%~2"=="ask-cpu-changed" set "ASK_CPU=2"
+if defined ASK_CPU goto :inplace_ask_cpu
 if "%~2"=="" set "IP_FAULT=0"
 if /i "%~2"=="fixture" set "IP_FAULT=0"
 if /i "%~2"=="loader-data" set "IP_FAULT=1"
@@ -948,6 +956,13 @@ set "IP_COST=1"
 set "EFI=IPCOST"
 set "ISO=hv-inplace-cost"
 set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_COST=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+exit /b 0
+:inplace_ask_cpu
+set "IP_FAULT=0"
+set "EFI=IPASKCPU%ASK_CPU%"
+set "ISO=hv-inplace-ask-cpu"
+if "%ASK_CPU%"=="2" set "ISO=hv-inplace-ask-cpu-changed"
+set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_ASK_CPU=%ASK_CPU% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
 exit /b 0
 rem The program in front of the loader. It is BOOTX64.EFI of the medium, and the
 rem loader is beside it under the name that ip_starter.c starts.

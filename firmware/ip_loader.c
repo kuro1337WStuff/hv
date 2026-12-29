@@ -52,6 +52,9 @@
  * manager's volume. The hypervisor does not leave the machine again, so what follows is the
  * reset of every stop, a minute later.
  *
+ * With HV_IP_ASK_CPU nothing is started either: the lines are those of ip_ask_cpu.h, and the stop
+ * is ASK DONE. That image is for the VM only.
+ *
  * With HV_IP_SCREEN the fixture runs as without it, but the log and the end are drawn on the screen
  * (ip_screen.h), so it also runs without a port for the log. HV:IP:SCREEN, one line for each frame
  * buffer, comes in front of MEM, and HV:IP:CONNECT is missing: a driver that starts now could change
@@ -119,6 +122,9 @@ _Static_assert(IP_TRACK_BYTES <= IpLookTrack && IP_TRACK_BYTES + AskCpus * (IP_C
                IpLookTrack + AskCpus * (size_t)IpLookEach, "nor for the stores and the processors together");
 #if HV_IP_COST
 #include "ip_cost_run.h"
+#endif
+#if HV_IP_ASK_CPU
+#include "ip_ask_cpu.h"
 #endif
 
 static EFI_BOOT_SERVICES *bs;
@@ -546,7 +552,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     ip_field(":HWCR=", guest.hwcr); ip_field(":SMMOPEN=", ip_msr_smm_open(&guest) != 0);
     ip_field(":CPUS=", (uint64_t)census.count + census.unaddressable); ip_field(":OFF=", census.disabled); ip_out("\r\n");
     if (!why) why = ask_processors(bs, &memory, ids, cpus, HV_IP_HIDE_CLASS || HV_IP_LINK || HV_IP_IOMMU || ip_log.found == IpLogCard);
-#if HV_IP_COST
+#if HV_IP_COST || HV_IP_ASK_CPU
     (void)volumes; /* nothing is started: two boot managers that nobody chooses between do not matter */
 #else
     if (!why) why = volumes_ask(bs, loaded->DeviceHandle, 1, 0, &volumes);
@@ -790,6 +796,11 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     why = ip_cost_before(timer.memory ? 0 : (uint16_t)timer.address, cost_turn);
     if (why) return why;
 #endif
+#if HV_IP_ASK_CPU
+    screen("HV:IP: asking the processors without the hypervisor\r\n");
+    why = ip_q_before(bs, (uint64_t)image, loaded->ImageSize, cpus);
+    if (why) return why;
+#endif
     screen("HV:IP: taking over the machine\r\n");
 #if HV_IP_PACKETS == 1
     screen(link_wait_text);
@@ -1025,6 +1036,9 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 #if HV_IP_COST
         (void)boot;
         if (!why) why = cost();
+#elif HV_IP_ASK_CPU
+        (void)boot;
+        if (!why) why = ip_q_behind(bs);
 #else
         if (!why) {
 #if !HV_IP_SCREEN /* the firmware writes no text over that of the hypervisor, and Windows does not start */

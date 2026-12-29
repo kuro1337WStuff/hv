@@ -139,6 +139,9 @@ STAGED = {
                                      '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1 /DHV_IP_NET=4')),
     'ip_fixture_iommu_test.c': ((EDK2,), ('',)),
     'ip_ivrs_test.c': ((EDK2,), ('',)),
+    'ip_ask_cpu_test.c': ((EDK2,), ('/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_ASK_CPU=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1',
+                                    # The negative, which changes one answer.
+                                    '/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_ASK_CPU=2 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1')),
     'ip_ask_test.c': ((EDK2,), ('/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_IOMMU=4 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1',
                                 # The negative, which leaves one processor in x2APIC mode.
                                 '/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_IOMMU=7 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1')),
@@ -180,6 +183,7 @@ STAGED_GUEST = {'stock_tsc_probe_loop_test.c': ROOT / 'firmware' / 'tsc_probe_gu
 XSTATE_ASM = ROOT / 'lab' / 'tests' / 'stock_xstate_roundtrip.asm'
 FORCED_EXIT_ASM = ROOT / 'firmware' / 'stock_forced_exit.asm'
 IP_MSR_ACCESS_ASM = ROOT / 'firmware' / 'ip_msr_access.asm'
+IP_ASK_CPU_ASM = ROOT / 'firmware' / 'ip_ask_cpu.asm'
 OPTICAL_REPLAY_SOURCE = 'optical_read10_replay.c'
 
 # Tests that wait for threads of their own with bounds in milliseconds: other tests beside them make them fail.
@@ -440,6 +444,14 @@ def test_ip_msr(name, tmp):
     finish(name, msg, out)
 
 
+def test_ip_ask_cpu_asm(name, tmp):
+    obj = tmp / 'ip_ask_cpu_gates.obj'
+    msg, out = assemble(IP_ASK_CPU_ASM, obj)
+    if msg is None:
+        msg, out, _ = build_and_run(name, tmp, objs=[obj])
+    finish(name, msg, out)
+
+
 def test_stock_xstate(name, tmp):
     obj = tmp / 'stock_xstate_roundtrip.obj'
     msg, out = assemble(XSTATE_ASM, obj)
@@ -555,6 +567,7 @@ SPECIAL = [
     ('nested_fixture_test.c', test_nested_fixture),
     ('stock_xstate_test.c', test_stock_xstate),
     ('ip_msr_test.c', test_ip_msr),
+    ('ip_ask_cpu_asm_test.c', test_ip_ask_cpu_asm),
     ('stock_forced_exit_gate_test.c', test_forced_exit_gate),
     ('optical_capacity_test.c', test_optical_capacity),
     ('check_optical_replay.py', test_check_optical_replay),
