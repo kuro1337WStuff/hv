@@ -1,0 +1,209 @@
+PREFLIGHT good
+01:15:41 start 0 
+01:15:47 without stop-1 255
+01:16:00 without stop-1 0
+01:16:11 without update-1 0
+01:16:23 without stop-1 0
+01:16:35 without update-1 0
+01:17:07 without system 0
+01:17:17 without processors 0
+01:17:27 without sleep 0
+01:17:38 without dirty 0
+01:17:48 without shutdowns 0
+01:17:58 without whea 0
+01:18:08 without dumps 0
+01:18:20 without tables 0
+01:18:31 without pci 0
+01:18:42 without guard 0
+01:18:53 without com1 0
+01:19:08 without load-1 0
+01:19:20 without disk-1 0
+01:19:41 without net-1 0
+01:20:07 without load-2 0
+01:20:19 without disk-2 0
+01:20:39 without net-2 0
+01:21:00 without events 0
+01:21:11 without booted 0
+01:21:23 without update-1-end 0
+01:21:35 without log-1 0
+01:21:46 without shutdown 0
+SESSION without: to its end, gaps [], shutdowns {'shutdown': 8} s, settings back True
+01:22:02 start 0 
+01:22:08 with stop-1 255
+01:22:30 with stop-1 0
+01:22:44 with update-1 0
+01:23:19 with system 0
+01:23:30 with processors 0
+01:23:40 with sleep 0
+01:23:51 with dirty 0
+01:24:01 with shutdowns 0
+01:24:12 with whea 0
+01:24:22 with dumps 0
+01:24:36 with tables 0
+01:24:49 with pci 0
+01:25:01 with guard 0
+01:25:11 with com1 0
+01:25:35 with load-1 0
+01:25:48 with disk-1 0
+01:26:09 with net-1 0
+01:26:44 with load-2 0
+01:26:57 with disk-2 0
+01:27:19 with net-2 0
+01:27:44 with update-1-end 0
+01:28:01 with log-1 0
+01:28:11 with restart 0
+01:28:27 with stop-2 255
+01:28:43 with stop-2 0
+01:28:57 with update-2 0
+01:29:33 with tables-restart 0
+01:29:57 with load-3 0
+01:30:10 with disk-3 0
+01:30:32 with net-3 0
+01:30:56 with update-2-end 0
+01:31:14 with log-2 0
+01:31:14 reset 0 
+01:31:29 with stop-3 255
+01:31:44 with stop-3 0
+01:31:58 with update-3 0
+01:32:34 with tables-reset 0
+01:32:58 with load-4 0
+01:33:11 with disk-4 0
+01:33:32 with net-4 0
+01:33:54 with events 0
+01:34:07 with booted 0
+01:34:20 with update-3-end 0
+01:34:37 with log-3 0
+01:34:48 with shutdown 0
+SESSION with: to its end, gaps [], shutdowns {'restart': 10, 'shutdown': 8} s, settings back True
+01:35:05 start 0 
+01:35:11 ivrs-left stop-1 255
+01:35:26 ivrs-left stop-1 255
+01:35:40 ivrs-left stop-1 0
+01:35:55 ivrs-left update-1 0
+01:36:30 ivrs-left system 0
+01:36:40 ivrs-left processors 0
+01:36:50 ivrs-left sleep 0
+01:37:01 ivrs-left dirty 0
+01:37:11 ivrs-left shutdowns 0
+01:37:22 ivrs-left whea 0
+01:37:32 ivrs-left dumps 0
+01:37:46 ivrs-left tables 0
+01:37:58 ivrs-left pci 0
+01:38:11 ivrs-left guard 0
+01:38:21 ivrs-left com1 0
+01:38:45 ivrs-left load-1 0
+01:38:57 ivrs-left disk-1 0
+01:39:19 ivrs-left net-1 0
+01:39:53 ivrs-left load-2 0
+01:40:06 ivrs-left disk-2 0
+01:40:28 ivrs-left net-2 0
+01:40:50 ivrs-left events 0
+01:41:02 ivrs-left booted 0
+01:41:15 ivrs-left update-1-end 0
+01:41:33 ivrs-left log-1 0
+01:41:43 ivrs-left shutdown 0
+SESSION ivrs-left: to its end, gaps [], shutdowns {'shutdown': 11} s, settings back True
+01:42:02 start 0 
+01:42:11 refused stop-1 255
+01:42:26 refused stop-1 255
+01:42:41 refused stop-1 255
+01:42:56 refused stop-1 255
+01:43:08 refused stop-1 0
+01:43:20 refused update-1 0
+01:43:42 refused tables 0
+01:43:52 refused dirty 0
+01:44:05 refused scan 0
+01:44:16 refused update-1-end 0
+01:44:29 refused log-1 0
+01:44:39 refused shutdown 0
+SESSION refused: to its end, gaps [], shutdowns {'shutdown': 8} s, settings back True
+== without: as it has to be
+   ended: to its end
+   disk kept: False
+   starts: []
+   Windows: {'bytes of IVRS': 384, 'DMA protection': True, 'functions': 46, 'with an error': []}
+   answers: {'load': ['files=557 all=ADF4173299CD58A41EA34F588D4756490A9DD9C9748814B86FD9A3A872063DD0 kernel=3A7BBE1C5FE0CD115EDE21A01341F9E2BE30B4BDF81FEB89E982DE5630CE883F'], 'disk': ['disk=7052ED058919ECB5F9F7AFFD80D904D54159AC1F509E0823F32B481ED0867A5F DD11C1729F82BCD9D43249E3E2D09325BB753E105446B76026F581FB2D07448A 78659ACAA7C2219E4F62D06E02DE20B054256BA563ECE9D661B5E1D8C2885B73 2ED2DF500CB629DE87215A26CBC20D4E6CB76C25BED6684181FF9AC0BDEA9AE7']}
+   dirty: Volume - C: is NOT Dirty
+   scan: 
+   unit: {}
+   hardware errors: 0
+   dumps: ['122126-5546-01.dmp', '122326-4640-01.dmp', '122326-5265-01.dmp', '122326-7031-01.dmp', '122526-7265-01.dmp', 'MEMORY.DMP']
+   com1: ice Parameters
+    EnablePowerManagement    REG_DWORD    0x1
+   kernel: None
+   starts of the machine: 1
+   start by Windows, at the logon and at the end: ['2026-12-29T01:15:44.5000000-08:00', '2026-12-29T01:15:44.5000000-08:00']
+   update: {'update-1': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 51, 'locked at': {'TrustedInstaller.exe': 15, 'TiWorker.exe': 15}, 'starts of the installer that failed': ['16', '40']}, 'update-1-end': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 339, 'locked at': {'TrustedInstaller.exe': 15, 'TiWorker.exe': 15}, 'starts of the installer that failed': ['16', '40']}}
+   seconds of each shutdown: {'shutdown': 8}
+   tried: {1: {'TrustedInstaller.exe': 2, 'TiWorker.exe': 2, 'HvControl.exe': 0}}
+   log of each start: {1: {'events': 13, 'tasks': {'WaaSMedic': 1, 'UpdateOrchestrator': 8, 'WindowsUpdate': 1}}}
+== with: as it has to be
+   ended: to its end
+   disk kept: False
+   starts: [{'joined': 3, 'x2APIC mode': 0, 'stops': [], 'bad lines': [], 'unit': ['HV:IP:IOMMU:ON=0000000000000001:CONTROL=0000000000001405', 'HV:IP:IOMMU:LISTS=000000000FBE0000:NAMED=0000000000000002']}, {'joined': 3, 'x2APIC mode': 0, 'stops': [], 'bad lines': [], 'unit': ['HV:IP:IOMMU:ON=0000000000000001:CONTROL=0000000000001405', 'HV:IP:IOMMU:LISTS=000000000FBE0000:NAMED=0000000000000002']}, {'joined': 3, 'x2APIC mode': 0, 'stops': [], 'bad lines': [], 'unit': ['HV:IP:IOMMU:ON=0000000000000001:CONTROL=0000000000001405', 'HV:IP:IOMMU:LISTS=000000000FBE0000:NAMED=0000000000000002']}]
+   Windows: {'bytes of IVRS': 0, 'DMA protection': False, 'functions': 46, 'with an error': []}
+   answers: {'load': ['files=557 all=ADF4173299CD58A41EA34F588D4756490A9DD9C9748814B86FD9A3A872063DD0 kernel=3A7BBE1C5FE0CD115EDE21A01341F9E2BE30B4BDF81FEB89E982DE5630CE883F'], 'disk': ['disk=7052ED058919ECB5F9F7AFFD80D904D54159AC1F509E0823F32B481ED0867A5F DD11C1729F82BCD9D43249E3E2D09325BB753E105446B76026F581FB2D07448A 78659ACAA7C2219E4F62D06E02DE20B054256BA563ECE9D661B5E1D8C2885B73 2ED2DF500CB629DE87215A26CBC20D4E6CB76C25BED6684181FF9AC0BDEA9AE7']}
+   dirty: Volume - C: is NOT Dirty
+   scan: 
+   unit: {'reset': {'mark': 'D57D000', 'mark kept': True, 'last number asked for': 1, 'number that the unit wrote': 1, 'records': []}, 'restart': {'mark': 'D57D000', 'mark kept': True, 'last number asked for': 1, 'number that the unit wrote': 1, 'records': []}, 'start': {'mark': 'D57D000', 'mark kept': True, 'last number asked for': 1, 'number that the unit wrote': 1, 'records': []}}
+   hardware errors: 0
+   dumps: ['122126-5546-01.dmp', '122326-4640-01.dmp', '122326-5265-01.dmp', '122326-7031-01.dmp', '122526-7265-01.dmp', 'MEMORY.DMP']
+   com1: ice Parameters
+    EnablePowerManagement    REG_DWORD    0x1
+   kernel: None
+   starts of the machine: 3
+   start by Windows, at the logon and at the end: ['2026-12-29T01:31:18.5000000-08:00', '2026-12-29T01:31:18.5000000-08:00']
+   update: {'update-1': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 38, 'locked at': {'TrustedInstaller.exe': 22, 'TiWorker.exe': 22}, 'starts of the installer that failed': ['23']}, 'update-1-end': {'services': {'TrustedInstaller': 'Stopped, Manual', 'UsoSvc': 'Running, Auto', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Running, Manual'}, 'runs': ['MoUsoCoreWorker'], 'events': [], 'seconds behind the start': 338, 'locked at': {'TrustedInstaller.exe': 21, 'TiWorker.exe': 21}, 'starts of the installer that failed': ['22', '255', '255', '255', '255', '255', '255', '255', '258', '264', '265', '266', '267', '268', '269', '270', '271', '272', '273', '274']}, 'update-2': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 35, 'locked at': {'TrustedInstaller.exe': -355, 'TiWorker.exe': -355}, 'starts of the installer that failed': ['21']}, 'update-2-end': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 155, 'locked at': {'TrustedInstaller.exe': -355, 'TiWorker.exe': -355}, 'starts of the installer that failed': ['21']}, 'update-3': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 41, 'locked at': {'TrustedInstaller.exe': 25, 'TiWorker.exe': 26}, 'starts of the installer that failed': ['27']}, 'update-3-end': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 183, 'locked at': {'TrustedInstaller.exe': 25, 'TiWorker.exe': 26}, 'starts of the installer that failed': ['27']}}
+   seconds of each shutdown: {'restart': 10, 'shutdown': 8}
+   tried: {1: {'TrustedInstaller.exe': 2, 'TiWorker.exe': 2, 'HvControl.exe': 0}, 2: {'TrustedInstaller.exe': 2, 'TiWorker.exe': 2, 'HvControl.exe': 0}, 3: {'TrustedInstaller.exe': 2, 'TiWorker.exe': 2, 'HvControl.exe': 0}}
+   log of each start: {1: {'events': 35, 'tasks': {'WaaSMedic': 1, 'UpdateOrchestrator': 8, 'WindowsUpdate': 1}}, 2: {'events': 8, 'tasks': {'WaaSMedic': 1, 'UpdateOrchestrator': 8, 'WindowsUpdate': 1}}, 3: {'events': 10, 'tasks': {'WaaSMedic': 1, 'UpdateOrchestrator': 8, 'WindowsUpdate': 1}}}
+== ivrs-left: as it has to be
+   ended: to its end
+   disk kept: False
+   starts: [{'joined': 3, 'x2APIC mode': 0, 'stops': [], 'bad lines': [], 'unit': ['HV:IP:IOMMU:ON=0000000000000001:CONTROL=0000000000001405']}]
+   Windows: {'bytes of IVRS': 384, 'DMA protection': True, 'functions': 46, 'with an error': []}
+   answers: {'load': ['files=557 all=ADF4173299CD58A41EA34F588D4756490A9DD9C9748814B86FD9A3A872063DD0 kernel=3A7BBE1C5FE0CD115EDE21A01341F9E2BE30B4BDF81FEB89E982DE5630CE883F'], 'disk': ['disk=7052ED058919ECB5F9F7AFFD80D904D54159AC1F509E0823F32B481ED0867A5F DD11C1729F82BCD9D43249E3E2D09325BB753E105446B76026F581FB2D07448A 78659ACAA7C2219E4F62D06E02DE20B054256BA563ECE9D661B5E1D8C2885B73 2ED2DF500CB629DE87215A26CBC20D4E6CB76C25BED6684181FF9AC0BDEA9AE7']}
+   dirty: Volume - C: is NOT Dirty
+   scan: 
+   unit: {'start': {'mark': 'D57B000', 'mark kept': True, 'last number asked for': 1, 'number that the unit wrote': 1, 'records': []}}
+   hardware errors: 0
+   dumps: ['122126-5546-01.dmp', '122326-4640-01.dmp', '122326-5265-01.dmp', '122326-7031-01.dmp', '122526-7265-01.dmp', 'MEMORY.DMP']
+   com1: ice Parameters
+    EnablePowerManagement    REG_DWORD    0x1
+   kernel: None
+   starts of the machine: 1
+   start by Windows, at the logon and at the end: ['2026-12-29T01:35:08.5000000-08:00', '2026-12-29T01:35:09.9494430-08:00']
+   update: {'update-1': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 46, 'locked at': {'TrustedInstaller.exe': 31, 'TiWorker.exe': 31}, 'starts of the installer that failed': ['32']}, 'update-1-end': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 367, 'locked at': {'TrustedInstaller.exe': 29, 'TiWorker.exe': 29}, 'starts of the installer that failed': ['30']}}
+   seconds of each shutdown: {'shutdown': 11}
+   tried: {1: {'TrustedInstaller.exe': 2, 'TiWorker.exe': 2, 'HvControl.exe': 0}}
+   log of each start: {1: {'events': 13, 'tasks': {'WaaSMedic': 1, 'UpdateOrchestrator': 8, 'WindowsUpdate': 1}}}
+== refused: as it has to be
+   ended: to its end
+   disk kept: False
+   starts: [{'joined': 0, 'x2APIC mode': 1, 'stops': ['HV:IP:STOP=X2APIC MODE WITHOUT IVRS', 'HV:STOCK:STOP:X2APIC MODE WITHOUT IVRS'], 'bad lines': [], 'unit': []}, {'joined': 0, 'x2APIC mode': 1, 'stops': ['HV:IP:STOP=X2APIC MODE WITHOUT IVRS', 'HV:STOCK:STOP:X2APIC MODE WITHOUT IVRS'], 'bad lines': [], 'unit': []}]
+   Windows: {'bytes of IVRS': 384, 'DMA protection': None, 'functions': 0, 'with an error': []}
+   answers: {'load': [], 'disk': []}
+   dirty: Volume - C: is NOT Dirty
+   scan: KB in bad sectors.
+    410384 KB in use by the system.
+     65536 KB occupied by the log file.
+  46478948 KB available on disk.
+
+      4096 bytes in each allocation unit.
+  15567925 total allocation units on disk.
+  11619737 allocation units available on disk.
+Total duration: 2.17 seconds (2171 ms).
+   unit: {}
+   hardware errors: 0
+   dumps: []
+   com1: 
+   kernel: None
+   starts of the machine: 1
+   start by Windows, at the logon and at the end: [None, '']
+   afterwards: {'Windows without us': True}
+   starts of the CD by the firmware: 2
+   update: {'update-1': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 34, 'locked at': {'TrustedInstaller.exe': 21, 'TiWorker.exe': 21}, 'starts of the installer that failed': ['22']}, 'update-1-end': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 90, 'locked at': {'TrustedInstaller.exe': 21, 'TiWorker.exe': 21}, 'starts of the installer that failed': ['22']}}
+   seconds of each shutdown: {'shutdown': 8}
+   tried: {1: {'TrustedInstaller.exe': 2, 'TiWorker.exe': 2, 'HvControl.exe': 0}}
+   log of each start: {1: {'events': 7, 'tasks': {'WaaSMedic': 1, 'UpdateOrchestrator': 8, 'WindowsUpdate': 1}}}
+QUIET WINDOWS EXIT good=True
