@@ -1,0 +1,196 @@
+PREFLIGHT good
+23:13:43 start 0 
+23:13:49 without stop-1 255
+23:13:59 without stop-1 128
+23:14:11 without update-1 0
+23:14:22 without stop-1 128
+23:14:33 without update-1 0
+23:15:05 without system 0
+23:15:16 without processors 0
+23:15:26 without sleep 0
+23:15:36 without dirty 0
+23:15:46 without shutdowns 0
+23:15:57 without whea 0
+23:16:07 without dumps 0
+23:16:19 without tables 0
+23:16:30 without pci 0
+23:16:41 without guard 0
+23:16:52 without com1 0
+23:17:09 without load-1 0
+23:17:20 without disk-1 0
+23:17:41 without net-1 0
+23:18:08 without load-2 0
+23:18:20 without disk-2 0
+23:18:41 without net-2 0
+23:19:01 without events 0
+23:19:13 without booted 0
+23:19:24 without update-1-end 0
+23:19:34 without shutdown 0
+SESSION without: to its end, gaps [], shutdowns {'shutdown': 8} s, settings back True
+23:19:51 start 0 
+23:19:57 with stop-1 255
+23:20:12 with stop-1 128
+23:20:27 with update-1 0
+23:21:02 with system 0
+23:21:12 with processors 0
+23:21:23 with sleep 0
+23:21:33 with dirty 0
+23:21:44 with shutdowns 0
+23:21:54 with whea 0
+23:22:05 with dumps 0
+23:22:19 with tables 0
+23:22:31 with pci 0
+23:22:43 with guard 0
+23:22:54 with com1 0
+23:23:18 with load-1 0
+23:23:31 with disk-1 0
+23:23:52 with net-1 0
+23:24:26 with load-2 0
+23:24:39 with disk-2 0
+23:25:01 with net-2 0
+23:25:26 with update-1-end 0
+23:25:37 with restart 0
+23:25:57 with stop-2 255
+23:26:09 with stop-2 128
+23:26:23 with update-2 0
+23:26:34 with stop-2 128
+23:26:47 with update-2 0
+23:27:23 with tables-restart 0
+23:27:47 with load-3 0
+23:28:00 with disk-3 0
+23:28:21 with net-3 0
+23:28:46 with update-2-end 0
+23:28:47 reset 0 
+23:29:01 with stop-3 255
+23:29:12 with stop-3 128
+23:29:27 with update-3 0
+23:30:04 with tables-reset 0
+23:30:28 with load-4 0
+23:30:41 with disk-4 0
+23:31:03 with net-4 0
+23:31:25 with events 0
+23:31:38 with booted 0
+23:31:51 with update-3-end 0
+23:32:01 with shutdown 0
+SESSION with: to its end, gaps [], shutdowns {'restart': 15, 'shutdown': 8} s, settings back True
+23:32:18 start 0 
+23:32:24 ivrs-left stop-1 255
+23:32:41 ivrs-left stop-1 128
+23:32:55 ivrs-left update-1 0
+23:33:31 ivrs-left system 0
+23:33:41 ivrs-left processors 0
+23:33:51 ivrs-left sleep 0
+23:34:02 ivrs-left dirty 0
+23:34:12 ivrs-left shutdowns 0
+23:34:23 ivrs-left whea 0
+23:34:33 ivrs-left dumps 0
+23:34:47 ivrs-left tables 0
+23:35:00 ivrs-left pci 0
+23:35:12 ivrs-left guard 0
+23:35:22 ivrs-left com1 0
+23:35:46 ivrs-left load-1 0
+23:35:59 ivrs-left disk-1 0
+23:36:20 ivrs-left net-1 0
+23:36:54 ivrs-left load-2 0
+23:37:07 ivrs-left disk-2 0
+23:37:29 ivrs-left net-2 0
+23:37:51 ivrs-left events 0
+23:38:03 ivrs-left booted 0
+23:38:16 ivrs-left update-1-end 0
+23:38:27 ivrs-left shutdown 0
+SESSION ivrs-left: to its end, gaps [], shutdowns {'shutdown': 8} s, settings back True
+23:38:44 start 0 
+23:38:52 refused stop-1 255
+23:39:07 refused stop-1 255
+23:39:22 refused stop-1 255
+23:39:37 refused stop-1 255
+23:39:48 refused stop-1 128
+23:39:59 refused update-1 0
+23:40:21 refused tables 0
+23:40:31 refused dirty 0
+23:40:46 refused scan 0
+23:40:57 refused update-1-end 0
+23:41:08 refused shutdown 0
+SESSION refused: to its end, gaps [], shutdowns {'shutdown': 8} s, settings back True
+== without: as it has to be
+   ended: to its end
+   disk kept: False
+   starts: []
+   Windows: {'bytes of IVRS': 384, 'DMA protection': True, 'functions': 46, 'with an error': []}
+   answers: {'load': ['files=557 all=ADF4173299CD58A41EA34F588D4756490A9DD9C9748814B86FD9A3A872063DD0 kernel=3A7BBE1C5FE0CD115EDE21A01341F9E2BE30B4BDF81FEB89E982DE5630CE883F'], 'disk': ['disk=7052ED058919ECB5F9F7AFFD80D904D54159AC1F509E0823F32B481ED0867A5F DD11C1729F82BCD9D43249E3E2D09325BB753E105446B76026F581FB2D07448A 78659ACAA7C2219E4F62D06E02DE20B054256BA563ECE9D661B5E1D8C2885B73 2ED2DF500CB629DE87215A26CBC20D4E6CB76C25BED6684181FF9AC0BDEA9AE7']}
+   dirty: Volume - C: is NOT Dirty
+   scan: 
+   unit: {}
+   hardware errors: 0
+   dumps: ['122126-5546-01.dmp', '122326-4640-01.dmp', '122326-5265-01.dmp', '122326-7031-01.dmp', '122526-7265-01.dmp', 'MEMORY.DMP']
+   com1: ice Parameters
+    EnablePowerManagement    REG_DWORD    0x1
+   kernel: None
+   starts of the machine: 1
+   start by Windows, at the logon and at the end: ['2026-12-28T23:13:46.5000000-08:00', '2026-12-28T23:13:46.5000000-08:00']
+   update: {'update-1': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 47}, 'update-1-end': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Running, Manual', 'wuauserv': 'Running, Manual'}, 'runs': [], 'events': [], 'seconds behind the start': 338}}
+   seconds of each shutdown: {'shutdown': 8}
+== with: NOT: update-1-end: TrustedInstaller is Running, Manual; update-1-end: TiWorker runs; update-1-end: TrustedInstaller runs
+   ended: to its end
+   disk kept: False
+   starts: [{'joined': 3, 'x2APIC mode': 0, 'stops': [], 'bad lines': [], 'unit': ['HV:IP:IOMMU:ON=0000000000000001:CONTROL=0000000000001405', 'HV:IP:IOMMU:LISTS=000000000FBE0000:NAMED=0000000000000002']}, {'joined': 3, 'x2APIC mode': 0, 'stops': [], 'bad lines': [], 'unit': ['HV:IP:IOMMU:ON=0000000000000001:CONTROL=0000000000001405', 'HV:IP:IOMMU:LISTS=000000000FBE0000:NAMED=0000000000000002']}, {'joined': 3, 'x2APIC mode': 0, 'stops': [], 'bad lines': [], 'unit': ['HV:IP:IOMMU:ON=0000000000000001:CONTROL=0000000000001405', 'HV:IP:IOMMU:LISTS=000000000FBE0000:NAMED=0000000000000002']}]
+   Windows: {'bytes of IVRS': 0, 'DMA protection': False, 'functions': 46, 'with an error': []}
+   answers: {'load': ['files=557 all=ADF4173299CD58A41EA34F588D4756490A9DD9C9748814B86FD9A3A872063DD0 kernel=3A7BBE1C5FE0CD115EDE21A01341F9E2BE30B4BDF81FEB89E982DE5630CE883F'], 'disk': ['disk=7052ED058919ECB5F9F7AFFD80D904D54159AC1F509E0823F32B481ED0867A5F DD11C1729F82BCD9D43249E3E2D09325BB753E105446B76026F581FB2D07448A 78659ACAA7C2219E4F62D06E02DE20B054256BA563ECE9D661B5E1D8C2885B73 2ED2DF500CB629DE87215A26CBC20D4E6CB76C25BED6684181FF9AC0BDEA9AE7']}
+   dirty: Volume - C: is NOT Dirty
+   scan: 
+   unit: {'reset': {'mark': 'D57D000', 'mark kept': True, 'last number asked for': 1, 'number that the unit wrote': 1, 'records': []}, 'restart': {'mark': 'D57A000', 'mark kept': True, 'last number asked for': 1, 'number that the unit wrote': 1, 'records': []}, 'start': {'mark': 'D57A000', 'mark kept': True, 'last number asked for': 1, 'number that the unit wrote': 1, 'records': []}}
+   hardware errors: 0
+   dumps: ['122126-5546-01.dmp', '122326-4640-01.dmp', '122326-5265-01.dmp', '122326-7031-01.dmp', '122526-7265-01.dmp', 'MEMORY.DMP']
+   com1: ice Parameters
+    EnablePowerManagement    REG_DWORD    0x1
+   kernel: None
+   starts of the machine: 3
+   start by Windows, at the logon and at the end: ['2026-12-28T23:28:50.5000000-08:00', '2026-12-28T23:28:50.5000000-08:00']
+   update: {'update-1': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 33}, 'update-1-end': {'services': {'TrustedInstaller': 'Running, Manual', 'UsoSvc': 'Running, Auto', 'WaaSMedicSvc': 'Running, Manual', 'wuauserv': 'Running, Manual'}, 'runs': ['MoUsoCoreWorker', 'TiWorker', 'TrustedInstaller'], 'events': [], 'seconds behind the start': 332}, 'update-2': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 57}, 'update-2-end': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 176}, 'update-3': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 38}, 'update-3-end': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 181}}
+   seconds of each shutdown: {'restart': 15, 'shutdown': 8}
+== ivrs-left: as it has to be
+   ended: to its end
+   disk kept: False
+   starts: [{'joined': 3, 'x2APIC mode': 0, 'stops': [], 'bad lines': [], 'unit': ['HV:IP:IOMMU:ON=0000000000000001:CONTROL=0000000000001405']}]
+   Windows: {'bytes of IVRS': 384, 'DMA protection': True, 'functions': 46, 'with an error': []}
+   answers: {'load': ['files=557 all=ADF4173299CD58A41EA34F588D4756490A9DD9C9748814B86FD9A3A872063DD0 kernel=3A7BBE1C5FE0CD115EDE21A01341F9E2BE30B4BDF81FEB89E982DE5630CE883F'], 'disk': ['disk=7052ED058919ECB5F9F7AFFD80D904D54159AC1F509E0823F32B481ED0867A5F DD11C1729F82BCD9D43249E3E2D09325BB753E105446B76026F581FB2D07448A 78659ACAA7C2219E4F62D06E02DE20B054256BA563ECE9D661B5E1D8C2885B73 2ED2DF500CB629DE87215A26CBC20D4E6CB76C25BED6684181FF9AC0BDEA9AE7']}
+   dirty: Volume - C: is NOT Dirty
+   scan: 
+   unit: {'start': {'mark': 'D57E000', 'mark kept': True, 'last number asked for': 1, 'number that the unit wrote': 1, 'records': []}}
+   hardware errors: 0
+   dumps: ['122126-5546-01.dmp', '122326-4640-01.dmp', '122326-5265-01.dmp', '122326-7031-01.dmp', '122526-7265-01.dmp', 'MEMORY.DMP']
+   com1: ice Parameters
+    EnablePowerManagement    REG_DWORD    0x1
+   kernel: None
+   starts of the machine: 1
+   start by Windows, at the logon and at the end: ['2026-12-28T23:32:22.5000000-08:00', '2026-12-28T23:32:23.5566050-08:00']
+   update: {'update-1': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 34}, 'update-1-end': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 355}}
+   seconds of each shutdown: {'shutdown': 8}
+== refused: as it has to be
+   ended: to its end
+   disk kept: False
+   starts: [{'joined': 0, 'x2APIC mode': 1, 'stops': ['HV:IP:STOP=X2APIC MODE WITHOUT IVRS', 'HV:STOCK:STOP:X2APIC MODE WITHOUT IVRS'], 'bad lines': [], 'unit': []}, {'joined': 0, 'x2APIC mode': 1, 'stops': ['HV:IP:STOP=X2APIC MODE WITHOUT IVRS', 'HV:STOCK:STOP:X2APIC MODE WITHOUT IVRS'], 'bad lines': [], 'unit': []}]
+   Windows: {'bytes of IVRS': 384, 'DMA protection': None, 'functions': 0, 'with an error': []}
+   answers: {'load': [], 'disk': []}
+   dirty: Volume - C: is NOT Dirty
+   scan: KB in bad sectors.
+    410384 KB in use by the system.
+     65536 KB occupied by the log file.
+  46479104 KB available on disk.
+
+      4096 bytes in each allocation unit.
+  15567925 total allocation units on disk.
+  11619776 allocation units available on disk.
+Total duration: 3.70 seconds (3704 ms).
+   unit: {}
+   hardware errors: 0
+   dumps: []
+   com1: 
+   kernel: None
+   starts of the machine: 1
+   start by Windows, at the logon and at the end: [None, '']
+   afterwards: {'Windows without us': True}
+   starts of the CD by the firmware: 2
+   update: {'update-1': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 32}, 'update-1-end': {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 90}}
+   seconds of each shutdown: {'shutdown': 8}
+QUIET WINDOWS EXIT good=False

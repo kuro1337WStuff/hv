@@ -1,0 +1,114 @@
+11.2 GB free, HOLD set True, the host is 34 % busy, beside us: nothing
+PREFLIGHT good
+17:56:54 start 0 
+17:57:33 without com1 0
+17:57:45 without tables 0
+17:57:56 without processors 0
+17:58:12 without state 0
+17:58:23 without state 0
+17:58:33 without shutdown 0
+ARM without: to its end, gaps [], settings back True
+18:02:08 start 0 
+18:02:53 plain com1 0
+18:03:07 plain tables 0
+18:03:18 plain processors 0
+18:03:35 plain state 0
+18:03:48 plain state 0
+18:03:59 plain shutdown 0
+18:24:43 stop 0 
+ARM plain: to its end, gaps [], settings back True
+18:24:51 start 0 
+18:25:35 own-iommu com1 0
+18:25:49 own-iommu tables 0
+18:25:59 own-iommu processors 0
+18:26:17 own-iommu state 0
+18:26:29 own-iommu state 0
+18:26:40 own-iommu shutdown 0
+ARM own-iommu: to its end, gaps [], settings back True
+== without: ended; CANNOT BE USED: the host disk was slow: 10 commands of the VM took up to 1 s
+   IVRS: 384
+   seconds behind the shutdown: 202.1
+   event 43 before it, s: 66
+   installer's work since it exists: {'reads': 868673, 'writes': 370925, 'bytes read': 3991572541, 'bytes written': 2591466398, 'cycles': 573271184485, 'switches': 329610}
+   most computing at the end: {'TiWorker.exe': '94.1 s', 'System': '22.5 s', 'dwm.exe': '5.7 s', 'svchost.exe': '2.2 s', 'SearchIndexer.': '1.6 s'}
+   most reads and writes at the end: {'TiWorker.exe': 566446, 'System': 6395, 'svchost.exe': 5758, 'SearchIndexer.': 1745, 'sppsvc.exe': 995}
+   disk commands of the VM: 434519
+   changes of the disk, bytes: 3709863123
+   least free on C:, bytes: 4086120448
+   unit's records: []
+   unit's page kept: True
+   exit codes at random moments: {}
+   minute  1: installer reads+writes 331751, installer MB 549.9, installer CPU s 35.7, others reads+writes 3938, others CPU s 12.9, VM reads+writes 141974, VM MB 3316.4, disk grew MB 791.8, exits 0
+   minute  2: installer reads+writes 45050, installer MB 39.0, installer CPU s 7.5, others reads+writes 843, others CPU s 5.6, VM reads+writes 52021, VM MB 722.8, disk grew MB 133.0, exits 0
+   minute  3: installer reads+writes 189621, installer MB 363.4, installer CPU s 43.6, others reads+writes 7265, others CPU s 9.8, VM reads+writes 109528, VM MB 1309.8, disk grew MB 187.7, exits 0
+   minute  4: installer reads+writes 32, installer MB 7.2, installer CPU s 7.4, others reads+writes 4573, others CPU s 6.9, VM reads+writes 63384, VM MB 746.0, disk grew MB 44.6, exits 0
+== plain: slow: it reads and writes to the end
+   IVRS: 384
+   seconds behind the shutdown: 1200.6
+   event 43 before it, s: 50
+   installer's work since it exists: {'reads': 868565, 'writes': 370894, 'bytes read': 3991322551, 'bytes written': 2584124316, 'cycles': 5071063646070, 'switches': 326811}
+   most computing at the end: {'TiWorker.exe': '282.0 s', 'System': '46.2 s', 'svchost.exe': '3.6 s', 'SearchIndexer.': '3.2 s', 'MemCompression': '1.0 s'}
+   most reads and writes at the end: {'TiWorker.exe': 253039, 'System': 5745, 'MoUsoCoreWorke': 168, 'svchost.exe': 28, 'wuauclt.exe': 25}
+   disk commands of the VM: 416182
+   changes of the disk, bytes: 4042589395
+   least free on C:, bytes: 4316082176
+   unit's records: []
+   unit's page kept: True
+   exit codes at random moments: {'7C': 697, '7B': 267}
+   minute  1: installer reads+writes 43690, installer MB 123.6, installer CPU s 73.6, others reads+writes 4358, others CPU s 28.6, VM reads+writes 35365, VM MB 853.0, disk grew MB 309.3, exits 0
+   minute  2: installer reads+writes 49935, installer MB 499.7, installer CPU s 57.5, others reads+writes 81, others CPU s 13.7, VM reads+writes 26978, VM MB 641.1, disk grew MB 300.6, exits 0
+   minute  3: installer reads+writes 32145, installer MB 227.8, installer CPU s 57.8, others reads+writes 1483, others CPU s 14.5, VM reads+writes 22300, VM MB 470.8, disk grew MB 175.9, exits 1
+   minute  4: installer reads+writes 36530, installer MB 336.0, installer CPU s 57.8, others reads+writes 570, others CPU s 15.2, VM reads+writes 21233, VM MB 458.6, disk grew MB 170.0, exits 0
+   minute  5: installer reads+writes 34624, installer MB 265.1, installer CPU s 57.7, others reads+writes 204, others CPU s 13.6, VM reads+writes 20281, VM MB 455.9, disk grew MB 191.0, exits 1
+   minute  6: installer reads+writes 123635, installer MB 191.7, installer CPU s 54.0, others reads+writes 207, others CPU s 13.0, VM reads+writes 19799, VM MB 374.1, disk grew MB 130.6, exits 0
+   minute  7: installer reads+writes 23694, installer MB 32.6, installer CPU s 47.2, others reads+writes 46, others CPU s 12.7, VM reads+writes 22062, VM MB 325.5, disk grew MB 61.3, exits 1
+   minute  8: installer reads+writes 28536, installer MB 40.2, installer CPU s 56.3, others reads+writes 46, others CPU s 14.1, VM reads+writes 31403, VM MB 392.5, disk grew MB 66.2, exits 0
+   minute  9: installer reads+writes 26561, installer MB 26.1, installer CPU s 56.9, others reads+writes 13254, others CPU s 32.5, VM reads+writes 37334, VM MB 812.8, disk grew MB 303.4, exits 1
+   minute 10: installer reads+writes 19890, installer MB 7.5, installer CPU s 56.0, others reads+writes 5644, others CPU s 38.4, VM reads+writes 28751, VM MB 1224.7, disk grew MB 886.9, exits 0
+   minute 11: installer reads+writes 22779, installer MB 8.5, installer CPU s 58.7, others reads+writes 95, others CPU s 8.3, VM reads+writes 12049, VM MB 250.6, disk grew MB 26.3, exits 0
+   minute 12: installer reads+writes 22481, installer MB 15.8, installer CPU s 57.0, others reads+writes 49, others CPU s 9.2, VM reads+writes 12372, VM MB 250.1, disk grew MB 26.7, exits 0
+   minute 13: installer reads+writes 131765, installer MB 153.8, installer CPU s 58.9, others reads+writes 427, others CPU s 8.3, VM reads+writes 13096, VM MB 358.4, disk grew MB 27.6, exits 0
+   minute 14: installer reads+writes 40453, installer MB 181.9, installer CPU s 57.8, others reads+writes 199, others CPU s 9.6, VM reads+writes 17487, VM MB 420.5, disk grew MB 10.1, exits 0
+   minute 15: installer reads+writes 35331, installer MB 119.2, installer CPU s 56.4, others reads+writes 947, others CPU s 9.9, VM reads+writes 21155, VM MB 395.0, disk grew MB 10.3, exits 0
+   minute 16: installer reads+writes 27951, installer MB 24.0, installer CPU s 55.8, others reads+writes 52, others CPU s 11.6, VM reads+writes 22855, VM MB 311.4, disk grew MB 9.0, exits 0
+   minute 17: installer reads+writes 27561, installer MB 24.3, installer CPU s 54.7, others reads+writes 44, others CPU s 10.4, VM reads+writes 23162, VM MB 298.3, disk grew MB 8.5, exits 0
+   minute 18: installer reads+writes 39775, installer MB 110.4, installer CPU s 55.0, others reads+writes 1169, others CPU s 9.8, VM reads+writes 16254, VM MB 242.5, disk grew MB 10.9, exits 0
+   minute 19: installer reads+writes 144478, installer MB 170.9, installer CPU s 55.6, others reads+writes 4694, others CPU s 11.4, VM reads+writes 8818, VM MB 168.0, disk grew MB 8.6, exits 0
+   minute 20: installer reads+writes 13278, installer MB 88.9, installer CPU s 56.9, others reads+writes 22, others CPU s 11.0, VM reads+writes 29442, VM MB 289.9, disk grew MB 36.2, exits 0
+   minute 21: installer reads+writes 0, installer MB 0.0, installer CPU s 4.5, others reads+writes 5, others CPU s 1.2, VM reads+writes 3497, VM MB 35.2, disk grew MB 5.2, exits 0
+== own-iommu: ended; CANNOT BE USED: the host disk was slow: 2 commands of the VM took up to 4 s
+   IVRS: 0
+   seconds behind the shutdown: 1166.2
+   event 43 before it, s: 53
+   installer's work since it exists: {'reads': 868677, 'writes': 386905, 'bytes read': 3991682007, 'bytes written': 2589496411, 'cycles': 4983859718984, 'switches': 344066}
+   most computing at the end: {'TiWorker.exe': '268.4 s', 'System': '77.3 s', 'svchost.exe': '4.0 s', 'SearchIndexer.': '3.4 s', 'MemCompression': '1.0 s'}
+   most reads and writes at the end: {'TiWorker.exe': 238973, 'System': 6387, 'MsMpEng.exe': 269, 'MoUsoCoreWorke': 118, 'svchost.exe': 112}
+   disk commands of the VM: 440052
+   changes of the disk, bytes: 4099998931
+   least free on C:, bytes: 7245697024
+   unit's records: []
+   unit's page kept: True
+   exit codes at random moments: {'7B': 936}
+   minute  1: installer reads+writes 46205, installer MB 130.6, installer CPU s 73.2, others reads+writes 2488, others CPU s 27.5, VM reads+writes 36286, VM MB 892.8, disk grew MB 302.1, exits 0
+   minute  2: installer reads+writes 51548, installer MB 518.5, installer CPU s 57.3, others reads+writes 571, others CPU s 13.3, VM reads+writes 27606, VM MB 706.1, disk grew MB 332.7, exits 0
+   minute  3: installer reads+writes 34057, installer MB 237.6, installer CPU s 58.1, others reads+writes 892, others CPU s 13.6, VM reads+writes 19729, VM MB 478.1, disk grew MB 164.1, exits 0
+   minute  4: installer reads+writes 40373, installer MB 360.7, installer CPU s 57.9, others reads+writes 573, others CPU s 14.6, VM reads+writes 21467, VM MB 530.0, disk grew MB 218.8, exits 0
+   minute  5: installer reads+writes 39612, installer MB 340.5, installer CPU s 57.7, others reads+writes 629, others CPU s 14.2, VM reads+writes 23170, VM MB 504.7, disk grew MB 187.0, exits 0
+   minute  6: installer reads+writes 125862, installer MB 78.9, installer CPU s 57.0, others reads+writes 977, others CPU s 17.3, VM reads+writes 27229, VM MB 448.7, disk grew MB 115.5, exits 0
+   minute  7: installer reads+writes 31284, installer MB 43.9, installer CPU s 56.2, others reads+writes 64, others CPU s 14.9, VM reads+writes 32670, VM MB 426.0, disk grew MB 73.5, exits 0
+   minute  8: installer reads+writes 28676, installer MB 29.7, installer CPU s 57.1, others reads+writes 45, others CPU s 13.7, VM reads+writes 29002, VM MB 386.9, disk grew MB 68.2, exits 0
+   minute  9: installer reads+writes 22840, installer MB 9.2, installer CPU s 57.8, others reads+writes 13040, others CPU s 30.1, VM reads+writes 27740, VM MB 710.5, disk grew MB 268.2, exits 0
+   minute 10: installer reads+writes 24204, installer MB 8.1, installer CPU s 58.0, others reads+writes 5898, others CPU s 34.1, VM reads+writes 31269, VM MB 1302.7, disk grew MB 901.6, exits 0
+   minute 11: installer reads+writes 119191, installer MB 30.1, installer CPU s 58.4, others reads+writes 105, others CPU s 8.8, VM reads+writes 13438, VM MB 266.6, disk grew MB 32.2, exits 0
+   minute 12: installer reads+writes 43155, installer MB 191.4, installer CPU s 58.8, others reads+writes 48, others CPU s 8.4, VM reads+writes 14080, VM MB 416.6, disk grew MB 31.7, exits 0
+   minute 13: installer reads+writes 42501, installer MB 191.5, installer CPU s 57.6, others reads+writes 427, others CPU s 9.1, VM reads+writes 20866, VM MB 472.0, disk grew MB 23.5, exits 0
+   minute 14: installer reads+writes 33584, installer MB 67.2, installer CPU s 57.5, others reads+writes 196, others CPU s 10.0, VM reads+writes 23481, VM MB 378.7, disk grew MB 9.5, exits 0
+   minute 15: installer reads+writes 30560, installer MB 26.5, installer CPU s 57.0, others reads+writes 722, others CPU s 9.9, VM reads+writes 24054, VM MB 332.6, disk grew MB 10.2, exits 0
+   minute 16: installer reads+writes 28466, installer MB 21.7, installer CPU s 57.2, others reads+writes 121, others CPU s 11.4, VM reads+writes 23735, VM MB 325.4, disk grew MB 12.1, exits 0
+   minute 17: installer reads+writes 144326, installer MB 249.1, installer CPU s 56.6, others reads+writes 5769, others CPU s 9.5, VM reads+writes 10097, VM MB 198.0, disk grew MB 8.3, exits 0
+   minute 18: installer reads+writes 37545, installer MB 110.8, installer CPU s 57.8, others reads+writes 59, others CPU s 9.0, VM reads+writes 25001, VM MB 247.9, disk grew MB 37.7, exits 0
+   minute 19: installer reads+writes 30, installer MB 5.4, installer CPU s 50.6, others reads+writes 17, others CPU s 31.0, VM reads+writes 44429, VM MB 466.4, disk grew MB 7.3, exits 0
+   minute 20: installer reads+writes 15981, installer MB 0.0, installer CPU s 23.1, others reads+writes 996, others CPU s 22.2, VM reads+writes 22379, VM MB 221.6, disk grew MB 22.6, exits 0
+the hypervisor: nothing to compare, see what is wrong with `without` and `plain`
+the unit: nothing to compare, see what is wrong with `plain` and `own-iommu`
+PENDING EXIT good=False

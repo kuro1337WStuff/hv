@@ -1,0 +1,52 @@
+PREFLIGHT good
+20:54:41 start 0 
+20:55:04 bare tables 0
+20:55:04 bare processors 0
+20:55:07 stop 0 
+SESSION bare: logon, settings back True
+20:55:17 start 0 
+20:56:54 stop 0 
+SESSION no-ivrs: nothing, settings back True
+20:57:01 start 0 
+20:57:25 no-ivrs-xapic tables 0
+20:57:25 no-ivrs-xapic processors 0
+20:57:27 stop 0 
+SESSION no-ivrs-xapic: logon, settings back True
+20:57:34 start 0 
+20:58:05 plain tables 0
+20:58:05 plain processors 0
+20:58:07 stop 0 
+SESSION plain: logon, settings back True
+20:58:15 start 0 
+20:59:54 stop 0 
+SESSION own-iommu: nothing, settings back True
+21:00:03 start 0 
+21:00:36 own-xapic tables 0
+21:00:37 own-xapic processors 0
+21:00:39 stop 0 
+SESSION own-xapic: logon, settings back True
+21:00:47 start 0 
+21:02:28 stop 0 
+SESSION ivrs-left: nothing, settings back True
+bare           logon        apic=00000000FEE00C00 exit=00000000FEE00D00 stops=[] joined=0 ivrs=384 cpus=4
+               bugcheck=0 0 0 0 0 x2mode=1 same file=True
+               []
+no-ivrs        nothing      apic=00000000FEE00C00 exit=00000000FEE00D00 stops=[] joined=0 ivrs=None cpus=None
+               bugcheck=5C 8200 FFFFFFFFC00000BB A FFFFF8044CA1FC28 x2mode=1 same file=True
+               ['KeBugCheckEx behind KeBugCheck2', 'HalpInitSystemHelper behind KeBugCheckEx', 'HalpInitSystemPhase0 behind HalpInitSystemHelper', 'HalInitSystem behind HalpInitSystemPhase0', 'InitBootProcessor behind HalInitSystem', 'KiInitializeKernel behind InitBootProcessor', 'KiSystemStartup behind KiInitializeKernel']
+no-ivrs-xapic  logon        apic=00000000FEE00C00 exit=00000000FEE00900 stops=[] joined=0 ivrs=0 cpus=4
+               bugcheck=0 0 0 0 0 x2mode=0 same file=True
+               []
+plain          logon        apic=00000000FEE00D00 exit=None stops=[] joined=3 ivrs=384 cpus=4
+               bugcheck=0 0 0 0 0 x2mode=1 same file=True
+               []
+own-iommu      nothing      apic=00000000FEE00D00 exit=None stops=[] joined=0 ivrs=None cpus=None
+               bugcheck=5C 8200 FFFFFFFFC00000BB A FFFFF8036181FC28 x2mode=1 same file=True
+               ['KeBugCheckEx behind KeBugCheck2', 'HalpInitSystemHelper behind KeBugCheckEx', 'HalpInitSystemPhase0 behind HalpInitSystemHelper', 'HalInitSystem behind HalpInitSystemPhase0', 'InitBootProcessor behind HalInitSystem', 'KiInitializeKernel behind InitBootProcessor', 'KiSystemStartup behind KiInitializeKernel']
+own-xapic      logon        apic=00000000FEE00900 exit=None stops=[] joined=3 ivrs=0 cpus=4
+               bugcheck=0 0 0 0 0 x2mode=0 same file=True
+               []
+ivrs-left      nothing      apic=00000000FEE00D00 exit=None stops=[] joined=21 ivrs=None cpus=None
+               bugcheck=A FFFFF79080298FF0 F 1 FFFFF8044D4E3815 x2mode=1 same file=True
+               []
+X2APIC EXIT good=True
