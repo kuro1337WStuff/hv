@@ -204,6 +204,9 @@ int main(void)
     table(Later, "IVRS", 0x40);
     CHECK(is(ivrs_back(&memory, &system_table), "IVRS IS BACK"));                  /* and this is a new one */
     table(Later, "HPET", 56);
+    gone = BASE + Later;                                                           /* it could be one, and nobody can tell */
+    CHECK(is(ivrs_back(&memory, &system_table), "ACPI TABLE NOT READ"));
+    gone = 0;
     ++ram[Xsdt + 40];
     CHECK(is(ivrs_back(&memory, &system_table), "NO XSDT"));
     configuration[1].VendorTable = (void *)(BASE + Free);
@@ -236,6 +239,15 @@ int main(void)
     CHECK(!ivrs_ask(&memory, BASE + Rsdp, &lists) && !ivrs_out(&memory, &services, &system_table));
     CHECK(!bench(1)); gone = BASE + Ivrs;
     CHECK(is(ivrs_ask(&memory, BASE + Rsdp, &lists), "ACPI TABLE NOT WRITABLE"));
+
+    /* A second IVRS in memory of a type that holds no tables, free memory here. By the page tables, which are all that is
+     * asked when boot services end, it can be read: passed over in front of the start, it would stop the machine then. */
+    CHECK(!bench(1));
+    table(Free + 0x2000, "IVRS", 0x40);
+    put(ram + Xsdt + 36 + 2 * 8, BASE + Free + 0x2000, 8);
+    seal(ram + Xsdt, 36 + 3 * 8, 9);
+    CHECK(is(ivrs_ask(&memory, BASE + Rsdp, &lists), "ACPI TABLE NOT READ"));
+    CHECK(is(ivrs_out(&memory, &services, &system_table), "ACPI TABLE NOT READ") && !taken && !published);
 
     if (failures) { printf("ip_ivrs_test: %d FAILED\n", failures); return 1; }
     printf("ip_ivrs_test: ok\n");
