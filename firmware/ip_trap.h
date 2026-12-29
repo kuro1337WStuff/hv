@@ -57,8 +57,10 @@ enum {
     IpTrapSites = IpTrapPages * IpTrapEach,
     IpTrapCode = 2,         /**< pages that run in A at the same time: an instruction lies in two at most */
     IpTrapTables = 1 + 3 * IpTrapCode, /**< pages of tables for the A of one processor */
-    IpTrapHotMost = 50000,  /**< visits and hits of one processor in a second, in all its pages together. The one that
-                             *   it has in A at the last of them is paused */
+    IpTrapHotMost = 50000,  /**< visits and hits of one processor without a rest, in all its pages together. The one
+                             *   that it has in A at the last of them is paused: ip_trap_many() */
+    IpTrapRest = 100,       /**< more than 1/100 s from one of them to the next is time without traps, */
+    IpTrapRested = 4,       /**< and 1/4 of the time since the count began has to be that, for it to begin anew */
     IpTrapFirst = 0x40,     /**< the number of site 0 for whoever asks. Those of ip_debug_arm() are below */
     IpTrapOpen = 8,         /**< threads of a site that are in a handler and have not run its instruction yet */
     IpTrapLongest = 15      /**< bytes of an instruction at most: a longer one is a #GP (p. 720) */
@@ -126,6 +128,8 @@ typedef struct {
     uint8_t came;                /**< 1: the last ip_trap_go() was a new visit */
     uint32_t events;             /**< since `window`, a value of the TSC: ip_trap_many() */
     uint64_t window;
+    uint64_t last;               /**< the TSC at the last of them, */
+    uint64_t rest;               /**< and ticks since `window` that were time without traps */
     uint8_t place[IpTrapEach];   /**< 1 + the number of the site behind IpDebugPlain in the list; 0: none */
     long visited[IpTrapPages];   /**< the IpTrapPage.id that `visits` belongs to */
     uint64_t visits[IpTrapPages];
@@ -343,12 +347,20 @@ static inline int ip_trap_go(const IpTraps *t, IpTrapCpu *c, uint64_t frame, uin
     return 1;
 }
 /** A visit or a hit. Whoever is watched can cause as many as it likes, and each costs an exit or two.
+ * How long one takes depends on the machine, and what is spent outside of the handler cannot be seen here. So a count
+ * for each second is no bound where they are slow: in trial 597 (VMware nested SVM) one took about 0.7 ms, and a loop
+ * over a site did not end in 300 s. The count goes on for as long as the processor does little else, and begins anew,
+ * after a second at the earliest, once it had enough time without traps.
  * @param hz ticks of the TSC in a second.
- * @return 1: IpTrapHotMost of them in one second: the pages in `code` have to be paused. */
+ * @return 1: IpTrapHotMost of them without such a rest: the pages in `code` have to be paused. */
 static inline int ip_trap_many(IpTrapCpu *c, uint64_t now, uint64_t hz)
 {
-    if (now - c->window >= hz) {
+    const uint64_t since = now - c->last, ran = now - c->window;
+    c->last = now;
+    if (since > hz / IpTrapRest) c->rest += since;
+    if (ran >= hz && c->rest >= ran / IpTrapRested) {
         c->window = now;
+        c->rest = 0;
         c->events = 0;
     }
     return ++c->events >= IpTrapHotMost;

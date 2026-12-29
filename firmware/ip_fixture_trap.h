@@ -195,7 +195,7 @@ static inline PtSite pt_site(unsigned n)
 typedef enum {
     PtGoRing = 1, PtGoLoop, PtGoCall, PtGoEdge, PtGoTimer, PtGoBetween, PtGoOther, PtGoFault, PtGoOrder, PtGoOlder, PtGoSyscall
 } PtGo;
-/** How often each processor does it. All parts together make fewer visits and hits than pause a page in one second
+/** How often each processor does it. All parts together make fewer visits and hits than pause a page
  * (IpTrapHotMost), so no verdict depends on how fast the machine is. */
 enum {
     PtRounds = 100,  /**< through the ring */

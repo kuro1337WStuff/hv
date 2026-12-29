@@ -286,7 +286,20 @@ static int check_many(void)
     anew();
     for (unsigned n = 1; n < IpTrapHotMost; ++n) CHECK(!ip_trap_many(&cpu, 10 + n, Hz));
     CHECK(ip_trap_many(&cpu, Hz - 1, Hz));
-    CHECK(!ip_trap_many(&cpu, Hz, Hz) && cpu.events == 1); /* the next second */
+    CHECK(!ip_trap_many(&cpu, Hz, Hz) && cpu.events == 1); /* the next second, and it had a rest */
+    /* A slow machine: 2000 in a second, and nothing else runs. No second has many, and the page is paused all the same. */
+    uint64_t now = 5 * Hz;
+    anew();
+    for (unsigned n = 1; n < IpTrapHotMost; ++n) CHECK(!ip_trap_many(&cpu, now += Hz / 2000, Hz));
+    CHECK(ip_trap_many(&cpu, now += Hz / 2000, Hz));
+    /* The same with a rest of 20 ms behind each 40 ms: a third of the time. It goes on for ever. */
+    anew();
+    for (unsigned n = 1; n < 4 * IpTrapHotMost; ++n) CHECK(!ip_trap_many(&cpu, now += n % 80 ? Hz / 2000 : Hz / 50, Hz));
+    /* 20 ms behind each 180 ms are too little. */
+    unsigned most = 0;
+    anew();
+    while (most < 2 * IpTrapHotMost && !ip_trap_many(&cpu, now += ++most % 360 ? Hz / 2000 : Hz / 50, Hz)) {}
+    CHECK(most == IpTrapHotMost);
     return 0;
 }
 
