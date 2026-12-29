@@ -5,7 +5,8 @@
  * pp. 40-41, IoCfgGpFault p. 203; the permission map and EXITINFO1 APM pp. 1000-1001, the
  * nested page fault p. 1038; the bridge XIO2001 data sheet SCPS212J pp. 46, 55 and 65; the SMI
  * for an I/O access PPR p. 208.
- * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_pci_hide_test.c */
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_pci_hide_test.c, and with /DHV_INPLACE=1 /DHV_IP_IOMMU=1 the function
+ * of the hypervisor's own IOMMU too. */
 #define HV_NPT_HOST_TYPES /* ip_msr.h's chain uses the firmware's integer names */
 #include <stdio.h>
 #include <stdlib.h>
@@ -369,6 +370,56 @@ static void check_ports(void)
     CHECK(ip_pci_port(&h,(uint64_t)0xcfc<<16|0x200,&value,&fault) && !accesses);
 }
 
+#if HV_IP_IOMMU
+/* ---- the function of the hypervisor's own IOMMU ---- */
+/** Which places does a guest not find, by memory and by port? Bit n of the answer is the n-th of these. */
+static uint32_t missing(const uint32_t *place, unsigned count)
+{
+    uint32_t gone=0;
+    for (unsigned n=0;n<count;++n) {
+        const uint64_t page=ip_pci_page(&h,place[n]);
+        const int memory=ip_pci_by_memory(&h,page);
+        CHECK(memory==ip_pci_by_memory(&h,page+0xfff));
+        CHECK(!go(0,0xcf8,4,0x80000000u|place[n]<<8|0x40) && !go(1,0xcfc,4,RAX));
+        CHECK((rax==0xffffffff)==memory);
+        gone|=(uint32_t)memory<<n;
+    }
+    return gone;
+}
+static void check_unit(void)
+{
+    static const uint32_t place[]={PLACE(0,0,2),PLACE(0,0,0),PLACE(0,0,3),PLACE(0,0,1),PLACE(1,0,2),PLACE(0,1,2),PLACE(2,0,0),PLACE(1,0,0)};
+    static uint8_t map[IpIopmBytes];
+    line_=__LINE__; functions=0; memset(&h,0,sizeof h);     /* one function of several */
+    add(PLACE(0,0,0),0x14d81022,0x060000,0x80); add(PLACE(0,0,2),0x14d91022,0x080600,0x80); add(PLACE(0,0,3),0x1,0x088000,0);
+    CHECK(!ip_pci_hide_unit(read,machine,PLACE(0,0,2),&h) && !h.devices);
+    h.memory=BASE;
+    CHECK(missing(place,8)==1);
+    for (uint32_t at=0;at<0x10000;++at) if (ip_pci_hidden(&h,at)!=(at==PLACE(0,0,2))) CHECK(0);
+    ip_iopm_build(map,0x3f8,8); ip_pci_iopm(map,&h);        /* with no device hidden CF8h and CFCh exit all the same */
+    for (uint32_t p=0;p<IpIopmBytes*8;++p) CHECK((map[p>>3]>>(p&7)&1)==((p>=0x3f8 && p<0x400) || p==0xcf8 || (p>=0xcfc && p<0xd00)));
+    CHECK(!ip_pci_port_mine(&h,info(1,0x3f8,1)) && !ip_pci_port_mine(&h,info(1,0,1)));
+
+    line_=__LINE__; slot(); hide(); h.memory=BASE;          /* beside the serial card and its bridge, 2:0 and 1:0 */
+    CHECK(!ip_pci_hide_unit(read,machine,PLACE(0,0,2),&h) && h.devices==2 && missing(place,8)==(1|1<<4|1<<6|1<<7));
+
+    line_=__LINE__; board(); memset(&h,0,sizeof h);         /* the only function, as the bench has it */
+    add(PLACE(0,2,0),0x15771022,0x080600,0); add(PLACE(0,2,1),0x1,0x088000,0);
+    CHECK(!ip_pci_hide_unit(read,machine,PLACE(0,2,0),&h) && ip_pci_hidden(&h,PLACE(0,2,0)) && !ip_pci_hidden(&h,PLACE(0,2,1)));
+    machine[1].word[3]=0x00800000; memset(&h,0,sizeof h);   /* the first of two */
+    CHECK(is(ip_pci_hide_unit(read,machine,PLACE(0,2,0),&h),"IOMMU FUNCTION 0") && !h.unit);
+    CHECK(!ip_pci_hide_unit(read,machine,PLACE(0,2,1),&h) && h.unit==(0x10000u|PLACE(0,2,1)));
+
+    line_=__LINE__; slot(); hide(); memset(table,0,sizeof table); /* one range has to hold its bus too */
+    h.unit=0x10000u|PLACE(5,0,2);
+    entry(0,BASE,0,0,4); CHECK(mcfg(60,"PCI MCFG BUS"));
+    entry(0,BASE,0,0,5); CHECK(mcfg(60,0));
+    memset(&h,0,sizeof h); h.unit=0x10000u|PLACE(1,0,2);
+    entry(0,BASE,0,2,9); CHECK(mcfg(60,"PCI MCFG BUS"));
+    entry(0,BASE,0,1,1); CHECK(mcfg(60,0) && h.memory==BASE);
+}
+#endif
+
 /* ---- SMI instead of the access ---- */
 #define READS (UINT64_C(1)<<63)
 #define WRITES (UINT64_C(1)<<62)
@@ -403,6 +454,9 @@ int main(void)
     check_mcfg();
     check_memory();
     check_ports();
+#if HV_IP_IOMMU
+    check_unit();
+#endif
     puts("ip_pci_hide: passed");
     return 0;
 }

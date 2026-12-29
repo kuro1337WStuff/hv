@@ -14,6 +14,7 @@
 #define HV_IP_IOMMU 1
 #include "../../firmware/ip_call.h"
 #include "../../firmware/ip_tables.h"
+__declspec(dllimport) void *__stdcall VirtualAlloc(void *at, size_t bytes, unsigned long type, unsigned long protect);
 
 static int failures;
 #define CHECK(x) do { if (!(x)) { printf("FAIL: line %d: %s\n", __LINE__, #x); ++failures; } } while (0)
@@ -22,6 +23,7 @@ static int failures;
 static __declspec(align(4096)) uint8_t own_page[0x1000], spare_page[0x1000], shut_page[0x1000], unit_page[0x1000];
 static int unit_open, own_wrong;       /* devices reach own_page; it was written by somebody else */
 static uint32_t faults_now, faults_coming, coming_after; /* the log gets the second behind so many questions */
+static uint32_t others_now, others_after; /* records of another kind, found by the question behind so many */
 static char text_said[8192], stopped[64];
 static jmp_buf out;
 uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
@@ -47,6 +49,7 @@ uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
         else { faults_now += faults_coming; faults_coming = 0; }
         return faults_now;
     case IpAskUnit: return (uint64_t)unit_page;
+    case IpAskUnitOthers: return others_after ? --others_after, 0 : others_now;
     default: CHECK(!"no other question"); return 0;
     }
 }
@@ -167,9 +170,52 @@ static void anew(UINTN count)
     memset(unit_page, 0xff, sizeof unit_page);
     unit_open = own_wrong = store_arrives = 0;
     faults_now = 3; /* some from before: only new ones count */
-    faults_coming = coming_after = 0;
+    faults_coming = coming_after = others_now = others_after = 0;
     list_says = EFI_SUCCESS;
 }
+/* ---- the ACPI tables, below 4 GiB, for the RSDT has entries of 32 bits ---- */
+static uint8_t *low; /* RSDP, XSDT at 1000h, RSDT at 2000h, tables from 3000h on */
+static void put(uint8_t *to, uint64_t value, unsigned bytes) { for (unsigned i = 0; i < bytes; ++i) to[i] = (uint8_t)(value >> 8 * i); }
+static void list(uint32_t at, const char *name, uint32_t entry, const char *names)
+{
+    const uint32_t count = (uint32_t)strlen(names) / 4, bytes = 36 + count * entry;
+    uint8_t sum = 0;
+    memset(low + at, 0, 0x1000);
+    memcpy(low + at, name, 4);
+    put(low + at + 4, bytes, 4);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint8_t *table = low + 3 * (uint64_t)at + 0x100 * i;
+        memcpy(table, names + 4 * i, 4);
+        put(low + at + 36 + i * entry, names[4 * i] == '-' ? 0 : (uint64_t)table, entry);
+    }
+    for (uint32_t i = 0; i < bytes; ++i) sum = (uint8_t)(sum + low[at + i]);
+    low[at + 9] = (uint8_t)(0 - sum);
+}
+/** @param older NULL: there is no RSDT. @param spoilt the byte here is another one. @return the name of the stop. */
+static const char *unlisted(const char *names, const char *older, uint32_t spoilt)
+{
+    text_said[0] = stopped[0] = 0;
+    list(0x1000, "XSDT", 8, names);
+    list(0x2000, "RSDT", 4, older ? older : "");
+    put(low + 16, older ? (uint64_t)low + 0x2000 : 0, 4);
+    put(low + 24, (uint64_t)low + 0x1000, 8);
+    if (spoilt) ++low[spoilt];
+    if (!setjmp(out)) unit_unlisted((uint64_t)low);
+    return stopped;
+}
+static void acpi(void)
+{
+    low = VirtualAlloc((void *)UINT64_C(0x7d000000), 0x10000, 0x3000, 4); /* reserve, commit; read and write */
+    CHECK(low);
+    if (!low) return;
+    CHECK(!*unlisted("FACPAPICOEM0", "FACPAPIC", 0) && strstr(text_said, "TABLES=0000000000000003:OLDER=0000000000000002\r\n"));
+    CHECK(!*unlisted("FACPAPIC", 0, 0) && strstr(text_said, "TABLES=0000000000000002:OLDER=0000000000000000\r\n"));
+    CHECK(!strcmp(unlisted("FACPIVRSAPIC", "FACPAPIC", 0), "FIXTURE IVRS") && !strcmp(unlisted("IVRS", 0, 0), "FIXTURE IVRS"));
+    CHECK(!strcmp(unlisted("FACPAPIC", "FACPAPICIVRS", 0), "FIXTURE IVRS"));
+    CHECK(!strcmp(unlisted("FACP----", "FACP", 0), "FIXTURE ACPI LIST")); /* what a list has that was made too short */
+    CHECK(!strcmp(unlisted("FACP", "FACP", 0x1009), "FIXTURE ACPI LIST") && !strcmp(unlisted("FACP", "FACP", 0x2009), "FIXTURE ACPI LIST"));
+}
+
 /** @return the name of the stop, "" for none. */
 static const char *run(void)
 {
@@ -190,7 +236,8 @@ int main(void)
     firmware.SetWatchdogTimer = watchdog;
 
     anew(2); ENDS("");
-    CHECK(strstr(text_said, "IP:FIXTURE:IOMMU:DISKS=0000000000000002:HELD=0000000000000002\r\n") && stores == 1 && timers == 2 && !lists);
+    CHECK(strstr(text_said, "IP:FIXTURE:IOMMU:DISKS=0000000000000002:HELD=0000000000000002:OTHERS=0000000000000000\r\n") &&
+          stores == 1 && timers == 2 && !lists);
     for (uint32_t i = 0; i < 0x1000; i += 8) /* check_block_again() finds what check_block() has left */
         if (ip_le64(spare_page + i) != pattern((uint64_t)spare_page + i)) { CHECK(!"the pattern is back"); break; }
 
@@ -212,6 +259,11 @@ int main(void)
     anew(1); drive[0].shut_open = 1; ENDS("FIXTURE IOMMU SHUT");
     anew(1); coming_after = 50; ENDS("");
     anew(1); coming_after = 1000000; ENDS("FIXTURE IOMMU NO FAULT"); /* the wait has an end */
+
+    /* The log has something else: also where it is the last of a full log, which takes 16 questions to read. */
+    anew(1); others_now = 1; ENDS("FIXTURE IOMMU OTHERS");
+    CHECK(strstr(text_said, ":OTHERS=0000000000000001\r\n"));
+    anew(1); others_now = 1; others_after = 15; ENDS("FIXTURE IOMMU OTHERS");
 
     anew(1); drive[0].way = Nothing; ENDS("FIXTURE IOMMU SPARE");
     anew(1); drive[0].way = Refuses; ENDS("FIXTURE IOMMU SPARE");
@@ -240,6 +292,7 @@ int main(void)
     anew(1); unit_page[0x18] = 0; ENDS("FIXTURE IOMMU REGISTERS");
     anew(1); store_arrives = 1; ENDS("FIXTURE IOMMU REGISTERS");
 
+    acpi();
     if (failures) { printf("ip_fixture_iommu_test: %d FAILED\n", failures); return 1; }
     printf("ip_fixture_iommu_test: ok\n");
     return 0;

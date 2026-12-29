@@ -73,7 +73,7 @@ typedef enum {
     IpAskGdtBase, IpAskGdtLimit, IpAskIdtBase, IpAskIdtLimit,
     IpAskEs, IpAskCs, IpAskSs, IpAskDs,
     IpAskMapTables, /**< table pages of the nested map in use: more after a split */
-    IpAskHidden,    /**< the hidden PCI device: 10000h | bus << 8 | device << 3; 0 for none */
+    IpAskHidden,    /**< the hidden PCI device: 10000h | bus << 8 | device << 3, and | function if only that one is; 0 for none */
     IpAskBack,      /**< and the next ones, by IpBack: HV_IP_DELIVERY only, else 0 */
 #if HV_IP_SCREEN
     IpAskLogPort = IpAskBack + IpBackCount, /**< the first port that is hidden for the log, 0 for none */
@@ -84,6 +84,7 @@ typedef enum {
     IpAskShut,       /**< a page of ordinary memory that no device reaches, */
     IpAskShutFaults, /**< and how often one has tried so far: the unit's log is read for the answer */
     IpAskUnit,       /**< where the unit's registers are */
+    IpAskUnitOthers, /**< records of the unit's log that are no fault of IpAskShut; the log is read for this too */
     IpAskCount
 #else
     IpAskCount = IpAskBack + IpBackCount

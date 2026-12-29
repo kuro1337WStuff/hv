@@ -1,0 +1,60 @@
+
+01 sha256 line.raw a04429dff6b5643b witness.txt 4c7f5f6700307e4f
+  good frames 129, damaged 0; answers 127; rows 508, unlike hvorder.txt 0; stops 0; witness ended True
+  the witness began 56.7 s after the start; gap lines 1, beats with 60 ms or more 1
+  GAP 91.3 ms on processor 3, told 57.8 s after the start; 29 interrupts, idle=0.0 kernel=78.1 user=0.0 dpc=0.0 interrupt=0.0
+    answers from 55.4 to 58.3 s enclose it: exits [2218, 0, 0, 0], longest outside in ms [0.693, 0.0, 0.0, 0.0]
+    this processor: 0 exits, longest 0.0 ms
+  39 to 46.5 s after the start, where 566 had its 306 ms: longest outside (0.862, '60', 0); the witness did not run yet: True
+
+02 sha256 line.raw cf85c710d4d5949a witness.txt 9b9e5daca01754a0
+  good frames 129, damaged 0; answers 127; rows 508, unlike hvorder.txt 0; stops 0; witness ended True
+  the witness began 55.7 s after the start; gap lines 1, beats with 60 ms or more 1
+  GAP 93.9 ms on processor 3, told 57.7 s after the start; 34 interrupts, idle=0.0 kernel=93.8 user=0.0 dpc=0.0 interrupt=0.0
+    answers from 54.3 to 58.5 s enclose it: exits [2928, 0, 0, 0], longest outside in ms [0.532, 0.0, 0.0, 0.0]
+    this processor: 0 exits, longest 0.0 ms
+  39 to 46.5 s after the start, where 566 had its 306 ms: longest outside (0.611, '60', 0); the witness did not run yet: True
+
+03 sha256 line.raw b4fa54892e9d1c87 witness.txt d981ac05803bbf50
+  good frames 130, damaged 0; answers 128; rows 512, unlike hvorder.txt 0; stops 0; witness ended True
+  the witness began 55.7 s after the start; gap lines 1, beats with 60 ms or more 1
+  GAP 95.4 ms on processor 2, told 57.7 s after the start; 30 interrupts, idle=0.0 kernel=93.8 user=0.0 dpc=0.0 interrupt=0.0
+    answers from 54.4 to 58.6 s enclose it: exits [2760, 0, 0, 0], longest outside in ms [0.55, 0.0, 0.0, 0.0]
+    this processor: 0 exits, longest 0.0 ms
+  39 to 46.5 s after the start, where 566 had its 306 ms: longest outside (0.673, '60', 0); the witness did not run yet: True
+
+04 sha256 line.raw 6109e8b30a9dc495 witness.txt df2ad0405ea7e39f
+  good frames 130, damaged 0; answers 128; rows 512, unlike hvorder.txt 0; stops 0; witness ended True
+  the witness began 55.8 s after the start; gap lines 1, beats with 60 ms or more 1
+  GAP 85.9 ms on processor 3, told 57.8 s after the start; 30 interrupts, idle=0.0 kernel=78.1 user=0.0 dpc=0.0 interrupt=0.0
+    answers from 54.5 to 58.7 s enclose it: exits [2876, 0, 0, 0], longest outside in ms [0.317, 0.0, 0.0, 0.0]
+    this processor: 0 exits, longest 0.0 ms
+  39 to 46.5 s after the start, where 566 had its 306 ms: longest outside (0.87, '64', 0); the witness did not run yet: True
+
+05 sha256 line.raw c287ad1a8057c95d witness.txt 432598898ff37e98
+  good frames 130, damaged 0; answers 128; rows 512, unlike hvorder.txt 0; stops 0; witness ended True
+  the witness began 55.7 s after the start; gap lines 1, beats with 60 ms or more 1
+  GAP 85.5 ms on processor 1, told 56.7 s after the start; 29 interrupts, idle=0.0 kernel=78.1 user=0.0 dpc=0.0 interrupt=0.0
+    answers from 54.3 to 57.2 s enclose it: exits [2214, 0, 0, 0], longest outside in ms [0.475, 0.0, 0.0, 0.0]
+    this processor: 0 exits, longest 0.0 ms
+  39 to 46.5 s after the start, where 566 had its 306 ms: longest outside (0.898, '64', 0); the witness did not run yet: True
+
+06 sha256 line.raw 8ca77707823f38d1 witness.txt b71c460299d025c6
+  good frames 130, damaged 0; answers 128; rows 512, unlike hvorder.txt 0; stops 0; witness ended True
+  the witness began 56.1 s after the start; gap lines 1, beats with 60 ms or more 1
+  GAP 72.8 ms on processor 0, told 57.1 s after the start; 15 interrupts, idle=0.0 kernel=62.5 user=0.0 dpc=0.0 interrupt=0.0
+    answers from 54.8 to 57.7 s enclose it: exits [1746, 0, 0, 0], longest outside in ms [0.637, 0.0, 0.0, 0.0]
+    this processor: 1746 exits, longest 0.637 ms
+  39 to 46.5 s after the start, where 566 had its 306 ms: longest outside (0.678, '60', 0); the witness did not run yet: True
+
+Boots of 566, 572 and 590 whose witness ran without a hole at that time, and how many of them had a gap of 60 ms or more in it
+  41 to 43 s, all four       above the hypervisor  watched 16, gap 1
+  41 to 43 s, all four       without it            watched  8, gap 0
+  55 to 60 s, one processor  above the hypervisor  watched 20, gap 20
+  55 to 60 s, one processor  without it            watched  3, gap 0
+
+Longest gap of 40 ms or more on one processor, 30 to 42 s behind the first answer of Windows (566 and 572)
+  without it            boots 8, with one 8: 45.3 to 52.2 ms, 33.6 to 39.3 s behind that answer
+    566/01-none (48.3, 34.7), 566/06-none (45.8, 38.8), 566/14-none (45.5, 38.2), 566/18-none (47.2, 38.5), 566/22-none (45.3, 37.7), 566/30-none (52.2, 39.3), 572/01-none (47.9, 33.6), 572/02-slow (51.4, 39.1)
+  above the hypervisor  boots 14, with one 14: 69.8 to 95.7 ms, 33.4 to 36.9 s behind that answer
+    566/02-plain (75.5, 34.0), 566/04-serial-session (87.6, 35.8), 566/08-serial-session (88.9, 33.7), 566/09-serial-quiet (81.2, 33.4), 566/10-plain (84.6, 36.2), 566/11-serial-quiet (70.6, 36.0), 566/15-plain (73.0, 36.2), 566/16-serial-quiet (70.7, 34.2), 566/17-plain (71.2, 36.9), 566/20-serial-session (95.7, 36.9), 566/24-serial-quiet (81.7, 35.3), 566/27-serial-session (88.3, 33.5), 566/28-serial-quiet (69.8, 34.4), 572/03-plain (73.6, 34.2)

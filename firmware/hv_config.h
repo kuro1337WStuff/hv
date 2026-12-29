@@ -911,17 +911,26 @@
 #error hv_config.h: HV_IP_PACKETS has a driver for HV_IP_PORT_ID = 0x10d38086 only, the Intel 82574L
 #endif
 /** The in-place hypervisor that takes the machine's IOMMU for itself, so that no device reaches its memory
- * (ip_iommu_start.h), beneath a fixture that has a disk controller try it (ip_fixture_iommu.h). For the bench: the
- * unit's registers are closed to the guest, but its function and the table IVRS are still there to be found, so this
- * is no image for a system. 1: as it is. The negatives, both of which have to end in FIXTURE IOMMU MARK:
+ * (ip_iommu_start.h). The guest does not find the unit: its registers and its PCI function are closed (ip_iommu_take.h),
+ * and the table IVRS is taken out (ip_ivrs.h).
+ *   1  iommu      beneath a fixture that looks for the unit and has a disk controller try to reach the hypervisor
+ *                 (ip_fixture_iommu.h)
+ *   4  own-iommu  the same for the system on the disk. It refuses if the firmware has set x2APIC mode (ask_modes() of
+ *                 ip_ask.h)
+ * The negatives of 1 have to end in FIXTURE IOMMU MARK:
  *   2  unit-off   the unit is not switched on
  *   3  hole-open  behind the start, which checks the tables a second time, one page of the hypervisor leads to
- *                 itself */
+ *                 itself
+ * and that of 4 has to show the system an IOMMU:
+ *   5  ivrs-left  the table IVRS stays */
 #ifndef HV_IP_IOMMU
 #define HV_IP_IOMMU 0
 #endif
-#if HV_IP_IOMMU < 0 || HV_IP_IOMMU > 3
-#error hv_config.h: HV_IP_IOMMU is 0 to 3
+#if HV_IP_IOMMU < 0 || HV_IP_IOMMU > 5
+#error hv_config.h: HV_IP_IOMMU is 0 to 5
+#endif
+#if HV_IP_IOMMU > 3 && HV_WIRE
+#error hv_config.h: HV_IP_IOMMU for the system on the disk is built with HV_WIRE = 0, that system sends no orders
 #endif
 #if HV_IP_IOMMU && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                     HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
@@ -1068,7 +1077,8 @@ enum {
  * 81h the in-place hypervisor that takes orders as packets over a chip that is not closed, 82h the one whose
  * guest is the cable, 83h to 85h and 9Dh the negatives (HV_IP_PACKETS 1 to 6); 87h the one for real use, with its port
  * closed, 88h the same beneath its fixture (HV_IP_PACKETS 1 with HV_IP_LINK 1 and 2);
- * 8Dh the one with an IOMMU of its own, 8Eh and 8Fh its negatives (HV_IP_IOMMU 1 to 3). */
+ * 8Dh the one with an IOMMU of its own beneath its fixture, 8Eh and 8Fh the negatives (HV_IP_IOMMU 1 to 3), 97h the one
+ * for the system on the disk, 98h its negative (HV_IP_IOMMU 4 and 5). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -1168,6 +1178,8 @@ enum {
 #define HV_CFG_FIXTURE 0xbf
 #elif HV_IP_NET
 #define HV_CFG_FIXTURE (0xbf + HV_IP_NET)
+#elif HV_IP_IOMMU > 3
+#define HV_CFG_FIXTURE (0x93 + HV_IP_IOMMU)
 #elif HV_IP_IOMMU
 #define HV_CFG_FIXTURE (0x8c + HV_IP_IOMMU)
 #elif HV_IP_COST

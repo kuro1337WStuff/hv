@@ -13,8 +13,9 @@
  * HV_IP_TRACK that of ip_fixture_track.h, with HV_IP_TRAP that of ip_fixture_trap.h and with HV_IP_COPY that
  * of ip_fixture_copy.h, which also run on a single processor.
  *
- * With HV_IP_IOMMU the machine's disks try to write to the hypervisor's memory while the firmware's
- * drivers are still there (ip_fixture_iommu.h), and everything behind that is the same.
+ * With HV_IP_IOMMU it finds neither the table IVRS nor the function of the IOMMU, and the machine's
+ * disks try to write to the hypervisor's memory while the firmware's drivers are still there
+ * (ip_fixture_iommu.h). Everything behind that is the same.
  *
  * With HV_IP_X2APIC each processor switches its APIC to x2APIC mode first, and everything
  * behind that is the same.
@@ -36,7 +37,7 @@
 #include "ip_fixture_smp.h"
 #include "ip_start_page.h"
 #include "ip_tables.h"
-#if HV_IP_HIDE_CLASS
+#if HV_IP_HIDE_CLASS || HV_IP_IOMMU
 #include "ip_pci_hide.h" /* ip_pci_mcfg */
 #endif
 #if HV_IP_DELIVERY
@@ -470,7 +471,9 @@ static void check_instructions(void)
     field("IP:FIXTURE:INSTRUCTIONS:UNLOCKED=", (uint64_t)unlocked); ip_say("\r\n");
 }
 
-#if HV_IP_HIDE_CLASS
+#if HV_IP_HIDE_CLASS || HV_IP_IOMMU
+/** What is hidden of a device: all of it, or the one function that is the IOMMU. */
+enum { PciFunctions = HV_IP_IOMMU ? 1 : 8 };
 /** #GP of ip_msr_access.asm, whose routines nothing here calls: ip_pci_hide.h names them. */
 __declspec(noreturn) void ip_msr_gp_other(void) { stop("FIXTURE TRAP"); }
 
@@ -485,7 +488,7 @@ static void pci_wrong(const char *name, uint32_t place, unsigned offset, uint32_
     field("IP:FIXTURE:PCI:AT=", place); field(":OFFSET=", offset); field(":GOT=", got); ip_say("\r\n");
     stop(name);
 }
-/** The hidden device reads as ones by memory and by port, with every width, in each of its eight
+/** The hidden device reads as ones by memory and by port, with every width, in each of its hidden
  * functions, and loses what is written; every other place of its bus and of bus 0 answers the
  * same in both ways. */
 static void check_pci(void)
@@ -493,7 +496,7 @@ static void check_pci(void)
     static const uint16_t at[] = {0x00, 0x04, 0x08, 0x10, 0x3c, 0xfc};
     const uint32_t device = pci.device[0];
     unsigned answers = 0;
-    for (uint32_t place = device; place < device + 8; ++place) {
+    for (uint32_t place = device; place < device + PciFunctions; ++place) {
         const uint64_t page = ip_pci_page(&pci, place);
         for (unsigned i = 0; i < sizeof at / sizeof at[0]; ++i) {
             const uint64_t a = page + at[i];
@@ -526,7 +529,7 @@ static void check_pci(void)
         if (bus && !first) break;
         for (uint32_t place = first; place < first + 0x100; ++place) {
             const uint32_t id = ip_mmcfg_read(ip_pci_page(&pci, place));
-            if ((place & 0xfff8) == device) continue;
+            if ((place & (0x10000 - PciFunctions)) == device) continue;
             if (pci_port(place, 0) != id) pci_wrong("FIXTURE PCI NEIGHBOUR", place, 0, id);
             answers += id != 0xffffffffu;
         }
@@ -654,7 +657,7 @@ static void other_main(void)
     apic_x2_on();
     check_block_again();
     check_instructions();
-#if HV_IP_HIDE_CLASS
+#if HV_IP_HIDE_CLASS || HV_IP_IOMMU
     check_pci();
 #endif
 #if HV_IP_LINK
@@ -853,7 +856,7 @@ static void alone(void)
     check_registers("ALONE", 1);
     check_block_again();
     check_instructions();
-#if HV_IP_HIDE_CLASS
+#if HV_IP_HIDE_CLASS || HV_IP_IOMMU
     check_pci();
 #endif
 #if HV_IP_LINK
@@ -926,8 +929,11 @@ static void find_machine(EFI_SYSTEM_TABLE *st)
     if (!why) why = ip_acpi_processors(madt, len, ids, sizeof ids / sizeof ids[0], &census);
     if (why) stop(why);
     cpus = census.count;
-#if HV_IP_HIDE_CLASS
+#if HV_IP_HIDE_CLASS || HV_IP_IOMMU
     find_pci(rsdp, UINT64_C(1) << 32); /* map_all() maps at least 4 GiB */
+#endif
+#if HV_IP_IOMMU
+    unit_unlisted(rsdp);
 #endif
 #if HV_IP_LINK
     find_link(rsdp, UINT64_C(1) << 32);

@@ -1,0 +1,74 @@
+PREFLIGHT good
+20:04:22 start 4294967295 Error: The operation was canceled
+SESSION without: the VM did not start, gaps [], shutdowns {} s, settings back True
+== without: NOT: the VM did not start; load: 0 answers, or not one of its form; disk: 0 answers, or not one of its form; the machine has started 0 times, not 1; the questions find no IOMMU; update-1: no answer; update-1-end: no answer; Windows did not switch the machine off by itself: {}
+   ended: ['the VM did not start']
+   disk kept: False
+   starts: []
+   Windows: {'bytes of IVRS': None, 'DMA protection': None, 'functions': 0, 'with an error': []}
+   answers: {'load': [], 'disk': []}
+   dirty: 
+   scan: 
+   unit: {}
+   hardware errors: 0
+   dumps: []
+   com1: 
+   kernel: None
+   starts of the machine: 0
+   start by Windows, at the logon and at the end: [None, '']
+   update: {'update-1': {}, 'update-1-end': {}}
+   seconds of each shutdown: {}
+== with: NOT: the settings are not back; the VM had {}; did not run; load: 0 answers, or not one of its form; disk: 0 answers, or not one of its form; the machine has started 0 times, not 3; 0 starts of the image, not 3; the port of the log does not stay powered: ''; unit, start: no look; unit, restart: no look; unit, reset: no look; tables.txt: IVRS is there, or no answer; tables-restart.txt: IVRS is there, or no answer; tables-reset.txt: IVRS is there, or no answer; DMA protection: None; update-1: no answer; update-1-end: no answer; update-2: no answer; update-2-end: no answer; update-3: no answer; update-3-end: no answer; Windows did not switch the machine off by itself: {}
+   ended: ['did not run']
+   disk kept: False
+   starts: []
+   Windows: {'bytes of IVRS': None, 'DMA protection': None, 'functions': 0, 'with an error': []}
+   answers: {'load': [], 'disk': []}
+   dirty: 
+   scan: 
+   unit: {}
+   hardware errors: 0
+   dumps: []
+   com1: 
+   kernel: None
+   starts of the machine: 0
+   start by Windows, at the logon and at the end: [None, '']
+   update: {'update-1': {}, 'update-1-end': {}, 'update-2': {}, 'update-2-end': {}, 'update-3': {}, 'update-3-end': {}}
+   seconds of each shutdown: {}
+== ivrs-left: NOT: the settings are not back; the VM had {}; no start of the image
+   ended: ['did not run']
+   disk kept: False
+   starts: []
+   Windows: {'bytes of IVRS': None, 'DMA protection': None, 'functions': 0, 'with an error': []}
+   answers: {'load': [], 'disk': []}
+   dirty: 
+   scan: 
+   unit: {}
+   hardware errors: 0
+   dumps: []
+   com1: 
+   kernel: None
+   starts of the machine: 0
+   start by Windows, at the logon and at the end: [None, '']
+   update: {'update-1': {}, 'update-1-end': {}}
+   seconds of each shutdown: {}
+== refused: NOT: the settings are not back; the VM had {}; did not run; the firmware started: []; update-1: no answer; update-1-end: no answer; Windows did not switch the machine off by itself: {}
+   ended: ['did not run']
+   disk kept: False
+   starts: []
+   Windows: {'bytes of IVRS': None, 'DMA protection': None, 'functions': 0, 'with an error': []}
+   answers: {'load': [], 'disk': []}
+   dirty: 
+   scan: 
+   unit: {}
+   hardware errors: 0
+   dumps: []
+   com1: 
+   kernel: None
+   starts of the machine: 0
+   start by Windows, at the logon and at the end: [None, '']
+   afterwards: None
+   starts of the CD by the firmware: 0
+   update: {'update-1': {}, 'update-1-end': {}}
+   seconds of each shutdown: {}
+QUIET WINDOWS EXIT good=False
