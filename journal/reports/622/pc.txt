@@ -1,0 +1,162 @@
+== 00-first
+session version=9 window=0 processors=4 hz=4300055813
+state session=1 orders=2 damaged=0 listened=122 looks=31 busy=0 shape=0 forged=0 old=0
+state here shape=0 forged=0 late=0 seen=0 old_key=0
+processor 0 id=0 state=guest exits=3663 out=1.699ms out_exit=7c held=0.165ms held_exit=60
+processor 1 id=1 state=foreign exits=0 out=none held=none
+processor 2 id=2 state=foreign exits=0 out=none held=none
+processor 3 id=3 state=foreign exits=0 out=none held=none
+log gaps=0 missing=0
+== 01-look
+session version=9 window=0 processors=4 hz=4300055813
+state session=1 orders=2 damaged=0 listened=242957 looks=108 busy=31 shape=0 forged=0 old=0
+state here shape=0 forged=0 late=0 seen=0 old_key=0
+processor 0 id=0 state=guest exits=283505 out=2.597ms out_exit=60 held=0.305ms held_exit=64
+processor 1 id=1 state=guest exits=1142 out=1.803ms out_exit=7c held=0.188ms held_exit=7c
+processor 2 id=2 state=guest exits=1115 out=1.211ms out_exit=7c held=0.183ms held_exit=7c
+processor 3 id=3 state=guest exits=1159 out=2.390ms out_exit=7c held=0.196ms held_exit=7c
+process 0x185a00000 first=0x7ffa6b7cd474 last=0x7ffa6b75b73c times=898
+process 0x21e93c000 first=0x7ffa6b746a10 last=0x7ffa6b75518c times=1651
+process 0x188881000 first=0x7ffa6b76279b last=0x7ffa6b76279b times=1
+process 0x14eff7000 first=0x7ffa6b749acb last=0x7ffa6b749acb times=1
+process 0x20ebeb000 first=0x7ffa6b749b67 last=0x7ffa6b7516a5 times=2
+process 0x16fd3e000 first=0x7ffa4d1bc1b3 last=0x7ffa6b74e982 times=433
+process 0x225e11000 first=0x7ffa6b60a0e9 last=0x7ffa6b60a0e9 times=1
+process 0x221140000 first=0x7ffa6b74830e last=0x7ffa6b749b74 times=82
+process 0x16f9b8000 first=0x7ffa6b7626f3 last=0x7ffa6b7626f3 times=1
+process 0x2179ba000 first=0x7ffa68e95fe5 last=0x7ffa6b75c772 times=48
+process 0x20e8a3000 first=0x7ffa63fa4ca7 last=0x7ffa63fa4ca7 times=1
+process 0x21bd7a000 first=0x7ffa68e83969 last=0x7ffa68e83969 times=1
+process 0x206cfd000 first=0x7ffa6b75d6cf last=0x7ffa6b75d6cf times=2
+process 0x1747e0000 first=0x7ffa6b75d644 last=0x7ffa6b75d644 times=1
+process 0x216099000 first=0x7ffa6b79ee57 last=0x7ffa6b79ee57 times=1
+process 0x19459b000 first=0x7ffa6b7591bf last=0x7ffa6b7626c3 times=12
+process 0x212242000 first=0x7ffa6b7847c7 last=0x7ffa6b7847c7 times=2
+process 0x21d2b5000 first=0x7ffa6b7d0aa4 last=0x7ffa59f81165 times=635
+process 0x208482000 first=0x7ffa67bf2865 last=0x7ffa67bf2865 times=1
+process 0x20910a000 first=0x7ffa66d646a8 last=0x7ffa66d646a8 times=1
+process 0x1500fd000 first=0x7ffa68e95a73 last=0x7ffa68ec8a73 times=12
+process 0x212c1f000 first=0x7ffa6b758e31 last=0x7ffa6b78a030 times=7
+process 0x214b70000 first=0x7ffa6b5e86aa last=0x7ffa6b5e86aa times=1
+process 0x18fe7c000 first=0x7ffa6b7626c6 last=0x7ffa4d641c85 times=979
+process 0x2300b6000 first=0x7ffa6b78b3e2 last=0x7ffa6b7d1222 times=8
+process 0x1753f3000 first=0x7ffa6b74d6f0 last=0x7ffa6b7bc6d7 times=70
+process 0x16e47d000 first=0x7ffa6b7622f6 last=0x7ffa6b7622f6 times=1
+process 0x186039000 first=0x7ffa6904ba43 last=0x7ffa6904ba43 times=1
+process 0x17f710000 first=0x7ffa6b7626c6 last=0x7ffa6b76e0e2 times=2
+process 0x183501000 first=0x7ffa6b74830e last=0x7ffa6b74830e times=1
+process 0x21d39a000 first=0x7ffa6b7626c6 last=0x7ffa6b76d702 times=10
+process 0x1759b7000 first=0x7ffa6b762736 last=0x7ffa6b762736 times=1
+process 0x17322b000 first=0x7ffa6b7626c3 last=0x7ffa6b7626c3 times=2
+process 0x16b394000 first=0x7ffa6b7626c6 last=0x7ffa6b7626c6 times=2
+process 0x18647a000 first=0x7ffa6b7626c6 last=0x7ffa6b7626c6 times=3
+process 0x186571000 first=0x7ffa6b7626f3 last=0x7ffa6b7626f3 times=1
+process 0x172eae000 first=0x7ffa6b7626f3 last=0x7ffa6b7c1497 times=6
+process 0x175487000 first=0x7ffa6b7626c6 last=0x7ffa6b76279b times=4
+process 0x2394f3000 first=0x7ffa6b7626d7 last=0x7ffa6b7622ea times=7
+process 0x18b1f3000 first=0x7ffa6b74835a last=0x7ffa6b7626b7 times=6
+process 0x180fe1000 first=0x7ffa6b75fab3 last=0x7ffa6b75fab3 times=1
+process 0x173e4b000 first=0x7ffa6b7625eb last=0x7ffa6b7625eb times=2
+process 0x158866000 first=0x7ffa6b7626b7 last=0x7ffa6b7d3e92 times=13
+process 0x16eb62000 first=0x7ffa6b7626c6 last=0x7ffa6b762360 times=6
+process 0x18feb3000 first=0x7ffa6b7626c6 last=0x7ffa6b7626c6 times=2
+process 0x1739f6000 first=0x7ffa6b7cd474 last=0x7ffa6b7cd474 times=1
+process 0x1462a4000 first=0x7ffa6b7626b7 last=0x7ffa6b7626cf times=4
+process 0x1859ad000 first=0x7ffa6b7626b7 last=0x7ffa6b7626c6 times=9
+process 0x184ac8000 first=0x7ffa6b7626b7 last=0x7ffa6b7626d7 times=7
+process 0x173128000 first=0x7ffa6b762736 last=0x7ffa6b7626b7 times=4
+process 0x187852000 first=0x7ffa4d54eb64 last=0x7ffa4d63f1ea times=1342
+process 0x172bee000 first=0x7ffa6b76279b last=0x7ffa6b7626c3 times=3
+process 0x2210c3000 first=0x7ffa6b762736 last=0x7ffa6b7626b7 times=4
+process 0x211b17000 first=0x7ffa6b7626c6 last=0x7ffa4af4d5b4 times=630
+process 0x16f375000 first=0x7ffa6b748304 last=0x7ffa6b7622e6 times=7
+process 0x173685000 first=0x7ffa6b756a50 last=0x7ffa6b756a50 times=1
+process 0x219823000 first=0x7ffa6b7626c6 last=0x7ffa6b7622ea times=6
+process 0x16dad0000 first=0x7ffa6b7622ff last=0x7ffa6b762736 times=2
+process 0x17bac8000 first=0x7ffa6b762392 last=0x7ffa6b7626c6 times=6
+process 0x17cda4000 first=0x7ffa6b76279b last=0x7ffa6b76279b times=1
+process 0x2156af000 first=0x7ffa6b749acb last=0x7ffa6b749acb times=1
+process 0x20be46000 first=0x7ffa6b7626b7 last=0x7ffa6b7626b7 times=4
+process 0x20aa9f000 first=0x7ffa6b7626c6 last=0x7ffa6b75b7fa times=6
+process 0x17e8cb000 first=0x7ffa6b7626c6 last=0x7ffa6b7622f6 times=2
+processes replaced=132
+log gaps=0 missing=0
+== 02-watch
+session version=9 window=0 processors=4 hz=4300055813
+found hvcalls.exe process=0x16dd89000 base=0x7ff692350000
+watch id=1
+track id=1
+track: from now on each processor leaves the program at its interrupts, to look for what devices have written. The program can notice that in its own timing
+arm site=0 id=1
+record site=0 id=1 cpu=3 tsc=810310454981 at=4.452227 rip=0x7ff692351000 cr3=0x16dd89000 cpl=3 rflags=0x246 lost=0
+  rax=7ff692351000 rcx=2 rdx=a99 rbx=fa0 rsp=fae0bdfbe8 rbp=7d0 rsi=0 rdi=2 r8=7ff692375f83 r9=7ffe2000 r10=546c6148 r11=fffffffff909c8c1 r12=2a2da r13=7d0 r14=2710 r15=2bf20
+  stack 7ff692351246 f9e 15c0 7d0
+record site=0 id=1 cpu=1 tsc=818917137007 at=6.453755 rip=0x7ff692351000 cr3=0x16dd89000 cpl=3 rflags=0x202 lost=0
+  rax=7ff692351000 rcx=3 rdx=1f63 rbx=1771 rsp=fae0bdfbe8 rbp=7d0 rsi=0 rdi=3 r8=7ff692375f83 r9=7ffe2000 r10=546c6148 r11=fffffffff909c8c1 r12=2a2da r13=7d0 r14=2710 r15=2bf20
+  stack 7ff692351246 176f 15c0 7d0
+record site=0 id=1 cpu=1 tsc=827512410877 at=8.452629 rip=0x7ff692351000 cr3=0x16dd89000 cpl=3 rflags=0x246 lost=0
+  rax=7ff692351000 rcx=4 rdx=1aa6 rbx=1f40 rsp=fae0bdfbe8 rbp=7d0 rsi=0 rdi=4 r8=7ff692375f83 r9=7ffe2000 r10=546c6148 r11=fffffffff909c8c1 r12=2a2da r13=7d0 r14=2710 r15=2bf20
+  stack 7ff692351246 1f3e 15c0 7d0
+record site=0 id=1 cpu=2 tsc=836117479328 at=10.453782 rip=0x7ff692351000 cr3=0x16dd89000 cpl=3 rflags=0x202 lost=0
+  rax=7ff692351000 rcx=5 rdx=20c2 rbx=2711 rsp=fae0bdfbe8 rbp=7d0 rsi=0 rdi=5 r8=7ff692375f83 r9=7ffe2000 r10=546c6148 r11=fffffffff909c8c1 r12=2a2da r13=7d0 r14=2710 r15=2bf20
+  stack 7ff692351246 270f 15c0 7d0
+record site=0 id=1 cpu=2 tsc=844709671712 at=12.451941 rip=0x7ff692351000 cr3=0x16dd89000 cpl=3 rflags=0x246 lost=0
+  rax=7ff692351000 rcx=6 rdx=8 rbx=2ee0 rsp=fae0bdfbe8 rbp=7d0 rsi=2711 rdi=6 r8=7ff692375f83 r9=7ffe2000 r10=546c6148 r11=fffffffff909c8c1 r12=2a2da r13=7d0 r14=2710 r15=2bf20
+  stack 7ff692351246 2ede 6 7ff692375f83
+record site=0 id=1 cpu=1 tsc=853312461961 at=14.452563 rip=0x7ff692351000 cr3=0x16dd89000 cpl=3 rflags=0x246 lost=0
+  rax=7ff692351000 rcx=7 rdx=1881 rbx=36b0 rsp=fae0bdfbe8 rbp=7d0 rsi=2711 rdi=7 r8=7ff692375f83 r9=7ffe2000 r10=546c6148 r11=fffffffff909c8c1 r12=2a2da r13=7d0 r14=2710 r15=2bf20
+  stack 7ff692351246 36ae 6 7ff692375f83
+record site=0 id=1 cpu=1 tsc=861912242877 at=16.452487 rip=0x7ff692351000 cr3=0x16dd89000 cpl=3 rflags=0x246 lost=0
+  rax=7ff692351000 rcx=8 rdx=1598 rbx=3e80 rsp=fae0bdfbe8 rbp=7d0 rsi=2711 rdi=8 r8=7ff692375f83 r9=7ffe2000 r10=546c6148 r11=fffffffff909c8c1 r12=2a2da r13=7d0 r14=2710 r15=2bf20
+  stack 7ff692351246 3e7e 6 7ff692375f83
+record site=0 id=1 cpu=1 tsc=870514882475 at=18.453074 rip=0x7ff692351000 cr3=0x16dd89000 cpl=3 rflags=0x202 lost=0
+  rax=7ff692351000 rcx=9 rdx=5b7 rbx=4651 rsp=fae0bdfbe8 rbp=7d0 rsi=2711 rdi=9 r8=7ff692375f83 r9=7ffe2000 r10=546c6148 r11=fffffffff909c8c1 r12=2a2da r13=7d0 r14=2710 r15=2bf20
+  stack 7ff692351246 464f 6 7ff692375f83
+record site=0 id=1 cpu=2 tsc=879115036520 at=20.453084 rip=0x7ff692351000 cr3=0x16dd89000 cpl=3 rflags=0x202 lost=0
+  rax=7ff692351000 rcx=a rdx=63d rbx=4e21 rsp=fae0bdfbe8 rbp=7d0 rsi=2711 rdi=a r8=7ff692375f83 r9=7ffe2000 r10=546c6148 r11=fffffffff909c8c1 r12=2a2da r13=7d0 r14=2710 r15=2bf20
+  stack 7ff692351246 4e1f 6 7ff692375f83
+record site=0 id=1 cpu=1 tsc=887712962695 at=22.452576 rip=0x7ff692351000 cr3=0x16dd89000 cpl=3 rflags=0x246 lost=0
+  rax=7ff692351000 rcx=b rdx=1999 rbx=55f0 rsp=fae0bdfbe8 rbp=7d0 rsi=4e21 rdi=b r8=7ff692375f83 r9=7ffe2000 r10=546c6148 r11=fffffffff909c8c1 r12=2a2da r13=7d0 r14=2710 r15=2bf20
+  stack 7ff692351246 55ee b 7ff692375f83
+records end lost=0
+watching on id=1 process=0x16dd89000 second=0x0 pages=6 in=60 out=59 outside=0 stray=0 early=0
+  processor 0 inside=0 in=18 user=0 delivery=0 outside=0 out=18 same=0 stray=0 early=0
+  processor 1 inside=1 in=21 user=0 delivery=0 outside=0 out=20 same=0 stray=0 early=0
+  processor 2 inside=0 in=18 user=0 delivery=0 outside=0 out=18 same=0 stray=0 early=0
+  processor 3 inside=0 in=3 user=1 delivery=0 outside=0 out=3 same=0 stray=0 early=0
+tracking on id=1 keeps=first pages=83 open=0 records=21 copies=21 full=0 full_first=0 skipped=0 first=21 again=0 kernel=199 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=220 spent=62.791ms compared=21976 hashed=2851 device=0 gap=16.755ms gap_hashed=1500.373ms comparing=51.467ms left=0 gone=0
+compared so far: longest time between two looks at a page 16.755ms with a copy, 1500.373ms without one. What a device has written and replaced within that time can have run unseen
+run 1 first address=0x7ff692351272 frame=0x1922f2000 rip=0x7ff692351272 process=0x16dd89000 bits=64 cpu=3 tsc=801699925614 at=2.449804 opens=0 copy=1 new sha256=abaf2f83cf9e709e7c5e34eca69c419da03be2d35b8b52383f03d4fc650c0a2c
+run 2 first address=0x7ffa6b3f61f0 frame=0xfa5d000 rip=0x7ffa6b3f61f0 process=0x16dd89000 bits=64 cpu=3 tsc=801701320061 at=2.450128 opens=0 copy=2 new sha256=46f171929762f924a98313bf8323228bac8ad59b76c16e2bb797aba9025f658b
+run 3 first address=0x7ffa6b770160 frame=0xde83000 rip=0x7ffa6b770160 process=0x16dd89000 bits=64 cpu=3 tsc=801701623469 at=2.450199 opens=0 copy=3 new sha256=c89cc49c02468364dc465e1a710e31d1a4404612d2eee3d8fe51556c58650ac8
+run 4 first address=0x7ff692357714 frame=0x16cafa000 rip=0x7ff692357714 process=0x16dd89000 bits=64 cpu=2 tsc=836117972323 at=10.453897 opens=0 copy=4 new sha256=965d578cdc97f58d77421ea4652f9b8dea19efe1de8afc63b79b64e228dffbfb
+run 5 first address=0x7ff692355de8 frame=0x18f20f000 rip=0x7ff692355de8 process=0x16dd89000 bits=64 cpu=2 tsc=836118359366 at=10.453987 opens=0 copy=5 new sha256=04650d3a0f92681f8c5dc418294f5f9786960106a28ef86ee0b3e0b05e0d5448
+run 6 first address=0x7ff692356140 frame=0x16f510000 rip=0x7ff692356140 process=0x16dd89000 bits=64 cpu=2 tsc=836118705602 at=10.454067 opens=0 copy=6 new sha256=d4bf0fef1fb357cc5bd8a7b8f368ed19707eba0363b964d5cb441be477e8c9a2
+run 7 first address=0x7ff6923685e0 frame=0x1727f7000 rip=0x7ff6923685e0 process=0x16dd89000 bits=64 cpu=2 tsc=836119072951 at=10.454153 opens=0 copy=7 new sha256=2ca789793c8a39b1a603846a8d0cef6f1d40acff07356395d37fea09af5704e8
+run 8 first address=0x7ff692359a30 frame=0x18eef4000 rip=0x7ff692359a30 process=0x16dd89000 bits=64 cpu=2 tsc=836119763875 at=10.454313 opens=0 copy=8 new sha256=042266bf8191f29fa0bd0223ab588572f9080df97cf2141bf703e1bd0f95aa68
+run 9 first address=0x7ff692354458 frame=0x217e0c000 rip=0x7ff692354458 process=0x16dd89000 bits=64 cpu=2 tsc=836120806582 at=10.454556 opens=0 copy=9 new sha256=d59ad21c1b40956d528c3f59a1915b778d0de58cf2df0d6258098b84b56be397
+run 10 first address=0x7ffa6b75faa0 frame=0x4238000 rip=0x7ffa6b75faa0 process=0x16dd89000 bits=64 cpu=2 tsc=836121293213 at=10.454669 opens=0 copy=10 new sha256=60b06ecac156615aa01898d48af3065a0369fa7480c309731bc822a770cff52e
+run 11 first address=0x7ff69235dd70 frame=0x4801000 rip=0x7ff69235dd70 process=0x16dd89000 bits=64 cpu=2 tsc=836121768363 at=10.454780 opens=0 copy=11 new sha256=d81c459160069208bc29eb3d550202656941a6df02ade178fac5dae9b4aa4732
+run 12 first address=0x7ff69235a3b8 frame=0x21e1fc000 rip=0x7ff69235a3b8 process=0x16dd89000 bits=64 cpu=2 tsc=836122005723 at=10.454835 opens=0 copy=12 new sha256=54f1518a2350ebb40f7d16f81dfb97fe98acdb38b89d3d3ea6f79ce8fd91088e
+run 13 first address=0x7ff6923613e4 frame=0x14e1f9000 rip=0x7ff6923613e4 process=0x16dd89000 bits=64 cpu=2 tsc=836122404419 at=10.454928 opens=0 copy=13 new sha256=26bd9cac283cabda94dfcded4e1f71720883cbdc320d6b08f5a3d607e248da4e
+run 14 first address=0x7ff69235c140 frame=0x18d502000 rip=0x7ff69235c140 process=0x16dd89000 bits=64 cpu=2 tsc=836122736981 at=10.455005 opens=0 copy=14 new sha256=b9ac0f96f5d248656102866c85a984c3cee2ffd6bdfcd300fda5c563f50ba39e
+run 15 first address=0x7ff692364bb0 frame=0x161811000 rip=0x7ff692364bb0 process=0x16dd89000 bits=64 cpu=2 tsc=836123055869 at=10.455079 opens=0 copy=15 new sha256=61895ebc5fd981505a3a561e83621b44ca7ced52d6fc98518757b4f84b037690
+run 16 first address=0x7ff69235b9ac frame=0x20c212000 rip=0x7ff69235b9ac process=0x16dd89000 bits=64 cpu=2 tsc=836123343023 at=10.455146 opens=0 copy=16 new sha256=ea1759a29aff457168b121fe94e687643b4f6599500ac1739fd288f88ec3107b
+run 17 first address=0x7ff692360124 frame=0x1878f5000 rip=0x7ff692360124 process=0x16dd89000 bits=64 cpu=2 tsc=836123812110 at=10.455255 opens=0 copy=17 new sha256=a8a91a557e7df2b511163611876b3cc1d48ebfe62502d42a4cc7a51a245b29ac
+run 18 first address=0x7ff692367f30 frame=0x18ea04000 rip=0x7ff692367f30 process=0x16dd89000 bits=64 cpu=2 tsc=836124113798 at=10.455325 opens=0 copy=18 new sha256=4d3c66584fafcb17fa60d2fd633f97dca817f37d60a03266aece8dbe2c81c550
+run 19 first address=0x7ffa6b405750 frame=0x20122a000 rip=0x7ffa6b405750 process=0x16dd89000 bits=64 cpu=2 tsc=836124441071 at=10.455401 opens=0 copy=19 new sha256=de2c9fd2e3982b06d53c4c4499eac5476fa9ad9bf9f173f1fb1d6e711ddd7eb2
+run 20 first address=0x7ffa690552b0 frame=0x2043d0000 rip=0x7ffa690552b0 process=0x16dd89000 bits=64 cpu=2 tsc=836124669573 at=10.455454 opens=0 copy=20 new sha256=6336f67efc4ad18378c94456654cc850ff09a82bd20bfa1d3943ffd94e8a93b1
+run 21 first address=0x7ffa6b7cd100 frame=0x2002fc000 rip=0x7ffa6b7cd100 process=0x16dd89000 bits=64 cpu=2 tsc=836125002049 at=10.455532 opens=0 copy=21 new sha256=c7f7faf6f2e0b4518ce8634a3f84ea7ce18959fb676d1d32ea8c2f4cd10bd49a
+caught records=21
+untrack id=1
+unwatch id=1
+log gaps=0 missing=0
+== 03-end
+session version=9 window=0 processors=4 hz=4300055813
+state session=1 orders=2 damaged=0 listened=315019 looks=17931 busy=31 shape=0 forged=0 old=0
+state here shape=0 forged=0 late=0 seen=0 old_key=0
+processor 0 id=0 state=guest exits=355822 out=7.127ms out_exit=60 held=2.807ms held_exit=60
+processor 1 id=1 state=guest exits=3819 out=2.687ms out_exit=61 held=0.086ms held_exit=60
+processor 2 id=2 state=guest exits=2627 out=2.662ms out_exit=61 held=0.073ms held_exit=60
+processor 3 id=3 state=guest exits=2844 out=2.652ms out_exit=61 held=0.058ms held_exit=60
+log gaps=0 missing=0

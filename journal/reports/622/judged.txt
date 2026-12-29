@@ -1,0 +1,82 @@
+PREFLIGHT good
+05:13:39 start 0 
+05:13:44 with stop-1 255
+05:13:57 with stop-1 0
+05:14:08 with update-1 0
+05:14:53 with disks-first 0
+05:15:04 with parts-first 0
+05:15:14 with system-first 0
+05:15:25 with entries-first 0
+05:15:36 with runtime-first 0
+05:15:47 with variables-first 0
+05:15:58 with hibernation 0
+05:16:08 with entries-before 0
+05:16:29 with pci-first 0
+05:16:40 with com1 0
+05:16:50 with entry-first-0 0
+05:17:00 with entry-first-1 0
+05:17:10 with entry-out-0 0
+05:17:21 with entry-out-1 0
+05:17:31 with entry-out-2 0
+05:17:41 with entry-out-3 0
+05:17:51 with entries-deleted 0
+05:18:02 with own-files 0
+05:18:14 with task-delete 0
+05:18:28 with pe-in-delete-0 1
+05:18:40 with update-1-end 0
+05:18:52 with log-1 0
+05:19:03 with restart-delete 0
+05:21:39 with stop-2 255
+05:21:54 with stop-2 255
+05:22:10 with stop-2 0
+05:22:24 with update-2 0
+05:22:58 with pe-delete 0
+05:23:16 with disks-with 0
+05:23:30 with parts-with 0
+05:23:40 with system-with 1
+05:23:51 with entries-with 1
+05:24:03 with runtime-with 0
+05:24:16 with variables-with 0
+05:24:30 with pci-with 0
+05:24:31 pc {'step': 'first', 'exit': 0, 'seconds': 388.3}
+05:24:32 pc {'step': 'look', 'exit': 0, 'seconds': 1.2}
+05:25:03 pc {'step': 'watch', 'exit': 0, 'seconds': 23.8}
+05:28:05 pc {'step': 'end', 'exit': 0, 'seconds': 1.2}
+05:28:22 with disks-last 0
+05:28:35 with parts-last 0
+05:28:46 with system-last 1
+05:28:56 with entries-last 1
+05:29:08 with runtime-last 0
+05:29:21 with variables-last 0
+05:29:34 with pci-last 0
+05:29:44 with sleep 0
+05:29:55 with events 0
+05:30:06 with whea 0
+05:30:16 with dumps 0
+05:30:29 with booted 0
+05:30:42 with update-2-end 0
+05:30:59 with log-2 0
+05:31:10 with shutdown 0
+05:31:27 SESSION with: to its end, gaps [], shutdown 11 s, settings back True
+== with: ['look: processors above us []', 'end: processors above us []']
+   marks: ['05:14:40 first starts=0', "05:18:14 connect sata0:0 by vmcli.exe code=0 '' starts=0", '05:21:33 the Windows PE said nothing on COM1 (delete), its start script did not run starts=0', '05:21:33 pe-delete starts=0', "05:21:33 connect sata0:1 by vmcli.exe code=0 '' starts=0", "05:21:33 disconnect sata0:0 by vmcli.exe code=0 '' starts=0", '05:22:58 with starts=1', '05:28:05 last starts=1']
+   seconds of the shutdown: 11
+   stop-1: {'TrustedInstaller.exe': 2, 'TiWorker.exe': 2, 'HvControl.exe': 0}
+   update-1: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 26, 'locked at': {'TrustedInstaller.exe': 14, 'TiWorker.exe': 14}, 'starts of the installer that failed': ['15']}
+   update-1-end: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Running, Manual'}, 'runs': [], 'events': [], 'seconds behind the start': 299, 'locked at': {'TrustedInstaller.exe': 14, 'TiWorker.exe': 14}, 'starts of the installer that failed': ['15']}
+   log-1: {'events': 13, 'tasks': {'WaaSMedic': 1, 'UpdateOrchestrator': 8, 'WindowsUpdate': 1}}
+   stop-2: {'TrustedInstaller.exe': 2, 'TiWorker.exe': 2, 'HvControl.exe': 0}
+   update-2: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 36, 'locked at': {'TrustedInstaller.exe': -474, 'TiWorker.exe': -474}, 'starts of the installer that failed': ['22']}
+   update-2-end: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Running, Manual'}, 'runs': [], 'events': [], 'seconds behind the start': 534, 'locked at': {'TrustedInstaller.exe': -474, 'TiWorker.exe': -474}, 'starts of the installer that failed': ['22']}
+   log-2: {'events': 7, 'tasks': {'WaaSMedic': 1, 'UpdateOrchestrator': 8, 'WindowsUpdate': 1}}
+   NESTED: 1159h
+   ROOM: 1100h
+   WATCH: ['HV:IP:WATCH:ON:ID=0000000000000001:CPU=0000000000000000:N=0000000000000001:PROCESS=000000016DD89000:SECOND=0000000000000000:PAGES=0000000000000006', 'HV:IP:WATCH:OFF=ORDER:ID=0000000000000001:CPU=0000000000000000:N=0000000000000002:PROCESS=000000016DD89000:SECOND=0000000000000000:PAGES=0000000000000006']
+   TRACK: ['HV:IP:TRACK:ON:ID=0000000000000001:CPU=0000000000000000:N=0000000000000001:RECORDS=0000000000000000:COPIES=0000000000000000:FULL=0000000000000000:OPENED=0000000000000000:DEVICE=0000000000000000:FRAMES=0000000000000000:PAGES=0000000000000000', 'HV:IP:TRACK:OFF=ORDER:ID=0000000000000001:CPU=0000000000000000:N=0000000000000002:RECORDS=0000000000000015:COPIES=0000000000000015:FULL=0000000000000000:OPENED=0000000000000000:DEVICE=0000000000000000:FRAMES=00000000000000DC:PAGES=0000000000000053:TRAPS=0000000000000000']
+   FRAMES: DCh
+   PAGES: 53h
+   sessions: ['BYE', 'BYE', 'BYE', 'BYE']
+   tracking: ['tracking on id=1 keeps=first pages=83 open=0 records=21 copies=21 full=0 full_first=0 skipped=0 first=21 again=0 kernel=199 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=220 spent=62.791ms compared=21976 hashed=2851 device=0 gap=16.755ms gap_hashed=1500.373ms comparing=51.467ms left=0 gone=0']
+   records of the tracking: 21
+   load: files=558 all=3BA237E97731A95E2F26686138864104B0944A24E69B06F902761DA9ACA0ADCF kernel=3A7BBE1C5FE0CD115EDE21A01341F9E2BE30B4BDF81FEB89E982DE5630CE883F
+TABLES WINDOWS EXIT good=False

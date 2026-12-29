@@ -51,8 +51,8 @@ static uint8_t sum(uint32_t where, uint32_t bytes)
 }
 static void seal(uint32_t where, uint32_t bytes, uint32_t check) { ram[where + check] = 0; ram[where + check] = (uint8_t)(0 - sum(where, bytes)); }
 
-/** A list that names these tables, four letters each: "FACPIVRSAPIC". "????" is in the page that is closed. A small
- * letter in front, "iVRS", is a second table of that signature, at a place of its own. */
+/** A list that names these tables, four letters each: "FACPIVRSAPIC". "????" is in the page that is closed, "...." is an
+ * entry of 0. A small letter in front, "iVRS", is a second table of that signature, at a place of its own. */
 static void list(uint32_t where, const char *signature, uint32_t entry, const char *names)
 {
     const uint32_t n = (uint32_t)strlen(names) / 4, bytes = 36 + n * entry;
@@ -62,6 +62,7 @@ static void list(uint32_t where, const char *signature, uint32_t entry, const ch
     memcpy(ram + where + 10, "BOARDSTHE LISTSabcdefghijkl", 26);
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t table = Closed + 0x40;
+        if (!memcmp(names + 4 * i, "....", 4)) { put(where + 36 + i * entry, 0, entry); continue; }
         if (memcmp(names + 4 * i, "????", 4)) {
             for (table = Tables; ram[table + 0x80] && memcmp(ram + table + 0x80, names + 4 * i, 4); table += 0x100) {}
             memcpy(ram + table + 0x80, names + 4 * i, 4); /* the name in the test, behind the table */
@@ -110,8 +111,9 @@ static const char *names_in(uint64_t list_pa, const char *signature, uint32_t en
     if (memcmp(ram + where + 10, "BOARDSTHE LISTSabcdefghijkl", 26) || ram[where + 8] != 1) return "BAD";
     for (uint32_t i = 36; i < bytes; i += entry) {
         const uint64_t pa = get(where + i, entry);
+        if (!pa) { strncat_s(t, 256, "....", 4); continue; }
         const uint8_t *table = at(ram, pa, 36);
-        if (!pa || (table && sum((uint32_t)(pa - BASE), (uint32_t)get((uint32_t)(pa - BASE) + 4, 4)))) return "BAD";
+        if (table && sum((uint32_t)(pa - BASE), (uint32_t)get((uint32_t)(pa - BASE) + 4, 4))) return "BAD";
         strncat_s(t, 256, table ? (const char *)table : "????", 4);
     }
     return t;
@@ -174,7 +176,7 @@ int main(void)
     GOES("FACPIVRS", "FACPAPIC", "FACP", "FACPAPIC", "FACPOEM0", "FACPAPIC", 1);
     GOES("FACPAPIC", "FACPIVRS", "FACPAPIC", "FACP", "FACPAPIC", "FACPOEM0", 1); /* only the older one names it */
     GOES("FACPAPIC", "FACPAPIC", "FACPAPIC", "FACPAPIC", "FACPAPIC", "FACPAPIC", 0);
-    GOES("????IVRSFACP", "????IVRS????", "????FACP", "????????", "????OEM0FACP", "????OEM0????", 2); /* unreadable: it stays */
+    GOES("....IVRSFACP", "IVRSFACP....", "....FACP", "FACP....", "....OEM0FACP", "OEM0FACP....", 2); /* an entry of 0 stays */
     GOES("FACPIVRTIVR XVRSIXRSIVXS", 0, "FACPIVRTIVR XVRSIXRSIVXS", 0, "FACPIVRTIVR XVRSIXRSIVXS", 0, 0); /* all four letters */
     goes(__LINE__, "FACPIVRS", "IVRSFACP", 100, "FACP", "FACP", "FACPOEM0", "OEM0FACP", 2); /* a longer RSDP */
 
@@ -187,6 +189,12 @@ int main(void)
     put(Rsdt + 4, 32, 4); seal(Rsdt, 32, 9); REFUSED("ACPI RSDT", 0);
     put(Rsdt + 4, 0x10004, 4); REFUSED("ACPI RSDT", 0);
     put(Rsdp + 16, BASE + Closed, 4); seal(Rsdp, 20, 8); seal(Rsdp, 36, 32); REFUSED("ACPI RSDT", 0);
+    /* A table that nobody can read could be another IVRS: in either list, in front of the one that is known or behind it,
+     * and also where no list has one. */
+    machine("????IVRS", "FACPIVRS"); REFUSED("ACPI TABLE NOT READ", 0);
+    machine("FACPIVRS????", "FACPIVRS"); REFUSED("ACPI TABLE NOT READ", 1);
+    machine("FACPIVRS", "IVRS????"); REFUSED("ACPI TABLE NOT READ", 2);
+    machine("FACPAPIC????", 0); REFUSED("ACPI TABLE NOT READ", 0);
     put(Tables + 0x104, 35, 4); REFUSED("ACPI TABLE", 1);
     put(Tables + 0x104, 0x10001, 4); REFUSED("ACPI TABLE", 1);
     put(Tables + 0x104, Closed - Tables, 4); REFUSED("ACPI TABLE", 1); /* it runs into the closed page */
