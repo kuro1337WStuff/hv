@@ -54,6 +54,10 @@
 
 **[Trial 367 · Restart and power-off of Windows](trials/367.md).** On the branch of #531 Windows restarts on the board and switches it off, with one virtual processor and with four.
 
+**[Trial 583 · The delivery fixture with 2, 8 and 24 processors](trials/583.md).** The test guest repeats a lost STARTUP, after [trial 580](trials/580.md) had stopped with 32 processors. The one boot in which a repeated STARTUP was sent is [586](trials/586.md). On the bench only.
+
+**[Trial 581 · Windows above the plain image with 8, 16 and 24 processors](trials/581.md).** Until then four were the most. One session of each, on the bench only.
+
 **[Trial 570 · No device writes into the hypervisor](trials/570.md).** The hypervisor takes the machine's IOMMU, and a disk controller can no longer reach its memory. On the bench only, with an emulated unit and without an operating system.
 
 **[Trial 569 · Code that the disk writes into a program, tracked in Windows](trials/569.md).** Unpacked code is caught also when the disk writes it past every processor. Two earlier courses, [562](trials/562.md) and [565](trials/565.md), were stopped by a defect of Windows' ssh service that needs no hypervisor.
