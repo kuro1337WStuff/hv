@@ -8,6 +8,18 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[598 · The time outside the guest on the merged revision: ten boots as declared](trials/598.md) — `feature/dark-report` at `2ecda44f`.** The fixtures of trial 591 with 1, 2 and 4 processors, and its two negatives with 2 and 4. As declared.
+
+**[591 · The fixtures check the time outside the guest, and two negatives fail as they should](trials/591.md) — `feature/dark-report` at `6fe5ec76`.** Nothing declared. Twelve boots with 1, 2 and 4 processors. With one processor the negatives show nothing.
+
+**[590 · Windows stands still for 73 to 95 ms on one processor, and no single exit made it](trials/590.md) — `feature/dark-report` at `b879f790`.** Nothing declared. Six boots. The 306 ms of trial 566 did not come again.
+
+**[587 · Three boots of trial 585 again, with the planned processors](trials/587.md) — `feature/dark-report` at `b879f790`.** Nothing declared. All three ended well.
+
+**[585 · `processors` tells how long a processor was outside the guest: three of five boots had the wrong processors](trials/585.md) — `feature/dark-report` at `b879f790`.** Nothing declared. Two series had changed each other's settings.
+
+**[584 · Does the hypervisor hold a processor when Windows stands still? The witness did not reach Windows](trials/584.md) — `feature/dark-report` at `b879f790`.** Nothing declared. No answer.
+
 **[583 · The delivery fixture with 2, 8 and 24 processors](trials/583.md) — `feature/many-processors` at `c8bea09b`.** With a test guest that repeats a lost STARTUP. No start needed it here. Three boots as declared.
 
 **[586 · A repeated STARTUP starts a processor, with 32 of them](trials/586.md) — `feature/many-processors` at `c8bea09b`.** Nothing declared. One of 93 starts got a third STARTUP and came.
