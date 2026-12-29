@@ -205,7 +205,16 @@ static int random_there = 1;
 /* the tables and the processor of this machine, which are not asked */
 static const char *one_processor(StockSmpCensus *c) { memset(c, 0, sizeof *c); c->count = 1; return 0; }
 static const char *some_timer(IpPmTimer *t) { memset(t, 0, sizeof *t); return 0; }
-static const char *some_pages(uint32_t *pages) { *pages = 16; return 0; }
+enum { SomePages = 16 };
+static uint64_t map_hidden; /* what the nested map was asked for last */
+static uint32_t map_places;
+static const char *some_pages(uint64_t hidden, uint32_t places, uint32_t *pages)
+{
+    map_hidden = hidden;
+    map_places = places;
+    *pages = SomePages;
+    return 0;
+}
 #define ip_image_parse(image, loaded, out) (memset(out, 0, sizeof *(out)), (const char *)0)
 #define ip_admit(ops, out) ((void)(ops), (const char *)0)
 #define ip_acpi_find(rsdp, map, ctx, name, table, len) ((void)(rsdp), (const char *)0)
@@ -213,7 +222,7 @@ static const char *some_pages(uint32_t *pages) { *pages = 16; return 0; }
 #define ip_acpi_reset_port(table, len, value) ((uint16_t)0)
 #define ip_alike_first(ids, count, own) ((const char *)0)
 #define ip_map_read(c, a, b, d) ((void)(c))
-#define ip_map_pages(c, hidden, ranges, places, pages) some_pages(pages)
+#define ip_map_pages(c, hidden, ranges, places, pages) some_pages(hidden, places, pages)
 #define ip_pm_timer_from_fadt(table, len, timer) some_timer(timer)
 #define ip_clock_measure(timer, clock) ((void)(clock), (const char *)0)
 #define __readmsr(msr) UINT64_C(0)
@@ -250,6 +259,7 @@ static const Uart theirs = {.dll = 6, .ier = 0, .fcr = 1, .lcr = 0x03, .mcr = 0x
 static int serial_driver, takes_port, unlisted;
 static EFI_STATUS connect_says;
 static unsigned allocations;
+static uint64_t block_pages; /* of the first one: the block, what is shown for it, and the page shown for the low one */
 static EFI_STATUS EFIAPI locate(EFI_LOCATE_SEARCH_TYPE type, EFI_GUID *guid, VOID *key, UINTN *count, EFI_HANDLE **handles)
 {
     static EFI_HANDLE one[1] = {&com1};
@@ -271,7 +281,7 @@ static EFI_STATUS EFIAPI connect(EFI_HANDLE of, EFI_HANDLE *image, EFI_DEVICE_PA
 static EFI_STATUS EFIAPI free_pool(VOID *at) { return EFI_SUCCESS; }
 static EFI_STATUS EFIAPI no_pages(EFI_ALLOCATE_TYPE type, EFI_MEMORY_TYPE memory, UINTN pages, EFI_PHYSICAL_ADDRESS *at)
 {
-    ++allocations;
+    if (!allocations++) block_pages = pages;
     return EFI_OUT_OF_RESOURCES;
 }
 
@@ -314,6 +324,18 @@ int main(void)
     CHECK(connects == 1 && away && !driver);
     for (int i = 0; i < Steps; ++i) CHECK(asked[i] == 1);
     CHECK(ours() && guest_has(&left) && !ip_log.lost); /* no driver has touched the port */
+
+    /* the nested map has room for the cuts of the closed device and for the tables of the tracking: they are hidden
+     * with the block, and the block is so much longer */
+#if HV_TRACKS
+    const uint64_t tracking = IpTrackTables * UINT64_C(0x1000);
+#else
+    const uint64_t tracking = 0;
+#endif
+    const uint64_t rest = IP_HV_BYTES + IP_CPU_BYTES + IP_SMP_BYTES(1) + IP_TRACK_BYTES + IpHostPool * UINT64_C(0x1000);
+    CHECK(map_places == IpMapLaterPlaces + 1);
+    CHECK(map_hidden == rest + tracking + 0x1000);
+    CHECK(block_pages == (2 * (rest + tracking + SomePages * UINT64_C(0x1000)) + 0x1000) >> 12);
 
     /* in front of the boot manager: no driver is started again, and one that has the device is the end */
     for (held_again = 1; held_again >= 0; --held_again) {
