@@ -216,14 +216,16 @@ enum {
     PtLoops = 2000, PtCalls = 1000, PtEdges = 1000, PtFaults = 200, PtOrders = 200, PtSyscalls = 200,
     PtOlders = 7,    /**< each with a frame in another 2 MiB, where nothing has run: regions 2 to 8 of the fixture */
     PtTurn = 1000,   /**< passes in a turn of HOT and COOL */
-    PtHotMs = 10000, /**< until the page has to be paused */
+    PtHotMs = 5000,  /**< until the page has to be paused: a window, and the turn in which it ends. No longer, or a machine
+                      *   that has the lock for most of a trap ends the tracking first (ip_track_spent()) */
     PtCoolMs = 13000, /**< three windows, whenever the first one begins */
     PtTicks = 200,   /**< timer interrupts at most: with one always waiting the program would never get on */
     PtCount = 20000  /**< of the timer for the first one. Each has so much more time than the one before: with equal
                       *   times all of trial 574 came in the exit that leads back into the page, and none at a hit */
 };
 _Static_assert(PtRounds * (PtRing + PtRingSites) + 3 * PtTicks <= 3 * PtCalls && PtLoops + 3 * PtTicks <= 3 * PtCalls, "CALL is the longest part");
-_Static_assert(PtCoolMs > 4 * 1000 * IpTrapWindow && PtHotMs > 2 * 1000 * IpTrapWindow, "both last for whole windows");
+_Static_assert(PtCoolMs > 4 * 1000 * IpTrapWindow, "COOL lasts for whole windows");
+_Static_assert(PtHotMs >= 1000 * IpTrapWindow + 3 * PtTurn / 2, "HOT lasts for a window and a turn, at 0.5 ms an exit");
 
 /* ---- the verdict ---- */
 /** Of one page with its sites, for all processors, since the part began. */

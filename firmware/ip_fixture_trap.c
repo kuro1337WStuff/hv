@@ -355,6 +355,7 @@ static void check_hot(void)
         turn(turns++);
         time = ask(IpAskClock) - begin;
     }
+    if (TOLD(n, number) != number[n]) fail(0, "TRAP TOLD", 0, n, turns); /* the tracking has ended: all answers are ones */
     const uint64_t hits = TOLD(n, hits) - before;
     const char *why = pt_hot(passes_of(PtCall), hits, turns);
     if (why) fail(0, why, 0, hits, passes_of(PtCall));

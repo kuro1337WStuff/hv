@@ -9,7 +9,7 @@
  * made both ways, and the part ORDER has to name the right one. Nor is it known whether a processor goes on with a
  * translation whose entry has changed, so there is one that does and one that does not, and OLDER has to say so. At
  * last one processor runs as the images trap-late, trap-kept and trap-endless do, and the fixture has to end in TRAP
- * MISSED, TRAP NOT LEFT and TRAP NOT PAUSED.
+ * MISSED, TRAP NOT LEFT and TRAP NOT PAUSED. If the tracking ends by itself in HOT, that is TRAP TOLD.
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_fixture_trap_run_test.c */
 #include <intrin.h>
 #include <setjmp.h>
@@ -92,6 +92,7 @@ static struct {
     int first;           /* the guest's #DB comes before the fetch fault */
     int older;           /* a processor uses the translation that it has, whatever the tables say by now */
     int late, kept, endless; /* HV_IP_TRAP == 2, 3 and 4 */
+    int busy;            /* the tracking ends in HOT, as ip_track_spent() can do it */
     size_t used;
     char log[0x2000];
 } mc;
@@ -155,6 +156,11 @@ static void exits(Cpu *me) { ++me->exits; mc.tsc += ExitTicks; }
 static void many(Cpu *me, int hit)
 {
     const long hot = ip_trap_many(&mc.traps, &me->trap, hit, me->flags & DlRf ? 0 : me->rip, mc.tsc, Hz);
+    if (mc.busy && mc.on && !strcmp(part, "HOT")) {
+        mc.on = 0;
+        (void)ip_trap_end(&mc.traps, &mc.list, IpTrapOverTrack);
+        return;
+    }
     if (!hot || mc.endless) return;
     if (strcmp(part, "HOT")) lost("a page is paused");
     for (unsigned p = 0; p < IpTrapPages; ++p) {
@@ -461,7 +467,7 @@ uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
         mc.used += strlen(mc.log + mc.used);
         break;
     case IpCallStop:
-        if (!mc.late && !mc.kept && !mc.endless) lost((const char *)text);
+        if (!mc.late && !mc.kept && !mc.endless && !mc.busy) lost((const char *)text);
         strcpy_s(stop_name, sizeof stop_name, (const char *)text);
         longjmp(stopped, 1);
     case IpCallAsk: value = a == IpAskClock ? mc.tsc : me->exits; break; /* the clock has 10 MHz too */
@@ -511,7 +517,8 @@ int main(void)
                                         "LESS:", "FAULT:", "ORDER:", "OLDER:", "SYSCALL:", "HOT:", "COOL:", "END:"};
     static const uint32_t machines[] = {1, 4, Most};
     static const uint32_t ids[Most] = {0, 1, 2, 3, 4, 5, 6, 7};
-    static const struct { const char *part, *stop; } wrong[] = {{"HALF:", "TRAP MISSED"}, {"CALL:", "TRAP NOT LEFT"}, {"HOT:", "TRAP NOT PAUSED"}};
+    static const struct { const char *part, *stop; } wrong[] = {{"HALF:", "TRAP MISSED"}, {"CALL:", "TRAP NOT LEFT"}, {"HOT:", "TRAP NOT PAUSED"},
+                                                                {"HOT:", "TRAP TOLD"}};
     void *const fiber = ConvertThreadToFiber(0);
     IpFixtureSmp with = {.start_page = Start, .memory = (uint64_t)memory, .memory_bytes = sizeof memory, .ids = ids};
     for (unsigned i = 0; i < 512; ++i) {
@@ -538,11 +545,12 @@ int main(void)
     }
 
     with.cpus = 1;
-    for (volatile int n = 0; n < 3; ++n) {
+    for (volatile int n = 0; n < 4; ++n) {
         anew(1, 0, 0, fiber);
         mc.late = !n;
         mc.kept = n == 1;
         mc.endless = n == 2;
+        mc.busy = n == 3;
         if (!setjmp(stopped)) {
             ip_fixture_trap(&with, send);
             lost("a defect has changed nothing");
@@ -550,6 +558,6 @@ int main(void)
         const char *line = strstr(mc.log, "IP:TRAP:FAIL:PART=");
         if (!line || strncmp(line + 18, wrong[n].part, strlen(wrong[n].part)) || strcmp(stop_name, wrong[n].stop)) lost(stop_name);
     }
-    puts("ip_fixture_trap_run: all parts on 1, 4 and 8 processors, in both orders, with and without older translations, and three defects");
+    puts("ip_fixture_trap_run: all parts on 1, 4 and 8 processors, in both orders, with and without older translations, three defects, and a tracking that ends");
     return 0;
 }
