@@ -1551,7 +1551,9 @@ int IpExit(IpStart *start)
     c->outside.exited = c->dark = __rdtsc();
 #endif
     if (hv->cpus > 1) {
-        if (!HV_ORDERS) c->dark = __rdtsc();
+#if !HV_ORDERS /* not in an if: that changes the order in which cl lays out the constants of other images */
+        c->dark = __rdtsc();
+#endif
         /* A message that the guest has sent itself has to be out before a closing counts this
          * processor as outside. */
         const int sent = !ip_smp_page_open(&hv->board) || ip_apic_idle(c);
