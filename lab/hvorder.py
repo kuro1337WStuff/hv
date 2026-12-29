@@ -22,11 +22,12 @@ standard input, one in a line, and the session is kept until its end.
                                the last `processors`, in one piece: out=, in which nothing of that system ran
                                there, and held=, the longest piece of such a time that held back NMI, INIT and
                                external SMI too. It can be of a time whose out= is only in the next answer.
-                               Behind each is the code of the exit (AMD APM vol. 2, Table C-1). A stop of that
-                               system that is longer than out= was not made by one exit; many short ones in a
-                               row show in exits= only. The time that this question itself takes is in the
-                               next answer. With more than 73 processors the two do not fit into one answer:
-                               they are left out for all, and the first line says so
+                               Behind each is the code of the exit (AMD APM vol. 2, 24593 Rev. 3.46, Table C-1,
+                               physical pp. 1262 to 1264). A stop of that system that is longer than out= was
+                               not made by one exit; many short ones in a row show in exits= only. The time
+                               that this question itself takes is in the next answer. With more than 73
+                               processors the two do not fit into one answer: they are left out for all, and
+                               the first line says so
     physical ADDRESS BYTES | memory PROCESS ADDRESS BYTES
     find FILE [SECONDS]        the process that executes this program; looks again until it is met.
                                Of several it takes the one met last, and names the others
