@@ -44,6 +44,14 @@ static void timer_on(void)
     apic_write(0x320, DlVector);
     apic_write(0x380, SvCount);
 }
+#if HV_IP_LINK
+static const uint64_t *places;
+void ip_fixture_served_places(const uint64_t *at)
+{
+    places = at;
+    for (uint32_t i = 0; i < SvPlaces; ++i) *(volatile uint8_t *)at[i] = 0xc3; /* ret */
+}
+#endif
 /** The program, and a halt until the next interrupt. */
 static void turn(SvCpu *me)
 {
@@ -77,6 +85,10 @@ void ip_fixture_served(const IpFixtureSmp *with, void (*send)(uint32_t id, uint3
     dl_user_pages(dl_block(base, 0), (uint64_t)(with->cpus + 1) * DlCpuBytes);
     dl_start(with, send, "SERVED NOT STARTED");
     sg_load(me->head.gdtr, me->head.idtr, IpSelTss);
+#if HV_IP_LINK
+    field("IP:SERVED:PLACES=", SvPlaces); ip_say("\r\n");
+    uint64_t round = 0;
+#endif
     field("IP:SERVED:PROCESS=", __readcr3()); field(":PROGRAM=", dl_block(base, 0) + SvProgramAt); field(":BYTES=", BpProgramBytes);
     field(":CPUS=", with->cpus); field(":SECONDS=", SvSeconds); ip_say("\r\n");
     timer_on();
@@ -88,6 +100,12 @@ void ip_fixture_served(const IpFixtureSmp *with, void (*send)(uint32_t id, uint3
             for (uint32_t i = 1; i < with->cpus; ++i) cpu_of(i)->seen = cpu_of(i)->passes;
             last = 1;
         }
+#if HV_IP_LINK
+        if (now >= round) {
+            for (uint32_t i = 0; i < SvPlaces; ++i) ((void (*)(void))places[i])();
+            round = now + ms(1000);
+        }
+#endif
         turn(me);
     }
     uint64_t least = ~UINT64_C(0);
