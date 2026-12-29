@@ -5,8 +5,9 @@
  * a few lines (its own test is ip_trapping_test.c). Each processor is a fiber, and the next one goes on every few
  * instructions and at each call. The time is made here and says nothing about a machine.
  *
- * Which comes first at one instruction, the guest's breakpoint or the fetch fault, is not known, so the machine is
- * made both ways, and the part ORDER has to name the right one. Nor is it known whether a processor goes on with a
+ * Which comes first at one instruction, the guest's breakpoint or the fetch fault, is not known (24593 Rev. 3.46,
+ * physical pp. 728-729, leaves the order within a group of priorities to the implementation), so the machine is made
+ * both ways, and the part ORDER has to name the right one. Nor is it known whether a processor goes on with a
  * translation whose entry has changed, so there is one that does and one that does not, and OLDER has to say so. At
  * last one processor runs as the images trap-late, trap-kept and trap-endless do, and the fixture has to end in TRAP
  * MISSED, TRAP NOT LEFT and TRAP NOT PAUSED. If the tracking ends by itself in HOT, that is TRAP TOLD.

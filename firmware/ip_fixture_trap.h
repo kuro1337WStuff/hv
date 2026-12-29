@@ -34,9 +34,10 @@
  *   FAULT   the instruction of the site raises a #PF, and runs again behind the handler. The frame of a fault has
  *           RF = 1 (p. 713), so the way back is a fetch fault with RF = 1 and no second hit: RESUMED
  *   ORDER   the guest has a breakpoint of its own at the first instruction of a page with a site. Which comes
- *           first, its #DB or the fetch fault, the manual does not say where this was looked for. FIRST=1: the
- *           #DB, and then the handler's RF = 1 hides the site, which has to be told: SILENT, and a record; 0: the
- *           fault, and both hit
+ *           first, its #DB or the fetch fault? An instruction breakpoint and the page fault of a fetch are in one
+ *           group of priorities, and the order within a group is up to the implementation (section 8.5, Table 8-9,
+ *           pp. 728-729). The table does not name a nested page fault. FIRST=1: the #DB, and then the handler's
+ *           RF = 1 hides the site, which has to be told: SILENT, and a record; 0: the fault, and both hit
  *   OLDER   on processor 0 only. An instruction reaches into the page with the site, and just before it the page that
  *           it begins in has got another frame, one that has never run, without an INVLPG. Then "it is unpredictable
  *           whether the old or updated entry will be used" (p. 624). MET= says how often it was the old one, out of
