@@ -23,6 +23,7 @@
 #include <intrin.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #pragma warning(disable : 4100 4189 4505 4702) /* what the steps below leave unused of the loader */
 
@@ -321,6 +322,37 @@ static int guest_has(const Uart *u)
     return g->dll == u->dll && g->dlm == u->dlm && g->ier == u->ier && g->lcr == u->lcr && g->mcr == u->mcr && g->scr == u->scr && g->fifo == (u->fcr & 1);
 }
 
+/** The hypervisor's own tables for one processor: all of its record is there but the page below its stack, so that a stack
+ * that is too deep ends in a fault (P = 0, AMD APM vol. 2, 24593 Rev. 3.46, physical p. 618) and not in the page below. */
+static void check_guard(void)
+{
+    enum { Tables = 16 };
+    IpHv *hv = _aligned_malloc(IP_HV_BYTES, 0x1000);
+    uint8_t *own = _aligned_malloc(IP_CPU_BYTES, 0x1000), *smp = _aligned_malloc(IP_SMP_BYTES(1), 0x1000);
+    uint8_t *table = _aligned_malloc(Tables * 0x1000, 0x1000);
+    uint64_t root = 0;
+    if (!hv || !own || !smp || !table) { puts("FAIL: no memory"); exit(1); }
+    memset(hv, 0, IP_HV_BYTES);
+    memset(own, 0, IP_CPU_BYTES);
+    memset(smp, 0, IP_SMP_BYTES(1));
+    memset(table, 0, Tables * 0x1000);
+    hv->first = (uint64_t)own;
+    hv->smp = (IpSmpCpu *)smp;
+    hv->cpus = 1;
+    hv->pool = (StockNptPool){.virt = (UINT64 *)table, .phys = (uint64_t)table, .pages = Tables};
+    CHECK(stock_npt_pool_take(&hv->pool, &root));
+    CHECK(!cpu_build(hv, 0, 0, root, 0));
+    const uint64_t below = ((IpCpu *)own)->start.stack - IpHostStack - 0x1000;
+    for (uint64_t at = (uint64_t)own; at < (uint64_t)own + IP_CPU_BYTES; at += 0x1000) {
+        const volatile UINT64 *leaf = ip_host_leaf(&hv->pool, root, at);
+        CHECK((leaf && *leaf & 1) == (at != below));
+    }
+    _aligned_free(table);
+    _aligned_free(smp);
+    _aligned_free(own);
+    _aligned_free(hv);
+}
+
 int main(void)
 {
     /* every question passes: the device is free, and stays so up to the first allocation */
@@ -402,6 +434,7 @@ int main(void)
     random_there = 1;
 #endif
 
+    check_guard();
     if (failures) return 1;
     puts("ip_loader: all checks passed");
     return 0;
