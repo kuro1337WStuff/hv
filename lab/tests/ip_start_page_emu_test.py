@@ -102,9 +102,9 @@ def packed(bank):
 def run_loop(exits=3):
     """Run IpArrive for so many exits, the last of which leaves. Returns what was wrong.
 
-    VMRUN and #VMEXIT switch RAX and RSP, and none of the other registers of the bank (AMD APM vol. 2,
-    24593 Rev. 3.46, physical pp. 986, 991). FS, GS, TR, LDTR and the SYSCALL MSRs are moved only by VMLOAD
-    and VMSAVE (p. 990): `extra` stands for all of them."""
+    VMRUN and #VMEXIT switch RAX and RSP, and the lists of what they save and load name none of the registers of
+    the bank (AMD APM vol. 3, 24594 Rev. 3.39, physical pp. 1833 to 1835). FS, GS, TR, LDTR and the SYSCALL MSRs
+    are moved by VMLOAD and VMSAVE (vol. 2, 24593 Rev. 3.46, physical p. 990): `extra` stands for all of them."""
     with tempfile.TemporaryDirectory() as directory:
         made = pathlib.Path(directory) / "ip_entry.obj"
         done = subprocess.run(["ml64", "/nologo", "/c", f"/Fo{made}", "firmware\\ip_entry.asm"], capture_output=True, text=True)
