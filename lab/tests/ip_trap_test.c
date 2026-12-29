@@ -397,7 +397,8 @@ static int check_many(void)
         (void)calls(&loop[1], 100 * Us, &id);
         if (!id) (void)calls(&other, 10 * Us, &id);
     }
-    CHECK(id == 14 && !traps.page[3].took && !traps.page[5].took && !traps.page[3].sum && !traps.page[5].sum);
+    CHECK(id == 14 && !traps.page[3].took && !traps.page[5].took && !traps.page[3].sum && !traps.page[5].sum &&
+          !traps.page[3].cost && !traps.page[5].cost);
     /* One pass that was a hundred times faster does not hide what a way in or out costs from then on, and one that was
      * held up does not make it more than twice as much. */
     quiet();
@@ -412,14 +413,15 @@ static int check_many(void)
     const uint64_t later = calls(&loop[1], SECONDS(20), &id);
     CHECK(later >= SECONDS(3) && later < SECONDS(3) + Late && id == 14);
     /* A loop on one processor, and on another one a page that is called rarely, with its site 3 ms, 100 us and 20 us deep
-     * in the function. It is the loop that is paused, whatever the difference of their TSCs. */
+     * in the function. It is the loop that is paused. A window that begins on one processor and ends on the other is as
+     * much shorter or longer as their TSCs differ. */
     static const uint64_t deep[][2] = {{3000 * Us, 7940 * Us}, {100 * Us, 1000 * Us}, {20 * Us, 300 * Us}, {0, 250 * Us}};
     static const int64_t apart[] = {0, 100 * Us, -100 * Us, 1000 * Us, -1000 * Us};
     for (unsigned i = 0; i < 4 * sizeof apart / sizeof apart[0]; ++i) {
         const Calls two[] = {{3, Fast, Fast, 0, 0, 1, 0, 0}, {5, Fast, Fast, deep[i / 5][1], 0, 1, deep[i / 5][0], apart[i % 5], 86 * Us}};
         quiet();
         const uint64_t both = at_once(two, 2, SECONDS(10), &id);
-        CHECK(both >= SECONDS(3) && both < SECONDS(3) + Late && id == 14);
+        CHECK(both + 1000 * Us >= SECONDS(3) && both < SECONDS(3) + Late && id == 14);
     }
     /* The rare one alone, 200 times a second and 1 ms deep, once the cost is known from any processor. */
     const Calls rare = {5, Fast, Fast, 4000 * Us, 0, 1, 1000 * Us, 0};
@@ -434,6 +436,24 @@ static int check_many(void)
     }
     const uint64_t together = at_once(four, 4, SECONDS(10), &id);
     CHECK(together >= SECONDS(9) / 4 && together < SECONDS(3) + SECONDS(9) / 4 + Late && id == 14);
+    /* A loop on one processor, and on three others a page whose calls cost 17 % of the time together, 20 us deep. They
+     * count for more than the loop does, and it is the loop that is paused all the same. */
+    const Calls busy = {5, Fast, Fast, 162 * Us, 0, 1, 20 * Us, 0, 20 * Us};
+    const Calls beside[] = {loop[1], busy, busy, busy};
+    quiet();
+    const uint64_t loops = at_once(beside, 4, SECONDS(10), &id);
+    CHECK(loops >= SECONDS(3) && loops < SECONDS(3) + Late && id == 14);
+    /* Four processors that loop at the same time and rest for as long: half of the time, however short the turns. */
+    static const unsigned turns[] = {8, 12, 25, 40, 60, 400};
+    for (unsigned i = 0; i < 2 * sizeof turns / sizeof turns[0]; ++i) {
+        const uint64_t turn = turns[i / 2] * 1000 * Us;
+        const Calls *k = &loop[i & 1];
+        const Calls same[] = {*k, *k, *k, *k};
+        id = 0;
+        quiet();
+        for (const uint64_t begin = now; now - begin < SECONDS(12) && !id; now += turn) (void)at_once(same, 4, turn, &id);
+        CHECK(!id);
+    }
     /* The time behind an exit is that of its own page, not of the one that comes next. */
     quiet();
     id = 0;

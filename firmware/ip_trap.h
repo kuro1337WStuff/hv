@@ -62,7 +62,7 @@ enum {
     IpTrapFree = 4,         /**< of which one part in so many has to be free of them, or a page is paused */
     IpTrapApart = 8,        /**< an exit of a trap counts for so many times what one of its kind has cost, */
     IpTrapRate = 400,       /**< and for 1/400 s at most */
-    IpTrapBeats = 64,       /**< so often in a second the processors are added up */
+    IpTrapBeats = 512,      /**< so often in a second the processors are added up */
     IpTrapFirst = 0x40,     /**< the number of site 0 for whoever asks. Those of ip_debug_arm() are below */
     IpTrapOpen = 8,         /**< threads of a site that are in a handler and have not run its instruction yet */
     IpTrapLongest = 15      /**< bytes of an instruction at most: a longer one is a #GP (p. 720) */
@@ -90,6 +90,7 @@ typedef struct {
     uint8_t hot;            /**< 1: paused, and the page runs in W: until ip_trap_again() */
     volatile int64_t took;  /**< ticks of all processors in this beat: ip_trap_many() */
     int64_t sum;            /**< and in the beats of this window: ip_trap_judge() */
+    volatile int64_t cost;  /**< what its exits have cost in this window, on all processors together */
     IpTrapSite site[IpTrapEach];
 } IpTrapPage;
 /** One for all processors. Zeroed: no trap. */
@@ -217,7 +218,7 @@ static inline const char *ip_trap_arm(IpTraps *t, IpDebugList *list, uint64_t ad
         page->linear = address & ~UINT64_C(0xfff);
         page->frame = 0;
         page->hot = 0;
-        page->took = page->sum = 0;
+        page->took = page->sum = page->cost = 0;
     }
     while (page->sites >> s & 1) ++s;
     ip_debug_change(list);
@@ -229,6 +230,7 @@ static inline const char *ip_trap_arm(IpTraps *t, IpDebugList *list, uint64_t ad
     __stosq((unsigned long long *)page->site[s].open, 0, IpTrapOpen);
     page->site[s].cpl = (uint8_t)cpl;
     page->sites |= (uint8_t)(1u << s);
+    if (t->over != IpTrapOn) t->way = t->least[0] = t->least[1] = 0; /* the first one: what a trap costs is measured anew */
     t->over = IpTrapOn;
     *which = (unsigned)(page - t->page) * IpTrapEach + s;
     return 0;
@@ -274,7 +276,7 @@ static inline const char *ip_trap_again(IpTraps *t, IpDebugList *list, unsigned 
     if (which >= IpTrapSites || !(t->page[which / IpTrapEach].sites >> which % IpTrapEach & 1) ||
         !t->page[which / IpTrapEach].hot) return "TRAP NOT PAUSED";
     t->page[which / IpTrapEach].hot = 0;
-    t->page[which / IpTrapEach].took = t->page[which / IpTrapEach].sum = 0;
+    t->page[which / IpTrapEach].took = t->page[which / IpTrapEach].sum = t->page[which / IpTrapEach].cost = 0;
     ip_debug_change(list);
     return 0;
 }
@@ -360,23 +362,31 @@ static inline int ip_trap_go(const IpTraps *t, IpTrapCpu *c, uint64_t frame, uin
     return 1;
 }
 /** The end of a beat. What all processors have counted in it is cut to the time that has passed, so several of them at
- * once count as one. After IpTrapWindow seconds: if less than one part in IpTrapFree was free of traps, the page that
- * took the most is paused, and the count begins anew. So
- * - a loop with a trap in it is paused after 5.3 s at the latest, whether an exit takes 4 us or 0.4 ms;
- * - traffic for less than 2.2 s out of any three pauses nothing, on however many processors;
+ * once count as one. After IpTrapWindow seconds: if less than one part in IpTrapFree was free of traps, the page whose
+ * exits have cost the most is paused, and the count begins anew. That is not the one with the largest count: beside a
+ * loop on one processor, a page with rare calls on several others can count for more. So
+ * - a loop with a trap in it is paused after 5.3 s at the latest, whether an exit takes 4 us or 0.4 ms, and after 6 s
+ *   if a way out takes nine to eleven times as long as a way in;
+ * - one run of less than 2.2 s in any three pauses nothing, on however many processors. Many short runs can count for
+ *   more than they last, each for up to a beat and 1/IpTrapRate s, 4.5 ms;
  * - nor do fewer than 300 exits in a second, whatever their cost is taken for, nor those whose cost is known and is
  *   less than 3/32 of the time together: at 4 us each, 23000 in a second. Spread evenly, more than that can be paused:
  *   an exit counts for up to IpTrapApart times its cost.
  * It can be wrong
  * - as long as no processor has seen a short time behind an exit. Then a site deep in a function that is called more
  *   than 100 times in a second is taken for a costly one. An interrupt soon behind an exit is enough to end that;
- * - with a loop whose site is not at the first instruction: one time that was a tenth of the others hides their cost;
+ * - with a loop whose site is not at the first instruction, or that hits without leaving the page: one time that was a
+ *   tenth of the others hides their cost, until all sites are gone and one is set again;
  * - with a way out that takes more than eleven times as long as a way in: such a loop is not paused.
  *
- * The beat and the window can begin on one processor and end on another. A difference of their TSCs below one beat
- * changes nothing but that length. The guest's TSC ratio is not in it, as `now` is read in host mode (24593 Rev. 3.46,
- * physical p. 1072). With Microsoft's hypervisor beneath, a TSC can jump forward or backward (TLFS 6.0b, section 8.7,
- * physical p. 83): behind a jump back the window begins anew.
+ * The beat and the window can begin on one processor and end on another. The manual promises the order of its values
+ * for one TSC, and a constant rate with TscInvariant (24593 Rev. 3.46, physical pp. 887, 888); that two agree is not
+ * in these sections. A difference below one beat, 2 ms, changes nothing but that length. With a larger one, two
+ * processors that both have traps can begin the window anew again and again, and nothing is paused. ip_alike_tsc()
+ * refuses such a machine at the start if its TSCWITHIN is below a beat: it was 17 us at most in trials 595 and 597, on
+ * VMware. The guest's TSC ratio is not in it, as `now` is read in host mode (physical p. 1072). With Microsoft's
+ * hypervisor beneath, a TSC can jump forward or backward later on (TLFS 6.0b, section 8.7, physical p. 83): behind a
+ * jump back the window begins anew.
  *
  * One processor at a time is here, unless it is held up for a whole beat. Then a count can be wrong, and no more.
  * @param ran ticks of this beat; below 0: the TSC has jumped back.
@@ -386,14 +396,16 @@ static inline long ip_trap_judge(IpTraps *t, int64_t ran, int64_t now, int64_t h
     int64_t its[IpTrapPages], all = 0, sum = 0, greatest = 0;
     long hot = 0;
     for (unsigned p = 0; p < IpTrapPages; ++p) all += its[p] = _InterlockedExchange64(&t->page[p].took, 0);
-    const int64_t window = now - t->window, passed = all < ran ? all : ran;
+    /* An exit counts for 1/IpTrapRate s at most, so behind a rest the beat is long, and only that much of it was busy. */
+    const int64_t window = now - t->window, span = hz / IpTrapBeats + hz / IpTrapRate, most = ran < span ? ran : span;
+    const int64_t passed = all < most ? all : most;
     if (ran > 0 && all) for (unsigned p = 0; p < IpTrapPages; ++p) t->page[p].sum += its[p] * passed / all;
     if (ran > 0 && window >= 0 && window < IpTrapWindow * hz) return 0;
     t->window = now;
     for (unsigned p = 0; p < IpTrapPages; ++p) {
-        const int64_t of = t->page[p].sum;
+        const int64_t of = _InterlockedExchange64(&t->page[p].cost, 0);
+        sum += t->page[p].sum;
         t->page[p].sum = 0;
-        sum += of;
         if (of <= greatest) continue;
         greatest = of;
         hot = t->page[p].id;
@@ -433,6 +445,7 @@ static inline long ip_trap_many(IpTraps *t, IpTrapCpu *c, int hit, uint64_t rip,
         uint64_t each = t->way ? t->way : t->least[0];
         if (c->was_hit && (!each || t->least[1] < each)) each = t->least[1];
         (void)_InterlockedExchangeAdd64(&t->page[c->was_page - 1].took, (int64_t)(gap / IpTrapApart < each ? gap : IpTrapApart * each));
+        (void)_InterlockedExchangeAdd64(&t->page[c->was_page - 1].cost, (int64_t)(gap < each ? gap : each));
     }
     c->last = now;
     c->was_hit = (uint8_t)hit;

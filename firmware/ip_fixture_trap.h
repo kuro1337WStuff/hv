@@ -210,8 +210,9 @@ typedef enum {
 } PtGo;
 /** How often each processor does it. Behind each part all rest for as long as it took, so in three seconds a part of
  * T seconds makes 1.5 s + T/2 of traps at most, and 2.25 s are too much (ip_trap_many()). The longest part, CALL, makes
- * 3000 exits. So only HOT pauses a page, unless an exit takes more than 0.5 ms. In trial 595 it was 0.21 ms at most on
- * one processor: the time of the whole fixture by its exits. A slower machine ends in TRAP TOLD. */
+ * 3000 exits. So only HOT pauses a page, unless an exit takes more than 0.5 ms. In trial 595 it was less than 0.25 ms on
+ * one processor, 0.45 ms on two and 0.31 ms on four: the time from the end of the firmware, or from the last reset of a
+ * processor, to the power-off, by the exits of one processor. A slower machine ends in TRAP TOLD. */
 enum {
     PtRounds = 50,   /**< through the ring */
     PtLoops = 2000, PtCalls = 1000, PtEdges = 1000, PtFaults = 200, PtOrders = 200, PtSyscalls = 200,

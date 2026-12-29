@@ -10,7 +10,7 @@
  * both ways, and the part ORDER has to name the right one. Nor is it known whether a processor goes on with a
  * translation whose entry has changed, so there is one that does and one that does not, and OLDER has to say so. At
  * last one processor runs as the images trap-late, trap-kept and trap-endless do, and the fixture has to end in TRAP
- * MISSED, TRAP NOT LEFT and TRAP NOT PAUSED. If the tracking ends by itself in HOT, that is TRAP TOLD.
+ * MISSED, TRAP NOT LEFT and TRAP NOT PAUSED. If the tracking ends by itself in HOT or COOL, that is TRAP TOLD.
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_fixture_trap_run_test.c */
 #include <intrin.h>
 #include <setjmp.h>
@@ -93,7 +93,9 @@ static struct {
     int first;           /* the guest's #DB comes before the fetch fault */
     int older;           /* a processor uses the translation that it has, whatever the tables say by now */
     int late, kept, endless; /* HV_IP_TRAP == 2, 3 and 4 */
-    int busy;            /* the tracking ends in HOT, as ip_track_spent() can do it */
+    const char *busy;    /* the tracking ends in this part, as ip_track_spent() can do it; NULL: in none */
+    const char *part;    /* that of the last exit of a trap, */
+    uint64_t last;       /* and when it was */
     size_t used;
     char log[0x2000];
 } mc;
@@ -157,7 +159,11 @@ static void exits(Cpu *me) { ++me->exits; mc.tsc += ExitTicks; }
 static void many(Cpu *me, int hit)
 {
     const long hot = ip_trap_many(&mc.traps, &me->trap, hit, me->flags & DlRf ? 0 : me->rip, mc.tsc, Hz);
-    if (mc.busy && mc.on && !strcmp(part, "HOT")) {
+    if ((!strcmp(part, "HOT") || !strcmp(part, "COOL")) && strcmp(part, mc.part) && mc.tsc - mc.last < (uint64_t)IpTrapWindow * Hz)
+        lost("the traps before are in the same window");
+    mc.part = part;
+    mc.last = mc.tsc;
+    if (mc.busy && mc.on && !strcmp(part, mc.busy)) {
         mc.on = 0;
         (void)ip_trap_end(&mc.traps, &mc.list, IpTrapOverTrack);
         return;
@@ -519,7 +525,7 @@ int main(void)
     static const uint32_t machines[] = {1, 4, Most};
     static const uint32_t ids[Most] = {0, 1, 2, 3, 4, 5, 6, 7};
     static const struct { const char *part, *stop; } wrong[] = {{"HALF:", "TRAP MISSED"}, {"CALL:", "TRAP NOT LEFT"}, {"HOT:", "TRAP NOT PAUSED"},
-                                                                {"HOT:", "TRAP TOLD"}};
+                                                                {"HOT:", "TRAP TOLD"}, {"COOL:", "TRAP TOLD"}};
     void *const fiber = ConvertThreadToFiber(0);
     IpFixtureSmp with = {.start_page = Start, .memory = (uint64_t)memory, .memory_bytes = sizeof memory, .ids = ids};
     for (unsigned i = 0; i < 512; ++i) {
@@ -546,12 +552,12 @@ int main(void)
     }
 
     with.cpus = 1;
-    for (volatile int n = 0; n < 4; ++n) {
+    for (volatile int n = 0; n < 5; ++n) {
         anew(1, 0, 0, fiber);
         mc.late = !n;
         mc.kept = n == 1;
         mc.endless = n == 2;
-        mc.busy = n == 3;
+        mc.busy = n == 3 ? "HOT" : n == 4 ? "COOL" : 0;
         if (!setjmp(stopped)) {
             ip_fixture_trap(&with, send);
             lost("a defect has changed nothing");

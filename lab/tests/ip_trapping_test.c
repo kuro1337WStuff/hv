@@ -502,13 +502,18 @@ static int check_zero(void)
     return 0;
 }
 
+/** A window ends, and all of it went into the traps of the first page. */
+static void all_of_it(void)
+{
+    clock_now = IpTrapWindow * Hz;
+    store.traps.page[0].sum = store.traps.page[0].cost = IpTrapWindow * Hz;
+}
 static int check_hot(void)
 {
     OK(visiting());
     ip_trap_leave(&one.trap);
     CHECK(!enter(&one, 1));
-    clock_now = IpTrapWindow * Hz;
-    store.traps.page[0].took = IpTrapWindow * Hz;
+    all_of_it();
     told[0] = 0;
     CHECK(fetch(&one, frame_of(0), LINEAR) && !strcmp(steps, "tgftcGf") && !one.trap.code[0] && !one.trap.hot);
     CHECK(is(told, "HV:IP:TRAP:PAUSED=40:ID=1:CPU=0:N=2:AT=400000:FRAME=204000:WHY=TRAP HOT\r\n"));
@@ -516,9 +521,10 @@ static int check_hot(void)
     two.vmcb[0x05c] = 3;
     CHECK(!enter(&one, 1) && !enter(&two, 1) && root_of(&one) == board.view.table[0]);
     /* Set again, it is found at once, as it has run, and what it took before does not count. */
-    store.traps.page[0].took = 1;
+    store.traps.page[0].took = store.traps.page[0].sum = store.traps.page[0].cost = 1;
     CHECK(!order(IpTrapAgain, 0x40, 0) && !strcmp(steps, "tcGf") && store.traps.page[0].frame == frame_of(0));
-    CHECK(is(order(IpTrapAgain, 0x40, 0), "TRAP NOT PAUSED") && !store.traps.page[0].took);
+    CHECK(is(order(IpTrapAgain, 0x40, 0), "TRAP NOT PAUSED"));
+    CHECK(!store.traps.page[0].took && !store.traps.page[0].sum && !store.traps.page[0].cost);
     /* Behind a hit too, and at once if nothing runs between two of them. */
     for (int same = 0; same < 2; ++same) {
         OK(visiting());
@@ -526,8 +532,7 @@ static int check_hot(void)
         if (!same) {
             ip_trap_behind(&one, 0);
             CHECK(!told[0] && !store.traps.page[0].hot && one.trap.code[0] == frame_of(0));
-            clock_now = IpTrapWindow * Hz;
-            store.traps.page[0].took = IpTrapWindow * Hz;
+            all_of_it();
         }
         ip_trap_behind(&one, same);
         CHECK(strstr(told, ":PAUSED=40:") && strstr(told, same ? ":WHY=BREAKPOINT REPEATED\r\n" : ":WHY=TRAP HOT\r\n"));
@@ -572,18 +577,28 @@ static int check_hot(void)
     told[0] = 0;
     ip_trap_hot(&one, "TRAP HOT");
     CHECK(strstr(told, ":PAUSED=40:") && strstr(told, ":PAUSED=44:") && store.traps.page[0].hot && store.traps.page[1].hot && !wrong);
-    /* The page that took the most is paused, also from another one: the processor stays where it is. */
+    /* The page that took the most is paused, also from another one and behind a hit there: the processor stays where it is. */
+    for (int hit = 0; hit < 2; ++hit) {
+        OK(visiting());
+        CHECK(!order(IpTrapArm, LINEAR + 0x1010, 1) && answer[0] == 0x44);
+        CHECK(fetch(&one, frame_of(1), LINEAR + 0x1000)); /* its first run */
+        two.vmcb[0x05c] = 3;
+        CHECK(!enter(&one, 1) && !enter(&two, 1));
+        CHECK(!hit || (fetch(&one, frame_of(1), LINEAR + 0x1000) && !enter(&one, 1))); /* a hit is inside the page */
+        all_of_it();
+        told[0] = 0;
+        if (hit) ip_trap_behind(&one, 0);
+        else CHECK(fetch(&one, frame_of(1), LINEAR + 0x1000));
+        CHECK(strstr(told, ":PAUSED=40:") && !strstr(told, ":PAUSED=44:"));
+        CHECK(store.traps.page[0].hot && !store.traps.page[1].hot && one.trap.code[0] == frame_of(1) && !one.trap.hot);
+        CHECK(!enter(&one, 1) && root_of(&one) == one.trap.table[0] && runs(frame_of(0)) && !runs(frame_of(1)) && !wrong);
+    }
+    /* What a trap costs holds for a further site, and is measured anew for the first one behind all others. */
     OK(visiting());
-    CHECK(!order(IpTrapArm, LINEAR + 0x1010, 1) && answer[0] == 0x44);
-    CHECK(fetch(&one, frame_of(1), LINEAR + 0x1000)); /* its first run */
-    two.vmcb[0x05c] = 3;
-    CHECK(!enter(&one, 1) && !enter(&two, 1));
-    clock_now = IpTrapWindow * Hz;
-    store.traps.page[0].took = IpTrapWindow * Hz;
-    told[0] = 0;
-    CHECK(fetch(&one, frame_of(1), LINEAR + 0x1000) && strstr(told, ":PAUSED=40:") && !strstr(told, ":PAUSED=44:"));
-    CHECK(store.traps.page[0].hot && !store.traps.page[1].hot && one.trap.code[0] == frame_of(1) && !one.trap.hot);
-    CHECK(!enter(&one, 1) && root_of(&one) == one.trap.table[0] && runs(frame_of(0)) && !runs(frame_of(1)) && !wrong);
+    store.traps.way = store.traps.least[0] = store.traps.least[1] = 5;
+    CHECK(!order(IpTrapArm, LINEAR + 0x1010, 1) && store.traps.way == 5 && store.traps.least[0] == 5 && store.traps.least[1] == 5);
+    CHECK(!order(IpTrapDisarm, 0x44, 0) && !order(IpTrapDisarm, 0x40, 0) && !order(IpTrapArm, LINEAR + 0x10, 1));
+    CHECK(!store.traps.way && !store.traps.least[0] && !store.traps.least[1] && !wrong);
     return 0;
 }
 

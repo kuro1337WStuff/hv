@@ -377,6 +377,7 @@ static void check_cool(void)
         turn(turns++);
         rest((ask(IpAskClock) - from) * 3 / 4);
         time = ask(IpAskClock) - begin;
+        if (TOLD(n, number) != number[n]) fail(0, "TRAP TOLD", 0, n, turns); /* as in HOT */
         if (TOLD(n, hot)) fail(0, "TRAP PAUSED", 0, TOLD(n, hits) - before, turns);
     }
     const uint64_t hits = TOLD(n, hits) - before;

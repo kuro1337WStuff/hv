@@ -137,11 +137,11 @@ standard input, one in a line, and the session is kept until its end.
                                seconds, on all processors together, the page that takes the most of it is paused:
                                a loop over a site comes to that within about five seconds, and fewer than 300
                                visits, hits and ways out in a second never do. Spread evenly, traps can come to
-                               it from about a quarter of the time on, and from less with a site deep in a
-                               function, as long as the hypervisor has not seen what a trap costs. So is one
-                               from which the program goes on in the first page of physical memory. `traps`
-                               says so and `records` does not; `again SITE` sets its sites again, and until then
-                               another `trap` in that page is refused as TRAP PAUSED.
+                               it from about a tenth of the time on, and from less as long as the hypervisor
+                               has not seen what a trap costs. A page from which the program goes on in the
+                               first page of physical memory is paused too. `traps` says so and `records` does
+                               not; `again SITE` sets its sites again, and until then another `trap` in that
+                               page is refused as TRAP PAUSED.
                                `registers` shows lstar= and cstar=, where a SYSCALL enters from 64-bit code and
                                from compatibility mode: with CPL 0 a site there hits at those of the watched
                                process. In its records rcx is the return address and r11 the flags.
