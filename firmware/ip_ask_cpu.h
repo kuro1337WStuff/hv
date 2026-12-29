@@ -12,14 +12,21 @@
  *                                             on the first processor only
  *   HV:IP:ASK:DIFFERS:CPU=<n>:<name>:BEFORE:VECTOR=:ERROR=:VALUE=:AFTER:VECTOR=:ERROR=:VALUE=
  *   HV:IP:ASK:TOLD:CPU=<n>:<name>:BEFORE=:AFTER=   a time. Nobody judges it
- *   HV:IP:ASK:CPU=<n>:APIC=:QUESTIONS=:EQUAL=:DIFFERENT=:ABSENT=:TOLD=
- *   HV:IP:ASK:END:CPUS=:QUESTIONS=:EQUAL=:DIFFERENT=:ABSENT=:TOLD=   the sum
+ *   HV:IP:ASK:CPU=<n>:APIC=:QUESTIONS=:EQUAL=:UNCOMPARED=:DIFFERENT=:ABSENT=:TOLD=
+ *   HV:IP:ASK:END:CPUS=:QUESTIONS=:EQUAL=:UNCOMPARED=:DIFFERENT=:ABSENT=:TOLD=   the sum
  *   HV:IP:ASK:EXCEPTION:CPU=:BEHIND=:AT=:VECTOR=:ERROR=:RIP=   one that no question expected. The
  *                                             run ends: refused before the entry, a stop behind it
  *
  * <name> is the name in IP_Q_NAMED, or MSR=<number>, or WRITE:MSR=<number>. VECTOR 0 says that the
- * instruction was carried out, FFh that the question was not asked there. ABSENT counts those that
- * neither arm asked.
+ * instruction was carried out, FFh that the question was not asked there.
+ *
+ * EQUAL counts the same exception with the same error code, or the same value. UNCOMPARED counts
+ * those where a value arrived in both arms and was not compared: the register changes by itself
+ * (ip_q_moves), or an INIT sets it anew and this is not the first processor (IpQFirst). Nothing is
+ * said about these values. ABSENT counts those that neither arm asked. The five add up to QUESTIONS.
+ *
+ * All 64 bits of a register are compared. Bits that it does not have are undefined in what RDMSR
+ * gives (vol. 3 p. 1764), so a difference in such bits alone may be none.
  *
  * The questions run on page tables, a GDT, an IDT and a stack of their own, with interrupts off
  * (ip_q_run in ip_ask_cpu.asm), so that both arms find the same surroundings and the firmware finds
@@ -31,14 +38,16 @@
  * these are compared by value on the first processor only (ip_q_inits, IpQFirst).
  *
  * If the exception of a question did not come, the instruction was carried out. What that does:
- *   RDMSR            a value arrives. No register of the list is known to change by a read
+ *   RDMSR            a value arrives. Of the list only QM_CTR is known to change by a read, its U
+ *                    bit (p. 1197); its value is not compared
  *   WRMSR            of the value just read, to registers of ip_q_written only
  *   VMMCALL          with RAX, RCX and RDX 0: whoever takes it does not know the call
  *   VMSAVE, VMLOAD   write to a page of our own, and load the same again: hence this order
  *   INVLPGA          empties a TLB entry of ASID 1
  *   CLGI             holds interrupts back for good. Nothing undoes it, for STGI is not executed
  *   VMRUN            of that page, which is no valid VMCB: #VMEXIT at once
- *   XSETBV           XCR0 holds a wrong value until the question behind it writes the old one
+ *   XSETBV           XCR0 holds a wrong value until the question behind it writes the old one. An
+ *                    exception that no question expected, just between the two, would leave it so
  *   NX               the page is read. EFER is back behind that one access in either case
  *   DR4 to DR7       no breakpoint is enabled in what is written, and ip_q_run puts all back
  *   MOV SS, INT      the count is 0
@@ -52,9 +61,8 @@
  *                    SKINIT, bit 1 SVML
  *   VMRUN, VMLOAD, VMSAVE with an RAX that is no page: with SVME set, which it is in a guest, #GP
  *                    comes before the intercept (p. 999), and #UD without SVME. It can be told
- *   MSR 400000F0h    where it exists its read puts the processor to sleep (Hyper-V TLFS, "Virtual
- *                    Processor Idle Sleep State"; the number is that of HV_X64_MSR_GUEST_IDLE in
- *                    include/hyperv/hvgdk_mini.h of Linux)
+ *   MSR 400000F0h    where it exists its read puts the processor to sleep (HV_X64_MSR_GUEST_IDLE,
+ *                    Hyper-V TLFS 6.0b, physical pp. 53-54 and 219)
  *   the SVM instructions, if EFER.SVME is set in that arm: they would be carried out
  *
  * "p." is a physical page of AMD APM vol. 2, 24593 Rev. 3.46, in the PDF of volumes 1-5; vol. 3 is
@@ -239,10 +247,11 @@ static IpQHow ip_q_how(uint32_t n)
          : ip_q_listed(ip_q_inits, IP_Q_MANY(ip_q_inits), msr) ? IpQFirst : IpQValue;
 }
 /** @param first the answers are the first processor's. */
+static int ip_q_by_value(IpQHow how, int first) { return how == IpQValue || (how == IpQFirst && first); }
 static int ip_q_same(IpQHow how, int first, const IpQAnswer *a, const IpQAnswer *b)
 {
     if (a->vector != b->vector || a->error != b->error) return 0;
-    return how == IpQFault || (how == IpQFirst && !first) || a->value == b->value;
+    return !ip_q_by_value(how, first) || a->value == b->value;
 }
 
 /* ---- asking ---- */
@@ -462,7 +471,7 @@ static struct {
     uint32_t others;
     struct { UINTN number; uint32_t apic; } other[IpQCpus];
 } ip_q;
-static struct { uint32_t questions, equal, different, absent, told; } ip_q_sum;
+static struct { uint32_t questions, equal, uncompared, different, absent, told; } ip_q_sum;
 
 static VOID EFIAPI ip_q_there(VOID *with)
 {
@@ -512,7 +521,7 @@ static void ip_q_say_question(const char *head, uint32_t cpu, uint32_t n)
 static void ip_q_compare(uint32_t cpu, uint32_t apic, const IpQAnswer *before, const IpQAnswer *after)
 {
     const uint32_t all = ip_q_all();
-    uint32_t equal = 0, different = 0, absent = 0, told = 0;
+    uint32_t equal = 0, uncompared = 0, different = 0, absent = 0, told = 0;
     for (uint32_t n = 0; n < all; ++n) {
         const IpQAnswer *a = &before[n], *b = &after[n];
         const IpQHow how = ip_q_how(n);
@@ -526,6 +535,8 @@ static void ip_q_compare(uint32_t cpu, uint32_t apic, const IpQAnswer *before, c
             ip_out(":BEFORE"); ip_q_say_answer(a); ip_out(":AFTER"); ip_q_say_answer(b); ip_out("\r\n");
         } else if (a->vector == IpQNotAsked) {
             ++absent;
+        } else if (!a->vector && !ip_q_by_value(how, !cpu)) {
+            ++uncompared;
         } else {
             ++equal;
             if (cpu || n >= IpQNamed) continue;
@@ -534,8 +545,9 @@ static void ip_q_compare(uint32_t cpu, uint32_t apic, const IpQAnswer *before, c
         }
     }
     ip_field("HV:IP:ASK:CPU=", cpu); ip_field(":APIC=", apic); ip_field(":QUESTIONS=", all); ip_field(":EQUAL=", equal);
-    ip_field(":DIFFERENT=", different); ip_field(":ABSENT=", absent); ip_field(":TOLD=", told); ip_out("\r\n");
-    ip_q_sum.questions += all; ip_q_sum.equal += equal; ip_q_sum.different += different;
+    ip_field(":UNCOMPARED=", uncompared); ip_field(":DIFFERENT=", different); ip_field(":ABSENT=", absent);
+    ip_field(":TOLD=", told); ip_out("\r\n");
+    ip_q_sum.questions += all; ip_q_sum.equal += equal; ip_q_sum.uncompared += uncompared; ip_q_sum.different += different;
     ip_q_sum.absent += absent; ip_q_sum.told += told;
 }
 
@@ -677,7 +689,7 @@ static const char *ip_q_behind(EFI_BOOT_SERVICES *bs)
         ip_q_compare(i + 1, ip_q.other[i].apic, ip_q.before + (uint64_t)(i + 1) * all, after);
     }
     ip_field("HV:IP:ASK:END:CPUS=", ip_q.others + 1u); ip_field(":QUESTIONS=", ip_q_sum.questions);
-    ip_field(":EQUAL=", ip_q_sum.equal); ip_field(":DIFFERENT=", ip_q_sum.different);
+    ip_field(":EQUAL=", ip_q_sum.equal); ip_field(":UNCOMPARED=", ip_q_sum.uncompared); ip_field(":DIFFERENT=", ip_q_sum.different);
     ip_field(":ABSENT=", ip_q_sum.absent); ip_field(":TOLD=", ip_q_sum.told); ip_out("\r\n");
     return "ASK DONE";
 }

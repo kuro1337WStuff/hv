@@ -1,9 +1,11 @@
 /** @file Host test of firmware/ip_ask_cpu.h on a machine made here: the lists of registers, the comparison and the
- * lines. The instructions of ip_ask_cpu.asm are C functions here, so this says nothing about that file.
+ * lines. The instructions of ip_ask_cpu.asm are C functions here, so this says nothing about that file;
+ * ip_ask_cpu_asm_test.c runs some of it.
  *
  * The questions: no register is read twice, none that changes by itself is compared by value, none is written that is
  * not on the written list, and each write gives back what was read. Every processor is asked in both arms, behind the
- * entry only as a guest. Exactly what differs is named, and the sums agree with the lines.
+ * entry only as a guest. Exactly what differs is named, and the sums agree with the lines. How many registers are not
+ * compared by value is pinned, for one too many on those lists hides its differences without a line.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_ASK_CPU=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1
  *    /Ibuild\tools\edk2\MdePkg\Include /Ibuild\tools\edk2\MdePkg\Include\X64 lab\tests\ip_ask_cpu_test.c
@@ -31,7 +33,8 @@ static int made_behind, made_x2, made_svme;         /* the hypervisor runs; x2AP
 static int made_guest[Cpus], made_inited[Cpus];     /* runs beneath it; has had an INIT */
 static unsigned made_silent, made_dead, made_alone, made_stranger; /* CPU + 1 that: gives the firmware no answer; does
                                                      * not start; starts outside the hypervisor; meets an exception */
-static uint32_t made_astray;                        /* this register answers otherwise behind the entry */
+static uint32_t made_astray;                        /* this register answers otherwise behind the entry, */
+static uint64_t made_astray_by;                     /* in these bits */
 static uint64_t made_ticks, made_xcr0, made_cr4, made_dr[8];
 static unsigned made_writes, made_outside;          /* WRMSRs; those that are not on the list or change a value */
 static __declspec(align(4096)) uint32_t made_apic[0x400];
@@ -60,17 +63,18 @@ static int counts(uint32_t msr)
            msr == 0xc0010004 || msr == 0xc0010063 || msr == 0xc0010201 || msr == 0xc0010241 || msr == 0xc00102b4 ||
            msr == 0xc0011035;
 }
+static int made_missing(uint32_t msr) { return in(msr, 0x800, 0x8ff) ? !made_x2 : msr % 7 == 5 && msr != 0xc0000080; }
 static uint32_t made_rdmsr(uint32_t msr, uint64_t *value)
 {
     const int after = made_inited[made_now];
-    if (in(msr, 0x800, 0x8ff) ? !made_x2 : msr % 7 == 5 && msr != 0xc0000080) return 13;
+    if (made_missing(msr)) return 13;
     *value = msr * UINT64_C(0x100000001) + made_now;
     if (msr == 0x1b) *value = (made_x2 ? 0xc00 : 0x800) | (uint64_t)made_apic;
     if (msr == 0xc0000080) *value = 0xd00 | (uint64_t)(made_svme && !made_behind) << 12;
     if (msr == 0xc0010114) *value = made_behind ? 0x18 : 8;
     if (after && (in(msr, 0x800, 0x8ff) || in(msr, 0xc0000100, 0xc0000101))) *value = 0;
     if (counts(msr)) *value = made_ticks += 3;
-    if (made_behind && msr == made_astray) *value ^= 0x40;
+    if (made_behind && msr == made_astray) *value ^= made_astray_by;
     return 0;
 }
 static uint64_t made_readmsr(uint32_t msr) { uint64_t v = 0; CHECK(!made_rdmsr(msr, &v)); return v; }
@@ -301,6 +305,7 @@ static void fresh(unsigned cpus, int x2)
     made_behind = made_svme = 0;
     made_silent = made_dead = made_alone = made_stranger = 0;
     made_astray = 0;
+    made_astray_by = 0x40;
     made_writes = made_outside = made_inits = made_startups = 0;
 }
 static const char *before(void) { return ip_q_before(&services, (uint64_t)made_text & ~UINT64_C(0xfff), 0x230000, made_cpus); }
@@ -309,18 +314,32 @@ static const char *behind(void) { made_behind = made_guest[First] = 1; return ip
 static void lists(void)
 {
     const uint32_t reads = ip_q_reads(), writes = ip_q_writes();
-    unsigned seen40 = 0, seen4b = 0;
+    unsigned seen40 = 0, seen4b = 0, kinds[4] = {0}, named[4] = {0};
     for (uint32_t i = 0; i < reads; ++i) {
         const uint32_t msr = ip_q_msr(ip_q_read, i);
         for (uint32_t k = i + 1; k < reads; ++k)
             if (ip_q_msr(ip_q_read, k) == msr) { printf("FAIL: read twice: %X\n", msr); ++failures; }
         seen40 += in(msr, 0x40000000, 0x400000ff);
         seen4b += in(msr, 0x4b564d00, 0x4b564d0f);
+        ++kinds[ip_q_how(IpQNamed + i)];
         CHECK(msr != 0x400000f0);
         if (counts(msr) && ip_q_how(IpQNamed + i) != IpQFault) { printf("FAIL: compared by value: %X\n", msr); ++failures; }
     }
     CHECK(seen40 == 255 && seen4b == 16);
+    /* Whoever changes a list counts again: is each register on the lists of what is not compared one that moves? */
+    if (kinds[IpQValue] != 679 || kinds[IpQFault] != 615 || kinds[IpQFirst] != 232 || kinds[IpQTold]) {
+        printf("FAIL: kinds: value %u, fault %u, first %u, told %u\n", kinds[IpQValue], kinds[IpQFault], kinds[IpQFirst], kinds[IpQTold]);
+        ++failures;
+    }
+    for (uint32_t n = 0; n < IpQNamed; ++n) ++named[ip_q_named[n].how];
+    CHECK(named[IpQValue] == IpQNamed - 4 && !named[IpQFault] && named[IpQFirst] == 2 && named[IpQTold] == 2);
+    CHECK(ip_q_how(IpQStr) == IpQFirst && ip_q_how(IpQSldt) == IpQFirst);
+    CHECK(ip_q_how(IpQTscToMsr) == IpQTold && ip_q_how(IpQTscFromMsr) == IpQTold);
     /* each entry of the other lists is about a register that is read, or it is a slip of the pen */
+    for (uint32_t i = 0; i < ip_q_count(ip_q_inits, IP_Q_MANY(ip_q_inits)); ++i) {
+        const uint32_t msr = ip_q_msr(ip_q_inits, i);
+        if (!ip_q_listed(ip_q_read, IP_Q_MANY(ip_q_read), msr)) { printf("FAIL: not read: %X\n", msr); ++failures; }
+    }
     for (uint32_t i = 0; i < ip_q_count(ip_q_moves, IP_Q_MANY(ip_q_moves)); ++i) {
         const uint32_t msr = ip_q_msr(ip_q_moves, i);
         if (!ip_q_listed(ip_q_read, IP_Q_MANY(ip_q_read), msr)) { printf("FAIL: not read: %X\n", msr); ++failures; }
@@ -344,6 +363,16 @@ static void comparison(void)
     CHECK(!ip_q_same(IpQValue, 1, &a, &value) && !ip_q_same(IpQValue, 0, &a, &value));
     CHECK(ip_q_same(IpQFault, 1, &a, &value) && !ip_q_same(IpQFault, 1, &a, &vector) && !ip_q_same(IpQFault, 1, &a, &error));
     CHECK(!ip_q_same(IpQFirst, 1, &a, &value) && ip_q_same(IpQFirst, 0, &a, &value) && !ip_q_same(IpQFirst, 0, &a, &vector));
+}
+/** How many values arrive on processor `cpu` and are not compared: of the registers that the machine has, and STR and SLDT. */
+static unsigned unseen(unsigned cpu)
+{
+    unsigned n = cpu ? 2 : 0;
+    for (uint32_t i = 0; i < ip_q_reads(); ++i) {
+        const IpQHow how = ip_q_how(IpQNamed + i);
+        n += !made_missing(ip_q_msr(ip_q_read, i)) && (how == IpQFault || (cpu && how == IpQFirst));
+    }
+    return n;
 }
 /** The tables map what is used to itself, with one NX bit. */
 static void tables(void)
@@ -369,7 +398,8 @@ static void tables(void)
 /** A whole run: only VM_CR and VMMCALL differ, and with the negative DR0 of the first processor. */
 static void whole(unsigned cpus, int x2)
 {
-    char want[256];
+    char want[320];
+    unsigned uncompared = 0;
     const unsigned extra = HV_IP_ASK_CPU == 2;
     const uint64_t all = ip_q_all();
     fresh(cpus, x2);
@@ -389,13 +419,15 @@ static void whole(unsigned cpus, int x2)
         snprintf(want, sizeof want, "HV:IP:ASK:DIFFERS:CPU=%016X:VMMCALL:BEFORE:VECTOR=%016X:ERROR=%016X:VALUE=%016X"
                  ":AFTER:VECTOR=%016X:", i, 0, 0, 0, 6);
         CHECK(lines(want) == 1);
-        const unsigned differ = 2 + (i ? 0 : extra);
-        snprintf(want, sizeof want, "HV:IP:ASK:CPU=%016X:APIC=%016X:QUESTIONS=%016llX:EQUAL=%016llX:DIFFERENT=%016X:ABSENT=%016X:TOLD=%016X\r\n",
-                 i, !i ? First : i <= First ? i - 1 : i, all, all - differ - 2, differ, 0, 2);
+        const unsigned differ = 2 + (i ? 0 : extra), not = unseen(i);
+        CHECK(not > (i ? 300u : 200u));
+        uncompared += not;
+        snprintf(want, sizeof want, "HV:IP:ASK:CPU=%016X:APIC=%016X:QUESTIONS=%016llX:EQUAL=%016llX:UNCOMPARED=%016X:DIFFERENT=%016X"
+                 ":ABSENT=%016X:TOLD=%016X\r\n", i, !i ? First : i <= First ? i - 1 : i, all, all - differ - 2 - not, not, differ, 0, 2);
         if (!(x2 && !i)) CHECK(lines(want) == 1); /* there the number is MSR 802h, which is made up */
     }
-    snprintf(want, sizeof want, "HV:IP:ASK:END:CPUS=%016X:QUESTIONS=%016llX:EQUAL=%016llX:DIFFERENT=%016X:ABSENT=%016X:TOLD=%016X\r\n",
-             cpus, cpus * all, cpus * (all - 4) - extra, 2 * cpus + extra, 0, 2 * cpus);
+    snprintf(want, sizeof want, "HV:IP:ASK:END:CPUS=%016X:QUESTIONS=%016llX:EQUAL=%016llX:UNCOMPARED=%016X:DIFFERENT=%016X"
+             ":ABSENT=%016X:TOLD=%016X\r\n", cpus, cpus * all, cpus * (all - 4) - extra - uncompared, uncompared, 2 * cpus + extra, 0, 2 * cpus);
     CHECK(lines(want) == 1);
     CHECK(lines("HV:IP:ASK:SAW:CPU=0000000000000000:NX:READ:VECTOR=000000000000000E:ERROR=0000000000000009:VALUE=0000000000000000\r\n") == 1);
     CHECK(lines("HV:IP:ASK:SAW:CPU=0000000000000000:DB:MOVSS:WHERE:VECTOR=0000000000000000:ERROR=0000000000000000:VALUE=0000000000000001\r\n") == 1);
@@ -411,6 +443,12 @@ static void others(void)
     made_astray = 0xc0000081;
     CHECK(!before() && is(behind(), "ASK DONE"));
     CHECK(lines("HV:IP:ASK:DIFFERS:") == 4 + extra && lines(":MSR=00000000C0000081:BEFORE") == 2 && lines(":WRITE:MSR=00000000C0000081:BEFORE") == 1);
+    /* in the upper half, on every processor */
+    fresh(4, 0);
+    made_astray = 0xc0000082;
+    made_astray_by = UINT64_C(1) << 63;
+    CHECK(!before() && is(behind(), "ASK DONE"));
+    CHECK(lines("HV:IP:ASK:DIFFERS:") == 4 * 4 + extra && lines(":MSR=00000000C0000082:BEFORE") == 2 * 4);
     /* with SVME set the instructions are not executed: the vector says so, and it differs from an answer */
     fresh(1, 0);
     made_svme = 1;

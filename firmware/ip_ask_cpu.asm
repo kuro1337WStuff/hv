@@ -38,7 +38,8 @@ ip_q_resume     dq 0            ; where an expected exception goes on; 0: none i
 ip_q_cr2        dq 0
 ip_q_rip        dq 0            ; of an exception that was not expected
 ip_q_db_dr6     dq 0            ; of the first #DB since ip_q_break began,
-ip_q_db_rip     dq 0            ; and its return address
+ip_q_db_rip     dq 0            ; and its return address. Against the rule of ip_image.h it holds an
+                                ; address of this image when that is copied; the copy does not use it
 ip_q_vector     dd 0            ; of the last exception, 0 for none
 ip_q_error      dd 0            ; its error code
 ip_q_db_count   dd 0
@@ -105,7 +106,8 @@ stranger:
     jmp     ip_q_leave
 ip_q_trap ENDP
 
-; #DB. The processor does not clear DR6 (p. 857), so the gate does.
+; #DB. The processor writes B3 to B0 of DR6 each time and does not clear bits 15:13 (p. 857), so the
+; gate sets DR6 back.
 PUBLIC ip_q_db_gate
 ip_q_db_gate PROC
     push    rax
@@ -142,7 +144,10 @@ ip_q_nmi_gate ENDP
 ; `world`, with CR0 = 80010033h (CD and NW as found), and put everything back: these, RFLAGS, EFER,
 ; DR0 to DR3, DR6, DR7, the segment registers, the nonvolatile registers and XMM6 to XMM15. FS, GS,
 ; TR and LDTR are never loaded, for a TR of 0 could not be put back. CR2 keeps what the last page
-; fault left. A machine check ends the questions as any other exception does.
+; fault left. DebugCtl is not put back: the #DBs of ip_q_break clear its LBR and BTF (pp. 873-874),
+; before it is read as a question. A machine check ends the questions as any other exception does,
+; but one that comes while an exception is expected is taken for the answer, with VECTOR 12h.
+; Between the load of CR3 and LIDT, two instructions, an NMI is a shutdown: the IDT found is not mapped.
 ; Both sets of page tables map this code, `world` and what the questions use to itself.
 ; Returns 0; 1 after an exception that no question expected, which ends them, with ip_q_vector,
 ; ip_q_error and ip_q_rip; 2 if CR4 has LA57, PCIDE or CET, and then nothing was changed.
