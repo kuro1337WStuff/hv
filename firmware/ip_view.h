@@ -250,8 +250,8 @@ static inline int ip_view_enter(uint8_t *vmcb, const IpMap *map, const IpView *v
     return 1;
 }
 /** The last check before VMRUN, and what it enters with.
- * @return NULL; "VIEW STALE": another root than at the last entry, and TLB_CONTROL (05Ch, p. 1014)
- *         leaves translations of that one. 07h does too: it spares the global ones. */
+ * @return NULL; "VIEW STALE": another root than at the last entry, and TLB_CONTROL (05Ch, p. 1244)
+ *         leaves translations of that one. 07h does too: it spares the global ones (Table 15-9, p. 1014). */
 static inline const char *ip_view_gate(const uint8_t *vmcb, IpViewCpu *c)
 {
     const uint64_t root = ip_vmcb64(vmcb, 0x0b0);
