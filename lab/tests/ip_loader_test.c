@@ -206,12 +206,16 @@ static int random_there = 1;
 static const char *one_processor(StockSmpCensus *c) { memset(c, 0, sizeof *c); c->count = 1; return 0; }
 static const char *some_timer(IpPmTimer *t) { memset(t, 0, sizeof *t); return 0; }
 enum { SomePages = 16 };
-static uint64_t map_hidden; /* what the nested map was asked for last */
-static uint32_t map_places;
+static uint64_t map_hidden[2]; /* what the nested map was asked for: at first, and with the closed device known */
+static uint32_t map_places[2];
+static unsigned map_asked;
 static const char *some_pages(uint64_t hidden, uint32_t places, uint32_t *pages)
 {
-    map_hidden = hidden;
-    map_places = places;
+    if (map_asked < 2) {
+        map_hidden[map_asked] = hidden;
+        map_places[map_asked] = places;
+    }
+    ++map_asked;
     *pages = SomePages;
     return 0;
 }
@@ -297,7 +301,7 @@ static const char *run(int refuse_at)
     system_table = &table;
     memset(asked, 0, sizeof asked);
     memset(&ip_log, 0, sizeof ip_log);
-    connects = allocations = busy = 0;
+    connects = allocations = busy = map_asked = 0;
     away = uart_gone = 0;
     driver = 1;
     said_bytes = 0;
@@ -326,15 +330,18 @@ int main(void)
     CHECK(ours() && guest_has(&left) && !ip_log.lost); /* no driver has touched the port */
 
     /* the nested map has room for the cuts of the closed device and for the tables of the tracking: they are hidden
-     * with the block, and the block is so much longer */
+     * with the block, and the block is so much longer. The first question is the only one of an image without a
+     * closed port */
 #if HV_TRACKS
     const uint64_t tracking = IpTrackTables * UINT64_C(0x1000);
 #else
     const uint64_t tracking = 0;
 #endif
     const uint64_t rest = IP_HV_BYTES + IP_CPU_BYTES + IP_SMP_BYTES(1) + IP_TRACK_BYTES + IpHostPool * UINT64_C(0x1000);
-    CHECK(map_places == IpMapLaterPlaces + 1);
-    CHECK(map_hidden == rest + tracking + 0x1000);
+    CHECK(map_asked == 2);
+    CHECK(map_places[0] == IpMapLaterPlaces && map_places[1] == IpMapLaterPlaces + 1);
+    CHECK(map_hidden[0] == rest + tracking + 0x1000);
+    CHECK(map_hidden[1] == rest + tracking + 0x1000);
     CHECK(block_pages == (2 * (rest + tracking + SomePages * UINT64_C(0x1000)) + 0x1000) >> 12);
 
     /* in front of the boot manager: no driver is started again, and one that has the device is the end */
