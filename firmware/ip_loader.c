@@ -469,6 +469,18 @@ static const char *connect_before(void)
 }
 #endif
 
+/** How many nested tables the block gets. Those of the tracking are hidden as well and are no part of the
+ * answer of ip_map_pages(): both are said here, for every question.
+ * @param fixed bytes of the block in front of the nested tables.
+ * @param places as for ip_map_pages().
+ * @return NULL; a name of ip_map_pages(). */
+static const char *nested_pages(const IpMapCpu *memory, uint64_t fixed, uint32_t places, uint32_t *nested)
+{
+    const char *why = ip_map_pages(memory, fixed + 0x1000 + IP_TRACK_TABLES * UINT64_C(0x1000), 2, places, nested);
+    *nested += IP_TRACK_TABLES;
+    return why;
+}
+
 /** From the first look at the machine to the first instruction as a guest. */
 static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 {
@@ -562,18 +574,15 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     /* [block: image, IpHv, IpCpu of each processor, IpSmpCpu of each, IpTrack, own tables, with HV_IP_IOMMU
      * the part of ip_iommu_take.h, nested tables][shown for it][shown for the low page] */
     const uint64_t fixed = im.bytes + IP_HV_BYTES + cpus * IP_CPU_BYTES + IP_SMP_BYTES(cpus) + IP_TRACK_BYTES + IpHostPool * 0x1000;
-    /* The tables of the tracking are hidden as well, and are no part of an answer: they come on top of the last one. */
-    const uint64_t hidden_bytes = fixed + 0x1000 + IP_TRACK_TABLES * UINT64_C(0x1000);
-    why = ip_map_pages(&memory, hidden_bytes, 2, IpMapLaterPlaces, &nested);
+    why = nested_pages(&memory, fixed, IpMapLaterPlaces, &nested);
     const StockMemoryView view = {table_entry, 0, &memory.mtrr, memory.pat, __readcr3(), __readcr4(),
                                   stock_smp_host_table_limit(memory.mtrr.phys_bits, UINT64_C(1) << 47)};
 #if HV_IP_LINK /* the ranges of the closed device cut leaves as well */
     static IpShutSleep sleep;
     uint64_t link_base = 0;
     if (!why) why = shut_choose(bs, guest.hwcr, UINT64_C(1) << ip_map_reach_bits(&memory), ip_log.found == IpLogCard, &hide);
-    if (!why) why = ip_map_pages(&memory, hidden_bytes, 2, IpMapLaterPlaces + shut_cuts(&hide.shut), &nested);
+    if (!why) why = nested_pages(&memory, fixed, IpMapLaterPlaces + shut_cuts(&hide.shut), &nested);
 #endif
-    nested += IP_TRACK_TABLES;
     if (!why) why = ask_hide(ip_log.found == IpLogCard ? &card : 0, admit.svm_edx, memory.pat, guest.hwcr, &view, rsdp,
                              &memory_map, &hide, &way);
 #if HV_IP_LINK
