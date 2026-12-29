@@ -536,6 +536,18 @@ static const struct { const char *code, *what; } stays[] = {
     {"#if HV_IP_LINK && HV_IP_LINK_START != 1\n    map_drop(bs, &memory_map);\n"
      "    (void)wait_for_key; (void)ip_card_back; (void)port_back; \n    link_stays(system_table, name);\n}\n#else\n",
      "a refusal with a closed port does not go back to the firmware, which would start the next entry"},
+    {"hidden[2] = {{block, bytes, block + bytes}, {low, 0x1000, block + 2 * bytes}};",
+     "the low page has a page of its own that is shown for it, behind those of the block"},
+    {"        if (stock_memory_pat_index(view, ip_pci_page(h, at)) < 0) return \"PCI MCFG NOT MAPPED\";\n",
+     "no configuration space is read by memory that the firmware has not mapped"},
+    {"    const int file = why || ip_shut_names_file(&o);\n    options[kind].files += (uint32_t)file;\n",
+     "FILES counts the options that name a file"},
+    {"    place[places++] = p->f->at;\n    for (uint32_t i = 0; i < p->bridges; ++i) place[places++] = functions.f[p->way[i]].at;\n",
+     "HEST is asked about the port and about each bridge above it"},
+    {"        if (entry) bs->FreePool(entry);\n", "the list of those who have the port open is given back"},
+    {"    if (stand_in) text(\":STAND IN\");\n", "an answer about another controller says so"},
+    {"    if (link_processors && ip_look_same(link_processors, \"CF8 TRAPS\")) return link_processors;\n",
+     "I/O traps that the loader refuses are refused here"},
 };
 /** Does `first` stand in the text, and in front of the first `then`? */
 static int before(const char *text, const char *first, const char *then)
