@@ -5,10 +5,14 @@
  *               again, alone: that shows whether this machine allows it. Then the others go, and the first one last,
  *               for it sends the calls. Then every processor is asked once more, over calls in the new mode.
  *   x2_back()   for refuse(). Only the processors that were changed, each from the state it is in, and the first one
- *               last again. Behind a stop halfway the first one goes out once more in front of that. So no call goes
- *               between two modes in either direction: no page that was read says that such a message arrives, and
- *               EDK II waits for the called processor without a limit (WaitApWakeup() in MpLib.c). If the first one
- *               cannot go out, nobody is called, and that is the case NOTBACK.
+ *               last again. Behind a stop halfway the first one goes out once more in front of that. A processor that
+ *               is not in the first one's mode then is not called, and that is the case NOTBACK.
+ *
+ * So neither of the two calls a processor that its record shows in another mode. No page that was read says that such a
+ * message arrives; with its APIC disabled, as at reset, a processor accepts "only SMI, NMI, INIT, and ExtInt" (PPR 57896
+ * Rev. 3.00, physical p. 55); and EDK II waits for the called one without a limit (WaitApWakeup() in MpLib.c). Two such
+ * calls remain: ask_processors() makes one in the negative iommu-one-stays, and behind NO ANSWER EDK II wakes the
+ * processor itself (ResetProcessorToIdleState()).
  *
  * "p." is a physical page of AMD APM vol. 2, 24593 Rev. 3.46. The way out leads through the disabled APIC; the way back
  * is one write from xAPIC mode and two from the disabled APIC (pp. 1149, 1150). Not every processor allows the first
@@ -34,7 +38,8 @@
  *                               what it IS. OTHER MAP: CR3 (MSR=0) or the PAT is not the first processor's. INTERRUPT
  *                               WAITS, NO ANSWER, NO WAY BACK (the first one's try), NO MEMORY, or a name of
  *                               probe_begin(). NO TICK: the firmware's timer events do not come, in front of the
- *                               change or, with LEFT in front of it, behind it
+ *                               change or, with LEFT in front of it, behind it. In front of NOTBACK: why the first one
+ *                               could not go out once more
  *   HV:IP:CPUS:X2APIC:LEFT=     how many processors were changed; BASE, MSR 1Bh of the first one now; CONTROL, its
  *                               register 410h, 0 if it has none
  *   HV:IP:CPUS:X2APIC:TIMER=    SET ANEW: a tick was lost, and the firmware's timer was given its period again
@@ -227,6 +232,8 @@ static const char *x2_stays(const X2Cpu *c, const char *why)
  * other one: HpetTimer.c of EDK II sets the next one only in the handler of the last. Without them the watchdog is dead
  * too, and whoever waits for an event waits for ever. Two ticks, for the second one shows that the handler has ended the
  * first one (EOI), in the mode that is set now.
+ * The timer's protocol is not meant for a loader: by PI 1.9, volume 2, it "may only be consumed by the DXE Foundation or
+ * DXE drivers that produce other DXE Architectural Protocols". It is used only where the ticks have stopped already.
  * @param anew if they do not come, give the timer its own period again and look once more: that starts it in EDK II. */
 static int x2_ticks(EFI_BOOT_SERVICES *bs, int anew)
 {
@@ -311,20 +318,27 @@ static const char *x2_leave(EFI_BOOT_SERVICES *bs, const IpMapCpu *m, const uint
     return why ? why : ask_modes();
 }
 
+/** May the first processor call this one from xAPIC mode, to take it back? Only if that is the mode it is in: by its
+ * record, for one that stopped on its way may be disabled, or in x2APIC mode with a register that is not as it was. */
+static int x2_calls(const X2Cpu *c)
+{
+    return c->state == X2Left || (c->state == X2Begun && (c->now & (X2Ae | X2Extd)) == X2Ae);
+}
+
 /** Undo x2_leave(). Nothing happens and nothing is said where no processor is changed.
  * @return NULL; "X2APIC MODE NOT BACK": the machine is not as the firmware left it, and no system may start on it. */
 static const char *x2_back(EFI_BOOT_SERVICES *bs)
 {
     uint32_t of = 0, back = 0;
-    int apart = 0; /* some that the first one would call are in xAPIC mode, and it is not */
-    for (uint32_t i = 1; x2_cpu && i < x2_count; ++i) apart |= x2_cpu[i].state != X2Same;
+    int apart = 0; /* some that the first one has to call are in xAPIC mode, and it is not */
+    for (uint32_t i = 1; x2_cpu && i < x2_count; ++i) apart |= x2_calls(&x2_cpu[i]);
     if (apart && x2_cpu->state == X2Same) (void)x2_change(bs, x2_cpu);
     if (apart) apart = (__readmsr(X2Base) & (X2Ae | X2Extd)) != X2Ae;
     for (uint32_t i = 1; x2_cpu && i <= x2_count; ++i) {
         X2Cpu *c = &x2_cpu[i % x2_count]; /* the others, then the first one */
         if (c->state == X2Same) continue;
         ++of;
-        if ((!apart || c == x2_cpu) && x2_run(x2_in_there, c) && c->state == X2Same) { ++back; continue; }
+        if ((c == x2_cpu || (!apart && x2_calls(c))) && x2_run(x2_in_there, c) && c->state == X2Same) { ++back; continue; }
         ASK_FIELD(ASK_HEAD "CPUS:X2APIC:NOTBACK=", c->id); ASK_FIELD(":BASE=", c->base); ASK_FIELD(":NOW=", c->now); ASK_END();
     }
     if (of) { ASK_FIELD(ASK_HEAD "CPUS:X2APIC:BACK=", back); ASK_FIELD(":OF=", of); ASK_END(); }

@@ -15,8 +15,9 @@
  * checks of what was built in it, up to IpPrepare().
  *
  * An image that takes IVRS away also changes the mode of the APICs before that, if it has to, as the last step in front
- * of the allocations (ip_x2_leave.h). A refusal behind it sets the mode back. If one processor does not come back, the
- * loader does not return, for no system has been tried on such a machine: X2APIC MODE NOT BACK.
+ * of the allocations (ip_x2_leave.h). A refusal behind it sets the mode back. If one processor does not come back, or the
+ * firmware's timer does not tick any more, the loader does not return, for no system has been tried on such a machine:
+ * X2APIC MODE NOT BACK.
  *
  * Page numbers are physical pages of UEFI 2.11 where they say so, else of AMD APM vol. 2,
  * 24593 Rev. 3.46.
@@ -958,7 +959,7 @@ static EFI_STATUS refuse(const char *name)
 #endif
 #if ASK_MODES
     if (worse) {
-        screen("The interrupt controller of a processor could not be set back. Windows does not start.\r\n"
+        screen("A processor's interrupt controller or the firmware's timer could not be set back. Windows does not start.\r\n"
                "Switch the PC off and disconnect the drive.\r\n");
         (void)bs->SetWatchdogTimer(0, 0x10000, 0, 0); /* off, as in link_stays(), or its reset takes the text away */
         for (;;) bs->Stall(1000000);

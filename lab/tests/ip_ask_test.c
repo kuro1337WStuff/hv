@@ -57,7 +57,7 @@ static unsigned made_late = Cpus; /* does what it is told, but the firmware has 
 typedef enum { Ticks, Once, Lost, Dead } Timer;
 static Timer made_timer, made_loses; /* now; and when the first processor's APIC has been off */
 static int made_resets, made_off, made_quiet = 1; /* a disabled APIC forgets; interrupts are off; nothing may be written */
-static unsigned made_mixed; /* calls between processors in two modes */
+static unsigned made_mixed; /* calls between processors in two modes, disabled being one */
 static uint64_t made_ticks;
 #define __rdtsc() (made_ticks += 100)
 
@@ -225,7 +225,7 @@ static EFI_STATUS EFIAPI run_one(EFI_MP_SERVICES_PROTOCOL *mp, EFI_AP_PROCEDURE 
     (void)mp; (void)event; (void)limit; (void)finished;
     CHECK(made_now == First && n != First && n < Cpus && !made_off);
     if (n == made_silent) return EFI_TIMEOUT;
-    made_mixed += (made_cpu[n].base & Extd) != (made_cpu[First].base & Extd);
+    made_mixed += ((made_cpu[n].base ^ made_cpu[First].base) & (Ae | Extd)) != 0;
     made_now = (unsigned)n;
     what(with);
     made_now = First;
@@ -244,7 +244,8 @@ static EFI_STATUS EFIAPI locate(EFI_GUID *guid, VOID *registration, VOID **at)
 }
 enum { Period = 100000 };
 static unsigned periods; /* how often it was set */
-static EFI_STATUS EFIAPI period_get(EFI_TIMER_ARCH_PROTOCOL *t, UINT64 *period) { (void)t; *period = Period; return EFI_SUCCESS; }
+static UINT64 made_period; /* 0: the firmware says that its timer is off */
+static EFI_STATUS EFIAPI period_get(EFI_TIMER_ARCH_PROTOCOL *t, UINT64 *period) { (void)t; *period = made_period; return EFI_SUCCESS; }
 static EFI_STATUS EFIAPI period_set(EFI_TIMER_ARCH_PROTOCOL *t, UINT64 period)
 {
     (void)t;
@@ -347,6 +348,7 @@ static void machine(unsigned x2)
     made_silent = made_late = Cpus;
     made_mixed = stalls = periods = 0;
     made_timer = made_loses = Ticks;
+    made_period = Period;
     no_pool = no_timer = no_event = 0;
     said[0] = 0;
     ip_map_cpu_init(&memory, 1u << 12, 0x3030, 0, PAT);
@@ -599,6 +601,22 @@ static void ways(void)
         CHECK((!before || has(line)) && !made_mixed);
         for (unsigned i = 0; i < Cpus; ++i) CHECK(as_found(i, i < n && i != First ? Ae : Ae | Extd));
 
+        /* It stops on the way and does not come back by itself: with a register that is lost both ways, or disabled. It is
+         * not in the mode of the others, so nobody calls it; they come back, and no system starts. */
+        for (unsigned off = 0; off < 2; ++off) {
+            const unsigned good = before ? before + 1 : 0; /* with the first one, that goes out once more to call them */
+            if (!off && !made_resets) continue;            /* nothing is lost */
+            machine(All);
+            if (off) made_cpu[n].no_enable = 2; else made_cpu[n].deaf = made_cpu[n].deaf_msr = 0x834;
+            CHECK(is(leave(), REFUSAL) && has(off ? STAYS "FAULT:APIC=" : STAYS "REGISTERS:APIC="));
+            CHECK(is(back(), "X2APIC MODE NOT BACK") && !made_mixed);
+            sprintf_s(line, sizeof line, "NOTBACK=%X:BASE=FEE00C00:NOW=%s\n", made_cpu[n].id, off ? "FEE00000" : "FEE00C00");
+            CHECK(has(line));
+            sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:BACK=%X:OF=%X\n", good, good + 1);
+            CHECK(has(line));
+            for (unsigned i = 0; i < Cpus; ++i) CHECK(i == n || as_found(i, Ae | Extd));
+        }
+
         /* It leaves the mode, but the firmware has given it up by then: it is taken back like the others. */
         machine(All);
         CHECK(!ask_machine(Cpus));
@@ -667,10 +685,11 @@ static void ways(void)
     CHECK(is(leave(), REFUSAL) && has(STAYS "FAULT:APIC=0:") && !periods);
     CHECK(!back() && !strcmp(said, "HV:IP:CPUS:X2APIC:TIMER=SET ANEW\n") && made_timer == Ticks && all_as_found());
     /* or it does not: no hypervisor and no system starts; */
-    for (unsigned none = 0; none < 2; ++none) {
+    for (unsigned none = 0; none < 3; ++none) { /* for ever; no protocol for it; it says that it is off */
         machine(All);
         made_loses = none ? Lost : Dead;
-        no_timer = none;
+        no_timer = none == 1;
+        if (none == 2) made_period = 0;
         CHECK(is(leave(), REFUSAL) && has("LEFT=4:") && has(STAYS "NO TICK\n") && !has("MADT") && periods == (none ? 0u : 1u));
         CHECK(is(back(), "X2APIC MODE NOT BACK") && has("BACK=4:OF=4\n") && has("HV:IP:CPUS:X2APIC:NOTBACK=TIMER\n") && all_as_found());
     }
