@@ -179,7 +179,8 @@ static inline IpCallWay ip_calls_go(IpCalls *c, IpCallCpu *own, IpCallSide side,
  * @param back the top of the stack, or 0. */
 static inline void ip_calls_count(IpCalls *c, uint64_t function, uint64_t back, uint64_t tsc)
 {
-    uint32_t at = (uint32_t)((function ^ _rotl64(back, 32)) * UINT64_C(0x9e3779b97f4a7c15) >> (64 - IpCallBits));
+    /* No _rotl64(): with /O1 that is a call, and the loader has no C runtime. */
+    uint32_t at = (uint32_t)((function ^ (back << 32 | back >> 32)) * UINT64_C(0x9e3779b97f4a7c15) >> (64 - IpCallBits));
     IpCallPlace *p;
     ++c->seen.calls;
     while (p = &c->place[at], p->count && (p->function != function || p->back != back)) at = (at + 1) & (IpCallPlaces - 1);
