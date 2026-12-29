@@ -17,7 +17,7 @@
  * Host test: lab/tests/ip_serial_test.c, for the looks and that pause.
  *
  * Reasons why an order is refused, beside those of ip_order.h, ip_debug.h, ip_view.h, ip_watch(),
- * ip_track_order(), ip_trap_order(), ip_copy_process() and ip_copy_frames():
+ * ip_track_order(), ip_trap_order(), ip_calls_order(), ip_copy_process() and ip_copy_frames():
  *   ORDER PROCESSOR         there is no processor with this number
  *   PROCESSOR NOT IN GUEST  it has not started, or it is about to start anew
  *   SITE NUMBER, SITE NOT ARMED, SITE NO DECODE
@@ -121,6 +121,7 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
     const IpSerialSession *s = &hv->line.session;
     const IpTrack *t = hv->track;
     const IpCopy *copy = ip_copy_store(hv); /* only this processor makes one: to read it needs no lock */
+    const IpCalls *calls = ip_calls_store(hv);
     const uint64_t first = o->word[0];
     const char *why = 0;
     ip_answer_open(a, o->kind | 0x80u, o->number);
@@ -342,6 +343,28 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
             ++which;
         }
         ip_serial_put(next, more ? which : 0, 8);
+        ip_map_done(0);
+        break;
+    }
+    case IpSerialCalls:
+    case IpSerialUncalls:
+    case IpSerialCallsAgain:
+        why = ip_calls_order(c, o->kind == IpSerialCalls ? IpCallsName : o->kind == IpSerialUncalls ? IpCallsEnd : IpCallsAgain,
+                             first, o->word[1]);
+        ip_answer_word(a, calls->seen.number);
+        ip_answer_word(a, calls->seen.ranges);
+        break;
+    case IpSerialCalled: {
+        if (!ip_map_take(c, 1)) return;
+        uint8_t *next = ip_answer_room(a, 8), *to;
+        uint64_t which = first;
+        const IpCallPlace *p;
+        for (unsigned i = 0; i < sizeof calls->seen / 8; ++i) ip_answer_word(a, ((const uint64_t *)&calls->seen)[i]);
+        while ((p = ip_calls_next(calls, &which)) != 0 && (to = ip_answer_room(a, sizeof *p)) != 0) {
+            __movsb(to, (const unsigned char *)p, sizeof *p);
+            ++which;
+        }
+        ip_serial_put(next, p ? which : 0, 8);
         ip_map_done(0);
         break;
     }

@@ -786,9 +786,10 @@
 #define HV_TRACKS (HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || HV_ORDERS)
 /** And page traps (ip_trapping.h). Each such image has HV_TRACKS. */
 #define HV_TRAPS (HV_IP_TRAP || HV_ORDERS)
-/** And a second root of the watched process (ip_track_map.h). No image has it yet, only host tests set it. */
+/** And the call view (ip_calling.h), with a second root of the watched process (ip_track_map.h): somebody can name a
+ * library. Host tests set it by themselves. */
 #ifndef HV_CALLS
-#define HV_CALLS 0
+#define HV_CALLS HV_ORDERS
 #endif
 #if HV_CALLS && !HV_TRAPS
 #error hv_config.h: HV_CALLS needs HV_TRAPS, as both have one judge

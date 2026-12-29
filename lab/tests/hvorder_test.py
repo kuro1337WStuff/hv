@@ -56,6 +56,7 @@ class Board:
         self.runs, self.pages, self.opened = [], {}, []  # caught records; copies by their number; frames
         self.part, self.parts = ((0,) * 20, [], {}), []  # the last copy of a process, as part() makes them; those to come
         self.soon = 0  # so many orders for a copy come before that machine has run long enough
+        self.places, self.calls_seen = [], (0,) * 11  # places as struct.pack('<5Q') makes them; IpCallsSeen
         self.traps, self.traps_end = [], (0, 0)  # sites as trap_told() makes them; IpTrapOver, and how many ended with the tracking
 
     def write(self, data):
@@ -139,6 +140,11 @@ class Board:
         if kind == h.TRAPS:  # one in one answer
             at = words[0]
             return struct.pack('<3Q', at + 1 if at + 1 < len(self.traps) else 0, *self.traps_end) + b''.join(self.traps[at:at + 1])
+        if kind in (h.CALLS, h.UNCALLS, h.CALLS_AGAIN):
+            return struct.pack('<2Q', 3, 2)
+        if kind == h.CALLED:  # two in one answer
+            at = words[0]
+            return struct.pack('<12Q', at + 2 if at + 2 < len(self.places) else 0, *self.calls_seen) + b''.join(self.places[at:at + 2])
         if kind == h.TRACKING:
             return struct.pack('<34Q', *self.track)
         if kind == h.CAUGHT:  # two in one answer
@@ -421,6 +427,100 @@ class HvOrderTest(unittest.TestCase):
                      'trap site=72 id=7 address=0x403000 frame=none cpl=3 hits=5 interrupted=1 records=2 of 16 visits=9 resumed=4 '
                      'waits=0 silent=0 waits until its page runs'):
             self.assertIn(line, out)
+
+    def test_calls(self):
+        """The numbers of the orders are those of ip_order.h, written out. One page of the program can be read."""
+        code = bytearray(0x1000)
+        code[0] = code[0x100] = 0xE8  # the page in front of the first one cannot be read
+        code[0x200:0x202] = b'\xFF\x15'
+
+        class Calls(Board):
+            def _answer(self, kind, words):
+                if kind != h.MEMORY:
+                    return super()._answer(kind, words)
+                process, address, size = words
+                if process != PROCESS or address & ~0xFFF != 0x401000:
+                    return 'MEMORY NOT PRESENT'
+                return bytes(code[address & 0xFFF:][:size])
+
+        def board(state, *seen):
+            made = Calls()
+            made.watch = (1, 0, PROCESS) + (0,) * 20
+            made.calls_seen = (3, state, 2, 5, 12, 1, 9, 6000, *seen)
+            made.places = [struct.pack('<5Q', 0x7000 + n, back, n + 1, 6000, 7000)
+                           for n, back in enumerate((0x401105, 0x401206, 0x401300, 0x401002, 0, 0x401105, 0x401005))]
+            return made
+
+        on = board(1, 0, 0, 0)
+        result, out = self.main(on, 'calls 0x7ff000 0x801000', 'calls', 'calls again', 'uncalls')
+        self.assertEqual(result, 0)
+        self.assertEqual([order for order in on.done if order[0] in (39, 40, 41, 42)],
+                         [(39, 0x7FF000, 0x801000), (42, 0), (42, 2), (42, 4), (42, 6), (41,), (40,)])
+        self.assertEqual(sum(order[:3] == (h.MEMORY, PROCESS, 0x4010FE) for order in on.done), 1)  # each address once
+        first = out.index('calls on id=3 libraries=2 places=5 calls=12 unplaced=1 returns=9 began=1.000000 pauses=0 missed=0.000ms')
+        self.assertEqual(out[first - 1], 'calls id=3 libraries=2')
+        self.assertEqual(out[first + 1:first + 8], [
+            'call function=0x7000 back=0x401105 count=1 first=1.000000 last=2.000000',
+            'call function=0x7001 back=0x401206 count=2 first=1.000000 last=2.000000',
+            'call function=0x7002 back=0x401300 count=3 first=1.000000 last=2.000000 no CALL in front of the return address',
+            'call function=0x7003 back=0x401002 count=4 first=1.000000 last=2.000000 '
+            'the memory in front of the return address could not be read',
+            'call function=0x7004 back=? count=5 first=1.000000 last=2.000000 the top of the stack could not be read',
+            'call function=0x7005 back=0x401105 count=6 first=1.000000 last=2.000000',
+            'call function=0x7006 back=0x401005 count=7 first=1.000000 last=2.000000'])
+        self.assertEqual(out[first + 8:first + 10], ['calls again id=3 libraries=2', 'uncalls id=3 libraries=2'])
+        for state, name in ((2, 'PAUSED'), (3, 'order'), (4, 'tracking ended')):
+            out = self.main(board(state, 6500, 1, 0), 'calls')[1]
+            self.assertIn(f'calls {name}: counted until 1.500000, and nothing since. id=3 libraries=2 places=5 calls=12 unplaced=1 '
+                          'returns=9 began=1.000000 pauses=1 missed=0.000ms', out)
+        self.assertIn('calls nothing so far', self.main(Board(), 'calls')[1])
+        for wrong in ('calls 0x1000', 'calls once', 'calls 1 2 3', 'uncalls 1', 'calls nothing.exe 0x1000'):
+            self.assertEqual(self.main(Board(), wrong)[0], 1, wrong)
+
+    def test_calls_of_another_view(self):
+        class Anew(Board):
+            def _answer(self, kind, words):
+                if kind == h.CALLED and words[0]:
+                    self.calls_seen = (4, 1) + (0,) * 9
+                return super()._answer(kind, words)
+
+        board = Anew()
+        board.calls_seen = (3, 1) + (0,) * 9
+        board.places = [struct.pack('<5Q', 0x7000 + n, 0, 1, 6000, 7000) for n in range(3)]
+        code, out = self.main(board, 'calls')
+        self.assertEqual((code, sum(line.startswith('call function=') for line in out)), (1, 2))
+
+    def test_calls_in_a_session_that_ends(self):
+        """The memory in front of a return address is not unreadable then: nobody has looked."""
+        class Ends(Board):
+            def _answer(self, kind, words):
+                got = super()._answer(kind, words)
+                if kind == h.CALLED:
+                    self.on = False
+                return got
+
+        board = Ends()
+        board.watch = (1, 0, PROCESS) + (0,) * 20
+        board.calls_seen = (3, 1) + (0,) * 9
+        board.places = [struct.pack('<5Q', 0x7000, 0x401105, 1, 6000, 7000)]
+        analyst = h.Analyst(self.session(board), self.lines.append)
+        with self.assertRaisesRegex(h.Refused, '^calls: the session had ended'):
+            analyst.do('calls')
+        self.assertFalse([line for line in self.lines if line.startswith('call function=')])
+
+    def test_call_in_front(self):
+        """Near CALLs, each behind bytes that are none, and what is not one. The lengths are those of the tables 1-13 and 1-14 of
+        AMD APM vol. 3 (24594 Rev. 3.39, physical pp. 1349-1350), written out."""
+        for form in ('E8 01 02 03 04', 'FF D0', 'FF D7', 'FF 10', 'FF 14 24', 'FF 50 08', 'FF 54 24 08', 'FF 90 01 02 03 04',
+                     'FF 94 24 01 02 03 04', 'FF 15 01 02 03 04', 'FF 14 25 01 02 03 04', 'FF 14 C5 01 02 03 04', 'FF 55 08'):
+            code = bytes.fromhex(form)
+            self.assertIs(h.call_in_front(bytes(7) + code), True, form)
+            self.assertIs(h.call_in_front(code), True, form)
+        for form in ('E9 01 02 03 04', 'E8 01 02 03', 'FF E0', 'FF 20', 'FF 14', 'FF 50', 'FF 15 01 02 03', 'FF 25 01 02 03 04',
+                     'FF 10 08', 'FF 14 25', 'FF D0 01', 'FF 18'):
+            self.assertIs(h.call_in_front(bytes(7) + bytes.fromhex(form)), False, form)
+        for code in (b'', b'\0', bytes(6)):
+            self.assertIs(h.call_in_front(code), None)
 
     def test_registers(self):
         code, out = self.main(Board(), 'registers 1')
@@ -1404,7 +1504,9 @@ class HvOrderTest(unittest.TestCase):
                                        (h.TRACK, 'track', 0), (h.TRACKING, 'tracking', 200), (h.OPENED, 'tracking', 90),
                                        (h.CAUGHT, 'caught', 100), (h.TRAP, 'trap 0x401000', 0), (h.TRAP_AGAIN, 'again 64', 8),
                                        (h.UNTRAP, 'untrap 64', 8), (h.TRAPS, 'traps', 0),
-                                       (h.TRAPS, 'traps', 100)):  # cut in the middle of a site
+                                       (h.TRAPS, 'traps', 100),  # cut in the middle of a site
+                                       (h.CALLS, 'calls 0x1000 0x2000', 8), (h.CALLS_AGAIN, 'calls again', 0), (h.UNCALLS, 'uncalls', 8),
+                                       (h.CALLED, 'calls', 0), (h.CALLED, 'calls', 100)):  # and of a place
             board = Short()
             board.short, board.body = short, bytes(length)
             board.track[6] = 1  # a record, or `caught` would not ask for it
