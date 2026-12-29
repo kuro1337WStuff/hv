@@ -158,12 +158,14 @@ static void machine(uint32_t cpus)
     }
 }
 
-/** The guest of this processor has run, and exits. @return as IpExit(). */
+/** The guest of this processor has run, and exits. #VMEXIT clears EVENTINJ (AMD APM vol. 3, 24594 Rev. 3.39, physical
+ * p. 1835). @return as IpExit(). */
 static int leaves(uint32_t cpu, uint64_t code)
 {
     IpCpu *c = ip_cpu_at(ip_hv, this_cpu = cpu);
     made_clock += Guest;
     ip_vmcb_put64(c->vmcb, 0x070, code);
+    ip_vmcb_put64(c->vmcb, 0x0a8, 0);
     ip_vmcb_put64(c->vmcb, 0x578, 0x1000);
     ip_vmcb_put64(c->vmcb, 0x0c8, 0x1002); /* nRIP */
     return IpExit(&c->start);
@@ -291,15 +293,18 @@ static int check_stores(void)
 }
 #endif
 
-/** What an exit leaves for the next entry in EVENTINJ (0A8h, p. 1245; the encoding is on p. 1017). */
+/** What an exit leaves for the next entry in TLB_CONTROL (05Ch, p. 1244) and EVENTINJ (0A8h, p. 1245; the encoding is on
+ * p. 1017). */
 static int check_exits(void)
 {
     enum { Call = 0x81 }; /* VMMCALL, p. 1263 */
     machine(1);
     IpCpu *c = ip_cpu_at(ip_hv, 0);
-    /* An event that the last entry has injected is not injected again. */
-    ip_vmcb_put64(c->vmcb, 0x0a8, 0x80000b0d);
-    CHECK(!leaves(0, 0x76) && !ip_vmcb64(c->vmcb, 0x0a8));
+    /* VMRUN does not change TLB_CONTROL (p. 1014): a flush that the last entry has done is not asked for again. The first
+     * exit is only there because the entry behind it can load another root, with a flush of its own. */
+    CHECK(!leaves(0, 0x76));
+    c->vmcb[0x05c] = 1;
+    CHECK(!leaves(0, 0x76) && !c->vmcb[0x05c] && !ip_vmcb64(c->vmcb, 0x0a8));
 
     /* A single step over an instruction that exits ends in #DB (p. 872), but not if DebugCtl.BTF, bit 1, asks for
      * control transfers only (pp. 862, 874). INVD is none. */
