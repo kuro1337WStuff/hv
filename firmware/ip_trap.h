@@ -381,7 +381,7 @@ static inline int ip_trap_go(const IpTraps *t, IpTrapCpu *c, uint64_t frame, uin
  *
  * The beat and the window can begin on one processor and end on another. The manual promises the order of its values
  * for one TSC, and a constant rate with TscInvariant (24593 Rev. 3.46, physical pp. 887, 888); that two agree is not
- * in these sections. A difference of 1 ms changes nothing but that length. A larger one can take a part of each beat
+ * in these sections. Less than 0.9 ms between them changes nothing but that length. More can take a part of each beat
  * away, and a loop beside calls on another processor may not be paused then. ip_alike_tsc() refuses such a machine at
  * the start if its TSCWITHIN is below that: it was 17 us at most in trials 595 and 597, on VMware. The guest's TSC
  * ratio is not in it, as `now` is read in host mode (physical p. 1072). With Microsoft's hypervisor beneath, a TSC can
