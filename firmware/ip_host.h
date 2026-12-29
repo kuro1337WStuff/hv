@@ -1106,6 +1106,9 @@ static int ip_exit_call(IpCpu *c)
         ip_vmcb_put64(c->vmcb, 0x5f8, value);
         return 1;
     }
+    case IpCallCallsCost:
+        ip_vmcb_put64(c->vmcb, 0x5f8, ip_trap_cost_word(&hv->track->traps, part[0]));
+        return 1;
 #endif
 #if HV_IP_COPY
     case IpCallCopy: {

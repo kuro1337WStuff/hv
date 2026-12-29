@@ -37,6 +37,19 @@
  *           `unplaced`, and none is lost
  *   END     the tracking has ended, and the view with it: MAIN runs and nothing is counted
  *
+ * In front of its own line HOT says twice what the rule of ip_trap_many() has to judge by: before its rest, and when the
+ * view is paused or HOT gives up. GAPS is a line for each length that a gap had:
+ *
+ *   IP:CALL:COST:TURNS=:WAY=:LEAST=:HIT=:SUM=:WINDOW=:JUDGED=:AT=
+ *   IP:CALL:GAPS:BITS=:IN=:OUT=
+ *
+ *   WAY, LEAST, HIT  `way` and both of `least` in IpTraps, in ticks. 0: not known, as WAY and HIT are without a trap
+ *   SUM, WINDOW      of the last window that was judged: the ticks that counted, and its length. The view is paused if
+ *                    SUM is more than 3/4 of WINDOW
+ *   JUDGED, AT       the TSC at the end of that window, and when LEAST became as short as it is
+ *   BITS, IN, OUT    how many gaps between two exits had so many significant bits: IN behind a way into a library, OUT
+ *                    behind one out of it. All since the view began, so the second time less the first is HOT
+ *
  * A failure is a line IP:CALL:FAIL and a stop: "CALL PASSES" (the program itself went wrong), "CALL MISSED", "CALL TWICE",
  * "CALL RETURNS", "CALL PLACE" (a count where nobody has called), "CALL UNPLACED", "CALL NOT PAUSED" (HOT), "CALL PAUSED"
  * (any other part), "CALL TRACK OVER" (the tracking has ended by itself: OVER= is its IpTrackOver), "CALL TOLD" (the view

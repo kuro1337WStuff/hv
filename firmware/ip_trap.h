@@ -104,6 +104,19 @@ typedef struct {
     volatile int64_t cost;  /**< what its exits have cost in this window, on all processors together */
     IpTrapSite site[IpTrapEach];
 } IpTrapPage;
+#if HV_IP_CALLS
+enum { IpTrapGaps = 40 };   /**< lengths of a gap that IpTrapSeen tells apart */
+/** What ip_trap_many() had to judge by, for the fixture of the call view: ip_trap_cost_word(). The rule reads none of it.
+ * Quadwords only. */
+typedef struct {
+    uint64_t sum;           /**< ticks that counted in the last window that was judged, */
+    uint64_t window;        /**< its length, */
+    uint64_t judged;        /**< and the TSC at its end */
+    uint64_t at;            /**< the TSC when `least` of a way became as short as it is */
+    uint64_t gap[2][IpTrapGaps]; /**< how many gaps had n significant bits, the last one: or more. [0]: behind a way into a
+                             *   library; [1]: behind one out of it */
+} IpTrapSeen;
+#endif
 /** One for all processors. Zeroed: no trap. */
 typedef struct {
     uint32_t epoch;         /**< goes up with each change of W's tables: an A that was built before is old */
@@ -114,6 +127,9 @@ typedef struct {
     volatile uint64_t way;  /**< ticks from a visit to the hit of its first instruction, 0: not seen yet */
     volatile uint64_t least[2]; /**< the fewest ticks behind a way into a page or out of it, and behind a hit; 0: none yet */
     IpTrapPage page[IP_TRAP_TAKERS]; /**< behind IpTrapPages: only `id`, `took`, `sum` and `cost`, and never a site */
+#if HV_IP_CALLS
+    IpTrapSeen seen;
+#endif
 } IpTraps;
 
 /** What one processor has counted at one site. Only that processor writes it. */
@@ -436,6 +452,11 @@ static inline long ip_trap_judge(IpTraps *t, int64_t ran, int64_t now, int64_t h
         greatest = of;
         hot = t->page[p].id;
     }
+#if HV_IP_CALLS
+    t->seen.sum = (uint64_t)sum;
+    t->seen.window = (uint64_t)window;
+    t->seen.judged = (uint64_t)now;
+#endif
 #if HV_IP_TRAP == 4 /* trap-endless: nothing is ever too much */
     hot = 0;
 #endif
@@ -492,6 +513,9 @@ static inline void ip_trap_calls_begin(IpTraps *t)
     view->id = IpTrapOfCalls;
     view->took = view->sum = view->cost = 0;
     ip_trap_anew(t);
+#if HV_IP_CALLS
+    __stosq((unsigned long long *)&t->seen, 0, sizeof t->seen / 8);
+#endif
 }
 /** An exit of the call view: a way into a library or out of it, which loads another root as a way into a page does.
  * Calls and traps have one budget, so two that are bearable alone can be too much together. Then the one that has cost
@@ -502,6 +526,29 @@ static inline long ip_trap_many_calls(IpTraps *t, IpTrapCpu *c, uint64_t now, ui
     c->came = 0; /* no site is at the first instruction there, so the next hit does not say what a way costs */
     c->page = 1 + IpTrapPages;
     return ip_trap_many(t, c, 0, 0, now, hz);
+}
+#endif
+#if HV_IP_CALLS
+/** In front of ip_trap_many_calls(), with the lock of the map held: how long was the gap that ends with this exit?
+ * @param library 1: the exit is a way into a library, so the gap lies behind one out of it. */
+static inline void ip_trap_seen(IpTraps *t, const IpTrapCpu *c, int library, uint64_t now)
+{
+    const uint64_t since = now - c->last;
+    unsigned long highest;
+    if (!c->was_page) return;
+    if (!t->least[0] || since < t->least[0]) t->seen.at = now;
+    const unsigned bits = _BitScanReverse64(&highest, since) ? 1 + highest : 0;
+    ++t->seen.gap[library != 0][bits < IpTrapGaps ? bits : IpTrapGaps - 1];
+}
+/** The numbers of ip_trap_cost_word(): `way`, both of `least`, and from IpTrapCostSeen on the quadwords of IpTrapSeen. */
+enum { IpTrapCostWay, IpTrapCostLeast, IpTrapCostHit, IpTrapCostSeen };
+/** @return all ones: there is no such number. */
+static inline uint64_t ip_trap_cost_word(const IpTraps *t, uint64_t which)
+{
+    if (which == IpTrapCostWay) return t->way;
+    if (which < IpTrapCostSeen) return t->least[which - IpTrapCostLeast];
+    which -= IpTrapCostSeen;
+    return which < sizeof t->seen / 8 ? ((const uint64_t *)&t->seen)[which] : ~UINT64_C(0);
 }
 #endif
 /** The counts of a site, from 0 if they were those of an earlier one.

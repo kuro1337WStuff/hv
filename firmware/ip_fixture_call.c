@@ -34,6 +34,8 @@ static const char *part;
 
 #define SEEN(field) ip_call(IpCallCallsSeen, offsetof(IpCallsSeen, field) / 8, 0, 0, 0)
 #define PLACE(which, field) ip_call(IpCallCallsPlace, which, 1 + offsetof(IpCallPlace, field) / 8, 0, 0)
+#define COST(which) ip_call(IpCallCallsCost, which, 0, 0, 0)
+#define JUDGED(field) COST(IpTrapCostSeen + offsetof(IpTrapSeen, field) / 8)
 
 static CfCpu *cpu_of(uint32_t index) { return (CfCpu *)dl_block(base, index + 1); }
 static uint64_t page_at(unsigned page) { return region + 0x1000 * (uint64_t)page; }
@@ -220,20 +222,37 @@ static uint64_t ways_back(uint64_t before, uint64_t calls, uint64_t open)
     if (why) fail(0, why, 0, returns, calls);
     return returns;
 }
+/** What the rule of ip_trap_many() has to judge by. No processor makes a call meanwhile. @param turns of HOT so far. */
+static void say_cost(uint64_t turns)
+{
+    ip_say("IP:CALL:COST"); field(":TURNS=", turns); field(":WAY=", COST(IpTrapCostWay)); field(":LEAST=", COST(IpTrapCostLeast));
+    field(":HIT=", COST(IpTrapCostHit)); field(":SUM=", JUDGED(sum)); field(":WINDOW=", JUDGED(window));
+    field(":JUDGED=", JUDGED(judged)); field(":AT=", JUDGED(at)); ip_say("\r\n");
+    for (unsigned n = 0; n < IpTrapGaps; ++n) {
+        const uint64_t in = JUDGED(gap[0][n]), out = JUDGED(gap[1][n]);
+        if (!in && !out) continue;
+        ip_say("IP:CALL:GAPS"); field(":BITS=", n); field(":IN=", in); field(":OUT=", out); ip_say("\r\n");
+    }
+}
 /** It begins with a window of its own, and behind it the next part does. */
 static void check_hot(void)
 {
     uint64_t turns = 0, exits = 0, time = 0;
     part = "HOT";
+    say_cost(0);
     rest(ms(1000 * IpTrapWindow));
     anew_all();
     const uint64_t calls = SEEN(calls), returns = SEEN(returns), begin = ask(IpAskClock);
     while (SEEN(state) == IpCallsOn) {
-        if (time > ms(CfHotMs)) fail(0, "CALL NOT PAUSED", 0, SEEN(calls) - calls, turns);
+        if (time > ms(CfHotMs)) {
+            say_cost(turns);
+            fail(0, "CALL NOT PAUSED", 0, SEEN(calls) - calls, turns);
+        }
         exits += turn(turns++);
         time = ask(IpAskClock) - begin;
     }
     in_state(IpCallsHot);
+    say_cost(turns); /* in front of IpCallsAgain, which clears it */
     const uint64_t counted = SEEN(calls) - calls;
     const char *why = cf_hot(passes_of(CfMain), counted, turns);
     if (why) fail(0, why, 0, counted, passes_of(CfMain));

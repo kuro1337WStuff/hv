@@ -92,7 +92,13 @@ static int ip_calls_fault(IpCpu *c, const IpTrackFault *f, BOOLEAN *flush)
  * @return 1. */
 static int ip_calls_cost(IpCpu *c, const char **pause)
 {
+#if HV_IP_CALLS
+    const uint64_t now = __rdtsc();
+    ip_trap_seen(&ip_hv->track->traps, &c->trap, c->calls.library, now);
+    c->trap.hot = ip_trap_many_calls(&ip_hv->track->traps, &c->trap, now, ip_hv->clock.hz);
+#else
     c->trap.hot = ip_trap_many_calls(&ip_hv->track->traps, &c->trap, __rdtsc(), ip_hv->clock.hz);
+#endif
     *pause = c->trap.hot ? "TRAP HOT" : 0;
     return 1;
 }
