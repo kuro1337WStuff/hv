@@ -134,6 +134,46 @@ static int check_rests(void)
     return 0;
 }
 
+/** Each order of a trap asks for what it says. */
+static int check_traps(void)
+{
+    fresh(20000);
+    send(IpSerialHello, 0, 0, 0);
+    CHECK(answered());
+    send(IpSerialTrap, 0x2000, 3, 16);
+    CHECK(answered() && trapped.what == IpTrapArm && trapped.first == 0x2000 && trapped.cpl == 3 && trapped.most == 16);
+    send(IpSerialTrapAgain, 0x41, 0, 0);
+    CHECK(answered() && trapped.what == IpTrapAgain && trapped.first == 0x41);
+    send(IpSerialUntrap, 0x42, 0, 0);
+    CHECK(answered() && trapped.what == IpTrapDisarm && trapped.first == 0x42);
+    /* A level that is none stays one, also if its low half is. */
+    send(IpSerialTrap, 0x2000, UINT64_C(0x100000003), 16);
+    CHECK(answered() && trapped.what == IpTrapArm && trapped.cpl > 3);
+    return 0;
+}
+
+/** The last words of the registers: KernelGsBase, LSTAR and CSTAR (AMD APM vol. 2, 24593 Rev. 3.46, physical p. 1249). */
+static int check_registers(void)
+{
+    static const uint16_t at[] = {0x620, 0x608, 0x610};
+    enum { Words = 51, Last = sizeof at / sizeof at[0] };
+    uint64_t value;
+    fresh(20000);
+    for (unsigned i = 0; i < Last; ++i) {
+        value = UINT64_C(0xfffff80000001000) + i;
+        memcpy(other.vmcb + at[i], &value, 8);
+    }
+    send(IpSerialHello, 0, 0, 0);
+    CHECK(answered());
+    send(IpSerialRegisters, 1, 0, 0);
+    CHECK(answered() && board.line.answer.bytes == 4 + 8 * Words + 4);
+    for (unsigned i = 0; i < Last; ++i) {
+        memcpy(&value, board.line.answer.byte + 4 + 8 * (Words - Last + i), 8);
+        CHECK(value == UINT64_C(0xfffff80000001000) + i);
+    }
+    return 0;
+}
+
 /** The longest stretches go out while there is room for those of all. Else none is told, and none is taken: one that
  * the PC never hears of must not be begun anew. */
 static int check_rows(void)
@@ -154,7 +194,7 @@ static int check_rows(void)
 
 int main(void)
 {
-    if (check_half() || check_rests() || check_rows()) return 1;
+    if (check_half() || check_rests() || check_traps() || check_registers() || check_rows()) return 1;
     puts("ip_serial: whatever the PC orders, the machine runs for half of the time");
     return 0;
 }

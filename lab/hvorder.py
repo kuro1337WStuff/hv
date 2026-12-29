@@ -119,6 +119,39 @@ standard input, one in a line, and the session is kept until its end.
     arm [--view] ADDRESS [PROCESS [CPL]] | disarm SITE | again SITE | site SITE
                                with --view it hits only in the process that is watched, and the same
                                address costs nothing in any other. It goes down with the watch
+    trap [--records N] ADDRESS [CPL] | untrap SITE | traps
+                               while tracking is on: a breakpoint of the watched process beyond the four of
+                               `arm`, for up to 16 pages of 4 KiB with 4 sites each. Each site of `arm` takes
+                               one of the 4 away in every page. The page need not be there yet: the site goes
+                               with the address when that system puts another frame there. The first N hits
+                               have a record, 16 without --records and 64 at most, and behind them they are
+                               counted. The numbers of these sites begin at 64. `traps` shows each: hits=;
+                               visits=, how often a processor came into its page; resumed=, visits that began
+                               with RF set, behind a hit or an exception of the same instruction; waits=, times
+                               without a register for it: above 0, hits can be missing; silent=, times that
+                               its instruction ran without a hit, as RF was set when the program came to it.
+                               Each has a record too, one of the N, marked `silent`. The program can have a
+                               breakpoint of its own there, which hides this one, or the page was not present
+                               and that system has brought it: the hypervisor does not know which. They end with
+                               the tracking. When the traps take more than three quarters of the time over three
+                               seconds, on all processors together, the page whose traps cost the most is
+                               paused: a loop over a site comes to that within about five seconds, and fewer
+                               than 300 visits, hits and ways out in a second never do. Spread evenly, traps can
+                               come to it from about a tenth of the time on. As long as the hypervisor has not
+                               seen a short time behind a trap, a site deep in a function that is called more
+                               than about 100 times in a second can be paused as well. A page from which the
+                               program goes on in the first page of physical memory is paused too. `traps` says
+                               so and `records` does not; `again SITE` sets its sites again, and until then
+                               another `trap` in that page is refused as TRAP PAUSED.
+                               `registers` shows lstar= and cstar=, where a SYSCALL enters from 64-bit code and
+                               from compatibility mode: with CPL 0 a site there hits at those of the watched
+                               process. In its records rcx is the return address and r11 the flags.
+                               No hit, and only the visit is counted: at an instruction that the program comes
+                               to inside the page behind a MOV SS or POP SS, or by an IRET that sets RF. Not
+                               even a visit: in a frame that ran through another address first and was mapped
+                               at this one later. An instruction that raises a page fault hits once: behind
+                               the handler it goes on with RF set, which is a visit more. Each visit and each
+                               hit takes time, which the program can notice
     records [SECONDS]          those that wait, and those that come in that time. Says at once that a site
                                of this session is not up any more, paused for example, and fails at the
                                end for it, which is at once if none is up. Behind that time it takes at
@@ -180,18 +213,21 @@ import zlib
 BEGIN, END, TAKEN = 0xC0, 0xC1, 0xE0
 HELLO, BYE, STATE, PROCESSORS, REGISTERS, PHYSICAL, MEMORY, PROCESSES, RESUME = range(1, 10)
 ARM, DISARM, AGAIN, SITE, RECORD, WATCH, UNWATCH, WATCHING, TRACK, UNTRACK, TRACKING, CAUGHT, COPY, OPENED = range(16, 30)
-PART, FRAMES, PART_NOW, PART_LIST, PART_PAGE = range(30, 35)
+PART, FRAMES, PART_NOW, PART_LIST, PART_PAGE, TRAP, UNTRAP, TRAP_AGAIN, TRAPS = range(30, 39)
 REFUSED = 0xFF
 KEEP, SILENCE = 1, 2  # of Bye
 VIEW = 0x100  # beside the privilege level of a site
 KEEP_FIRST, KEEP_LAST = 1, 2  # of Track
-VERSION, PAGE = 7, 0x1000
+VERSION, PAGE = 9, 0x1000
+TRAP_FIRST = 64    # the number of the first site of `trap` (IpTrapFirst). Those of `arm` are below
+TRAP_RECORDS = 16  # of a site, if the command names no other number
 LONGEST = 8 * (PAGE + 8) // 6  # six-bit values of the longest answer: a page of memory
 NAMES = {HELLO: 'hello', BYE: 'bye', STATE: 'state', PROCESSORS: 'processors', REGISTERS: 'registers', PHYSICAL: 'physical',
          MEMORY: 'memory', PROCESSES: 'processes', RESUME: 'resume', ARM: 'arm', DISARM: 'disarm', AGAIN: 'again', SITE: 'site', RECORD: 'record',
          WATCH: 'watch', UNWATCH: 'unwatch', WATCHING: 'watching', TRACK: 'track', UNTRACK: 'untrack', TRACKING: 'tracking',
          CAUGHT: 'caught', COPY: 'copy', OPENED: 'opened', PART: 'part', FRAMES: 'frames', PART_NOW: 'last part',
-         PART_LIST: 'list of a part', PART_PAGE: 'page of a part'}
+         PART_LIST: 'list of a part', PART_PAGE: 'page of a part', TRAP: 'trap', UNTRAP: 'untrap', TRAP_AGAIN: 'trap again',
+         TRAPS: 'traps'}
 STATES = ('foreign', 'inited', 'starting', 'guest', 'leaving', 'ready', 'reset', 'stopped')  # IpSmpState
 DOWN = ('up', 'order', 'paused: breakpoint repeated', 'foreign hits', 'session', 'watch ended')  # IpDebugDown
 OVER = ('on', 'order', 'too many writes from outside', 'session')                            # IpViewOver
@@ -207,6 +243,9 @@ TOLD = ('number end process from to next records kept zero absent refused moved 
 PART_END = ('never', 'done', 'store full', 'list full', 'time over')                         # IpCopyEnd
 WHAT = ('?', 'kept', 'zero', 'absent', 'refused')                                            # IpCopyWhat
 PAGE_LINE = 'address frame entry pages size rights copy changing'.split()                    # page_line()
+TRAPPED = 'number id address frame cpl hot most made hits interrupted waits visits resumed silent'  # IpTrapTold
+TRAP_ENDED = ('on', 'order', 'tracking ended')                                               # IpTrapOver
+BEHIND = 'it ran without a hit, behind a breakpoint of the program itself or a page fault there'  # `silent`
 UNKNOWN = 2**64 - 1  # `moved`, if the last copy was of something else
 COUNTS = 'session orders damaged listened looks busy'.split()                                # of State,
 BYTES, PACKETS = 'gone bytes begun'.split(), 'shape forged old'.split()  # and behind them, by the kind of the line
@@ -565,10 +604,11 @@ class Session:
 # ---- answers ----
 # Bytes of a body: so many, and then any number of pieces of the second size.
 FORMS = {HELLO: (48, 0), RESUME: (48, 0), BYE: (0, 0), STATE: (72, 0), PROCESSORS: (0, 8), PROCESSES: (8, 32),
-         REGISTERS: (392, 0), ARM: (16, 0), DISARM: (16, 0), AGAIN: (16, 0), SITE: (40, 48), RECORD: (16, 208),
+         REGISTERS: (408, 0), ARM: (16, 0), DISARM: (16, 0), AGAIN: (16, 0), SITE: (40, 48), RECORD: (16, 208),
          WATCH: (8, 0), UNWATCH: (8, 0), WATCHING: (40, 72), TRACK: (8, 0), UNTRACK: (8, 0), TRACKING: (48 + 8 * len(SEEN), 0),
          CAUGHT: (8, 136), COPY: (PAGE, 0), OPENED: (8, 104), PART: (8 * len(TOLD), 0), FRAMES: (8 * len(TOLD), 0),
-         PART_NOW: (8 * len(TOLD), 0), PART_LIST: (0, 40), PART_PAGE: (PAGE, 0)}
+         PART_NOW: (8 * len(TOLD), 0), PART_LIST: (0, 40), PART_PAGE: (PAGE, 0), TRAP: (16, 0), UNTRAP: (16, 0),
+         TRAP_AGAIN: (16, 0), TRAPS: (24, 112)}
 
 
 def row_words(cpus):
@@ -598,14 +638,14 @@ def dump(address, data):
         yield f'{address + at:016x}  {row.hex(" "):47}  ' + ''.join(chr(b) if 32 <= b < 127 else '.' for b in row)
 
 
-Hit = collections.namedtuple('Hit', 'tsc rip rflags cr3 reg stack cpu state site cpl id')
+Hit = collections.namedtuple('Hit', 'tsc rip rflags cr3 reg stack cpu state site cpl silent id')
 
 
 def hit(body):
     """An IpDebugRecord, 208 bytes. `count` words of the stack could be read."""
     head = struct.unpack_from('<24Q', body)
-    cpu, state, site, cpl, count, ident = struct.unpack_from('<IiBBBxi', body, 192)
-    return Hit(*head[:4], head[4:20], head[20:20 + count], cpu, state, site, cpl, ident)
+    cpu, state, site, cpl, count, silent, ident = struct.unpack_from('<IiBBBBi', body, 192)
+    return Hit(*head[:4], head[4:20], head[20:20 + count], cpu, state, site, cpl, silent, ident)
 
 
 Run = collections.namedtuple('Run', 'number tsc process linear frame rip cs_base cr0 efer cs copy cpu why stored cpl marks hash opens since')
@@ -659,6 +699,21 @@ def between_looks(seen, hz=None, on=False):
                'What a device has written and replaced within that time can have run unseen')
     elif seen['frames']:
         yield 'compared: no page so far, so nobody knows whether a device has written into one that has run'
+
+
+Trapped = collections.namedtuple('Trapped', TRAPPED)
+
+
+def trapped(body):
+    """The IpTrapTolds, 112 bytes each, in an answer to TRAPS."""
+    return [Trapped(*struct.unpack_from('<14Q', body, at)) for at in range(24, len(body), 112)]
+
+
+def trap_line(t):
+    return (f'trap site={t.number} id={t.id} address={t.address:#x} frame={f"{t.frame:#x}" if t.frame else "none"} cpl={t.cpl} '
+            f'hits={t.hits} interrupted={t.interrupted} records={t.made} of {t.most} visits={t.visits} resumed={t.resumed} '
+            f'waits={t.waits} silent={t.silent}' + (' paused' if t.hot else '' if t.frame else ' waits until its page runs') +
+            (f': {BEHIND}' if t.silent else ''))
 
 
 Page = collections.namedtuple('Page', 'linear frame entry pages copy what rights shift changing')
@@ -788,13 +843,13 @@ def show(kind, body, address=0, since=None, hz=None, window=1, cpus=None):
         for i, name in enumerate(SEGMENTS):
             low, base = w[28 + 2 * i:30 + 2 * i]
             yield f'{name} selector={low & 0xffff:04x} attributes={low >> 16 & 0xffff:04x} limit={low >> 32:08x} base={base:016x}'
-        yield f'kernelgsbase={w[48]:016x}'
+        yield f'kernelgsbase={w[48]:016x} lstar={w[49]:016x} cstar={w[50]:016x}'
     elif kind == PROCESSES:
         for process, first, last, times, _ in sorted(processes(body), key=lambda p: -p[4]):
             yield f'process {process:#x} first={first:#x} last={last:#x} times={times}'
         if w[0]:
             yield f'processes replaced={w[0]}'
-    elif kind in (ARM, DISARM, AGAIN):
+    elif kind in (ARM, DISARM, AGAIN, TRAP, UNTRAP, TRAP_AGAIN):
         yield f'{NAMES[kind]} site={w[0]} id={w[1]}'
     elif kind == SITE:
         yield (f'site {down_name(w[0])} id={w[1]} process={w[2]:#x} address={w[3]:#x} cpl={w[4] & ~VIEW} hits={sum(w[6::6])}'
@@ -806,6 +861,7 @@ def show(kind, body, address=0, since=None, hz=None, window=1, cpus=None):
         r = hit(body[16:])
         when = f' at={(r.tsc - since) / hz:.6f}' if hz else ''
         flags = ''.join(f' {name}' for bit, name in ((1, 'interrupted'), (2, 'guest-first')) if r.state & bit)
+        flags += f' silent: {BEHIND}' if r.silent else ''
         yield (f'record site={r.site} id={r.id} cpu={r.cpu} tsc={r.tsc}{when} rip={r.rip:#x} cr3={r.cr3:#x} cpl={r.cpl} '
                f'rflags={r.rflags:#x} lost={w[0]}{flags}')
         yield '  ' + ' '.join(f'{name}={value:x}' for name, value in zip(GENERAL, r.reg))
@@ -826,6 +882,9 @@ def show(kind, body, address=0, since=None, hz=None, window=1, cpus=None):
     elif kind == OPENED:
         for f in frames(body):
             yield frame_line(f, hz)
+    elif kind == TRAPS:
+        for t in trapped(body):
+            yield trap_line(t)
     elif kind in (PART, FRAMES, PART_NOW):
         yield part_line(w, hz)
     elif kind == PART_LIST:
@@ -1106,6 +1165,34 @@ class Analyst:
             if process not in self.programs:
                 raise Refused('arm: which process?')
         self.show(ARM, self.process(process), self.number(address), int(cpl, 0) | (VIEW if view else 0))
+
+    def trap(self, *rest):
+        records = TRAP_RECORDS
+        if rest[0] == '--records':
+            records, rest = int(rest[1], 0) if len(rest) > 1 else 0, rest[2:]
+        if not 1 <= len(rest) <= 2:
+            raise Refused('trap: [--records N] ADDRESS [CPL]')
+        address, cpl = rest + ('3',)[len(rest) - 1:]
+        self.show(TRAP, self.number(address), int(cpl, 0), records)
+
+    def again(self, site):
+        number = int(site, 0)
+        self.show(TRAP_AGAIN if number >= TRAP_FIRST else AGAIN, number)
+
+    def traps(self):
+        at = count = 0
+        while True:
+            body = self.s.ask(TRAPS, at)
+            at, over, gone = words(body[:24])
+            for t in trapped(body):
+                self.out(trap_line(t))
+                count += 1
+            if not at:
+                break
+        if not count and not over:
+            self.out('traps nothing so far')
+        else:
+            self.out(f'traps {down_name(over, TRAP_ENDED)} sites={count}' + (f' ended={gone}' if over == 2 else ''))
 
     def watch(self, process, second='0'):
         self.show(WATCH, self.process(process), self.number(second))
@@ -1440,10 +1527,11 @@ class Analyst:
         """Carry a command out. A wrong one is Refused."""
         name, *rest = (word.strip('"') for word in shlex.split(line, posix=False))
         plain = {'state': (STATE, 0), 'processors': (PROCESSORS, 0), 'processes': (PROCESSES, 0), 'registers': (REGISTERS, 1),
-                 'disarm': (DISARM, 1), 'again': (AGAIN, 1), 'site': (SITE, 1), 'unwatch': (UNWATCH, 0), 'watching': (WATCHING, 0),
-                 'untrack': (UNTRACK, 0)}
+                 'disarm': (DISARM, 1), 'site': (SITE, 1), 'unwatch': (UNWATCH, 0), 'watching': (WATCHING, 0),
+                 'untrack': (UNTRACK, 0), 'untrap': (UNTRAP, 1)}
         more = {'physical': (self.physical, 2, 2), 'memory': (self.memory, 3, 3), 'find': (self.find, 1, 2),
                 'arm': (self.arm, 1, 4), 'watch': (self.watch, 1, 2), 'records': (self.records, 0, 1),
+                'again': (self.again, 1, 1), 'trap': (self.trap, 1, 4), 'traps': (self.traps, 0, 0),
                 'track': (self.track, 0, 1), 'tracking': (self.tracking, 0, 0), 'caught': (self.caught, 0, 1), 'save': (self.save, 1, 99),
                 'copy': (self.copy, 2, 4), 'frames': (self.frames, 3, 4),
                 'sleep': (lambda seconds: self.s.sleep(float(seconds)), 1, 1), 'leave': (self.leave, 1, 2), 'quiet': (self.quiet, 0, 0)}

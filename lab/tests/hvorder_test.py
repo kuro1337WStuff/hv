@@ -56,6 +56,7 @@ class Board:
         self.runs, self.pages, self.opened = [], {}, []  # caught records; copies by their number; frames
         self.part, self.parts = ((0,) * 20, [], {}), []  # the last copy of a process, as part() makes them; those to come
         self.soon = 0  # so many orders for a copy come before that machine has run long enough
+        self.traps, self.traps_end = [], (0, 0)  # sites as trap_told() makes them; IpTrapOver, and how many ended with the tracking
 
     def write(self, data):
         assert len(data) <= self.room, 'more than the port can keep'
@@ -114,6 +115,8 @@ class Board:
             return struct.pack('<14Q', 0, 3, 77, 306, 0x400, 2, 0x60, 5, 4, 8, 0, 0, 0, 0)
         if kind == h.PROCESSES:
             return struct.pack('<Q', 0) + struct.pack('<QQQII', 0x5000, 0x10, 0x20, 3, 1) + struct.pack('<QQQII', PROCESS, BASE + 0x1090, BASE + 0x1005, 9, 2)
+        if kind == h.REGISTERS:
+            return struct.pack('<51Q', *range(51)) if words[0] < 2 else 'ORDER PROCESSOR'
         if kind == h.MEMORY:
             process, address, size = words
             if process != PROCESS:
@@ -131,6 +134,11 @@ class Board:
             return struct.pack('<2Q', 6, self.down) + (self.records.pop(0) if self.records else b'')
         if kind in (h.TRACK, h.UNTRACK):
             return struct.pack('<Q', 1)
+        if kind in (h.TRAP, h.UNTRAP, h.TRAP_AGAIN):
+            return struct.pack('<2Q', h.TRAP_FIRST if kind == h.TRAP else words[0], 8)
+        if kind == h.TRAPS:  # one in one answer
+            at = words[0]
+            return struct.pack('<3Q', at + 1 if at + 1 < len(self.traps) else 0, *self.traps_end) + b''.join(self.traps[at:at + 1])
         if kind == h.TRACKING:
             return struct.pack('<34Q', *self.track)
         if kind == h.CAUGHT:  # two in one answer
@@ -170,15 +178,20 @@ class Quiet(Board):
         super()._frame(whole)
 
 
-def record():
+def record(silent=0):
     return (struct.pack('<4Q', 7000, BASE + 0x1080, 0x246, PROCESS) + struct.pack('<16Q', *range(0x100, 0x110)) +
-            struct.pack('<4Q', 0xAA, 0xBB, 0xCC, 0xDD) + struct.pack('<IiBBBxi', 1, 5, 0, 3, 2, 4))
+            struct.pack('<4Q', 0xAA, 0xBB, 0xCC, 0xDD) + struct.pack('<IiBBBBi', 1, 5, 0, 3, 2, silent, 4))
 
 
 def run(number, page, copy, why=2, stored=1, linear=0x401000, opens=0, efer=0x500, cs=0x29B, since=0, marks=0, frame=0x7000):
     """An IpTrackRecord of ip_track.h, field by field."""
     return (struct.pack('<9Q', number, 5000 + 1000 * number, PROCESS, linear, frame, linear + 0x10, 0, 0x80050033, efer) +
             struct.pack('<3I', cs, copy, 1) + bytes([why, stored, 3, marks]) + hashlib.sha256(page).digest() + struct.pack('<2Q', opens, since))
+
+
+def trap_told(number, address, frame=0x7000, hot=0, silent=0):
+    """An IpTrapTold of ip_trap.h, field by field."""
+    return struct.pack('<14Q', number, 7, address, frame, 3, hot, 16, 2, 5, 1, 0, 9, 4, silent)
 
 
 ABSENT, REFUSED = 3, 4
@@ -282,15 +295,20 @@ class HvOrderTest(unittest.TestCase):
         self.assertEqual(board.done[-1], (h.ARM, PROCESS, BASE + 0x1080, 3))
         analyst.do('arm "my calls.exe+0x1000" 0x2000 0')
         self.assertEqual(board.done[-1], (h.ARM, 0x2000, BASE + 0x1000, 0))
+        board.records.append(record(silent=1))
+        del self.lines[:]
+        analyst.do('records')
+        self.assertIn(' silent: it ran without a hit, behind a breakpoint of the program itself or a page fault there', self.lines[0])
         board.records.append(record())
         del self.lines[:]
         analyst.do('records')
+        self.assertNotIn('silent', self.lines[0])
         self.assertIn('at=2.000000', self.lines[0])
         self.assertIn(f'rip={BASE + 0x1080:#x} cr3={PROCESS:#x} cpl=3', self.lines[0])
         self.assertIn('interrupted', self.lines[0])
         self.assertIn('rcx=101 ', self.lines[1])
         self.assertEqual(self.lines[2:], ['  stack aa bb', 'records end lost=6'])
-        for wrong in ('arm 0x1000', 'arm nothing.exe!target', 'arm "my calls.exe!other"', 'memory 1 2', 'site x', 'jump 1', 'registers 0'):
+        for wrong in ('arm 0x1000', 'arm nothing.exe!target', 'arm "my calls.exe!other"', 'memory 1 2', 'site x', 'jump 1', 'registers 2'):
             with self.assertRaises(h.Refused, msg=wrong):
                 analyst.do(wrong)
 
@@ -386,6 +404,35 @@ class HvOrderTest(unittest.TestCase):
             board.runs = [run(4, page, 2, 5, since=8000, marks=marks)]
             analyst.do('caught 4')
             self.assertTrue(self.lines[0].endswith(f'sha256={hashlib.sha256(page).hexdigest()}{words}'), self.lines)
+
+    def test_traps(self):
+        board = Board()
+        board.traps = [trap_told(64, 0x401000), trap_told(69, 0x402010, frame=0, hot=1, silent=2), trap_told(72, 0x403000, frame=0)]
+        code, out = self.main(board, 'trap --records 3 0x401000', 'trap 0x402010 0', 'traps', 'again 69', 'untrap 64')
+        self.assertEqual(code, 0)
+        orders = [order for order in board.done if order[0] in (h.TRAP, h.UNTRAP, h.TRAP_AGAIN, h.TRAPS, h.AGAIN)]
+        self.assertEqual(orders, [(h.TRAP, 0x401000, 3, 3), (h.TRAP, 0x402010, 0, h.TRAP_RECORDS), (h.TRAPS, 0), (h.TRAPS, 1),
+                                  (h.TRAPS, 2), (h.TRAP_AGAIN, 69), (h.UNTRAP, 64)])
+        for line in ('trap site=64 id=8', 'trap again site=69 id=8', 'untrap site=64 id=8', 'traps on sites=3',
+                     'trap site=64 id=7 address=0x401000 frame=0x7000 cpl=3 hits=5 interrupted=1 records=2 of 16 visits=9 resumed=4 '
+                     'waits=0 silent=0',
+                     'trap site=69 id=7 address=0x402010 frame=none cpl=3 hits=5 interrupted=1 records=2 of 16 visits=9 resumed=4 '
+                     'waits=0 silent=2 paused: it ran without a hit, behind a breakpoint of the program itself or a page fault there',
+                     'trap site=72 id=7 address=0x403000 frame=none cpl=3 hits=5 interrupted=1 records=2 of 16 visits=9 resumed=4 '
+                     'waits=0 silent=0 waits until its page runs'):
+            self.assertIn(line, out)
+
+    def test_registers(self):
+        code, out = self.main(Board(), 'registers 1')
+        self.assertEqual(code, 0)
+        self.assertIn('kernelgsbase=0000000000000030 lstar=0000000000000031 cstar=0000000000000032', out)
+
+    def test_traps_that_have_ended(self):
+        board = Board()
+        self.assertIn('traps nothing so far', self.main(board, 'traps')[1])
+        board = Board()
+        board.traps_end = 2, 5
+        self.assertIn('traps tracking ended sites=0 ended=5', self.main(board, 'traps')[1])
 
     def test_save(self):
         """Each content becomes one file, whose name is its hash, and all that is missing is named."""
@@ -1257,7 +1304,7 @@ class HvOrderTest(unittest.TestCase):
                 gone()
 
     def test_exit_codes(self):
-        for commands, code in ((['state'], 0), (['registers 0', 'state'], 1)):
+        for commands, code in ((['state'], 0), (['registers 2', 'state'], 1)):
             board = Board()
             with mock.patch.object(h, 'open_link', lambda name: board), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(h.main(['x', '--log', os.devnull, *commands]), code)
@@ -1353,8 +1400,11 @@ class HvOrderTest(unittest.TestCase):
         for short, command, length in ((h.HELLO, 'state', 0), (h.STATE, 'state', 0), (h.ARM, 'arm 1 2', 0), (h.SITE, 'site 0', 0),
                                        (h.RECORD, 'records', 0), (h.WATCH, 'watch 1', 0), (h.WATCHING, 'watching', 0),
                                        (h.WATCHING, 'watching', 48),  # cut in the middle of a processor
+                                       (h.REGISTERS, 'registers 0', 392),  # without lstar and cstar
                                        (h.TRACK, 'track', 0), (h.TRACKING, 'tracking', 200), (h.OPENED, 'tracking', 90),
-                                       (h.CAUGHT, 'caught', 100)):
+                                       (h.CAUGHT, 'caught', 100), (h.TRAP, 'trap 0x401000', 0), (h.TRAP_AGAIN, 'again 64', 8),
+                                       (h.UNTRAP, 'untrap 64', 8), (h.TRAPS, 'traps', 0),
+                                       (h.TRAPS, 'traps', 100)):  # cut in the middle of a site
             board = Short()
             board.short, board.body = short, bytes(length)
             board.track[6] = 1  # a record, or `caught` would not ask for it

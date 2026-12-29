@@ -58,6 +58,10 @@
  *                by ORDER
  *   HV:IP:TRACK:ON, HV:IP:TRACK:OFF=<why>
  *                pages that are written and then run are copied from here on, or no longer: ip_tracking.h
+ *   HV:IP:TRAP:ARM, HV:IP:TRAP:DISARM, HV:IP:TRAP:AGAIN, HV:IP:TRAP:PAUSED
+ *                an order has armed a site of a page trap, taken one down, or set those of a paused page
+ *                again; or the hypervisor has paused a page, and WHY says for what: a processor came to its
+ *                pages with sites too often, a hit made no progress, or frame 0 ran: ip_trapping.h
  *   HV:IP:SESSION:ON, HV:IP:SESSION:OFF=<why>
  *                the PC has begun a session by the serial port (ip_order.h), and it is over. The
  *                number is that of the knock; the first 32, then each power of two. OFF alone:
@@ -121,6 +125,9 @@ static void ip_field(const char *name, uint64_t value);
 #include "hv_sha256.h"
 #include "ip_listen.h"
 #include "ip_track_map.h"
+#if HV_TRAPS
+#include "ip_trap_map.h"
+#endif
 #endif
 #if HV_COPIES
 #include "ip_copy.h"
@@ -209,6 +216,9 @@ typedef struct {
 #if HV_TRACKS
     IpListen listen;       /**< what its VMCB waits for: ip_track_enter() */
     IpTrackCpu track;
+#if HV_TRAPS
+    IpTrapCpu trap;
+#endif
 #endif
     char line[IpLineMost]; /**< goes to the log as a whole, so that no two lines mix */
 } IpCpu;
@@ -276,6 +286,9 @@ typedef struct {
 #if HV_TRACKS
     IpTrack *track;                /**< in the block; changed with the lock of the map held */
     volatile long track_lines;     /**< of ip_track_line(), with those that were not printed */
+#if HV_TRAPS
+    volatile long trap_lines;      /**< of ip_trap_line(), with those that were not printed */
+#endif
 #endif
 #if HV_ORDERS /* ip_serial.h; processor 0 only */
     IpSerialLine line;
@@ -692,6 +705,9 @@ static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }
 #endif
 #include "ip_processors.h"
 #if HV_TRACKS
+#if HV_TRAPS
+#include "ip_trapping.h"
+#endif
 #include "ip_tracking.h"
 #endif
 #if HV_VIEWS
@@ -1011,7 +1027,7 @@ static int ip_exit_call(IpCpu *c)
         return 1;
     }
 #endif
-#if HV_IP_VIEW || HV_IP_TRACK
+#if HV_IP_VIEW || HV_IP_TRACK || HV_IP_TRAP
     case IpCallWatch: {
         const uint64_t top[IpViewTops] = {part[0], part[1]};
         const char *why = ip_watch(c, part[0] ? top : 0, IpViewOverOrder);
@@ -1023,7 +1039,7 @@ static int ip_exit_call(IpCpu *c)
         ip_vmcb_put64(c->vmcb, 0x5f8, ((const uint64_t *)&c->view.seen)[part[0]]);
         return 1;
 #endif
-#if HV_IP_TRACK
+#if HV_IP_TRACK || HV_IP_TRAP
     case IpCallTrack: {
         const char *why = ip_track_order(c, part[0]);
         if (why) ip_stop(why);
@@ -1032,6 +1048,24 @@ static int ip_exit_call(IpCpu *c)
     case IpCallTold: {
         uint64_t value;
         if (!ip_track_word(hv->track, (IpTrackTell)part[0], part[1], part[2], &value)) value = ~UINT64_C(0);
+        ip_vmcb_put64(c->vmcb, 0x5f8, value);
+        return 1;
+    }
+#endif
+#if HV_IP_TRAP
+    case IpCallTrap: {
+        uint64_t answer[2] = {0, 0};
+        const char *why = ip_trap_order(c, (IpTrapOrder)part[0], part[1], (unsigned)part[2] & 0xff, part[2] >> 8, answer);
+        if (why) ip_stop(why);
+        ip_vmcb_put64(c->vmcb, 0x5f8, answer[0]);
+        return 1;
+    }
+    case IpCallTrapTold: {
+        uint64_t which = part[0], value = ~UINT64_C(0);
+        IpTrapTold told;
+        if (!ip_map_take(c, 1)) return 1;
+        if (part[1] < sizeof told / 8 && ip_trap_tell(&which, &told)) value = ((const uint64_t *)&told)[part[1]];
+        ip_map_done(0);
         ip_vmcb_put64(c->vmcb, 0x5f8, value);
         return 1;
     }

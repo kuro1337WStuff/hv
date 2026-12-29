@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#define HV_TRAPS 1 /* as hv_config.h has it with the orders */
 #include "../../firmware/ip_clock.h"
 #include "../../firmware/ip_copy.h"
 #include "../../firmware/ip_debug.h"
@@ -97,6 +98,18 @@ static const char *ip_watch(IpCpu *c, const uint64_t *top, IpViewOver over)
     return 0;
 }
 static const char *ip_track_order(IpCpu *c, uint64_t keep) { (void)c; (void)keep; shut(); return 0; }
+static struct { IpTrapOrder what; uint64_t first; unsigned cpl; uint64_t most; } trapped; /* the last one that was asked for */
+static const char *ip_trap_order(IpCpu *c, IpTrapOrder what, uint64_t first, unsigned cpl, uint64_t most, uint64_t answer[2])
+{
+    (void)c; (void)answer;
+    trapped.what = what;
+    trapped.first = first;
+    trapped.cpl = cpl;
+    trapped.most = most;
+    shut();
+    return 0;
+}
+static int ip_trap_tell(uint64_t *which, IpTrapTold *to) { return ip_trap_next(&ip_hv->track->traps, which, to); }
 static const char *ip_copy_process(IpCpu *c, uint64_t process, uint64_t from, uint64_t to)
 {
     (void)c; (void)process; (void)from; (void)to;
@@ -143,7 +156,8 @@ static void board_new(uint64_t closing)
 /** Every order that closes the gate, and Hello, which takes down what a session has left. */
 static const struct { uint8_t kind; uint64_t word[3]; } closes[] = {
     {IpSerialRegisters, {1}}, {IpSerialProcesses, {0}}, {IpSerialArm, {0x1000, 0x2000, 3}}, {IpSerialAgain, {0}}, {IpSerialDisarm, {0}},
-    {IpSerialWatch, {0x1000, 0}}, {IpSerialTrack, {1}}, {IpSerialUntrack, {0}}, {IpSerialUnwatch, {0}}, {IpSerialPart, {0x1000, 0, 0x1000}},
+    {IpSerialWatch, {0x1000, 0}}, {IpSerialTrack, {1}}, {IpSerialTrap, {0x2000, 3, 16}}, {IpSerialTrapAgain, {IpTrapFirst}},
+    {IpSerialUntrap, {IpTrapFirst}}, {IpSerialUntrack, {0}}, {IpSerialUnwatch, {0}}, {IpSerialPart, {0x1000, 0, 0x1000}},
     {IpSerialFrames, {0x1000, 1}}, {IpSerialHello, {0}}};
 enum { Closes = sizeof closes / sizeof closes[0] };
 #endif

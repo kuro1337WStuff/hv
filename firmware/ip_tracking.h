@@ -22,7 +22,8 @@
  *
  * The first 32, then each whose number N is a power of two, and every end that is not by ORDER; each
  * end belongs to an order that has begun it. RECORDS, COPIES, FULL, OPENED and DEVICE are those of
- * IpTrackSeen, PAGES the tables that all trackings have taken.
+ * IpTrackSeen, PAGES the tables that all trackings have taken. TRAPS, at an end and only with HV_TRAPS, is
+ * how many sites of ip_trap.h have ended with it.
  *
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46. */
 #ifndef HV_IP_TRACKING_H
@@ -36,7 +37,11 @@ static void ip_track_line(const IpCpu *c, uint32_t over, const IpTrackSeen *seen
     ip_field(":ID=", number); ip_field(":CPU=", c->index); ip_field(":N=", line);
     ip_field(":RECORDS=", seen->records); ip_field(":COPIES=", seen->copies); ip_field(":FULL=", seen->full);
     ip_field(":OPENED=", seen->opened); ip_field(":DEVICE=", seen->device); ip_field(":FRAMES=", seen->frames);
-    ip_field(":PAGES=", pages); ip_out("\r\n");
+    ip_field(":PAGES=", pages);
+#if HV_TRAPS
+    if (over != IpTrackOn) ip_field(":TRAPS=", ip_hv->track->traps.gone); /* sites that have ended with it */
+#endif
+    ip_out("\r\n");
 }
 
 /** Read a page of the guest into `stage`: with every processor outside the guest, or, if the page is in state Run,
@@ -224,6 +229,9 @@ static void ip_track_stop(IpCpu *c, IpTrackOver over, BOOLEAN *flush)
             if (found != IpTrackSame) (void)ip_track_found(c, p, found, flush); /* it has its tables since it ran */
         }
     }
+#if HV_TRAPS
+    (void)ip_trap_end(&t->traps, &hv->sites, IpTrapOverTrack);
+#endif
     ip_track_end(&hv->map, &hv->view, t, over, flush);
 }
 
@@ -290,6 +298,15 @@ static int ip_track_exit(IpCpu *c, const char **why)
     f.cpl = v[0x4cb];
     f.outside = !c->view.in;
     f.blind = f.kind == IpTrackFetch && (top || !ip_walk_plain(&hv->map, ip_types(c), f.frame));
+#if HV_TRAPS
+    const char *pause;
+    if (ip_trap_fault(c, &f, &flush, &pause)) {
+        ip_track_give(c, begin, IpTrackOn, flush, 1);
+        if (pause) ip_trap_hot(c, pause);
+        *why = ip_resume(c);
+        return 1;
+    }
+#endif
     const char *out = 0;
     if (!f.frame) { /* it has no place, as 0 says that one is free */
         if (hv->cpus > 1) ip_map_close(c);
@@ -317,6 +334,9 @@ static int ip_track_exit(IpCpu *c, const char **why)
                 r.why = (uint8_t)reason;
                 ip_track_note(c, p, &r);
             } else if (p->state == IpTrackBlind) p->linear = ip_track_linear(c, f.frame);
+#if HV_TRAPS
+            if (!out && f.kind == IpTrackFetch) ip_trap_found(c, ip_track_linear(c, f.frame), p, &flush);
+#endif
             if (!out) out = ip_track_put(&hv->map, &hv->view, t, f.frame, (IpTrackState)p->state, &flush);
             if (step == IpTrackOpens && !out) {
                 o = ip_track_open(t, p, c->index, f.cpl, f.rip, c->bank.rcx, __rdtsc());

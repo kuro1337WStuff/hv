@@ -283,7 +283,7 @@ static void check_frames(void)
     /* One bit of the address is wrong, and the HMAC is that of the right one. */
     frame_order(IpSerialArm, process, shared(SfProgramAt), 0, 3);
     if (spoken(IpLinkHead + 16, ms(500))) stop("FIXTURE LINK FORGED");
-    for (unsigned s = 0; s < IpDebugSites; ++s) {
+    for (unsigned s = 0; s < IpDebugPlain; ++s) {
         order(IpSerialSite, s, 0, 0, (int)(8 * (5 + 6 * cpus)));
         if (sf_word(&heard, 1) || sf_word(&heard, 2)) stop("FIXTURE LINK FORGED");
     }
@@ -306,7 +306,7 @@ static void check_frames(void)
     if (heard.byte[0] != (IpSerialArm | 0x80) || sf_word(&heard, 0) != site || sf_word(&heard, 1) != id) fail("ORDERS SITE");
     refused(IpSerialArm, process, shared(SfProgramAt), 0, "SITE TWICE", "ORDERS SITE");
     order(IpSerialDisarm, site, 0, 0, 16);
-    refused(IpSerialSite, IpDebugSites, 0, 0, "SITE NUMBER", "ORDERS SITE");
+    refused(IpSerialSite, IpDebugPlain, 0, 0, "SITE NUMBER", "ORDERS SITE");
     passed("PACKETS");
 }
 #else
@@ -330,7 +330,7 @@ static void check_frames(void)
     talk(0);
     if (!sf_refused(&heard, 0, "ORDER TOO LONG")) fail("ORDERS ANSWER");
     /* None of them has changed anything. */
-    for (unsigned s = 0; s < IpDebugSites; ++s) {
+    for (unsigned s = 0; s < IpDebugPlain; ++s) {
         order(IpSerialSite, s, 0, 0, (int)(8 * (5 + 6 * cpus)));
         if (sf_word(&heard, 1) || sf_word(&heard, 2)) fail("ORDERS SITE");
     }
@@ -345,7 +345,7 @@ static void check_frames(void)
     refused(IpSerialArm, process, shared(SfProgramAt), 0, "SITE TWICE", "ORDERS SITE");
     order(IpSerialDisarm, site, 0, 0, 16);
     refused(IpSerialDisarm, site, 0, 0, "SITE NOT ARMED", "ORDERS SITE");
-    refused(IpSerialSite, IpDebugSites, 0, 0, "SITE NUMBER", "ORDERS SITE");
+    refused(IpSerialSite, IpDebugPlain, 0, 0, "SITE NUMBER", "ORDERS SITE");
     passed("FRAMES");
 }
 #endif

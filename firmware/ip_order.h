@@ -82,7 +82,7 @@
 
 enum { IpSerialBegin = 0xc0, IpSerialEnd = 0xc1, IpSerialTaken = 0xe0 };
 enum {
-    IpSerialVersion = 7,
+    IpSerialVersion = 9,
     IpSerialWindow = 15,       /**< the 16 bytes of a FIFO, less one: 16 would look like 0 */
     IpSerialWords = 3,         /**< of an order at most */
     IpSerialFrame = 4 + 4,     /**< what a frame has beside its body */
@@ -162,7 +162,16 @@ typedef enum {
     IpSerialPartNow,    /**< -: the IpCopyTold of the last copy. It stays also behind the end of a session */
     IpSerialPartList,   /**< number of the copy, number of a record from 1: the IpCopyRecords from this one
                          *   on, as many as fit. None: these were all */
-    IpSerialPartPage    /**< number of the copy, number of a page from its record: its 4 KiB */
+    IpSerialPartPage,   /**< number of the copy, number of a page from its record: its 4 KiB */
+    IpSerialTrap,       /**< address, privilege level, records that it may make: number of the site, from
+                         *   IpTrapFirst on; its ID. A breakpoint of the watched process beyond the four of
+                         *   IpSerialArm (ip_trap.h). It needs a tracking and ends with it */
+    IpSerialUntrap,     /**< number of the site: the same; its ID */
+    IpSerialTrapAgain,  /**< number of a site whose page is paused: the same; its ID. All sites of that page
+                         *   are set again */
+    IpSerialTraps       /**< from which site on, 0 at first: the same for the next order, 0 behind the last;
+                         *   IpTrapOver; sites that have ended with the last tracking; then an IpTrapTold for
+                         *   each armed site, as many as fit */
 } IpSerialKind;
 
 /** @return the words of an order; -1: there is no such order. */
@@ -173,9 +182,10 @@ static inline int ip_serial_words(unsigned kind)
     case IpSerialRecord: case IpSerialUnwatch: case IpSerialWatching: case IpSerialUntrack: case IpSerialTracking:
     case IpSerialPartNow: return 0;
     case IpSerialBye: case IpSerialRegisters: case IpSerialDisarm: case IpSerialAgain: case IpSerialSite:
-    case IpSerialTrack: case IpSerialCaught: case IpSerialCopy: case IpSerialOpened: return 1;
+    case IpSerialTrack: case IpSerialCaught: case IpSerialCopy: case IpSerialOpened: case IpSerialUntrap:
+    case IpSerialTrapAgain: case IpSerialTraps: return 1;
     case IpSerialPhysical: case IpSerialWatch: case IpSerialFrames: case IpSerialPartList: case IpSerialPartPage: return 2;
-    case IpSerialMemory: case IpSerialArm: case IpSerialPart: return 3;
+    case IpSerialMemory: case IpSerialArm: case IpSerialPart: case IpSerialTrap: return 3;
     default: return -1;
     }
 }
