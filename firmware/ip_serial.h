@@ -360,7 +360,8 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
         uint64_t which = first;
         const IpCallPlace *p;
         for (unsigned i = 0; i < sizeof calls->seen / 8; ++i) ip_answer_word(a, ((const uint64_t *)&calls->seen)[i]);
-        while ((p = ip_calls_next(calls, &which)) != 0 && (to = ip_answer_room(a, sizeof *p)) != 0) {
+        while ((p = ip_calls_next(calls, &which)) != 0 && (to = ip_answer_room(a, sizeof *p + 8)) != 0) {
+            ip_serial_put(to + sizeof *p, (uint64_t)ip_calls_named(calls, p->back), 8);
             __movsb(to, (const unsigned char *)p, sizeof *p);
             ++which;
         }

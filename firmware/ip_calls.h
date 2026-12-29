@@ -12,11 +12,19 @@
  * of a single call.
  *
  * What a count is worth. The processor does not say why it fetches there, so these look like a call too:
- * - another thread that goes on in a library, on a processor whose last one was in the program;
+ * - a thread that goes on in a library, on a processor whose last one was in the program. A processor also comes to the
+ *   process on the program's side, so the same thread does it each time that another process has run while it waited.
+ *   Behind a system call it goes on at the RET behind the SYSCALL, and the top of its stack is a true return address: the
+ *   one in the library that has called that function;
  * - an exception or an APC, whose handler the system begins in a library;
  * - the way back into a library from a function of the program that it has called;
  * - a jump, whose top of the stack is the return address of an earlier call.
- * The top of the stack is any word then, but for the jump. So the PC looks for a CALL in front of the return address.
+ * All but the last add nothing to the count of a place that the program calls from, as they begin at another function or
+ * have another top of the stack. One case does: a thread that is stopped in front of the first instruction of a function,
+ * and goes on behind another process, has its call counted twice.
+ * So the PC marks a place whose return address lies in a named library (ip_calls_named()): the program has not called
+ * there, unless a library has called it and it ends with a jump into one. In front of all other return addresses the PC
+ * looks for a CALL, as the top of the stack can be any word.
  *
  * What it does not see: calls from one library to another; library code that the program has copied; calls into a
  * library that has not been named yet; and what happens while the view is paused.
@@ -154,15 +162,21 @@ static inline int ip_calls_end(IpCalls *c, IpCallsState over, uint64_t tsc)
     return 1;
 }
 
+/** Is this address in a library that the view has, also while it does not count? */
+static inline int ip_calls_named(const IpCalls *c, uint64_t linear)
+{
+    for (unsigned i = 0; i < c->seen.ranges; ++i)
+        if (linear >= c->range[i].from && linear < c->range[i].to) return 1;
+    return 0;
+}
+
 /* ---- exits ---- */
 /** @param linear by which the frame runs.
  * @param below  1: it has run below CPL 3. */
 static inline IpCallSide ip_calls_side(const IpCalls *c, uint64_t linear, int below)
 {
     if (c->seen.state != IpCallsOn || below) return IpCallBoth;
-    for (unsigned i = 0; i < c->seen.ranges; ++i)
-        if (linear >= c->range[i].from && linear < c->range[i].to) return IpCallLibrary;
-    return IpCallProgram;
+    return ip_calls_named(c, linear) ? IpCallLibrary : IpCallProgram;
 }
 /** A fetch was stopped. Where does this processor go on?
  * @param side of the frame in which the instruction at RIP begins. */

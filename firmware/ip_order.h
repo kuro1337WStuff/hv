@@ -178,8 +178,9 @@ typedef enum {
     IpSerialUncalls,    /**< -: the same two. The view ends, and its counts stay until the next one begins */
     IpSerialCallsAgain, /**< -: the same two. A paused view counts again */
     IpSerialCalled      /**< from which place on, 0 at first: the same for the next order, 0 behind the last; then
-                         *   IpCallsSeen, as it is now; then the IpCallPlaces from there on, as many as fit. If
-                         *   `number` is another one than in the answer before, the places are of another view */
+                         *   IpCallsSeen, as it is now; then the IpCallPlaces from there on, as many as fit, each
+                         *   with a word more, 1: its return address lies in one of the libraries. If `number` is
+                         *   another one than in the answer before, the places are of another view */
 } IpSerialKind;
 
 /** @return the words of an order; -1: there is no such order. */

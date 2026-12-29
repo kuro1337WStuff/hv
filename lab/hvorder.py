@@ -164,10 +164,14 @@ standard input, one in a line, and the session is kept until its end.
                                What a count is worth: the hypervisor sees that a processor goes from the
                                program into a library, and not why. So a thread switch, an exception or an
                                APC can look like a call, and so does the way back into a library from a
-                               function of the program that it has called. This program looks for a CALL in
-                               front of each return address, as the memory is now, and marks where there is
-                               none. Without that mark it need not be a call: other bytes can look like one.
-                               No name is guessed.
+                               function of the program that it has called. So does a thread that has waited
+                               in a system call, each time that another process has run meanwhile. Its
+                               return address is a true one, but it lies in the library that has called:
+                               such a place is marked. The program has not called there, unless a library
+                               has called it and it ended with a jump. In front of each other return
+                               address this program looks for a CALL, as the memory is now, and marks where
+                               there is none. Without a mark it need not be a call: other bytes can look
+                               like one. No name is guessed.
                                calls= has all, unplaced= those of them beyond 6144 different places, and
                                returns= counts the ways from a library into the program. Calls and traps have
                                one budget of time, that of `traps`. If the calls have cost the most when it is
@@ -635,7 +639,7 @@ FORMS = {HELLO: (48, 0), RESUME: (48, 0), BYE: (0, 0), STATE: (72, 0), PROCESSOR
          CAUGHT: (8, 136), COPY: (PAGE, 0), OPENED: (8, 104), PART: (8 * len(TOLD), 0), FRAMES: (8 * len(TOLD), 0),
          PART_NOW: (8 * len(TOLD), 0), PART_LIST: (0, 40), PART_PAGE: (PAGE, 0), TRAP: (16, 0), UNTRAP: (16, 0),
          TRAP_AGAIN: (16, 0), TRAPS: (24, 112), CALLS: (16, 0), UNCALLS: (16, 0), CALLS_AGAIN: (16, 0),
-         CALLED: (8 + 8 * len(CALLS_SEEN), 40)}
+         CALLED: (8 + 8 * len(CALLS_SEEN), 48)}
 
 
 def row_words(cpus):
@@ -743,12 +747,12 @@ def trap_line(t):
             (f': {BEHIND}' if t.silent else ''))
 
 
-Place = collections.namedtuple('Place', 'function back count first last')
+Place = collections.namedtuple('Place', 'function back count first last library')
 
 
 def call_places(body):
-    """The IpCallPlaces, 40 bytes each, in an answer to CALLED."""
-    return [Place(*struct.unpack_from('<5Q', body, at)) for at in range(FORMS[CALLED][0], len(body), 40)]
+    """The IpCallPlaces in an answer to CALLED, 40 bytes each, and behind each a word: does its return address lie in a library?"""
+    return [Place(*struct.unpack_from('<6Q', body, at)) for at in range(FORMS[CALLED][0], len(body), FORMS[CALLED][1])]
 
 
 def moment(tsc, since=None, hz=None):
@@ -769,7 +773,8 @@ def calls_line(seen, since=None, hz=None):
 
 def place_line(p, mark='', since=None, hz=None):
     return (f'call function={p.function:#x} back={f"{p.back:#x}" if p.back else "?"} count={p.count} '
-            f'first={moment(p.first, since, hz)} last={moment(p.last, since, hz)}{mark}')
+            f'first={moment(p.first, since, hz)} last={moment(p.last, since, hz)}'
+            f'{" the return address lies in a library" if p.library else mark}')
 
 
 CALL_MOST = 7  # bytes of a near CALL without its prefixes
@@ -1300,11 +1305,11 @@ class Analyst:
             elif view != seen[0]:
                 raise Refused('calls: another view has begun, and the counts of the one before are gone')
             for p in call_places(body):
-                if p.back not in marks:
+                if p.back not in marks and not p.library:
                     found = call_in_front(self.in_front(process, p.back))
                     marks[p.back] = ('' if found else ' the memory in front of the return address could not be read' if found is None
                                      else ' no CALL in front of the return address')
-                self.out(place_line(p, marks[p.back], self.s.tsc, self.s.hz))
+                self.out(place_line(p, marks.get(p.back, ''), self.s.tsc, self.s.hz))
             if not at:
                 return
 

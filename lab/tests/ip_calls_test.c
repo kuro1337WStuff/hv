@@ -73,6 +73,8 @@ static int check_sides(void)
     CHECK(ip_calls_side(&calls, LIBRARY - 1, 0) == IpCallProgram && ip_calls_side(&calls, LIBRARY, 0) == IpCallLibrary);
     CHECK(ip_calls_side(&calls, LIBRARY + Bytes - 1, 0) == IpCallLibrary && ip_calls_side(&calls, LIBRARY + Bytes, 0) == IpCallProgram);
     CHECK(ip_calls_side(&calls, LIBRARY, 1) == IpCallBoth && ip_calls_side(&calls, PROGRAM, 1) == IpCallBoth);
+    CHECK(!ip_calls_named(&calls, LIBRARY - 1) && ip_calls_named(&calls, LIBRARY) && ip_calls_named(&calls, LIBRARY + Bytes - 1));
+    CHECK(!ip_calls_named(&calls, LIBRARY + Bytes) && !ip_calls_named(&calls, 0));
     CHECK(!ip_calls_name(&calls, PROGRAM & ~UINT64_C(0xfff), PROGRAM + 0x1000, 9) && ip_calls_side(&calls, PROGRAM, 0) == IpCallLibrary);
 
     /* A call and its return; what stays on its side, and what may run on both, is no way at all. */
@@ -120,6 +122,19 @@ static int check_counts(void)
     ip_calls_count(&calls, LIBRARY, twin, 2);
     CHECK(calls.seen.places == 2 && place(LIBRARY, PROGRAM) && place(LIBRARY, PROGRAM)->count == 1);
     CHECK(place(LIBRARY, twin) && place(LIBRARY, twin)->count == 1 && adds_up());
+    /* And two functions that are called from one address. */
+    twin = 0;
+    for (uint64_t function = LIBRARY + 0x10; !twin && function < LIBRARY + 0x1000000; function += 0x10) {
+        memset(calls.place, 0, sizeof calls.place);
+        calls.seen.places = 0;
+        ip_calls_count(&calls, function, PROGRAM, 1);
+        if (calls.place[slot].count) twin = function;
+    }
+    CHECK(twin && !anew());
+    ip_calls_count(&calls, LIBRARY, PROGRAM, 1);
+    ip_calls_count(&calls, twin, PROGRAM, 2);
+    CHECK(calls.seen.places == 2 && place(LIBRARY, PROGRAM) && place(LIBRARY, PROGRAM)->count == 1);
+    CHECK(place(twin, PROGRAM) && place(twin, PROGRAM)->count == 1 && adds_up());
 
     /* A full table: every place that it has goes on counting, and the rest is counted as such. */
     CHECK(!anew());
@@ -157,6 +172,7 @@ static int check_pause(void)
     CHECK(calls.seen.state == IpCallsHot && calls.seen.stopped == 3000 && calls.seen.pauses == 1 && !calls.seen.missed);
     /* What was counted stays, and nobody is on a side. A range that is named now counts from `again` on. */
     CHECK(calls.seen.calls == 1 && place(LIBRARY, PROGRAM) && ip_calls_side(&calls, LIBRARY, 0) == IpCallBoth);
+    CHECK(ip_calls_named(&calls, LIBRARY)); /* for the list, which the PC reads in a pause too */
     CHECK(!ip_calls_name(&calls, LIBRARY + 0x100000, LIBRARY + 0x101000, 4000) && calls.seen.state == IpCallsHot && calls.seen.number == 1);
     CHECK(calls.seen.calls == 1 && calls.seen.began == 1000 && ip_calls_side(&calls, LIBRARY + 0x100000, 0) == IpCallBoth);
     CHECK(!ip_calls_again(&calls, 10000) && calls.seen.state == IpCallsOn && calls.seen.missed == 7000 && calls.seen.stopped == 3000);
