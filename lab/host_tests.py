@@ -145,6 +145,7 @@ STAGED = {
                                    '/DHV_IP_LINK_SHARED=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1',
                                    '/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_LINK=1 '
                                    '/DHV_IP_PACKETS=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1')),
+    'ip_loader_link_test.py': ((EDK2,), ('',)),
     'stock_vcpu_cold_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
     'stock_vcpu_init_test.c': (HARNESS, ('',)),
     'stock_vcpu_state_test.c': (HARNESS, ('', '/DHV_FORCED_EXIT=1')),
@@ -461,6 +462,9 @@ def missing_inputs(name):
 
 
 def test_staged(name, tmp):
+    if name.endswith('.py'):
+        test_py_script(name, tmp)
+        return
     stem = name[:-len('_test.c')]
     msg, out, objs = None, '', []
     if name in STAGED_GUEST:
