@@ -4,6 +4,8 @@
  *   an exit counts from itself, and not from an earlier one or from the last window;
  *   a wait at the gate is long in `out`, and in `held` only as long as its longest part without a window;
  *   the start of a processor is in neither.
+ * As the entry and the block are the real ones, the second root of the call view is looked at here too: which root
+ * ip_enter() loads, that it stops with one that is none of now, and that the store of the calls lies apart.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_outside_run_test.c */
 #include <intrin.h>
@@ -43,6 +45,7 @@ static uint32_t this_cpu; /* the processor that this is */
 static unsigned rounds;
 static jmp_buf stopped;
 static uint64_t gdt_of(uint32_t cpu);
+static uint64_t made_dr(void);
 static void made_gdtr(void *to) { const uint64_t at = gdt_of(this_cpu); memcpy((uint8_t *)to + 2, &at, 8); }
 static uint64_t made_tsc(void)
 {
@@ -59,6 +62,8 @@ static uint64_t made_msr(uint32_t msr) { return msr == 0xc0010114u ? 2 : msr == 
 #define __halt() longjmp(stopped, 1)
 #define __ud2() longjmp(stopped, 1)
 #define _disable() ((void)0)
+#define __readdr(n) made_dr()
+#define __writedr(n, value) ((void)(value))
 #define __svm_stgi() ((void)0)
 #define __lidt(from) ((void)(from))
 #define IP_LOG_IN(port) ((uint8_t)0x60)
@@ -67,6 +72,12 @@ static uint64_t made_msr(uint32_t msr) { return msr == 0xc0010114u ? 2 : msr == 
 #include "../../firmware/ip_host.h"
 
 static uint64_t gdt_of(uint32_t cpu) { return (uint64_t)ip_cpu_at(ip_hv, cpu)->gdt; }
+static uint64_t stray; /* not 0: the root that is in the VMCB behind a reading of a debug register */
+static uint64_t made_dr(void)
+{
+    if (stray) ip_vmcb_put64(ip_cpu_at(ip_hv, this_cpu)->vmcb, 0x0b0, stray);
+    return 0;
+}
 void ip_window(void)
 {
     made_clock += Window;
@@ -190,6 +201,52 @@ static int check_roots(void)
     }
     return 0;
 }
+
+/** Does the next exit of processor 0 end in a stop with this line? */
+static int stops(const char *line)
+{
+    jmp_buf before;
+    memcpy(before, stopped, sizeof before);
+    memset(&ip_log, 0, sizeof ip_log);
+    if (!setjmp(stopped)) (void)leaves(0, 0x76);
+    memcpy(stopped, before, sizeof before);
+    readings = 0; /* the wait for the reset has used them up */
+    return strstr(ip_log.ring, line) != 0;
+}
+/** The last check of ip_enter(). Nothing in the hypervisor changes the root between the load and that check, so this does:
+ * with a new list of sites the entry reads the debug registers there. */
+static int check_known(void)
+{
+    enum { O = 0x1000, W = 0x2000, Second = 0x3000 };
+    for (unsigned ended = 0; ended < 2; ++ended) {
+        machine(1);
+        IpCpu *c = ip_cpu_at(ip_hv, 0);
+        ip_hv->map.root = O;
+        ip_hv->view.table[0] = W;
+        ip_hv->track->number = c->track.was = 1;
+        ip_hv->track->second = ended ? 0 : Second;
+        ip_hv->sites.number = 1;
+        c->view.in = 1;
+        ip_vmcb_put64(c->vmcb, 0x0b0, W);
+        stray = Second;
+        if (ended) CHECK(stops("HV:IP:STOP=TRACK ROOT"));
+        else CHECK(!leaves(0, 0x76) && ip_vmcb64(c->vmcb, 0x0b0) == Second);
+        stray = 0;
+    }
+    return 0;
+}
+
+/** The store of the calls has a place of its own in the block: behind the record of the tracking and the copies, and in
+ * front of the rings of the network port. */
+static int check_stores(void)
+{
+    machine(1);
+    const uint64_t track = (uint64_t)ip_hv->track, calls = (uint64_t)ip_calls_store(ip_hv);
+    CHECK(!(calls & 0xfff) && calls >= track + sizeof(IpTrack));
+    CHECK(calls >= (uint64_t)ip_copy_store(ip_hv) + sizeof(IpCopy));
+    CHECK(calls + sizeof(IpCalls) <= track + IP_TRACK_BYTES - IP_NET_BYTES);
+    return 0;
+}
 #endif
 
 int main(void)
@@ -200,7 +257,7 @@ int main(void)
     }
     if (check(1) || check(2)) return 1;
 #if HV_CALLS
-    if (check_roots()) return 1;
+    if (check_roots() || check_known() || check_stores()) return 1;
 #endif
     puts("ip_outside_run: exits, a wait at the gate and a start are noted as long as they were");
     return 0;

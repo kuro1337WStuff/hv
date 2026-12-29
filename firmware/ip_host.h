@@ -343,15 +343,16 @@ _Static_assert(offsetof(IpHv, block) % 0x1000 == 0, "pages are whole");
 #else
 #define IP_CALLS_BYTES ((size_t)0)
 #endif
+#if HV_COPIES
+#define IP_COPY_BYTES ((sizeof(IpCopy) + 0xfff) & ~(size_t)0xfff)
+#else
+#define IP_COPY_BYTES ((size_t)0)
+#endif
 /** What the tracking needs in the block: its record, with the stores of ip_copy.h and ip_calls.h and the rings of the
  * network port behind it, and nested tables beside those of ip_map_pages(). */
 #if HV_TRACKS
 #define IP_TRACK_OWN ((sizeof(IpTrack) + 0xfff) & ~(size_t)0xfff)
-#if HV_COPIES
-#define IP_TRACK_BYTES (IP_TRACK_OWN + ((sizeof(IpCopy) + 0xfff) & ~(size_t)0xfff) + IP_CALLS_BYTES + IP_NET_BYTES)
-#else
-#define IP_TRACK_BYTES (IP_TRACK_OWN + IP_CALLS_BYTES)
-#endif
+#define IP_TRACK_BYTES (IP_TRACK_OWN + IP_COPY_BYTES + IP_CALLS_BYTES + IP_NET_BYTES)
 #define IP_TRACK_TABLES ((uint32_t)IpTrackTables)
 #else
 #define IP_TRACK_BYTES ((size_t)0)
