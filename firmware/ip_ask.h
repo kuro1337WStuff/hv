@@ -253,6 +253,9 @@ static const char ask_try[] = "X2APIC MODE CAN BE TRIED";
  * 57896 Rev. 3.00, physical p. 64; p. 184 says the same of MSR 841h). It is the one that receives which compares, so one
  * with the bit clear is enough, and then no ID may be above 14. One whose register was not read counts as clear.
  *
+ * A set bit answers for the loader's own calls only. An INIT puts 410h back to 0 (APM p. 1125; PPR 57896, physical p. 55),
+ * and the hypervisor sends one to each processor that the system starts (ip_serve()). Nobody sets the bit again.
+ *
  * Lines CPUS:X2APIC:CONTROL=, with the APIC ID: of the first processor, and of each one with another answer. The register
  * and in words its bit 2, or NOT READ and why:
  *   NO EXTENDED REGISTERS  bit 31 of its version is clear

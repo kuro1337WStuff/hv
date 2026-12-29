@@ -36,7 +36,8 @@
  * settled that a processor does as that page says: APM p. 1139 compares with "the unique APIC ID value", and Linux v6.6
  * takes the ID for eight bits wide on every family behind 16h (arch/x86/kernel/cpu/amd.c). The bit stays as the firmware
  * has it. A possible later step is to set it on each processor before the first call in xAPIC mode; but by APM p. 1125 an
- * INIT clears it, and EDK II sends one in front of each call if its processors wait in HLT.
+ * INIT clears it. EDK II sends one in front of each call if its processors wait in HLT, and the hypervisor sends one to
+ * each processor that the system starts, so a bit that was found set is no proof for the time behind the start either.
  *
  * Lines, none of them on a machine in xAPIC mode:
  *   HV:IP:CPUS:X2APIC:CONTROL=  register 410h of the first processor, and of each one with another answer, or why it was not
