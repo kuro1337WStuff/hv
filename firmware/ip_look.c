@@ -72,7 +72,7 @@
  * says nothing on a machine without a serial card; this line does. The last question, about x2APIC mode, is asked by
  * own-iommu alone (ask_leave()); the line HV:LOOK:WOULD:CPUS:X2APIC in front of it says how many processors are in that
  * mode, HV:LOOK:WOULD:CPUS:X2APIC:CONTROL what register 410h of the first one holds, and of each one with another answer,
- * or why it was not read (ask_astray(), which also says what a Family 1Ah Model 44h processor has to answer), and
+ * or why it was not read (ask_astray(), which also says what a physical Family 1Ah Model 44h processor should answer), and
  * HV:LOOK:WOULD:CPUS:X2APIC:STAYS why own-iommu would refuse. X2APIC MODE CAN BE TRIED: nothing that can be asked stands
  * against leaving it. Whether the processor allows it shows only when own-iommu tries, so this is no OK.
  *

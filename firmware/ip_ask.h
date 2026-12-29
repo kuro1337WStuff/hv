@@ -262,8 +262,9 @@ static const char ask_try[] = "X2APIC MODE CAN BE TRIED";
  *   FAULT                  the first processor's read raised #GP, so no other one has tried
  *   XAPIC MODE             it is in that mode
  *   NOT TRIED              it may have the register, but the first one is in xAPIC mode or has none
- * A Family 1Ah Model 44h processor in x2APIC mode has to give a number: its version has bit 31 set (PPR 57896 Rev. 3.00,
- * physical p. 175) and MSR 841h can be read, 0 after a reset (p. 184). */
+ * A physical Family 1Ah Model 44h processor in x2APIC mode should give a number: by PPR 57896 Rev. 3.00 bit 31 of its
+ * version is set (physical p. 175), and MSR 841h can be read and is 0 after a reset (p. 184). The processor of a VMware VM
+ * says the same family and model, and there the register could not be read (trial 619). */
 static int ask_astray(void)
 {
     int high = 0, narrow = 0;
