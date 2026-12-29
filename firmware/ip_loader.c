@@ -60,6 +60,7 @@
 #include <Protocol/LoadedImage.h>
 #include <Protocol/MpService.h>
 #include <Protocol/SimpleFileSystem.h>
+#include <Protocol/Timer.h>
 #include <intrin.h>
 #include "hv_config.h"
 #if HV_IP_SCREEN
@@ -959,6 +960,7 @@ static EFI_STATUS refuse(const char *name)
     if (worse) {
         screen("The interrupt controller of a processor could not be set back. Windows does not start.\r\n"
                "Switch the PC off and disconnect the drive.\r\n");
+        (void)bs->SetWatchdogTimer(0, 0x10000, 0, 0); /* off, as in link_stays(), or its reset takes the text away */
         for (;;) bs->Stall(1000000);
     }
 #endif

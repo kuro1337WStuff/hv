@@ -530,7 +530,8 @@ rem With it VMware's firmware sets x2APIC mode, unless the VM hides that mode
 rem (CPUID 1 ECX bit 21). own-iommu then leaves the mode in front of the start
 rem (ip_x2_leave.h), or refuses with X2APIC MODE WITHOUT IVRS. iommu-xapic is
 rem iommu with the same step, and iommu-one-stays its negative: one processor
-rem stays in the mode, so the loader has to refuse and set the others back.
+rem stays in the mode, so the loader has to refuse and set the others back. It
+rem needs two processors.
 rem The word hide-<class> is for a test on a machine without the serial card: the
 rem first PCI device of this class and subclass, four hexadecimal digits, is
 rem hidden from the guest (HV_IP_HIDE_CLASS). Alone it is build\hv-inplace-hide-

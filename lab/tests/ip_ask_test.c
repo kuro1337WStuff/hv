@@ -7,6 +7,7 @@
  *
  * The APIC made here takes only the changes of mode of APM vol. 2, 24593 Rev. 3.46, physical p. 1150. What its registers
  * hold behind the disabled state the manual does not say, so everything runs with both: they are kept, and reset.
+ * A tick of the firmware's timer can be lost meanwhile, and then no other one comes, as with HpetTimer.c of EDK II.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_IOMMU=4 /DHV_BUILD_DEBUG=0
  *    /DHV_CFG_OPT=1 /Ibuild\tools\edk2\MdePkg\Include /Ibuild\tools\edk2\MdePkg\Include\X64 lab\tests\ip_ask_test.c
@@ -14,6 +15,7 @@
 #include <Uefi.h>
 #include <Pi/PiMultiPhase.h>
 #include <Protocol/MpService.h>
+#include <Protocol/Timer.h>
 #include <intrin.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -39,15 +41,21 @@ typedef struct {
     unsigned modes;         /* writes of MSR 1Bh, also those that raised a fault */
     /* what is wrong with it */
     int no_leave;           /* leaving x2APIC mode raises #GP */
-    int no_enable;          /* so often the change from disabled to xAPIC mode does */
+    int no_enable;          /* so often the change from disabled to xAPIC mode does, */
+    int enable_lost;        /* or so often it does nothing */
     int no_x2;              /* setting x2APIC mode does, */
     int x2_lost;            /* or does nothing */
     uint32_t deaf;          /* this register takes no write through the page, */
     uint32_t deaf_msr;      /* and this one none by its MSR */
     int waits;              /* an interrupt is requested, and is taken behind so many calls of Stall() */
+    unsigned starts;        /* of its timer */
 } Made;
 static Made made_cpu[Cpus], made_before[Cpus];
 static unsigned made_now = First, made_silent = Cpus; /* the one that runs; the one that gives no answer */
+static unsigned made_late = Cpus; /* does what it is told, but the firmware has given it up by then */
+/* The firmware's timer: its ticks come, come again when its period is set, or never again. */
+typedef enum { Ticks, Lost, Dead } Timer;
+static Timer made_timer, made_loses; /* now; and when the first processor's APIC has been off */
 static int made_resets, made_off, made_quiet = 1; /* a disabled APIC forgets; interrupts are off; nothing may be written */
 static unsigned made_mixed; /* calls between processors in two modes */
 static uint64_t made_ticks;
@@ -100,6 +108,7 @@ static void apic_put(uint32_t msr, uint32_t value)
     if (msr >= 0x848 && msr < 0x850 && !(r[ExtControl - 0x800] & 1)) return; /* p. 1128 */
     r[msr - 0x800] = value;
     if (msr != 0x838) return;
+    made_cpu[made_now].starts += value != 0;
     /* The timer starts: with the entry and the divisor of the firmware. */
     CHECK(((r[0x32] ^ made_before[made_now].reg[0x32]) & ~0x5000u) == 0 && r[0x3e] == made_before[made_now].reg[0x3e]);
 }
@@ -118,10 +127,12 @@ int ip_msr_write(uint32_t msr, uint64_t value)
     if (to == 1 || (from == 3 && to == 2) || (from == 0 && to == 3)) return 1;
     if (from == 3 && to == 0 && m->no_leave) return 1;
     if (from == 0 && to == 2 && m->no_enable) { --m->no_enable; return 1; }
+    if (from == 0 && to == 2 && m->enable_lost) { --m->enable_lost; return 0; }
     if (from == 2 && to == 3 && m->no_x2) return 1;
     if (from == 2 && to == 3 && m->x2_lost) return 0;
     m->base = value;
     if (to == 0 && made_resets) reset(m);
+    if (to == 0 && made_now == First && made_loses > made_timer) made_timer = made_loses;
     return 0;
 }
 /** The APIC's page. */
@@ -218,15 +229,56 @@ static EFI_STATUS EFIAPI run_one(EFI_MP_SERVICES_PROTOCOL *mp, EFI_AP_PROCEDURE 
     made_now = (unsigned)n;
     what(with);
     made_now = First;
-    return EFI_SUCCESS;
+    return n == made_late ? EFI_TIMEOUT : EFI_SUCCESS;
 }
 static EFI_MP_SERVICES_PROTOCOL mp_services;
+static EFI_TIMER_ARCH_PROTOCOL timer_services;
+static int no_timer, no_event;
 static EFI_STATUS EFIAPI locate(EFI_GUID *guid, VOID *registration, VOID **at)
 {
-    (void)guid; (void)registration;
-    *at = &mp_services;
+    static const EFI_GUID timer = EFI_TIMER_ARCH_PROTOCOL_GUID;
+    (void)registration;
+    const int wanted = !memcmp(guid, &timer, sizeof timer);
+    *at = wanted ? (void *)&timer_services : (void *)&mp_services;
+    return wanted && no_timer ? EFI_NOT_FOUND : EFI_SUCCESS;
+}
+enum { Period = 100000 };
+static unsigned periods; /* how often it was set */
+static EFI_STATUS EFIAPI period_get(EFI_TIMER_ARCH_PROTOCOL *t, UINT64 *period) { (void)t; *period = Period; return EFI_SUCCESS; }
+static EFI_STATUS EFIAPI period_set(EFI_TIMER_ARCH_PROTOCOL *t, UINT64 period)
+{
+    (void)t;
+    CHECK(period == Period && !made_off);
+    ++periods;
+    if (made_timer == Lost) made_timer = Ticks;
     return EFI_SUCCESS;
 }
+static int events, event_set, event_now; /* there is one; it waits for a tick; it is signaled */
+static EFI_STATUS EFIAPI event_make(UINT32 type, EFI_TPL tpl, EFI_EVENT_NOTIFY notify, VOID *with, EFI_EVENT *event)
+{
+    (void)tpl; (void)with;
+    CHECK(type == EVT_TIMER && !notify);
+    if (no_event) return EFI_OUT_OF_RESOURCES;
+    ++events;
+    event_set = event_now = 0;
+    *event = &events;
+    return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI event_when(EFI_EVENT event, EFI_TIMER_DELAY type, UINT64 at)
+{
+    CHECK(event == &events && type == TimerRelative);
+    event_set = at != 0;
+    event_now = !at; /* without a tick, as CoreSetTimer() of EDK II does it */
+    return EFI_SUCCESS;
+}
+static EFI_STATUS EFIAPI event_ask(EFI_EVENT event)
+{
+    CHECK(event == &events);
+    const int now = event_now;
+    event_now = 0;
+    return now ? EFI_SUCCESS : EFI_NOT_READY;
+}
+static EFI_STATUS EFIAPI event_close(EFI_EVENT event) { CHECK(event == &events); --events; return EFI_SUCCESS; }
 static int pools, no_pool;
 static EFI_STATUS EFIAPI pool_take(EFI_MEMORY_TYPE type, UINTN bytes, VOID **at)
 {
@@ -243,6 +295,14 @@ static unsigned stalls;
 static EFI_STATUS EFIAPI stall(UINTN us)
 {
     CHECK(!made_off && us); /* an interrupt is taken only with interrupts on */
+    if (events) {           /* somebody waits for a tick; it comes behind 10 ms */
+        static UINTN passed;
+        passed += us;
+        if (passed < 10000) return EFI_SUCCESS;
+        passed = 0;
+        if (made_timer == Ticks && event_set) { event_set = 0; event_now = 1; }
+        return EFI_SUCCESS;
+    }
     ++stalls;
     for (unsigned i = 0; i < Cpus; ++i)
         if (made_cpu[i].waits && !--made_cpu[i].waits) memset(made_cpu[i].reg + 0x20, 0, 8 * sizeof(uint32_t));
@@ -273,15 +333,17 @@ static void machine(unsigned x2)
         m->reg[0x32] |= 0x20000;           /* periodic */
         m->reg[0x35] |= 0x5000;            /* bits that the APIC writes itself */
         m->reg[0x38] = 1000 + i;
+        m->reg[0x39] = 500 + i;
         m->reg[0x3e] = 0xb;
         m->reg[0x41] = 4;                  /* the wide APIC ID; the interrupt enable registers are locked */
         for (unsigned k = 0; k < 8; ++k) m->reg[0x48 + k] = 0xfffffff0u + i + k;
         for (unsigned k = 0; k < 4; ++k) m->reg[0x50 + k] = 0x400 + i + k;
     }
     memcpy(made_before, made_cpu, sizeof made_before);
-    made_silent = Cpus;
-    made_mixed = stalls = 0;
-    no_pool = 0;
+    made_silent = made_late = Cpus;
+    made_mixed = stalls = periods = 0;
+    made_timer = made_loses = Ticks;
+    no_pool = no_timer = no_event = 0;
     said[0] = 0;
     ip_map_cpu_init(&memory, 1u << 12, 0x3030, 0, PAT);
 }
@@ -302,15 +364,20 @@ static const char *back(void)
 {
     said[0] = 0;
     const char *why = x2_back(&services);
-    CHECK(!pools && !made_off);
+    CHECK(!pools && !made_off && !events);
     return why;
 }
+/** Has the timer of processor i run out? Then its initial count does not matter, and writing it would start the timer. */
+static int ran_out(unsigned i) { return !(made_before[i].reg[0x32] >> 17 & 1) && !made_before[i].reg[0x39]; }
 /** Is processor i as the firmware left it, in this mode? But what is wrong with it. */
 static int as_found(unsigned i, uint64_t mode)
 {
     const uint64_t base = (made_before[i].base & ~(uint64_t)(Ae | Extd)) | mode;
     int ok = made_cpu[i].base == base;
-    for (uint32_t r = 0; r < 0x100; ++r) ok &= watched(0x800 + r) ? !((made_cpu[i].reg[r] ^ made_before[i].reg[r]) & (lvt(0x800 + r) ? ~0x5000u : ~0u)) : 1;
+    for (uint32_t r = 0; r < 0x100; ++r) {
+        if (!watched(0x800 + r) || (r == 0x38 && ran_out(i))) continue;
+        ok &= !((made_cpu[i].reg[r] ^ made_before[i].reg[r]) & (lvt(0x800 + r) ? ~0x5000u : ~0u));
+    }
     return ok;
 }
 static int all_as_found(void)
@@ -441,7 +508,7 @@ static void ways(void)
         const char *why = leave();
 #if HV_IP_IOMMU == 7
         if (x2 >> (Cpus - 1) & 1) {     /* the last one was forgotten: it is noticed, and the others go back */
-            sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:LEFT=%X:BASE=FEE00900\n", count - 1);
+            sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:LEFT=%X:BASE=FEE00900:CONTROL=4\n", count - 1);
             CHECK(is(why, REFUSAL) && has(line) && has("HV:IP:CPUS:X2APIC=1\n"));
             CHECK(made_cpu[Cpus - 1].modes == 0);
             sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:BACK=%X:OF=%X\n", count - 1, count - 1);
@@ -449,8 +516,8 @@ static void ways(void)
             continue;
         }
 #endif
-        CHECK(!why && !has("STAYS") && pools == 1);
-        sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:LEFT=%X:BASE=FEE00900\n", count);
+        CHECK(!why && !has("STAYS") && !has("TIMER") && pools == 1 && !events);
+        sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:LEFT=%X:BASE=FEE00900:CONTROL=4\n", count);
         CHECK(has(line) && has("HV:IP:CPUS:MADT=4:RAN=4"));
         for (unsigned i = 0; i < Cpus; ++i) {
             CHECK(as_found(i, Ae));
@@ -463,6 +530,7 @@ static void ways(void)
         CHECK(!back() && !strcmp(said, line) && all_as_found() && (x2 != All || !made_mixed));
         for (unsigned i = 0; i < Cpus; ++i) CHECK(made_cpu[i].modes == (i == First ? 6u : x2 >> i & 1 ? 3u : 0u));
         CHECK(!back() && !said[0]);     /* and nothing twice */
+        CHECK(!periods);
     }
 #if HV_IP_IOMMU != 7
     /* This processor does not allow it: the first one shows that, and nothing at all has changed. */
@@ -487,7 +555,7 @@ static void ways(void)
         unsigned before = 0;           /* so many have left when its turn comes */
         if (n == First) continue;
         for (unsigned i = 0; i < n; ++i) before += i != First;
-        for (unsigned reason = 0; reason < 7; ++reason) {
+        for (unsigned reason = 0; reason < 8; ++reason) {
             machine(All);
             Made *m = &made_cpu[n];
             const char *name = "";
@@ -500,17 +568,44 @@ static void ways(void)
             case 4: m->cr3 = 0x5000; name = "OTHER MAP"; break;
             case 5: m->pat ^= UINT64_C(1) << 40; name = "OTHER MAP"; break;
             case 6: m->reg[0x23] = 0x10; m->waits = 1000; name = "INTERRUPT WAITS"; break;
+            case 7: m->enable_lost = 1; name = "MODE"; modes = 4; break; /* and nothing is written to the page */
             }
             if (reason == 2 && !made_resets) continue; /* it had nothing to write back */
             CHECK(is(leave(), REFUSAL));
             sprintf_s(line, sizeof line, STAYS "%s:APIC=%X", name, m->id);
             CHECK(has(line) && !has("LEFT") && m->modes == modes);
             if (reason == 2) { sprintf_s(line, sizeof line, ":MSR=834:WAS=%X:IS=10000\n", made_before[n].reg[0x34]); CHECK(has(line)); }
+            if (reason == 3) { sprintf_s(line, sizeof line, ":MSR=802:WAS=%X:IS=55\n", m->id); CHECK(has(line)); }
+            CHECK(reason != 7 || has(":MSR=1B:WAS=FEE00800:IS=FEE00000\n"));
             CHECK(as_found(n, Ae | Extd));
             for (unsigned i = 0; i < Cpus; ++i) CHECK(i == n || made_cpu[i].modes == (i == First ? 3u : i < n ? 2u : 0u));
-            sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:BACK=%X:OF=%X\n", before, before);
-            CHECK(!back() && !strcmp(said, before ? line : "") && all_as_found());
+            /* The first one goes out once more, so that it calls the others in their mode. */
+            sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:BACK=%X:OF=%X\n", before + 1, before + 1);
+            CHECK(!back() && !strcmp(said, before ? line : "") && all_as_found() && !made_mixed);
+            CHECK(made_cpu[First].modes == (before ? 6u : 3u));
         }
+        /* The first one cannot go out for that: nobody is called in another mode, and no system starts. */
+        machine(All);
+        made_cpu[n].no_leave = 1;
+        CHECK(is(leave(), REFUSAL));
+        made_cpu[First].no_leave = 1;
+        const char *stuck = back();
+        CHECK(before ? is(stuck, "X2APIC MODE NOT BACK") && has(STAYS "FAULT:APIC=2:") && has("NOTBACK=0:BASE=FEE00C00:NOW=0\n") : !stuck && !said[0]);
+        sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:BACK=0:OF=%X\n", before);
+        CHECK((!before || has(line)) && !made_mixed);
+        for (unsigned i = 0; i < Cpus; ++i) CHECK(as_found(i, i < n && i != First ? Ae : Ae | Extd));
+
+        /* It leaves the mode, but the firmware has given it up by then: it is taken back like the others. */
+        machine(All);
+        CHECK(!ask_machine(Cpus));
+        made_late = n;
+        made_quiet = 0;
+        said[0] = 0;
+        sprintf_s(line, sizeof line, STAYS "NO ANSWER:APIC=%X:", made_cpu[n].id);
+        CHECK(is(x2_leave(&services, &memory, ids, Cpus), REFUSAL) && has(line) && as_found(n, Ae));
+        made_late = Cpus;
+        sprintf_s(line, sizeof line, "HV:IP:CPUS:X2APIC:BACK=%X:OF=%X\n", before + 2, before + 2);
+        CHECK(!back() && !strcmp(said, line) && all_as_found());
         /* It gives no answer: nobody knows its state but the record, and that says that it had not begun. */
         machine(All);
         CHECK(!ask_machine(Cpus));
@@ -553,6 +648,55 @@ static void ways(void)
     made_before[First].reg[0x11] = 1;
     CHECK(is(leave(), REFUSAL) && has(STAYS "INTERRUPT WAITS:APIC=2") && all_as_found() && !back());
 
+    /* The firmware's timer. A tick is lost while the first one's APIC is off, and the period starts the timer again, */
+    machine(All);
+    made_loses = Lost;
+    CHECK(!leave() && has(":CONTROL=4\nHV:IP:CPUS:X2APIC:TIMER=SET ANEW\n") && !has("STAYS") && periods == 1);
+    CHECK(!back() && !strcmp(said, "HV:IP:CPUS:X2APIC:BACK=4:OF=4\n") && periods == 1 && all_as_found());
+    /* also if only its try has been, */
+    machine(All);
+    made_loses = Lost;
+    made_cpu[0].no_leave = 1;
+    CHECK(is(leave(), REFUSAL) && has(STAYS "FAULT:APIC=0:") && !periods);
+    CHECK(!back() && !strcmp(said, "HV:IP:CPUS:X2APIC:TIMER=SET ANEW\n") && made_timer == Ticks && all_as_found());
+    /* or it does not: no hypervisor and no system starts; */
+    for (unsigned none = 0; none < 2; ++none) {
+        machine(All);
+        made_loses = none ? Lost : Dead;
+        no_timer = none;
+        CHECK(is(leave(), REFUSAL) && has("LEFT=4:") && has(STAYS "NO TICK\n") && !has("MADT") && periods == (none ? 0u : 1u));
+        CHECK(is(back(), "X2APIC MODE NOT BACK") && has("BACK=4:OF=4\n") && has("HV:IP:CPUS:X2APIC:NOTBACK=TIMER\n") && all_as_found());
+    }
+    /* and one without ticks from the start is left alone. */
+    for (unsigned none = 0; none < 2; ++none) {
+        machine(All);
+        if (none) no_event = 1; else made_timer = Lost;
+        CHECK(is(leave(), REFUSAL) && !strcmp(said, STAYS "NO TICK\n") && none_written() && !periods);
+        CHECK(!back() && !said[0]);
+    }
+
+    /* The first one stops on the last way out and stays disabled: from there it calls nobody. */
+    machine(All);
+    CHECK(!leave());
+    x2_cpu->state = X2Begun;
+    made_cpu[First].base &= ~Ae;
+    made_cpu[First].no_enable = 1000;
+    CHECK(is(back(), "X2APIC MODE NOT BACK") && has("BACK=0:OF=4\n") && !made_mixed);
+    for (unsigned i = 0; i < Cpus; ++i) CHECK(i == First || as_found(i, Ae));
+
+    /* A one-shot timer of a processor that has run out stays out; one that runs starts again. */
+    for (unsigned runs = 0; runs < 2; ++runs) {
+        machine(All);
+        for (unsigned i = 0; i < Cpus; ++i) {
+            made_cpu[i].reg[0x32] = made_before[i].reg[0x32] &= ~0x20000u;
+            made_cpu[i].reg[0x39] = made_before[i].reg[0x39] = runs ? 7 : 0;
+        }
+        CHECK(!leave());
+        for (unsigned i = 0; i < Cpus; ++i) CHECK(as_found(i, Ae) && !made_cpu[i].starts == !runs);
+        CHECK(!back() && all_as_found());
+        for (unsigned i = 0; i < Cpus; ++i) CHECK(!made_cpu[i].starts == !runs);
+    }
+
     /* A machine without the extended registers, and one without the interrupt enable registers. */
     for (unsigned less = 0; less < 2; ++less) {
         machine(All);
@@ -587,6 +731,12 @@ int main(void)
     services.AllocatePool = pool_take;
     services.FreePool = pool_back;
     services.Stall = stall;
+    services.CreateEvent = event_make;
+    services.SetTimer = event_when;
+    services.CheckEvent = event_ask;
+    services.CloseEvent = event_close;
+    timer_services.GetTimerPeriod = period_get;
+    timer_services.SetTimerPeriod = period_set;
 
     CHECK(is(ask_modes(), "NOT ASKED")); /* in front of the question */
     questions();

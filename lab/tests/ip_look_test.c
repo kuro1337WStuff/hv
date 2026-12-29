@@ -579,6 +579,7 @@ static void check_never(void)
     /* A refusal sets it back before anything else, and goes no further if that fails. */
     CHECK(strstr(loader, "static EFI_STATUS refuse(const char *name)\n{\n#if ASK_MODES\n    const char *worse = x2_back(bs);\n"));
     CHECK(before(loader, "        for (;;) bs->Stall(1000000);\n", "wait_for_key(system_table);"));
+    CHECK(before(loader, "        (void)bs->SetWatchdogTimer(0, 0x10000, 0, 0);", "        for (;;) bs->Stall(1000000);\n"));
     /* Behind every driver that the loader has the firmware start, for each can install the table anew. */
     CHECK(before(loader, "    (void)connect_all();\n", "why = ivrs_out(") && before(loader, "why = ivrs_out(", "bs->StartImage("));
     /* The look program names the reason that the loader would meet first. */

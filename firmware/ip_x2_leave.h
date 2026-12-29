@@ -5,9 +5,10 @@
  *               again, alone: that shows whether this machine allows it. Then the others go, and the first one last,
  *               for it sends the calls. Then every processor is asked once more, over calls in the new mode.
  *   x2_back()   for refuse(). Only the processors that were changed, each from the state it is in, and the first one
- *               last again. So if all had left, no call goes between two modes in either direction. Behind a stop
- *               halfway the first one calls from x2APIC mode those that have left it. No page that was read says that such
- *               a message arrives; if it does not, that is the case NOTBACK.
+ *               last again. Behind a stop halfway the first one goes out once more in front of that. So no call goes
+ *               between two modes in either direction: no page that was read says that such a message arrives, and
+ *               EDK II waits for the called processor without a limit (WaitApWakeup() in MpLib.c). If the first one
+ *               cannot go out, nobody is called, and that is the case NOTBACK.
  *
  * "p." is a physical page of AMD APM vol. 2, 24593 Rev. 3.46. The way out leads through the disabled APIC; the way back
  * is one write from xAPIC mode and two from the disabled APIC (pp. 1149, 1150). Not every processor allows the first
@@ -19,18 +20,27 @@
  * (p. 1123), and what the way from xAPIC to x2APIC mode keeps (p. 1150). So they are written back and compared.
  * Not kept: the logical ID, which the hardware sets with each change to x2APIC mode (pp. 1150, 1155); the last message
  * and the error status. An interrupt that arrives while the APIC is disabled is lost; with one that waits already
- * nothing is changed.
+ * nothing is changed. The one that would be missed is the tick of the firmware's timer: see x2_ticks().
+ *
+ * Open: with 410h bit 2 clear a physical destination of xAPIC mode is compared in four bits only, by PPR 57896, physical
+ * p. 64 (APM p. 1128 says it of the ID), so a message to ID 10h would also reach ID 0. Linux v6.6 takes the ID for eight
+ * bits wide on every family behind 16h (arch/x86/kernel/cpu/amd.c). The bit stays as the firmware has it, and CONTROL
+ * shows it: to be looked at on the first machine with IDs above 15.
  *
  * Lines, none of them on a machine in xAPIC mode:
  *   HV:IP:CPUS:X2APIC:STAYS=    why the mode was not left, in front of X2APIC MODE WITHOUT IVRS (also ask_leave()); APIC
- *                               is the processor. FAULT: a write raised #GP. MODE: MSR 1Bh is not what was written.
+ *                               is the processor. FAULT: a write raised #GP. MODE: MSR 1Bh IS not what was written, WAS.
  *                               APIC ID: another one in xAPIC mode. REGISTERS: the MSR of one that is not as it WAS, and
  *                               what it IS. OTHER MAP: CR3 (MSR=0) or the PAT is not the first processor's. INTERRUPT
  *                               WAITS, NO ANSWER, NO WAY BACK (the first one's try), NO MEMORY, or a name of
- *                               probe_begin()
- *   HV:IP:CPUS:X2APIC:LEFT=     how many processors were changed; BASE, MSR 1Bh of the first one now
+ *                               probe_begin(). NO TICK: the firmware's timer events do not come, in front of the
+ *                               change or, with LEFT in front of it, behind it
+ *   HV:IP:CPUS:X2APIC:LEFT=     how many processors were changed; BASE, MSR 1Bh of the first one now; CONTROL, its
+ *                               register 410h, 0 if it has none
+ *   HV:IP:CPUS:X2APIC:TIMER=    SET ANEW: a tick was lost, and the firmware's timer was given its period again
  *   HV:IP:CPUS:X2APIC:BACK=     how many of them (OF) are in x2APIC mode again, behind a refusal
- *   HV:IP:CPUS:X2APIC:NOTBACK=  one that is not, by its APIC ID; its MSR 1Bh was BASE and is NOW
+ *   HV:IP:CPUS:X2APIC:NOTBACK=  one that is not, by its APIC ID; its MSR 1Bh was BASE and is NOW. TIMER: they all are, but
+ *                               the firmware's timer events do not come any more
  *
  * Host test: lab/tests/ip_ask_test.c. */
 #ifndef HV_IP_X2_LEAVE_H
@@ -51,12 +61,13 @@ static const uint16_t x2_kept[] = {
     0x80f, 0x808, 0x833, 0x834, 0x835, 0x836, 0x837,
     0x841, 0x848, 0x849, 0x84a, 0x84b, 0x84c, 0x84d, 0x84e, 0x84f, 0x841,
     0x850, 0x851, 0x852, 0x853, 0x854, 0x855, 0x856, 0x857, 0x83e, 0x832, 0x838};
-enum { X2Kept = sizeof x2_kept / sizeof x2_kept[0], X2Open = 7 }; /* X2Open: 841h for the first time */
+enum { X2Kept = sizeof x2_kept / sizeof x2_kept[0], X2Open = 7, /* 841h for the first time */
+       X2Timer = X2Kept - 2, X2Count = X2Kept - 1 };            /* 832h and 838h */
 
 /** X2Same: as the firmware left it. X2Begun: somewhere on the way. X2Left: in xAPIC mode, and all was found good. */
 typedef enum { X2Same, X2Begun, X2Left } X2State;
 typedef struct {
-    uint64_t base, now;     /**< MSR 1Bh as found, and behind the way back */
+    uint64_t base, now;     /**< MSR 1Bh as found, and behind the way back; now is 0 while it has gone no way back */
     UINTN number;           /**< the firmware's for this processor */
     const char *why;
     volatile uint32_t state; /**< X2State. The processor itself sets it, in front of its first write */
@@ -91,6 +102,10 @@ static void x2_read(X2Cpu *c)
         c->has |= 1u << i;
         c->value[i] = (uint32_t)value & x2_bits(msr);
     }
+    /* A one-shot timer that has run out would start again with its initial count (p. 1130). */
+    value = 0;
+    (void)ip_msr_read(0x839, &value);
+    if (!(c->value[X2Timer] >> 17 & 1) && !(uint32_t)value) c->has &= ~(1u << X2Count);
 }
 /** @param page the APIC's page; 0: by MSR, in x2APIC mode. */
 static void x2_put(const X2Cpu *c, uint64_t page)
@@ -128,6 +143,13 @@ static int x2_busy(void)
     return any != 0;
 }
 
+static const char *x2_other(X2Cpu *c, uint32_t msr, uint64_t was, uint64_t is, const char *why)
+{
+    c->msr = msr;
+    c->was = was;
+    c->is = is;
+    return why;
+}
 /** This processor leaves x2APIC mode. Behind probe_begin(), which has the interrupts off.
  * @return NULL, also if it was in xAPIC mode already: then nothing is changed. Else why not; with the state X2Begun the
  *         processor is on the way, and x2_in() has to follow. */
@@ -136,10 +158,10 @@ static const char *x2_out(X2Cpu *c)
     uint64_t now = 0, pat = 0;
     (void)ip_msr_read(X2Base, &c->base);
     if (!(c->base & X2Extd)) return 0;
-    const uint64_t page = c->base & UINT64_C(0x000ffffffffff000);
+    const uint64_t page = c->base & UINT64_C(0x000ffffffffff000), out = (c->base & ~(uint64_t)X2Extd) | X2Ae;
     (void)ip_msr_read(0x277, &pat);
-    if (__readcr3() != x2_cr3) { c->was = x2_cr3; c->is = __readcr3(); return "OTHER MAP"; }
-    if (pat != ask_first.msr[IpAlikePat]) { c->msr = 0x277; c->was = ask_first.msr[IpAlikePat]; c->is = pat; return "OTHER MAP"; }
+    if (__readcr3() != x2_cr3) return x2_other(c, 0, x2_cr3, __readcr3(), "OTHER MAP");
+    if (pat != ask_first.msr[IpAlikePat]) return x2_other(c, 0x277, ask_first.msr[IpAlikePat], pat, "OTHER MAP");
     x2_read(c);
     if (x2_busy()) return x2_waits;
     c->state = X2Begun;
@@ -147,11 +169,12 @@ static const char *x2_out(X2Cpu *c)
         c->state = X2Same; /* a fault leaves the register as it was (p. 707) */
         return "FAULT";
     }
-    if (ip_msr_write(X2Base, (c->base & ~(uint64_t)X2Extd) | X2Ae)) return "FAULT";
-    x2_put(c, page);
+    if (ip_msr_write(X2Base, out)) return "FAULT";
     (void)ip_msr_read(X2Base, &now);
-    if (now != (c->base & ~(uint64_t)X2Extd)) return "MODE";
-    if (X2_LOAD(page + 0x20) >> 24 != c->id) return "APIC ID"; /* the messages of xAPIC mode go by this one */
+    if (now != out) return x2_other(c, X2Base, out, now, "MODE"); /* a disabled APIC's page is memory (PPR 57896, physical p. 52) */
+    x2_put(c, page);
+    const uint32_t id = X2_LOAD(page + 0x20) >> 24; /* the messages of xAPIC mode go by this one */
+    if (id != c->id) return x2_other(c, 0x802, c->id, id, "APIC ID");
     if (x2_differs(c, page)) return "REGISTERS";
     c->state = X2Left;
     return 0;
@@ -200,7 +223,37 @@ static const char *x2_stays(const X2Cpu *c, const char *why)
     ASK_END();
     return "X2APIC MODE WITHOUT IVRS";
 }
-/** One processor leaves the mode. If an interrupt waits, the firmware gets 10 ms to take it.
+/** Do the firmware's timer events come? A tick that arrives while the APIC is disabled is lost, and then there may be no
+ * other one: HpetTimer.c of EDK II sets the next one only in the handler of the last. Without them the watchdog is dead
+ * too, and whoever waits for an event waits for ever. Two ticks, for the second one shows that the handler has ended the
+ * first one (EOI), in the mode that is set now.
+ * @param anew if they do not come, give the timer its own period again and look once more: that starts it in EDK II. */
+static int x2_ticks(EFI_BOOT_SERVICES *bs, int anew)
+{
+    static EFI_GUID guid = EFI_TIMER_ARCH_PROTOCOL_GUID;
+    EFI_TIMER_ARCH_PROTOCOL *timer = 0;
+    EFI_EVENT event = 0;
+    UINT64 period = 0;
+    unsigned came;
+    if (bs->CreateEvent(EVT_TIMER, TPL_CALLBACK, 0, 0, &event) != EFI_SUCCESS) return 0;
+    for (;; anew = 0) {
+        /* 100 ns and not 0: for 0 EDK II signals the event at once, without a tick (CoreSetTimer()). */
+        for (came = 0; came < 2 && bs->SetTimer(event, TimerRelative, 1) == EFI_SUCCESS; ++came) {
+            unsigned ms = 0;
+            while (bs->CheckEvent(event) != EFI_SUCCESS && ++ms <= 1000) bs->Stall(1000);
+            if (ms > 1000) break;
+        }
+        if (came == 2 || !anew) break;
+        if (bs->LocateProtocol(&guid, 0, (void **)&timer) != EFI_SUCCESS || !timer ||
+            timer->GetTimerPeriod(timer, &period) != EFI_SUCCESS || !period || timer->SetTimerPeriod(timer, period) != EFI_SUCCESS) break;
+        ASK_TEXT(ASK_HEAD "CPUS:X2APIC:TIMER=SET ANEW"); ASK_END();
+    }
+    bs->CloseEvent(event);
+    return came == 2;
+}
+
+/** One processor leaves the mode. If an interrupt waits on the first one, the firmware gets 10 ms to take it. The others
+ * wait in EDK II with their interrupts off, so there it stays, and that ends in a refusal.
  * @return NULL; "X2APIC MODE WITHOUT IVRS" behind its line. */
 static const char *x2_change(EFI_BOOT_SERVICES *bs, X2Cpu *c)
 {
@@ -241,6 +294,7 @@ static const char *x2_leave(EFI_BOOT_SERVICES *bs, const IpMapCpu *m, const uint
     }
     x2_cpu->id = ask_first.apic;
     x2_cr3 = __readcr3();
+    if (!x2_ticks(bs, 0)) return x2_stays(0, "NO TICK");
     const char *why = x2_change(bs, x2_cpu);
     if (why) return why;
     (void)x2_run(x2_in_there, x2_cpu);
@@ -250,7 +304,9 @@ static const char *x2_leave(EFI_BOOT_SERVICES *bs, const IpMapCpu *m, const uint
     if (!why) why = x2_change(bs, x2_cpu);
     if (why) return why;
     for (uint32_t i = 0; i < x2_count; ++i) left += x2_cpu[i].state == X2Left;
-    ASK_FIELD(ASK_HEAD "CPUS:X2APIC:LEFT=", left); ASK_FIELD(":BASE=", __readmsr(X2Base)); ASK_END();
+    ASK_FIELD(ASK_HEAD "CPUS:X2APIC:LEFT=", left); ASK_FIELD(":BASE=", __readmsr(X2Base));
+    ASK_FIELD(":CONTROL=", x2_cpu->value[X2Open]); ASK_END();
+    if (!x2_ticks(bs, 1)) return x2_stays(0, "NO TICK");
     why = ask_processors(bs, m, ids, count, 1);
     return why ? why : ask_modes();
 }
@@ -260,16 +316,25 @@ static const char *x2_leave(EFI_BOOT_SERVICES *bs, const IpMapCpu *m, const uint
 static const char *x2_back(EFI_BOOT_SERVICES *bs)
 {
     uint32_t of = 0, back = 0;
+    int apart = 0; /* some that the first one would call are in xAPIC mode, and it is not */
+    for (uint32_t i = 1; x2_cpu && i < x2_count; ++i) apart |= x2_cpu[i].state != X2Same;
+    if (apart && x2_cpu->state == X2Same) (void)x2_change(bs, x2_cpu);
+    if (apart) apart = (__readmsr(X2Base) & (X2Ae | X2Extd)) != X2Ae;
     for (uint32_t i = 1; x2_cpu && i <= x2_count; ++i) {
         X2Cpu *c = &x2_cpu[i % x2_count]; /* the others, then the first one */
         if (c->state == X2Same) continue;
         ++of;
-        if (x2_run(x2_in_there, c) && c->state == X2Same) { ++back; continue; }
+        if ((!apart || c == x2_cpu) && x2_run(x2_in_there, c) && c->state == X2Same) { ++back; continue; }
         ASK_FIELD(ASK_HEAD "CPUS:X2APIC:NOTBACK=", c->id); ASK_FIELD(":BASE=", c->base); ASK_FIELD(":NOW=", c->now); ASK_END();
     }
     if (of) { ASK_FIELD(ASK_HEAD "CPUS:X2APIC:BACK=", back); ASK_FIELD(":OF=", of); ASK_END(); }
+    int all = back == of;
+    if (all && x2_cpu && x2_cpu->now && !x2_ticks(bs, 1)) { /* the first one was out, if only for its try */
+        ASK_TEXT(ASK_HEAD "CPUS:X2APIC:NOTBACK=TIMER"); ASK_END();
+        all = 0;
+    }
     if (x2_cpu) bs->FreePool(x2_cpu);
     x2_cpu = 0;
-    return back != of ? "X2APIC MODE NOT BACK" : 0;
+    return all ? 0 : "X2APIC MODE NOT BACK";
 }
 #endif
