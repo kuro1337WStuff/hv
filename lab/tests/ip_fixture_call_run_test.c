@@ -67,7 +67,8 @@ typedef enum {
     Endless, /* the view is never paused */
     Folded,  /* the way back from the kernel counts at the place of the program */
     Rounds,  /* a page that an instruction reaches into does not get into both roots */
-    Busy     /* the tracking ends by itself in HOT */
+    Busy,    /* the tracking ends by itself in HOT */
+    Extra    /* ways back that nobody has made, in the part `in` */
 } Defect;
 typedef struct {
     uint64_t cr3, exits;
@@ -87,6 +88,7 @@ static struct {
     uint32_t cpus, now;
     int on; /* tracking */
     Defect defect;
+    const char *in;
     size_t used;
     char log[0x2000];
 } mc;
@@ -187,6 +189,7 @@ static void cr3_write(uint64_t value)
     const int in = mc.watched && value == mc.watched;
     me->cr3 = value;
     if (in || me->in) { ++me->exits; mc.tsc += mc.exit_ticks; }
+    if (mc.defect == Extra && !strncmp(mc.in, part, strlen(part))) ++mc.calls.seen.returns;
     me->in = in;
     if (!in) me->calls.library = 0;
 }
@@ -374,7 +377,8 @@ int main(void)
     static const uint32_t ids[Most] = {0, 1, 2, 3, 4, 5, 6, 7};
     static const struct { Defect defect; const char *part, *stop; } wrong[] = {
         {OneWay, "MAIN:", "CALL MISSED"}, {Unasked, "MAIN:", "CALL TRACK OVER"}, {Endless, "HOT:", "CALL NOT PAUSED"},
-        {Folded, "WAIT:", "CALL MISSED"}, {Rounds, "EDGE:", "CALL PAUSED"}, {Busy, "HOT:", "CALL TRACK OVER"}};
+        {Folded, "WAIT:", "CALL MISSED"}, {Rounds, "EDGE:", "CALL PAUSED"}, {Busy, "HOT:", "CALL TRACK OVER"},
+        {Extra, "HOT:", "CALL RETURNS"}, {Extra, "FULL:", "CALL RETURNS"}, {Extra, "END:", "CALL RETURNS"}};
     void *const fiber = ConvertThreadToFiber(0);
     IpFixtureSmp with = {.start_page = Start, .memory = (uint64_t)memory, .memory_bytes = sizeof memory, .ids = ids};
     for (unsigned i = 0; i < 512; ++i) {
@@ -407,6 +411,7 @@ int main(void)
     with.cpus = 1;
     for (volatile unsigned n = 0; n < sizeof wrong / sizeof wrong[0]; ++n) {
         anew(1, QuickExit, wrong[n].defect, fiber);
+        mc.in = wrong[n].part;
         if (!setjmp(stopped)) {
             ip_fixture_call(&with, send);
             lost("a defect has changed nothing");
@@ -414,6 +419,6 @@ int main(void)
         const char *line_at = strstr(mc.log, "IP:CALL:FAIL:PART=");
         if (!line_at || strncmp(line_at + 18, wrong[n].part, strlen(wrong[n].part)) || strcmp(stop_name, wrong[n].stop)) lost(stop_name);
     }
-    puts("ip_fixture_call_run: all parts on 1, 2, 4 and 8 processors, with quick and slow exits, and six defects, each with its stop");
+    puts("ip_fixture_call_run: all parts on 1, 2, 4 and 8 processors, with quick and slow exits, and nine defects, each with its stop");
     return 0;
 }

@@ -205,6 +205,10 @@ static int check_verdicts(void)
     CHECK(is(cf_hot(5 * t, 12 * t - 1, 5), "CALL MISSED") && is(cf_hot(5 * t, 15 * t + 1, 5), "CALL TWICE"));
     CHECK(is(cf_hot(5 * t - 1, 15 * t, 5), "CALL PASSES") && is(cf_hot(0, 0, 0), "CALL PASSES"));
 
+    CHECK(!cf_returns(9, 9, 0) && !cf_returns(9, 9, 1) && !cf_returns(9, 8, 1) && !cf_returns(0, 0, 0));
+    CHECK(is(cf_returns(9, 8, 0), "CALL RETURNS") && is(cf_returns(9, 7, 1), "CALL RETURNS"));
+    CHECK(is(cf_returns(9, 10, 1), "CALL RETURNS") && is(cf_returns(0, 1, 0), "CALL RETURNS"));
+
     const uint64_t most = IpCallMost, c = most - 7 + 100;
     CHECK(!cf_full(7, c, c, most, 100) && is(cf_full(7, c, c - 1, most, 100), "CALL MISSED"));
     CHECK(is(cf_full(7, c, c + 1, most, 100), "CALL TWICE") && is(cf_full(7, c, c, most - 1, 100), "CALL PLACE"));

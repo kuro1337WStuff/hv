@@ -211,6 +211,15 @@ static void check(const char *name, CfGo go, unsigned page, int named)
     if (why) fail(0, why, &s, page, exits);
     line(s.passes, s.calls, s.returns, exits);
 }
+/** @param before SEEN(returns) then. @param calls counted since. @param open as for cf_returns().
+ * @return the ways back since then */
+static uint64_t ways_back(uint64_t before, uint64_t calls, uint64_t open)
+{
+    const uint64_t returns = SEEN(returns) - before;
+    const char *why = cf_returns(calls, returns, open);
+    if (why) fail(0, why, 0, returns, calls);
+    return returns;
+}
 /** It begins with a window of its own, and behind it the next part does. */
 static void check_hot(void)
 {
@@ -228,7 +237,7 @@ static void check_hot(void)
     const uint64_t counted = SEEN(calls) - calls;
     const char *why = cf_hot(passes_of(CfMain), counted, turns);
     if (why) fail(0, why, 0, counted, passes_of(CfMain));
-    line(passes_of(CfMain), counted, SEEN(returns) - returns, exits);
+    line(passes_of(CfMain), counted, ways_back(returns, counted, 1), exits);
     (void)turn(turns); /* paused, and it runs */
     if (SEEN(calls) != calls + counted) fail(0, "CALL TWICE", 0, SEEN(calls), calls + counted);
     in_state(IpCallsHot);
@@ -258,7 +267,7 @@ static void check_full(void)
     const uint64_t counted = SEEN(calls) - calls;
     const char *why = cf_full(used, most, counted, SEEN(places), SEEN(unplaced) - unplaced);
     if (why) fail(0, why, 0, counted, SEEN(unplaced) - unplaced);
-    line(passes, counted, SEEN(returns) - returns, exits);
+    line(passes, counted, ways_back(returns, counted, 0), exits);
 }
 static void check_end(void)
 {
@@ -269,7 +278,7 @@ static void check_end(void)
     const uint64_t exits = all(CfGoMain);
     if (passes_of(CfMain) != (uint64_t)cpus * CfRounds) fail(0, "CALL PASSES", 0, passes_of(CfMain), cpus);
     if (SEEN(calls) != calls) fail(0, "CALL TWICE", 0, SEEN(calls), calls);
-    line(passes_of(CfMain), 0, SEEN(returns) - returns, exits);
+    line(passes_of(CfMain), 0, ways_back(returns, 0, 0), exits);
 }
 static void name_library(unsigned page) { ip_call(IpCallCalls, IpCallsName, cf_linear(page), cf_linear(page) + 0x1000, 0); }
 

@@ -234,6 +234,14 @@ static inline const char *cf_hot(uint64_t passes, uint64_t calls, uint64_t turns
     if (!turns || passes != turns * CfTurn) return "CALL PASSES";
     return calls < 3 * (passes - CfTurn) ? "CALL MISSED" : calls > 3 * passes ? "CALL TWICE" : 0;
 }
+/** The ways back into the program in HOT, FULL and END.
+ * @param open so many calls may be without one: the pause of HOT can come inside a call. More ways back than calls
+ *        are too many as well, as the difference has no sign.
+ * @return NULL or the name of a stop. */
+static inline const char *cf_returns(uint64_t calls, uint64_t returns, uint64_t open)
+{
+    return calls - returns > open ? "CALL RETURNS" : 0;
+}
 /** The part FULL. @param places in use before it. @param calls that it has made, each with a place of its own.
  * @return NULL or the name of a stop. */
 static inline const char *cf_full(uint64_t places, uint64_t calls, uint64_t counted, uint64_t now, uint64_t unplaced)
