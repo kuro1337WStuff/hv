@@ -183,9 +183,10 @@ standard input, one in a line, and the session is kept until its end.
                                for together. Above 0.750 one of them is paused. Only a call or a hit ends a
                                window, so behind a rest it is an old one. It is 0 before the first one is over.
                                least= is how many ticks of the TSC an exit is taken to cost, as long as no hit
-                               of a trap has shown it, 0 before the first one. The pause can fail to come. A
-                               share that stays near 0.750 says so, and so does a `least` of a few ticks where
-                               it was thousands: the share is far too small then. `uncalls` ends the counting.
+                               of a trap has shown it, 0 before the first one. The pause can fail to come. The
+                               sign is a program that crawls while the share stays below 0.750. A `least` of a
+                               few ticks where it was thousands makes the share too small, but it is seldom
+                               seen: some thousand exits later it is back. `uncalls` ends the counting.
                                The counts stay behind it and behind the end of the tracking, until the next
                                `calls FROM TO`
     records [SECONDS]          those that wait, and those that come in that time. Says at once that a site

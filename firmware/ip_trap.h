@@ -421,7 +421,11 @@ static inline int ip_trap_go(const IpTraps *t, IpTrapCpu *c, uint64_t frame, uin
  * It can be wrong where `least` stands for the cost, which is with the call view, with a site that is not at the first
  * instruction, and with a page that hits without being left:
  * - it pauses what costs little, if there are more than 300 exits in a second and no short time behind any of them yet,
- *   or none behind the last 4000 to 6000 at 4 us each. An interrupt soon behind an exit is enough against that;
+ *   or none behind the last 4000 to 6000 at 4 us each. With more than about 1500 exits in a second a short time now and
+ *   then is not enough: in a host model an even program is paused with one in 2152 exits at 10000 in a second, and with
+ *   one in 362 at 20000. For the page traps an interrupt soon behind an exit gives such a time. For the call view it
+ *   does not, as what has run below CPL 3 is in both roots (ip_calls_side()) and makes no exit here. That is concluded
+ *   from the code, and no trial has shown it;
  * - it pauses a loop later, if a time was short by chance. One that was 1/20 of the others changes nothing for a loop
  *   that takes 0.4 ms for an exit, and one of 1/1000 makes it 6 s. Ten of 1/20 in each second hide that loop for good;
  * - it does not pause a loop whose way out takes more than eleven times as long as its way in.

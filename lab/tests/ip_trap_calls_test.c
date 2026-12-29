@@ -83,6 +83,14 @@ static int check_alone(void)
     quiet();
     CHECK(!run(&busy[1], 1, SECONDS(2), &id));
     CHECK(!ip_trap_many_calls(&traps, &cpu[0], now -= SECONDS(4), Hz) && !traps.share);
+    /* A second of calls and a rest of twelve: the share is that of the whole window, however long it was. */
+    quiet();
+    CHECK(!run(&busy[1], 1, SECONDS(1), &id));
+    CHECK(!ip_trap_many_calls(&traps, &cpu[0], now += SECONDS(12), Hz) && traps.share >= 70 && traps.share <= 80);
+    /* A rest behind the very first exit is not what an exit costs: it is cut to what one can count for. */
+    quiet();
+    CHECK(!ip_trap_many_calls(&traps, &cpu[0], now, Hz) && !ip_trap_many_calls(&traps, &cpu[0], now += SECONDS(1), Hz));
+    CHECK(traps.least[0] == Hz / IpTrapRate);
     return 0;
 }
 
@@ -123,11 +131,12 @@ static int check_way(void)
 }
 
 /* A short time by chance in a loop without a rest: before it, or one in each second. The loop is paused all the same, and
- * a slow one behind a very short time a window later. An even program with such times is not. */
+ * a slow one behind a very short time a window later. Behind 1/60 the first window is still enough, which it is not if
+ * `least` grows half as fast. An even program with such times is not paused. */
 static int check_chance(void)
 {
     static const Loop busy[] = {{0, Slow, 0}, {0, Fast, 0}};
-    static const unsigned parts[] = {11, 12, 20, 1000};
+    static const unsigned parts[] = {11, 12, 20, 60, 1000};
     long id;
     for (unsigned i = 0; i < 2 * sizeof parts / sizeof parts[0]; ++i) {
         const Loop *loop = &busy[i & 1];
