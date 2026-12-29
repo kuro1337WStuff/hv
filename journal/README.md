@@ -8,6 +8,24 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[622 · Windows above the repaired image with a closed port](trials/622.md) — `fix/link-track-tables` at `78b5f30b`.** Nothing declared. One session to its end, with the tables there. By its runner's rules it is not good: a rule did not know the present form of the lines about the processors. All four were above the hypervisor.
+
+**[621 · Without the repair the same tracking runs out of tables](trials/621.md) — `main` at `2a6d2bee` with the test guest of `fix/link-track-tables`.** Nothing declared. The negative of trial 618, two boots. The tracking ended with `OFF=TABLES` in both.
+
+**[620 · Why the VM's register 410h is not read: the read faults](trials/620.md) — `feature/leave-x2apic` at `ab8469fa`.** Nothing declared. Eight boots, all as the plan expects.
+
+**[619 · With 24 processors the loader refuses to leave x2APIC mode](trials/619.md) — `feature/leave-x2apic` at `83b0b3cf`.** Nothing declared. Eight boots, all as the plan expects. One sentence of its reservation was wrong and is corrected.
+
+**[618 · A tracking behind a closed port gets its tables](trials/618.md) — `fix/link-track-tables` at `78b5f30b`.** Nothing declared. Three boots with 1, 2 and 4 processors, with the numbers that the posted text expected.
+
+**[613 · Windows above the hypervisor's own IOMMU on a machine that starts in x2APIC mode](trials/613.md) — `feature/leave-x2apic` at `c48767fb`.** Nothing declared. Three sessions, all to their end. It stands in the place of trial 605, which was posted and not run.
+
+**[608 · Windows works, restarts and is reset above the hypervisor's own IOMMU after the loader has left x2APIC mode](trials/608.md) — `feature/leave-x2apic` at `ab8469fa`.** Declared. Three sessions, all as declared.
+
+**[607 · The loader takes the processors out of x2APIC mode, or refuses by name](trials/607.md) — `feature/leave-x2apic` at `ab8469fa`.** Declared. Eight boots as declared, without an operating system.
+
+**[604 · The loader takes the processors out of x2APIC mode: the first boots](trials/604.md) — `feature/leave-x2apic` at `c48767fb`.** Nothing declared. Six boots, all as the plan expects.
+
 **[579 · Page traps on the merged revision: eight boots as declared](trials/579.md) — `feature/page-traps` at `b09feb15`.** Declared. The images of trial 602 with 1, 2 and 4 processors, three negatives, and the orders over the serial line. As declared.
 
 **[614 · Page traps in Windows: the hits fit the calls, and the page of a loop is paused](trials/614.md) — `feature/page-traps` at `b09feb15`.** Nothing declared. Two sessions, both to their end with the same results. It stands in the place of trial 603, which was posted and not run.
