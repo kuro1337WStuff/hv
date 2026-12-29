@@ -22,6 +22,10 @@
  *   IP:ORDERS:EXITS:SILENT=:LISTENING=:SESSION=:TICKS=:LISTENED=
  *                               exits of processor 0 in SfTicks interrupts of its timer: in silence, before
  *                               anybody has knocked, and in a session
+ *   IP:ORDERS:WAIT:TRY=:SHUT=:OUT=:HELD=:SHOWN=
+ *                               with several processors: ticks for which the gate was closed for a copy, the shortest
+ *                               `out` and the longest `held` of the others beside it (ip_outside.h), and a bit for
+ *                               each processor whose `held` was less than half of its `out` in a try up to this one
  *   IP:ORDERS:FAIL:KIND=:GOT=:BYTES=:WORD=[:WHY=]
  *                               the last order and its answer, before a stop; WHY if it was refused
  *
@@ -30,6 +34,9 @@
  * "ORDERS NOT LISTENED" (none where there have to be some), "ORDERS NO ANSWER", "ORDERS ANSWER"
  * (another one than there should be), "ORDERS REFUSED", "ORDERS MEMORY" (other bytes, or a page table
  * was written), "ORDERS REGISTERS", "ORDERS PROCESSES", "ORDERS SITE", "ORDERS RECORD", "ORDERS PAUSE",
+ * "ORDERS OUTSIDE" (the longest stretch of a processor outside the guest is missing, longer than it can have
+ * been, of another exit, or not begun anew by the question before; the start of a processor counts as one; or of a
+ * wait at the gate `out` is shorter than the wait, or `held` does not end at a window),
  * "ORDERS WATCH" (its state, its sites or its end are not what ip_order.h says),
  * "ORDERS TRACK" (a run of the second process has no record or another one, or its copy other bytes),
  * "ORDERS COPY" (a copy of its memory has other numbers, another list or other bytes),
@@ -56,6 +63,7 @@ enum {
     SfRepeats = IpDebugSameMost + 2000,   /**< enough for a pause: nothing in a pass changes a register */
     SfUserPasses = 0x10000,               /**< at CPL 3, again and again for SfUserMs */
     SfUserMs = 100,                       /**< many interrupts, whatever the timer's rate */
+    SfWaits = 8,                          /**< tries of a wait at the gate */
     SfAnswerMost = IpSerialFrame + IpSerialBodyMost,
     SfStateBytes = 72,                    /**< of the answer to State */
     SfRecordAt = 16,                      /**< of the answer to Record, before the record */

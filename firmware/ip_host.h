@@ -130,6 +130,7 @@ static void ip_field(const char *name, uint64_t value);
 #endif
 #if HV_ORDERS
 #include "ip_order.h"
+#include "ip_outside.h"
 #endif
 #if HV_IP_PACKETS
 #include "ip_random.h"
@@ -170,8 +171,11 @@ typedef struct {
     IpMsrGuest guest;
     uint64_t exits;
     uint64_t init;         /**< the TSC when `sx` became 1: IpHostInit() */
-    uint64_t dark;         /**< with several processors: the TSC when GIF became 0 */
+    uint64_t dark;         /**< with several processors, or HV_ORDERS: the TSC when GIF became 0 */
     volatile uint64_t darkest; /**< ip_dark_end(); the others read it */
+#if HV_ORDERS
+    IpOutside outside;     /**< for the PC: also what `darkest` leaves out */
+#endif
     uint32_t index;        /**< of its IpSmpCpu too; 0 is the one that the loader ran on */
     uint32_t used;         /**< characters in `line` */
     uint32_t vector;       /**< of the guest's STARTUP; written by its sender */
@@ -350,6 +354,9 @@ static void ip_dark_end(IpCpu *c)
 {
     const uint64_t ticks = __rdtsc() - c->dark;
     if (ip_smp_page_open(&ip_hv->board) && ticks > c->darkest) c->darkest = ticks;
+#if HV_ORDERS
+    ip_outside_held(&c->outside, ticks, ip_vmcb64(c->vmcb, 0x070));
+#endif
 }
 /** ip_window(), measured, and the answer to a processor that waits for it (ip_smp_ask()).
  * With several processors only. */
@@ -359,7 +366,9 @@ static void ip_let_in(IpCpu *c)
     const long asked = ip_smp_asked(s);
     ip_dark_end(c);
     ip_window();
+#if HV_IP_ORDERS != 5 && HV_IP_PACKETS != 6 /* order-outside, packet-outside: `held` goes on across a window */
     c->dark = __rdtsc();
+#endif
     ip_smp_answer(s, asked); /* behind IpHostInit(), which makes the step of the state */
 }
 /** May this processor have a window in the middle of an output? See ip_log_take_lock(). */
@@ -740,6 +749,9 @@ static int ip_start_other(IpCpu *c)
     IpSmpCpu *s = &ip_hv->smp[c->index];
     const char *why = 0;
     c->dark = __rdtsc();
+#if HV_ORDERS
+    c->outside.exited = 0;
+#endif
     if (s->state != IpSmpStarting) {
         ip_field("HV:IP:STRAY:CPU=", c->index); ip_field(":STATE=", (uint64_t)s->state); ip_out("\r\n");
         ip_halt(c);
@@ -1538,8 +1550,13 @@ int IpExit(IpStart *start)
     IpSmpCpu *s = &hv->smp[c->index];
     uint8_t *v = c->vmcb;
     const uint32_t nmis = c->nmis;
+#if HV_ORDERS
+    c->outside.exited = c->dark = __rdtsc();
+#endif
     if (hv->cpus > 1) {
+#if !HV_ORDERS /* not in an if: that changes the order in which cl lays out the constants of other images */
         c->dark = __rdtsc();
+#endif
         /* A message that the guest has sent itself has to be out before a closing counts this
          * processor as outside. */
         const int sent = !ip_smp_page_open(&hv->board) || ip_apic_idle(c);
