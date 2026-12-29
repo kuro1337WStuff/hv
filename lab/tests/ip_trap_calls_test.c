@@ -114,7 +114,53 @@ static int check_way(void)
     return 0;
 }
 
-/* One exit that took a twelfth of the others hides what they cost. It must not outlive its view, nor reach the first trap. */
+/* A short time by chance in a loop without a rest: before it, or one in each second. The loop is paused all the same, and
+ * a slow one behind a very short time a window later. An even program with such times is not. */
+static int check_chance(void)
+{
+    static const Loop busy[] = {{0, Slow, 0}, {0, Fast, 0}};
+    static const unsigned parts[] = {11, 12, 20, 1000};
+    long id;
+    for (unsigned i = 0; i < 2 * sizeof parts / sizeof parts[0]; ++i) {
+        const Loop *loop = &busy[i & 1];
+        const unsigned part = parts[i / 2], windows = part == 1000 && loop->change == Slow ? 2 : 1;
+        quiet();
+        CHECK(!ip_trap_many_calls(&traps, &cpu[0], now, Hz) && !ip_trap_many_calls(&traps, &cpu[0], now += loop->change / part, Hz));
+        CHECK(traps.least[0] == loop->change / part);
+        now += loop->change;
+        const uint64_t after = run(loop, 1, SECONDS(10), &id);
+        CHECK(after >= SECONDS(3 * windows) - Late && after < SECONDS(3 * windows) + Late && id == IpTrapOfCalls);
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        unsigned n = 0;
+        quiet();
+        for (id = 0; n < 10 && !id; ++n) {
+            (void)run(&busy[i], 1, SECONDS(1), &id);
+            now = cpu[0].last + busy[i].change / 20;
+        }
+        CHECK(id == IpTrapOfCalls && n <= 4);
+    }
+    /* 1000 exits in a second that cost 4 us each, and behind one of them the next comes at once. */
+    quiet();
+    for (unsigned n = 0; n < 60000; ++n) CHECK(!ip_trap_many_calls(&traps, &cpu[0], now += n % 1000 ? 1000 * Us : Fast, Hz));
+    return 0;
+}
+
+/* What a way costs is known. However long the times behind the exits are, none is taken for more. */
+static int check_known(void)
+{
+    for (int hit = 0; hit < 2; ++hit) {
+        quiet();
+        traps.way = Fast;
+        cpu[0].page = 1 + 3;
+        for (unsigned n = 0; n < 2000; ++n) CHECK(!ip_trap_many(&traps, &cpu[0], hit, CODE, now += 1000 * Us, Hz));
+        CHECK(traps.way == Fast && traps.least[hit] > 100 * Fast && traps.page[3].cost == 1999 * Fast);
+    }
+    return 0;
+}
+
+/* One exit that took a twelfth of the others hides for a while what they cost. It must not outlive its view, nor reach the
+ * first trap. */
 static int check_anew(void)
 {
     static const Loop busy[] = {{0, Slow, 0}, {2, Slow, 0}};
@@ -143,7 +189,7 @@ static int check_anew(void)
 
 int main(void)
 {
-    if (check_alone() || check_together() || check_way() || check_anew()) return 1;
+    if (check_alone() || check_together() || check_way() || check_chance() || check_known() || check_anew()) return 1;
     puts("ip_trap_calls: all checks passed");
     return 0;
 }

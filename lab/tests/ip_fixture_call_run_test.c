@@ -417,9 +417,9 @@ int main(void)
                 const char *const second = cost_lines(line_at, before, &lowest);
                 line_at = cost_lines(second, gaps, &lowest);
                 const uint64_t least = value_of(second, ":LEAST="), window = value_of(second, ":WINDOW=");
-                if (!least || least >> lowest || !(least >> (lowest - 1))) lost("the shortest gap is not among the gaps");
+                if (!(least >> (lowest - 1))) lost("LEAST is shorter than every gap");
                 if (window < IpTrapWindow * Hz || value_of(second, ":SUM=") <= window - window / IpTrapFree) lost("paused below the limit");
-                if (value_of(second, ":AT=") > value_of(second, ":JUDGED=")) lost("the shortest gap came behind the pause");
+                if (value_of(second, ":AT=") > value_of(second, ":JUDGED=")) lost("LEAST was made shorter behind the pause");
             }
             if (strncmp(line_at, "IP:CALL:", 8) || strncmp(line_at + 8, parts[i].name, strlen(parts[i].name))) lost(parts[i].name);
             const uint64_t passes = value_of(line_at, ":PASSES="), calls = value_of(line_at, ":CALLS="), returns = value_of(line_at, ":RETURNS=");

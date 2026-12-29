@@ -46,7 +46,7 @@
  *   WAY, LEAST, HIT  `way` and both of `least` in IpTraps, in ticks. 0: not known, as WAY and HIT are without a trap
  *   SUM, WINDOW      of the last window that was judged: the ticks that counted, and its length. The view is paused if
  *                    SUM is more than 3/4 of WINDOW
- *   JUDGED, AT       the TSC at the end of that window, and when LEAST became as short as it is
+ *   JUDGED, AT       the TSC at the end of that window, and when LEAST was last made shorter
  *   BITS, IN, OUT    how many gaps between two exits had so many significant bits: IN behind a way into a library, OUT
  *                    behind one out of it. All since the view began, so the second time less the first is HOT
  *
