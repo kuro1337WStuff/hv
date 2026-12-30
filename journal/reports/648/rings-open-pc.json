@@ -1,0 +1,15 @@
+{
+ "served": false,
+ "stop": "FIXTURE IOMMU SPARE",
+ "gaps": 0,
+ "met": true,
+ "target": 0,
+ "others": 0,
+ "steps": [
+  {
+   "step": "first",
+   "exit": 2,
+   "seconds": 31.1
+  }
+ ]
+}
