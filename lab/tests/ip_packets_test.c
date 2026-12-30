@@ -275,6 +275,22 @@ static int check_silent(void)
     CHECK(heard.whole && !wrong);
     return 0;
 }
+/** What a look without the port does to the next one, and where the 20 ms begin. */
+static int check_begins(void)
+{
+    /* Without a session a look that finds the port taken puts the next one off as any other does. */
+    if (fresh(0, 0)) return 1;
+    board.packets_lock = 2;
+    CHECK(looks_in(100 * Look / Step) <= 101);
+    /* The 20 ms begin behind the work of a look: this order lasts 15 ms, the machine runs for 15 ms, and the exits behind
+     * that still look. */
+    if (fresh(Reply, 1)) return 1;
+    send(IpSerialRegisters, 1, 0, 0);
+    CHECK(answered());
+    while (ip_serial_rests(&board.line, ticks + Step)) step();
+    CHECK(looks_in(4 * Look / Step) == 4 * Look / Step);
+    return 0;
+}
 /** The end of a session waits for the answer to Bye, however long the chip has no place for it. */
 static int check_bye(void)
 {
@@ -466,8 +482,8 @@ static int check_half(void)
 
 int main(void)
 {
-    if (check_session() || check_stretches() || check_quiet() || check_text() || check_silent() || check_bye() || check_silence() ||
-        check_stop() || check_last() || check_crowd() || check_given_up() || check_counts() || check_half())
+    if (check_session() || check_stretches() || check_quiet() || check_text() || check_silent() || check_begins() || check_bye() ||
+        check_silence() || check_stop() || check_last() || check_crowd() || check_given_up() || check_counts() || check_half())
         return 1;
     puts("ip_packets: one order for each look, and no packet from before or from somebody else does anything");
     return 0;

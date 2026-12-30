@@ -87,9 +87,12 @@ static void ticks(uint64_t many)
     dl_enter_frame(frame, &sf_flags[0], DlKernel, shared(SfIdleAt), (uint64_t)me->words);
     dl_go(&me->head, frame);
 }
-static void ticks_for(uint64_t units)
+/** Take interrupts until so much time is over.
+ * @param step so many between two questions for the time. It ends up to that many late, and the timer of a VM can be
+ *             slow: 15 ms for an interrupt were seen beneath VMware. */
+static void ticks_for(uint64_t units, uint64_t step)
 {
-    for (const uint64_t begin = ask(IpAskClock); ask(IpAskClock) - begin < units;) ticks(100);
+    for (const uint64_t begin = ask(IpAskClock); ask(IpAskClock) - begin < units;) ticks(step);
 }
 /** @return the exits of this processor in SfTicks interrupts. */
 static uint64_t exits(void)
@@ -369,13 +372,13 @@ static void check_looks(void)
     uint64_t longest = 0;
     order(IpSerialState, 0, 0, 0, SfStateBytes);
     const uint64_t exits_before = sf_word(&heard, 3), looks_before = sf_word(&heard, 4);
-    ticks_for(ms(SfLooksMs));
+    ticks_for(ms(SfLooksMs), 100);
     order(IpSerialState, 0, 0, 0, SfStateBytes);
     const uint64_t listened = sf_word(&heard, 3) - exits_before, looks = sf_word(&heard, 4) - looks_before;
     const char *why = sf_looks(looks, listened);
     unsigned tries = 0;
     for (; !why && tries < SfLates; ++tries) {
-        ticks_for(ms(SfSilentMs));
+        ticks_for(ms(SfSilentMs), 1);
         frame_order(IpSerialState, 0, 0, 0, 0);
         give(0);
         while (moved()) {} /* all of it fits into the window, and no call of this guest makes the hypervisor look */
@@ -862,7 +865,7 @@ static uint64_t check_end(void)
     session_over(site, id, 0);
     order(IpSerialArm, process, shared(SfProgramAt), 0, 16);
     site = sf_word(&heard, 0); id = sf_word(&heard, 1);
-    ticks_for(IP_SERIAL_QUIET + ms(2000)); /* the PC says nothing more */
+    ticks_for(IP_SERIAL_QUIET + ms(2000), 100); /* the PC says nothing more */
     session_over(site, id, 0);
     passed("END");
 
@@ -874,7 +877,7 @@ static uint64_t check_end(void)
     order(IpSerialBye, IpSerialKeep, 0, 0, 0);
 #if !HV_IP_PACKETS /* packets have no knock */
     (void)ip_call(IpCallPort, IpSerialBegin, 1, 0, 0);
-    ticks_for(IP_SERIAL_KNOCK + ms(2000));
+    ticks_for(IP_SERIAL_KNOCK + ms(2000), 100);
     (void)ip_call(IpCallPort, 0, 0, 0, 0);
 #endif
     run_all(SfPasses);
@@ -891,7 +894,7 @@ static uint64_t check_end(void)
     if (session_on()) fail("ORDERS SESSION");
 #else
     (void)ip_call(IpCallPort, IpSerialBegin, 1, 0, 0);
-    ticks_for(IP_SERIAL_KNOCK + ms(2000));
+    ticks_for(IP_SERIAL_KNOCK + ms(2000), 100);
     (void)ip_call(IpCallPort, 0, 0, 0, 0);
 #endif
     if (exits()) stop("ORDERS EXITS");

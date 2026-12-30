@@ -657,7 +657,7 @@
  *   4  order-sum     the checksum of a frame is not compared: ORDER DAMAGED
  *   5  order-outside a window does not begin the time with GIF = 0 anew: ORDERS OUTSIDE. With one processor there
  *                    is no window, and the image ends as 2 does
- *   6  order-late    a silent line is looked at once in 100 ms: ORDERS TOO LATE
+ *   6  order-late    a silent line is looked at once in 300 ms: ORDERS TOO LATE
  *   7  order-often   every exit of a session looks at the port: ORDERS LOOKS */
 #ifndef HV_IP_ORDERS
 #define HV_IP_ORDERS 0

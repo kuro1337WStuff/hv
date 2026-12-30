@@ -71,8 +71,12 @@ enum {
     SfUserMs = 100,                       /**< many interrupts, whatever the timer's rate */
     SfWaits = 8,                          /**< tries of a wait at the gate */
     SfLates = 8,                          /**< orders into a silent line */
-    SfSilentMs = 50,                      /**< silence before each: longer than IP_SERIAL_MOVES, shorter than the
-                                           *   time between two looks of order-late */
+    SfSilentMs = 50,                      /**< silence before each, and one interrupt at most: longer than
+                                           *   IP_SERIAL_MOVES. With three interrupts more it has to be shorter than the
+                                           *   time between two looks of order-late, 300 ms, or that one can end well:
+                                           *   so it holds to 80 ms for an interrupt. That time cannot be much longer:
+                                           *   with a timer slower than IP_SERIAL_MOVES each byte of Hello waits for it,
+                                           *   and all of them have IP_SERIAL_KNOCK */
     SfLooksMs = 500,                      /**< of the count of looks, and 100 interrupts at least */
     SfAnswerMost = IpSerialFrame + IpSerialBodyMost,
     SfStateBytes = 72,                    /**< of the answer to State */

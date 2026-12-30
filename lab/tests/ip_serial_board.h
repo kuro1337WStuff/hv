@@ -81,7 +81,7 @@ static int map_fails;                /* an INIT for processor 0 has come while i
 
 static void shut(void) { ticks += slow; stood += slow; }
 static IpCpu *ip_cpu_at(const IpHv *hv, uint32_t index) { (void)hv; return index ? &other : &one; }
-static int ip_map_take(IpCpu *c, int quit) { (void)c; (void)quit; return !map_fails; }
+static int ip_map_take(IpCpu *c, int quit) { (void)c; (void)quit; if (map_fails) shut(); return !map_fails; }
 static void ip_map_close(IpCpu *c) { (void)c; shut(); }
 static void ip_map_give(int changed) { (void)changed; }
 static void ip_map_done(int changed) { (void)changed; }
@@ -149,8 +149,8 @@ static void ip_log_give(int taken) { if (taken) board.log_lock = 0; }
 #include "../../firmware/ip_serial.h"
 
 /** What ip_order.h promises, in ticks and not by the names of ip_serial.h: a silent line is looked at once in 1 ms. A
- * PC that goes on within 15 ms finds a look at each exit, and behind 50 ms the line is silent. */
-enum { Look = 10000, Reply = 150000, Silent = 500000 };
+ * PC that goes on within 15 ms finds a look at each exit, and behind 30 ms the line is silent. */
+enum { Look = 10000, Reply = 150000, Silent = 300000 };
 static uint64_t looked; /* when the last exit looked at the port */
 /** One exit of processor 0. */
 static void leaves(void)

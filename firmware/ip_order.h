@@ -42,8 +42,10 @@
  * least IP_SERIAL_LOOK apart, 1 ms. From the knock on every exit looks for as long as something waits to go out,
  * and for IP_SERIAL_MOVES behind the last byte or packet that came or went: an exchange loses no time. So an order
  * that comes into a silent line is taken at the first exit of processor 0 that is IP_SERIAL_LOOK or more behind the
- * last look. How late that is depends on the guest's interrupts alone. Trial 638 has what it cost Windows when
- * every exit of a session looked (observed on VMware nested SVM).
+ * last look. How late that is depends on the guest's interrupts, and on whatever keeps such an exit from the port:
+ * the pause behind an order, or the line of another processor. In trial 638, when every exit of a session looked, a
+ * Windows above the image that listens was slower in one benchmark than above the one that does not (observed on
+ * VMware nested SVM). That the listening is the cause is inferred: the two images differ in more than that.
  *
  * A session. Hello within IP_SERIAL_KNOCK behind the knock begins it. It ends by Bye, or when for
  * IP_SERIAL_QUIET no good order has come and no byte of an answer has gone out: the PC is gone. A PC
@@ -120,8 +122,9 @@ typedef enum {
     IpSerialBye,        /**< IpSerialKeep and IpSerialSilence: nothing */
     IpSerialState,      /**< -: 1 if a session is on; good orders in it; damaged frames since the
                          *   start; then IpHv.heard, since the start as well: exits that listening has
-                         *   cost; looks at the port; looks left out for another processor's line;
-                         *   looks at a port that did not answer; bytes that have come; C0h among them */
+                         *   cost; looks at the port, and those that found it taken; looks left out for
+                         *   another processor's line; looks at a port that did not answer; bytes that
+                         *   have come; C0h among them */
     IpSerialProcessors, /**< -: for each: APIC ID; IpSmpState; exits; then the longest stretch outside the guest
                          *   and the longest one with GIF = 0 (ip_outside.h), each as ticks of the TSC and the
                          *   code of its exit, both 0 for none. They are since the last order of this kind,

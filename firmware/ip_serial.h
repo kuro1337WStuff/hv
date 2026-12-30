@@ -38,8 +38,8 @@
 /** 1 ms from one look to the next while nothing moves. A look reads the port twice or more, and a guest can
  * make many exits. Nothing is lost meanwhile: a UART with a FIFO keeps what the PC may send ahead, and one without
  * it the one byte (ip_order.h). */
-#if HV_IP_ORDERS == 6 /* order-late: 100 ms */
-#define IP_SERIAL_LOOK UINT64_C(1000000)
+#if HV_IP_ORDERS == 6 /* order-late: 300 ms, see SfSilentMs in ip_fixture_serial.h */
+#define IP_SERIAL_LOOK UINT64_C(3000000)
 #else
 #define IP_SERIAL_LOOK UINT64_C(10000)
 #endif
@@ -433,7 +433,7 @@ enum {
      * while processor 0 made 64 exits a second: they filled the port, and behind 20 s without an order the session
      * ended. 16 are what the port of ip_net_82574.h can hold, so one look empties it. The guest pays with at most
      * 16 HMACs of IpLinkOrderMost bytes, and with a copy and the checksums of 16 frames; one that is longer than an
-     * order has no HMAC. More frames than that for each exit still keep orders out. */
+     * order has no HMAC. More frames than that for each look still keep orders out. */
     IpPacketsIn = 16
 };
 
@@ -463,8 +463,9 @@ static void ip_packets_last(const IpCpu *c)
 }
 
 /** Frames of the PC, up to the first order. One that is refused has its answer behind this.
- * @param came 1: a frame came, 0: none. It also counts if it was dropped: somebody who sends many would else fill
- *             the places of the port between two looks. Not written without the port.
+ * @param came 1: a frame came, 0: none. It also counts if the link has dropped it: somebody who sends many would else
+ *             fill the places of the port between two looks. One that the port itself has dropped (ip_net_take())
+ *             does not count: its place is free again. Not written without the port.
  * @return 1: `order` has to be carried out. */
 static int ip_packets_in(IpSerialOrder *order, uint64_t now, uint64_t quiet, int *came)
 {

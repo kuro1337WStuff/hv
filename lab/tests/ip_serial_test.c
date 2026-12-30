@@ -219,8 +219,8 @@ static int check_silent(void)
     /* An exit that does not look still meets the process that it has interrupted at CPL 3. */
     steps(Silent / Step);
     while (looked != ticks) step();
-    one.vmcb[0x4cb] = 3;
-    one.vmcb[0x551] = 0x50; /* CR3 */
+    one.vmcb[0x4cb] = 3;    /* CPL (AMD APM vol. 2, 24593 Rev. 3.46, physical pp. 1247 and 1248) */
+    one.vmcb[0x551] = 0x50; /* CR3 = 0x5000 (p. 1249) */
     CHECK(!looks_in(1) && board.met.seen[0].process == 0x5000 && board.met.seen[0].times == 1);
     one.vmcb[0x4cb] = 0;
     /* The end comes at the first look behind it. */
@@ -236,10 +236,44 @@ static int check_silent(void)
     send(IpSerialBye, 0, 0, 0);
     while (board.line.session.open) step();
     CHECK(looks_in(10 * Look / Step) <= 11);
+    /* Nor is any process met then. */
+    one.vmcb[0x4cb] = 3;
+    one.vmcb[0x551] = 0x50;
+    steps(2 * Look / Step);
+    CHECK(!board.met.seen[0].times);
+    /* Any byte makes the line of a session near, also one that belongs to no order and gets no answer. */
+    if (silent(0)) return 1;
+    const uint64_t before = board.heard.bytes;
+    board.port.in[board.port.in_count++] = 'x';
+    while (board.heard.bytes == before) step();
+    CHECK(looks_in(Reply / Step) == Reply / Step);
     return 0;
 }
 
-/** A look that could not read the port puts the next one off by nothing. */
+/** Where the two times of the rule begin, when a look has work that lasts. */
+static int check_begins(void)
+{
+    /* The 1 ms begins with the look: the end of a session takes a quarter of it here. */
+    fresh(Look / 4);
+    send(IpSerialHello, 0, 0, 0);
+    CHECK(answered());
+    send(IpSerialBye, 0, 0, 0);
+    while (board.line.session.open) step();
+    const uint64_t last = looked;
+    while (looked == last) step();
+    CHECK(looked - last >= Look && looked - last < Look + Step);
+    /* The 20 ms begin behind the work. This order lasts 15 ms and gives up for an INIT, so its acknowledgement is all
+     * that goes out, and no later look begins them anew. The machine runs for 15 ms, and the exits behind that look. */
+    if (silent(Reply)) return 1;
+    map_fails = 1;
+    send(IpSerialRegisters, 1, 0, 0);
+    while (stood == slow) step();
+    while (ip_serial_rests(&board.line, ticks + Step)) step();
+    CHECK(looks_in(4 * Look / Step) == 4 * Look / Step);
+    return 0;
+}
+
+/** In a session a look that could not read the port puts the next one off by nothing. */
 static int check_kept_out(void)
 {
     /* Another processor writes its line. */
@@ -267,6 +301,10 @@ static int check_kept_out(void)
         step();
         CHECK(board.heard.bytes == bytes + pc.bytes);
     }
+    /* Without one nobody waits for it, and it stays at one look in 1 ms. */
+    fresh(0);
+    board.log_lock = 2;
+    CHECK(looks_in(100 * Look / Step) <= 101 && board.heard.busy);
     return 0;
 }
 
@@ -384,8 +422,8 @@ static int check_rows(void)
 
 int main(void)
 {
-    if (check_half() || check_rests() || check_exchange() || check_silent() || check_kept_out() || check_traps() || check_calls() ||
-        check_registers() || check_rows())
+    if (check_half() || check_rests() || check_exchange() || check_silent() || check_begins() || check_kept_out() || check_traps() ||
+        check_calls() || check_registers() || check_rows())
         return 1;
     puts("ip_serial: whatever the PC orders, the machine runs for half of the time, and a silent line has few looks");
     return 0;
