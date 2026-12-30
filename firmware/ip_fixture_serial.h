@@ -6,7 +6,8 @@
  *
  * This header has the parts without a machine: the program that waits, the PC's ear and the verdict on
  * the exits.
- * Host test: lab/tests/ip_fixture_serial_test.c.
+ * Host tests: lab/tests/ip_fixture_serial_test.c, and lab/tests/ip_fixture_serial_run_test.c for the count of the
+ * looks and the orders into a silent line, with fast and slow timers.
  *
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46. */
 #ifndef HV_IP_FIXTURE_SERIAL_H
@@ -22,6 +23,10 @@
  *   IP:ORDERS:EXITS:SILENT=:LISTENING=:SESSION=:TICKS=:LISTENED=
  *                               exits of processor 0 in SfTicks interrupts of its timer: in silence, before
  *                               anybody has knocked, and in a session
+ *   IP:ORDERS:LOOKS=:EXITS=:LATE=:TRIES=
+ *                               looks at the port in a session without orders, and the exits of the listening in the
+ *                               same time; then the longest time, in units of 100 ns, that an order into a silent
+ *                               line waited for the hypervisor in so many tries
  *   IP:ORDERS:WAIT:TRY=:SHUT=:OUT=:HELD=:SHOWN=
  *                               with several processors: ticks for which the gate was closed for a copy, the shortest
  *                               `out` and the longest `held` of the others beside it (ip_outside.h), and a bit for
@@ -31,7 +36,9 @@
  *
  * Stops: "ORDER DAMAGED" (one with a wrong bit was carried out), "HIDDEN PAGE READ" (memory of the
  * hypervisor came back), "ORDERS EXITS" (one in silence, or more than two for an interrupt else),
- * "ORDERS NOT LISTENED" (none where there have to be some), "ORDERS NO ANSWER", "ORDERS ANSWER"
+ * "ORDERS NOT LISTENED" (none where there have to be some), "ORDERS LOOKS" (more than three quarters of the
+ * exits have looked while nothing moved), "ORDERS TOO LATE" (an order into a silent line was not taken at the first
+ * interrupt that came 1 ms or more behind it), "ORDERS NO ANSWER", "ORDERS ANSWER"
  * (another one than there should be), "ORDERS REFUSED", "ORDERS MEMORY" (other bytes, or a page table
  * was written), "ORDERS REGISTERS", "ORDERS PROCESSES", "ORDERS SITE", "ORDERS RECORD", "ORDERS PAUSE",
  * "ORDERS OUTSIDE" (the longest stretch of a processor outside the guest is missing, longer than it can have
@@ -64,6 +71,14 @@ enum {
     SfUserPasses = 0x10000,               /**< at CPL 3, again and again for SfUserMs */
     SfUserMs = 100,                       /**< many interrupts, whatever the timer's rate */
     SfWaits = 8,                          /**< tries of a wait at the gate */
+    SfLates = 8,                          /**< orders into a silent line */
+    SfSilentMs = 50,                      /**< silence before each, and one interrupt at most: longer than
+                                           *   IP_SERIAL_MOVES. With three interrupts more it has to be shorter than the
+                                           *   time between two looks of order-late, 300 ms, or that one can end well:
+                                           *   so it holds to 80 ms for an interrupt. That time cannot be much longer:
+                                           *   with a timer slower than IP_SERIAL_MOVES each byte of Hello waits for it,
+                                           *   and all of them have IP_SERIAL_KNOCK */
+    SfLooksMs = 500,                      /**< of the count of looks, and 100 interrupts at least */
     SfAnswerMost = IpSerialFrame + IpSerialBodyMost,
     SfStateBytes = 72,                    /**< of the answer to State */
     SfRecordAt = 16,                      /**< of the answer to Record, before the record */
@@ -149,5 +164,16 @@ static inline const char *sf_exits(uint64_t silent, uint64_t listening, uint64_t
     const uint64_t most = 2 * SfTicks + 2;
     if (silent || listening > most || session > most) return "ORDERS EXITS";
     return listening && session ? 0 : "ORDERS NOT LISTENED";
+}
+/** @param looks,exits of the same time in a session, of which the PC was silent for nearly all.
+ * @return NULL or the name of a stop. Both exits of an interrupt are close together, so with 1 ms between two looks
+ *         at most one of them looks. The quarter above that half is for the exits behind an answer, all of which look.
+ *         By a model that is enough from 0.3 ms for an interrupt on. With a faster timer a VM that stands still for
+ *         400 ms or more of the count leaves too few other exits, and a good image can stop. The fastest timer that
+ *         was seen beneath VMware had 0.53 ms, on the average of 20 s. */
+static inline const char *sf_looks(uint64_t looks, uint64_t exits)
+{
+    if (!looks || !exits) return "ORDERS NOT LISTENED";
+    return 4 * looks > 3 * exits ? "ORDERS LOOKS" : 0;
 }
 #endif

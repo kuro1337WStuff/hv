@@ -500,8 +500,8 @@ rem HV_IP_ORDERS=1): lab\hvorder.py is the other end. It is alone on its medium,
 rem build\hv-inplace-serial.iso, and starts the system on the disk. It listens from
 rem the start: at most two exits for each interrupt of processor 0 (ip_order.h).
 rem orders is its fixture on a medium of its own, which is the PC at the other end
-rem too: ip_fixture_serial.c. order-hidden, order-sum and order-outside are its
-rem negatives; the last one needs two processors.
+rem too: ip_fixture_serial.c. order-hidden, order-sum, order-outside, order-late
+rem and order-often are its negatives; order-outside needs two processors.
 rem packets is the same guest on a medium of its own, but the orders come as
 rem packets, and it is the cable as well (HV_IP_PACKETS=2). packet-forged,
 rem packet-old, packet-key and packet-outside are its negatives; the last one
@@ -749,6 +749,8 @@ if /i "%~2"=="orders" set "ORDERS=2"
 if /i "%~2"=="order-hidden" set "ORDERS=3"
 if /i "%~2"=="order-sum" set "ORDERS=4"
 if /i "%~2"=="order-outside" set "ORDERS=5"
+if /i "%~2"=="order-late" set "ORDERS=6"
+if /i "%~2"=="order-often" set "ORDERS=7"
 if defined ORDERS (
   set "IP_FAULT=0"
   set "IP_TAG=O%ORDERS%"

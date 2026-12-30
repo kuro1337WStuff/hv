@@ -247,6 +247,25 @@ static int check_rest(void)
     return 0;
 }
 
+/** When an exit looks at the port: by the time, or in a session while something waits or has moved just now. */
+static int check_due(void)
+{
+    static IpSerialLine l;
+    const uint64_t begin = ~0ull - 100, look = begin + 1000, moved = begin + 50, near = 5000; /* the TSC wraps behind both */
+    for (int open = 0; open < 2; ++open) {
+        l.session.open = (uint8_t)open; /* the wait for Hello, which is no session yet */
+        ip_serial_moved(&l, moved, near);
+        CHECK(ip_serial_due(&l, begin + 60, look, 0) == open); /* in front of the wrap, and both times behind it */
+        CHECK(ip_serial_due(&l, begin + 200, look, 0) == open && ip_serial_due(&l, begin + 200, look, 1) == open);
+        CHECK(ip_serial_due(&l, look - 1, look, 0) == open && ip_serial_due(&l, look, look, 0) && ip_serial_due(&l, look + 100000, look, 0));
+        /* Behind it only the time counts, and what waits. */
+        const uint64_t later = moved + near;
+        CHECK(ip_serial_due(&l, later - 1, later + 500, 0) == open && !ip_serial_due(&l, later, later + 500, 0));
+        CHECK(ip_serial_due(&l, later, later + 500, 1) == open && ip_serial_due(&l, later + 500, later + 500, 0));
+    }
+    return 0;
+}
+
 static uint8_t body[8192];
 /** Read an answer from the line as the PC does. @return bytes of its body; -1: it is damaged. */
 static int read_answer(IpSerialAnswer *a, unsigned *kind, unsigned *number)
@@ -402,7 +421,7 @@ static int check_processes(void)
 int main(void)
 {
     if (check_orders() || check_between() || check_damage() || check_long() || check_line() || check_answers() ||
-        check_rest() || check_session() || check_bye() || check_processes()) return 1;
+        check_rest() || check_due() || check_session() || check_bye() || check_processes()) return 1;
     puts("ip_order: whole orders come through, damaged ones do not, and a session has its end");
     return 0;
 }

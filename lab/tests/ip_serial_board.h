@@ -3,15 +3,17 @@
  * The clock is made here, and so is whatever closes the gate of the nested map.
  *
  * Before it: HV_NPT_HOST_TYPES, and HV_IP_ORDERS or HV_IP_PACKETS as 2, for the guest is the PC. Behind it:
- * board_new(), then ip_serial_look(&one) for each exit. */
+ * board_new(), then leaves() for each exit. */
 #ifndef HV_IP_SERIAL_BOARD_H
 #define HV_IP_SERIAL_BOARD_H
 #include <intrin.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#define HV_TRAPS 1 /* as hv_config.h has them with the orders */
+#ifndef HV_TRAPS /* as hv_config.h has them with the orders, if it is not there itself */
+#define HV_TRAPS 1
 #define HV_CALLS 1
+#endif
 #include "../../firmware/ip_calls.h"
 #include "../../firmware/ip_clock.h"
 #include "../../firmware/ip_copy.h"
@@ -81,7 +83,7 @@ static int map_fails;                /* an INIT for processor 0 has come while i
 
 static void shut(void) { ticks += slow; stood += slow; }
 static IpCpu *ip_cpu_at(const IpHv *hv, uint32_t index) { (void)hv; return index ? &other : &one; }
-static int ip_map_take(IpCpu *c, int quit) { (void)c; (void)quit; return !map_fails; }
+static int ip_map_take(IpCpu *c, int quit) { (void)c; (void)quit; if (map_fails) shut(); return !map_fails; }
 static void ip_map_close(IpCpu *c) { (void)c; shut(); }
 static void ip_map_give(int changed) { (void)changed; }
 static void ip_map_done(int changed) { (void)changed; }
@@ -148,6 +150,19 @@ static void ip_log_give(int taken) { if (taken) board.log_lock = 0; }
 #pragma warning(disable : 4701) /* `order` is set whenever `carry` is, which this build of the look does not see */
 #include "../../firmware/ip_serial.h"
 
+/** What ip_order.h promises, in ticks and not by the names of ip_serial.h: a silent line is looked at once in 1 ms. A
+ * PC that goes on within 15 ms finds a look at each exit, and behind 25 ms the line is silent. */
+enum { Look = 10000, Reply = 150000, Silent = 250000 };
+static uint64_t looked; /* when the last exit looked at the port */
+/** One exit of processor 0. */
+static void leaves(void)
+{
+    const uint64_t now = ticks, looks = board.heard.looks;
+    ++one.exits;
+    ip_serial_look(&one);
+    if (board.heard.looks != looks) looked = now;
+}
+
 /** A board that nobody has spoken to. @param closing ticks for which the gate is closed each time. */
 static void board_new(uint64_t closing)
 {
@@ -162,7 +177,7 @@ static void board_new(uint64_t closing)
     smp[0].state = smp[1].state = IpSmpGuest;
     one.vmcb[0x070] = 0x60; /* INTR (AMD APM vol. 2, 24593 Rev. 3.46, physical pp. 1245 and 1262) */
     slow = closing;
-    ticks = 0ull - 50000;   /* it wraps */
+    ticks = looked = 0ull - 50000; /* it wraps */
     stood = lines = 0;
     map_fails = 0;
 }

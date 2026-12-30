@@ -74,8 +74,7 @@ static void hears(void)
 static void step(void)
 {
     ticks += Step;
-    ++one.exits;
-    ip_serial_look(&one);
+    leaves();
     hears();
 }
 static int answered(void)
@@ -84,6 +83,13 @@ static int answered(void)
     return sf_body(&heard) >= 0;
 }
 static void steps(unsigned n) { while (n--) step(); }
+/** @return how many of so many exits have looked. */
+static uint64_t looks_in(unsigned n)
+{
+    const uint64_t before = board.heard.looks;
+    steps(n);
+    return board.heard.looks - before;
+}
 static void say(uint32_t characters)
 {
     while (characters--) { ip_log.ring[ip_log.written % IpLogRing] = 'x'; ++ip_log.written; }
@@ -214,6 +220,75 @@ static int check_text(void)
     say(IpLogRing + 5);
     steps(20);
     CHECK(pc.text == ip_log.written && pc.gaps == 1);
+    return 0;
+}
+/** In a session in which nothing moves one exit in 1 ms looks. An order is taken at the first that may, text goes out
+ * at the next exit, and behind any frame every exit looks for a while. */
+static int check_silent(void)
+{
+    enum { Many = 100 };
+    static IpNetPlace strange; /* of zeros: it is not for this address */
+    if (fresh(0, 1)) return 1;
+    steps(Silent / Step);
+    const uint64_t looks = looks_in(Many * Look / Step);
+    CHECK(looks >= Many - 1 && looks <= Many + 1);
+    for (unsigned late = 0; late <= Look / Step; ++late) {
+        steps(Silent / Step + late);
+        send(IpSerialState, 0, 0, 0);
+        for (int due = 0; !due;) {
+            due = ticks + Step - looked >= Look;
+            step();
+            CHECK(!port_waits() == due && heard.whole == due);
+        }
+        /* The next order comes a while behind the answer, and finds a look at the next exit. */
+        CHECK(looks_in(Reply / Step) == Reply / Step);
+        send(IpSerialState, 0, 0, 0);
+        step();
+        CHECK(heard.whole);
+        steps(Silent / Step + late);
+        texts = 0;
+        say(20);
+        step();
+        CHECK(texts == 1);
+        steps(Silent / Step + late);
+        CHECK(ip_net_arrive(&board.packets.net, &strange, 60));
+        while (port_waits()) step();
+        CHECK(looks_in(Reply / Step) == Reply / Step);
+    }
+    /* Somebody else writes the log: the text goes out at the first exit behind that. */
+    steps(Silent / Step);
+    texts = 0;
+    board.log_lock = 2;
+    say(20);
+    CHECK(looks_in(Silent / Step) == Silent / Step && !texts);
+    board.log_lock = 0;
+    step();
+    CHECK(texts == 1 && !wrong);
+    /* The chip has no place for an answer, and no text waits: it goes out at the first exit behind that. */
+    deaf = 1;
+    for (unsigned n = 0; n < IpNetPlaces; ++n) { say(100); step(); }
+    send(IpSerialState, 0, 0, 0);
+    CHECK(looks_in(Silent / Step) == Silent / Step && !port_waits() && !heard.whole);
+    deaf = 0;
+    hears();
+    step();
+    CHECK(heard.whole && !wrong);
+    return 0;
+}
+/** What a look without the port does to the next one, and where the 20 ms begin. */
+static int check_begins(void)
+{
+    /* Without a session a look that finds the port taken puts the next one off as any other does. */
+    if (fresh(0, 0)) return 1;
+    board.packets_lock = 2;
+    CHECK(looks_in(100 * Look / Step) <= 101);
+    /* The 20 ms begin behind the work of a look: this order lasts 15 ms, the machine runs for 15 ms, and the exits behind
+     * that still look. */
+    if (fresh(Reply, 1)) return 1;
+    send(IpSerialRegisters, 1, 0, 0);
+    CHECK(answered());
+    while (ip_serial_rests(&board.line, ticks + Step)) step();
+    CHECK(looks_in(4 * Look / Step) == 4 * Look / Step);
     return 0;
 }
 /** The end of a session waits for the answer to Bye, however long the chip has no place for it. */
@@ -407,8 +482,8 @@ static int check_half(void)
 
 int main(void)
 {
-    if (check_session() || check_stretches() || check_quiet() || check_text() || check_bye() || check_silence() ||
-        check_stop() || check_last() || check_crowd() || check_given_up() || check_counts() || check_half())
+    if (check_session() || check_stretches() || check_quiet() || check_text() || check_silent() || check_begins() || check_bye() ||
+        check_silence() || check_stop() || check_last() || check_crowd() || check_given_up() || check_counts() || check_half())
         return 1;
     puts("ip_packets: one order for each look, and no packet from before or from somebody else does anything");
     return 0;
