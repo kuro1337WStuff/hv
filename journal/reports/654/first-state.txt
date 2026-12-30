@@ -1,0 +1,15 @@
+01-one-1: state session=1 orders=2 damaged=0 listened=27 looks=25 busy=0 shape=0 forged=0 old=0
+02-two-1: state session=1 orders=2 damaged=0 listened=15 looks=1044 busy=0 shape=0 forged=0 old=0
+03-four-1: state session=1 orders=2 damaged=0 listened=3 looks=27 busy=0 shape=0 forged=0 old=0
+04-one-2: state session=1 orders=2 damaged=0 listened=15 looks=1040 busy=0 shape=0 forged=0 old=0
+05-two-2: state session=1 orders=2 damaged=0 listened=19 looks=1026 busy=0 shape=4 forged=0 old=0
+06-four-2: state session=1 orders=2 damaged=0 listened=21 looks=1025 busy=0 shape=4 forged=0 old=0
+07-one-3: state session=1 orders=2 damaged=0 listened=3 looks=8 busy=0 shape=4 forged=0 old=0
+08-two-3: state session=1 orders=2 damaged=0 listened=17 looks=1027 busy=0 shape=4 forged=0 old=0
+09-four-3: state session=1 orders=2 damaged=0 listened=17 looks=1050 busy=0 shape=0 forged=0 old=0
+10-one-4: state session=1 orders=2 damaged=0 listened=17 looks=1022 busy=0 shape=4 forged=0 old=0
+11-two-4: state session=1 orders=2 damaged=0 listened=5 looks=28 busy=0 shape=0 forged=0 old=0
+12-four-4: state session=1 orders=2 damaged=0 listened=3 looks=27 busy=0 shape=0 forged=0 old=0
+13-one-5: state session=1 orders=2 damaged=0 listened=19 looks=1024 busy=0 shape=0 forged=0 old=0
+14-two-5: state session=1 orders=2 damaged=0 listened=17 looks=1046 busy=0 shape=0 forged=0 old=0
+15-four-5: state session=1 orders=2 damaged=0 listened=5 looks=10 busy=0 shape=0 forged=0 old=0
