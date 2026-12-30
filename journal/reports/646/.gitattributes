@@ -1,0 +1,5 @@
+# A capture is stored as it was received.
+*-serial.txt -text
+closed-four-pc.json -text
+closed-one-pc.json -text
+closed-two-pc.json -text
