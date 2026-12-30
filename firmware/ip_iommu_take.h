@@ -20,7 +20,8 @@
  *                          many more there are. PORT=1: it covers the port, which does not get that memory
  *                          (ip_iommu_port_needs() in ip_iommu_ask.h). BYTES can be 1: a system may round it up (p. 309)
  *   HV:IP:IOMMU:PORT=      with a port: its DeviceID, its RINGS and their BYTES, which are all that it reaches, the ROOT of
- *                          its map, and CLOSED, how many ranges no device reaches beside the unit's registers
+ *                          its map, and CLOSED, how many ranges no device reaches beside the unit's registers. In the
+ *                          negative port-common no port has a map: FFFFFFFF here, and PORT=0 with every memory block
  *   HV:IP:IOMMU:REFUSED=   in front of a refusal of this name, with the value that it was found at
  *   HV:IP:IOMMU:HIDDEN=    the place of the unit's function, bus << 8 | device << 3 | function; PAGE, its configuration
  *                          space in memory

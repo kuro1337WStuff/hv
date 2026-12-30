@@ -578,7 +578,13 @@ rem of packets-card, build\hv-inplace-fixture-hide-0200-link-packets.iso.
 rem The word iommu behind port-<ID> link packets is that image with the machine's
 rem IOMMU for itself, as own-iommu has it (HV_IP_IOMMU=4): the port reaches its
 rem rings and nothing else. build\IPLINKI-10d38086.EFI and
-rem build\hv-inplace-port-10d38086-link-packets-iommu.iso.
+rem build\hv-inplace-port-10d38086-link-packets-iommu.iso. port-common in its
+rem place is its negative: the port has no map of its own, so no PC may be found.
+rem build\IPLINKC-10d38086.EFI.
+rem The word iommu behind fixture hide-0200 link packets is the fixture of it: the
+rem hypervisor sends its own port outside its rings before the guest runs
+rem (ip_iommu_shots.h). port-wide, rings-shut and rings-open are its negatives:
+rem build\hv-inplace-fixture-hide-0200-link-packets-port-wide.iso.
 rem An image with one of these words starts the boot manager of its own medium
 rem under the name hvbootmg.efi, refuses if anything else here can start a
 rem system, and does not return from a refusal (ip_shut_start.h). For the bench:
@@ -911,7 +917,15 @@ exit /b 0
 :inplace_link
 set "LINK_LAST=%~5"
 if /i "%~2"=="fixture" set "LINK_LAST=%~6"
-if not "%LINK_LAST%"=="" (echo Unexpected inplace firmware build argument: %LINK_LAST% & exit /b 1)
+set "LINK_UNIT="
+if /i "%~2"=="fixture" if /i "%HIDE_REST%"=="packets" (
+  if /i "%LINK_LAST%"=="iommu" set "LINK_UNIT=6"
+  if /i "%LINK_LAST%"=="port-wide" set "LINK_UNIT=8"
+  if /i "%LINK_LAST%"=="rings-shut" set "LINK_UNIT=9"
+  if /i "%LINK_LAST%"=="rings-open" set "LINK_UNIT=10"
+)
+if not "%LINK_LAST%"=="" if not defined LINK_UNIT (echo Unexpected inplace firmware build argument: %LINK_LAST% & exit /b 1)
+if defined LINK_UNIT if not "%~7"=="" (echo Unexpected inplace firmware build argument: %7 & exit /b 1)
 set "LINK_SHARED=0"
 set "LINK_PACKETS=0"
 if /i "%HIDE_REST%"=="shared" set "LINK_SHARED=1"
@@ -932,6 +946,10 @@ if /i "%HIDE_NEXT%"=="refuse-returns" set "IP_TAG=R"
 if /i "%HIDE_NEXT%"=="driver-kept" set "IP_TAG=K"
 if /i "%HIDE_NEXT%"=="open-ports" set "IP_TAG=P" & set "LINK_START=3"
 if "%LINK_PACKETS%"=="1" set "IP_TAG=N"
+if "%LINK_UNIT%"=="6" set "IP_TAG=U"
+if "%LINK_UNIT%"=="8" set "IP_TAG=W"
+if "%LINK_UNIT%"=="9" set "IP_TAG=T"
+if "%LINK_UNIT%"=="10" set "IP_TAG=G"
 set "BOOT_NAME=hvbootmg.efi"
 if "%LINK_SHARED%"=="0" (set "IP_TAG=L%IP_TAG%") else set "IP_TAG=M%IP_TAG%"
 set "IP_TAG=%IP_TAG%-%HIDE_CLASS%"
@@ -944,6 +962,9 @@ if defined LINK_START if not "%LINK_START%"=="0" set "CASE_FLAGS=%CASE_FLAGS% /D
 if "%LINK_PACKETS%"=="0" exit /b 0
 set "ISO=%ISO%-packets"
 set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_PACKETS=1"
+if not defined LINK_UNIT goto :inplace_cable
+set "ISO=%ISO%-%LINK_LAST%"
+set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_IOMMU=%LINK_UNIT%"
 goto :inplace_cable
 :inplace_port
 set "PORT_ID=%HIDE_WORD:~6%"
@@ -951,7 +972,10 @@ echo(%PORT_ID%|findstr /r /x "[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-
 if /i "%~2"=="fixture" (echo port-%PORT_ID% is for a real machine and has no fixture & exit /b 1)
 if /i not "%~3"=="link" (echo port-%PORT_ID% needs the word link behind it & exit /b 1)
 if not "%~4"=="" if /i not "%~4"=="packets" (echo port-%PORT_ID% link takes no other word than packets: %4 & exit /b 1)
-if not "%~5"=="" if /i not "%~5"=="iommu" (echo Unexpected inplace firmware build argument: %5 & exit /b 1)
+set "PORT_UNIT="
+if /i "%~5"=="iommu" set "PORT_UNIT=4"
+if /i "%~5"=="port-common" set "PORT_UNIT=11"
+if not "%~5"=="" if not defined PORT_UNIT (echo Unexpected inplace firmware build argument: %5 & exit /b 1)
 if not "%~6"=="" (echo Unexpected inplace firmware build argument: %6 & exit /b 1)
 set "IP_LINK=1"
 set "HIDE_OPEN=0"
@@ -964,10 +988,11 @@ if "%~4"=="" exit /b 0
 set "EFI=IPLINKN-%PORT_ID%"
 set "ISO=%ISO%-packets"
 set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_PACKETS=1"
-if "%~5"=="" goto :inplace_cable
+if not defined PORT_UNIT goto :inplace_cable
 set "EFI=IPLINKI-%PORT_ID%"
-set "ISO=%ISO%-iommu"
-set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_IOMMU=4"
+if "%PORT_UNIT%"=="11" set "EFI=IPLINKC-%PORT_ID%"
+set "ISO=%ISO%-%~5"
+set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_IOMMU=%PORT_UNIT%"
 goto :inplace_cable
 rem The addresses of the cable, which hvlink.txt on the medium names.
 :inplace_cable

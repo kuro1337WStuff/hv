@@ -776,6 +776,9 @@ HOST_CASES = (
     # as in an image with a unit and a network port of its own
     ('ip_iommu_map', ''), ('ip_iommu_map', '/DHV_UNIT_PORT=1'), ('ip_iommu_start', ''), ('ip_iommu_start', '/DHV_UNIT_PORT=1'),
     ('ip_iommu_take', '/DHV_INPLACE=1 /DHV_IP_IOMMU=6 /DHV_UNIT_PORT=1'),
+    # the fixture, its three negatives and that of the image for real use
+    ('ip_iommu_port', ''), ('ip_iommu_port', '/DHV_IP_IOMMU=6'), ('ip_iommu_port', '/DHV_IP_IOMMU=8'),
+    ('ip_iommu_port', '/DHV_IP_IOMMU=9'), ('ip_iommu_port', '/DHV_IP_IOMMU=10'), ('ip_iommu_port', '/DHV_IP_IOMMU=11'),
     ('ip_pci_hide', ''), ('ip_pci_hide', '/DHV_INPLACE=1 /DHV_IP_IOMMU=1'),
     ('stock_clock_fault', ''),
     ('stock_hypercall', ''), ('stock_hypercall', '/DHV_STOCK_SMP=2'),
@@ -853,6 +856,11 @@ HOST_CASES = (
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_IOMMU=6 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x7e /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_IOMMU=7 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x7f /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_IOMMU=4 /DHV_IP_PACKETS=1 /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_LINK=1 /DEXPECT_MASK=0xb000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x6c /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_IOMMU=11 /DHV_IP_PACKETS=1 /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_LINK=1 /DEXPECT_MASK=0xb000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x6b /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_IOMMU=6 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=2 /DEXPECT_MASK=0xb000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x6d /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_IOMMU=8 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=2 /DEXPECT_MASK=0xb000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x68 /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_IOMMU=9 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=2 /DEXPECT_MASK=0xb000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x69 /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_IOMMU=10 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=2 /DEXPECT_MASK=0xb000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x6a /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_ASK_CPU=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x79 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_ASK_CPU=2 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x7a /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_NET=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc0 /DEXPECT_RESET=0'),
@@ -1032,7 +1040,7 @@ INVALID_CASES = (
     ('/DHV_INPLACE=1 /DHV_IP_ASK_CPU=1 /DHV_IP_COST=1', 'hv_config.h: HV_IP_ASK_CPU is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_ASK_CPU=1 /DHV_IP_IOMMU=1', 'hv_config.h: HV_IP_ASK_CPU is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_ASK_CPU=1 /DHV_IP_CALLS=1', 'hv_config.h: HV_IP_ASK_CPU is built with HV_INPLACE = 1'),
-    ('/DHV_INPLACE=1 /DHV_IP_IOMMU=8', 'hv_config.h: HV_IP_IOMMU is 0 to 7'),
+    ('/DHV_INPLACE=1 /DHV_IP_IOMMU=12', 'hv_config.h: HV_IP_IOMMU is 0 to 11'),
     ('/DHV_INPLACE=1 /DHV_IP_IOMMU=4', 'hv_config.h: HV_IP_IOMMU for the system on the disk is built with HV_WIRE = 0'),
     ('/DHV_IP_IOMMU=1', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1 and no other variant'),
     ('/DHV_INPLACE=1 /DHV_IP_IOMMU=1 /DHV_IP_COPY=1', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1'),
@@ -1047,6 +1055,13 @@ INVALID_CASES = (
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_IOMMU=4 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_PORT_OPEN=1',
      'hv_config.h: HV_IP_IOMMU with a device of its own'),
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_IOMMU=5 /DHV_IP_PACKETS=1 /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_LINK=1',
+     'hv_config.h: HV_IP_IOMMU with a device of its own'),
+    ('/DHV_INPLACE=1 /DHV_IP_IOMMU=8', 'hv_config.h: HV_IP_IOMMU with a device of its own'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_IOMMU=9 /DHV_IP_PACKETS=1 /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_LINK=1',
+     'hv_config.h: HV_IP_IOMMU with a device of its own'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_IOMMU=11 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=2',
+     'hv_config.h: HV_IP_IOMMU with a device of its own'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_IOMMU=7 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=2',
      'hv_config.h: HV_IP_IOMMU with a device of its own'),
     ('/DHV_INPLACE=1 /DHV_IP_NET=5', 'hv_config.h: HV_IP_NET is 0 to 4'),
     ('/DHV_IP_NET=1', 'hv_config.h: HV_IP_NET is built with HV_INPLACE = 1 and no other variant'),
@@ -1731,7 +1746,8 @@ class Rules(unittest.TestCase):
             '(0xc7 + HV_IP_ORDERS)': range(1, 5),     # 5 has a line of its own
             '(0x80 + HV_IP_PACKETS)': range(1, 6),    # 6 has a line of its own
             '(0x86 + HV_IP_LINK)': range(1, 3),       # with HV_IP_PACKETS = 1; from 3 on not built with it
-            '(0x6b + HV_IP_LINK)': range(1, 2),       # HV_UNIT_PORT
+            '(0x6b + HV_IP_LINK)': range(1, 3),       # HV_UNIT_PORT
+            '(0x60 + HV_IP_IOMMU)': range(8, 12),     # its negatives
             '(0xcb + HV_IP_VIEW)': range(1, 5),       # 5 has a line of its own
             '(0xb8 + HV_IP_TRACK)': range(1, 5),      # 5 has a line of its own
             '(0xb5 + HV_IP_COPY)': upto('HV_IP_COPY'),
@@ -1739,7 +1755,7 @@ class Rules(unittest.TestCase):
             '(0x75 + HV_IP_CALLS)': upto('HV_IP_CALLS'),
             '(0x8c + HV_IP_IOMMU)': range(1, 4),      # from 4 on in the two branches above it
             '(0x93 + HV_IP_IOMMU)': range(4, 6),
-            '(0x78 + HV_IP_IOMMU)': upto('HV_IP_IOMMU', 6),
+            '(0x78 + HV_IP_IOMMU)': range(6, 8),      # from 8 on with HV_UNIT_PORT only
             '(0x78 + HV_IP_ASK_CPU)': upto('HV_IP_ASK_CPU'),
             '(0xbf + HV_IP_NET)': range(1, 3),        # 3 and 4 have a line of their own
             '(0xd0 + HV_FAULT_IP)': range(17),        # from 17 on the branch below it

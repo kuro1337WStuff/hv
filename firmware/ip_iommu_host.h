@@ -7,7 +7,7 @@
  * Lines:
  *   HV:IP:IOMMU:ON=1:CONTROL=      the unit translates for every device, and the tables were checked a second time
  *   HV:IP:IOMMU:OFF                the negative image unit-off: it was left as it was
- *   HV:IP:IOMMU:OPEN=              the negative image hole-open: the page of the hypervisor that devices now reach
+ *   HV:IP:IOMMU:OPEN=              the negatives hole-open and rings-open: the page of the hypervisor that devices now reach
  *   HV:IP:IOMMU:FAILED=<why>       in front of the stop of that name, with the value that it was found at. ON=0 says
  *                                  that the unit was not written to
  *   HV:IP:IOMMU:EVENT=<name>       one record of its log, see IpIommuEvent. DEVICE is bus << 8 | device << 3 | function
@@ -196,21 +196,27 @@ static inline void ip_unit_events(IpUnit *u)
 }
 #endif
 
+#if HV_IP_IOMMU == 3 || HV_IP_IOMMU == 10
 #if HV_IP_IOMMU == 3
-/** The negative image hole-open: the entry that leads devices from the page `mark` to its spare page leads to the page
- * itself. If it is a leaf of 2 MiB, all of that is open. Behind the start, whose walk has just gone the same way, so
- * there is a leaf. @return as ip_iommu_wait(). */
+#define IP_UNIT_OPENS(u) (u)->mark
+#else
+#define IP_UNIT_OPENS(u) ((u)->demand.rings.start + (u)->demand.rings.bytes - 0x1000)
+#endif
+/** The negative images hole-open, for the page `mark`, and rings-open, for the last page of the port's rings: in the map of
+ * all devices but the port the entry that leads from this page to its spare page leads to the page itself. If it is a leaf
+ * of 2 MiB, all of that is open. Behind the start, whose walk has just gone the same way, so there is a leaf.
+ * @return as ip_iommu_wait(). */
 static inline const char *ip_unit_open(IpUnit *u)
 {
     const uint64_t place = UINT64_C(0x000ffffffffff000);
     uint64_t table = u->seen.root;
     for (uint32_t shift = 39;; shift -= 9) {
-        volatile uint64_t *slot = (volatile uint64_t *)table + (u->mark >> shift & 511);
+        volatile uint64_t *slot = (volatile uint64_t *)table + (IP_UNIT_OPENS(u) >> shift & 511);
         const uint64_t entry = *slot;
         table = entry & place;
         if (entry >> 9 & 7) continue; /* the next level; 0 is a leaf (p. 80) */
-        *slot = (entry & ~place) | (u->mark & ~((UINT64_C(1) << shift) - 1));
-        ip_field("HV:IP:IOMMU:OPEN=", u->mark); ip_out("\r\n");
+        *slot = (entry & ~place) | (IP_UNIT_OPENS(u) & ~((UINT64_C(1) << shift) - 1));
+        ip_field("HV:IP:IOMMU:OPEN=", IP_UNIT_OPENS(u)); ip_out("\r\n");
         return ip_iommu_forget(&u->own, u->demand.features);
     }
 }
@@ -234,7 +240,7 @@ static inline const char *ip_unit_start(IpUnit *u, const IpClock *clock)
     if (a.name) { ip_out(":"); ip_out(a.name); ip_field("=", a.value); }
     ip_field(a.why ? ":ON=" : "HV:IP:IOMMU:ON=", u->own.on); ip_field(":CONTROL=", u->own.control); ip_out("\r\n");
     if (a.why) return a.why; /* the lines of the stop read the log */
-#if HV_IP_IOMMU == 3
+#if HV_IP_IOMMU == 3 || HV_IP_IOMMU == 10
     const char *why = ip_unit_open(u);
     if (why) return why;
 #endif

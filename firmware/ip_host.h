@@ -159,6 +159,9 @@ static int ip_gets_line(uint32_t n);
 static void ip_packets_window(void);
 #define IP_LINK_PORT_WINDOW() ip_packets_window()
 #include "ip_link_port.h"
+#if HV_UNIT_SHOTS
+#include "ip_iommu_shots.h"
+#endif
 #endif
 #include "stock_smp_ipi.h" /* stock_smp_vmcb_init_state, stock_smp_vmcb_sipi_state */
 #pragma intrinsic(_disable)
@@ -328,6 +331,9 @@ typedef struct {
     struct { uint64_t config, registers; } chip; /**< physical addresses, mapped UC by the loader: ip_net_start() */
 #endif
     volatile long packets_lock;    /**< 1 + the processor: 0 in a look, or the one that stops the machine */
+#if HV_UNIT_SHOTS
+    IpShots shots;                 /**< written before the guest runs */
+#endif
 #endif
 #if HV_IP_ORDERS >= 2 /* IpCallPort: two FIFOs of a UART */
     struct { uint8_t in[16], out[16]; uint32_t in_count, out_count, out_next; } port;
@@ -341,9 +347,27 @@ typedef struct {
 _Static_assert(offsetof(IpHv, block) % 0x1000 == 0, "pages are whole");
 #define IP_HV_BYTES ((sizeof(IpHv) + 0xfff) & ~(size_t)0xfff)
 #if HV_IP_PACKETS
-#define IP_NET_BYTES ((sizeof(IpNetRings) + 0xfff) & ~(size_t)0xfff)
+#if HV_UNIT_SHOTS /* the target page behind the rings, in no map of the port but those of two negatives */
+#define IP_NET_BYTES (IP_NET_RING_BYTES + 0x1000)
+#define IP_NET_TARGET(hv) ((uint8_t *)IP_NET_RINGS(hv) + IP_NET_RING_BYTES)
+#else
+#define IP_NET_BYTES IP_NET_RING_BYTES
+#endif
+#define IP_NET_RING_BYTES ((sizeof(IpNetRings) + 0xfff) & ~(size_t)0xfff)
 /** The last part of the stores. */
 #define IP_NET_RINGS(hv) ((IpNetRings *)((uint8_t *)(hv)->track + IP_TRACK_BYTES - IP_NET_BYTES))
+#if HV_UNIT_PORT
+/** What the port's map holds, IpIommuDemand.rings: its rings, but for two negatives. */
+#if HV_IP_IOMMU == 9 /* rings-shut */
+#define IP_NET_REACH(hv) ((uint64_t)IP_NET_TARGET(hv))
+#define IP_NET_REACH_BYTES UINT64_C(0x1000)
+#else
+#define IP_NET_REACH(hv) ((uint64_t)IP_NET_RINGS(hv))
+#define IP_NET_REACH_BYTES ((uint64_t)(HV_IP_IOMMU == 8 ? IP_NET_BYTES : IP_NET_RING_BYTES)) /* 8: port-wide */
+#endif
+/** The DeviceID that gets this map, from the port's place on the bus. In the negative port-common nobody does. */
+#define IP_NET_MAPPED(place) (HV_IP_IOMMU == 11 ? IP_IOMMU_NO_PORT : (uint32_t)(place))
+#endif
 #else
 #define IP_NET_BYTES ((size_t)0)
 #endif
@@ -866,6 +890,9 @@ static void ip_packets_start(void)
         p->link.piece = IpLinkPiece;
         why = ip_link_port_key(p, &hv->clock, &left);
     }
+#if HV_UNIT_SHOTS
+    if (!why) why = ip_shots(&hv->shots, &hv->unit, p, IP_NET_TARGET(hv));
+#endif
     if (left) { ip_out("HV:IP:PACKETS:LEFT="); ip_out(left); ip_out("\r\n"); }
     if (why) ip_stop(why);
     ip_field("HV:IP:PACKETS:KEY:PORT=", p->cable.port); ip_field(":PEER=", p->link.peer.port); ip_out("\r\n");
@@ -988,6 +1015,14 @@ static uint64_t ip_answer(const IpCpu *c, uint64_t what)
     case IpAskShutFaults: IP_UNIT_EVENTS(c); return hv->unit.faults;
     case IpAskUnit: return hv->unit.demand.registers;
     case IpAskUnitOthers: IP_UNIT_EVENTS(c); return hv->unit.others;
+#if HV_UNIT_SHOTS
+    case IpAskUnitPlace: return hv->hide.unit;
+    case IpAskRings: return (uint64_t)IP_NET_RINGS(hv) + IP_NET_RING_BYTES - 0x1000;
+    case IpAskShotRead: return hv->shots.read.records;
+    case IpAskShotWrite: return hv->shots.write.records;
+    case IpAskShotDone: return hv->shots.read.done;
+    case IpAskTargetKept: return hv->shots.kept;
+#endif
 #endif
     default: return 0;
     }

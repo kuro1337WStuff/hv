@@ -5,8 +5,9 @@ usage: python -B lab/make_cd.py <tree> <loader> <new .iso>
   <tree>    the files of the volume that `bcdboot C:\\Windows /s M: /f UEFI` wrote to, with EFI\\Microsoft\\Boot\\bootmgfw.efi
             renamed to hvbootmg.efi, the name that the loader starts
   <loader>  build\\IPLINK-<ID>.EFI of `firmware\\build.cmd inplace port-<ID> link`, or with the word packets behind it
-            build\\IPLINKN-<ID>.EFI, which reads hvlink.txt in the root of the tree. No other loader is taken: those of the
-            bench do not close the port, or go back to the firmware from a refusal, and Windows would start with it open
+            build\\IPLINKN-<ID>.EFI, which reads hvlink.txt in the root of the tree, and so do IPLINKI-<ID>.EFI (iommu behind
+            packets) and its negative IPLINKC-<ID>.EFI (port-common). No other loader is taken: those of the bench do not
+            close the port, or go back to the firmware from a refusal, and Windows would start with it open
 
 The tree is on the CD twice, with the same bytes:
   - in a FAT image behind the El Torito entry with platform EFh. The firmware reads this one and starts \\EFI\\BOOT\\BOOTX64.EFI;

@@ -611,7 +611,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     static IpIommuDemand unit_wants;
     uint32_t unit_tables = 0;
 #if HV_UNIT_PORT /* its place on the bus of this start; ip_shut_way() has refused a device of several functions */
-    if (!why) why = unit_ask(guest.hwcr, admit.svm_edx, &view, rsdp, &memory_map, hide.shut.place[0].at, &unit_wants);
+    if (!why) why = unit_ask(guest.hwcr, admit.svm_edx, &view, rsdp, &memory_map, IP_NET_MAPPED(hide.shut.place[0].at), &unit_wants);
 #else
     if (!why) why = unit_ask(guest.hwcr, admit.svm_edx, &view, rsdp, &memory_map, &unit_wants);
 #endif
@@ -629,8 +629,8 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     }
 #endif
 #if HV_UNIT_PORT
-    if (!why) why = unit_room(&memory, fixed, &unit_wants, &hide.shut, shut_cuts(&hide.shut), IP_NET_BYTES, IP_TRACK_TABLES,
-                              &unit_tables, &nested);
+    if (!why) why = unit_room(&memory, fixed, &unit_wants, &hide.shut, shut_cuts(&hide.shut), IP_NET_REACH_BYTES,
+                              IP_TRACK_TABLES, &unit_tables, &nested);
 #else
     if (!why) why = unit_room(&memory, fixed, &unit_wants, &unit_tables, &nested);
 #endif
@@ -792,7 +792,7 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #if HV_IP_IOMMU
 #if HV_UNIT_PORT
     if (!why) why = unit_build(&hv->unit, &unit_wants, hidden, nested_at - unit_bytes, unit_tables, shut, &hv->hide,
-                               (uint64_t)IP_NET_RINGS(hv), IP_NET_BYTES);
+                               IP_NET_REACH(hv), IP_NET_REACH_BYTES);
 #else
     if (!why) why = unit_build(&hv->unit, &unit_wants, hidden, nested_at - unit_bytes, unit_tables, shut);
 #endif

@@ -15,7 +15,8 @@
  *
  * With HV_IP_IOMMU it finds neither the table IVRS nor the function of the IOMMU, and the machine's
  * disks try to write to the hypervisor's memory while the firmware's drivers are still there
- * (ip_fixture_iommu.h). Everything behind that is the same.
+ * (ip_fixture_iommu.h). Everything behind that is the same. With a network port of the hypervisor's own as well
+ * (HV_UNIT_SHOTS) two devices are hidden: the port with all its functions, and the one function of the IOMMU.
  *
  * With HV_IP_X2APIC each processor switches its APIC to x2APIC mode first, and everything
  * behind that is the same.
@@ -476,7 +477,13 @@ static void check_instructions(void)
 
 #if HV_IP_HIDE_CLASS || HV_IP_IOMMU
 /** What is hidden of a device: all of it, or the one function that is the IOMMU. */
-enum { PciFunctions = HV_IP_IOMMU ? 1 : 8 };
+enum { PciFunctions = HV_IP_IOMMU && !HV_UNIT_SHOTS ? 1 : 8 };
+#if HV_UNIT_SHOTS
+static uint32_t pci_unit; /**< the function of the IOMMU, beside the device of `pci` */
+#define PCI_UNIT(place) ((place) == pci_unit)
+#else
+#define PCI_UNIT(place) 0
+#endif
 /** #GP of ip_msr_access.asm, whose routines nothing here calls: ip_pci_hide.h names them. */
 __declspec(noreturn) void ip_msr_gp_other(void) { stop("FIXTURE TRAP"); }
 
@@ -499,7 +506,12 @@ static void check_pci(void)
     static const uint16_t at[] = {0x00, 0x04, 0x08, 0x10, 0x3c, 0xfc};
     const uint32_t device = pci.device[0];
     unsigned answers = 0;
+#if HV_UNIT_SHOTS
+    for (uint32_t n = 0; n <= PciFunctions; ++n) {
+        const uint32_t place = n < PciFunctions ? device + n : pci_unit;
+#else
     for (uint32_t place = device; place < device + PciFunctions; ++place) {
+#endif
         const uint64_t page = ip_pci_page(&pci, place);
         for (unsigned i = 0; i < sizeof at / sizeof at[0]; ++i) {
             const uint64_t a = page + at[i];
@@ -532,7 +544,7 @@ static void check_pci(void)
         if (bus && !first) break;
         for (uint32_t place = first; place < first + 0x100; ++place) {
             const uint32_t id = ip_mmcfg_read(ip_pci_page(&pci, place));
-            if ((place & (0x10000 - PciFunctions)) == device) continue;
+            if ((place & (0x10000 - PciFunctions)) == device || PCI_UNIT(place)) continue;
             if (pci_port(place, 0) != id) pci_wrong("FIXTURE PCI NEIGHBOUR", place, 0, id);
             answers += id != 0xffffffffu;
         }
@@ -549,6 +561,11 @@ static void find_pci(uint64_t rsdp, uint64_t top)
     if (!(hidden >> 16)) stop("FIXTURE PCI NOTHING HIDDEN");
     pci.devices = 1;
     pci.device[0] = (uint16_t)hidden;
+#if HV_UNIT_SHOTS
+    const uint64_t unit = ask(IpAskUnitPlace);
+    if (!(unit >> 16)) stop("FIXTURE PCI NOTHING HIDDEN");
+    pci_unit = (uint16_t)unit;
+#endif
     const char *why = ip_acpi_find(rsdp, acpi_at, 0, "MCFG", &mcfg, &len);
     if (!why) why = ip_pci_mcfg(mcfg, len, &pci);
     if (why) stop(why);

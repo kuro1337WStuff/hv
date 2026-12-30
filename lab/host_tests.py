@@ -137,7 +137,7 @@ STAGED = {
     'ip_net_echo_test.c': ((EDK2,), ('/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1 /DHV_IP_NET=1',
                                      '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1 /DHV_IP_NET=2',
                                      '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1 /DHV_IP_NET=4')),
-    'ip_fixture_iommu_test.c': ((EDK2,), ('',)),
+    'ip_fixture_iommu_test.c': ((EDK2,), ('', '/DHV_UNIT_SHOTS=1')),
     'ip_ivrs_test.c': ((EDK2,), ('',)),
     'ip_ask_cpu_test.c': ((EDK2,), ('/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_IP_ASK_CPU=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1',
                                     # The negative, which changes one answer.
