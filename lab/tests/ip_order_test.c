@@ -255,6 +255,7 @@ static int check_due(void)
     for (int open = 0; open < 2; ++open) {
         l.session.open = (uint8_t)open; /* the wait for Hello, which is no session yet */
         ip_serial_moved(&l, moved, near);
+        CHECK(ip_serial_due(&l, begin + 60, look, 0) == open); /* in front of the wrap, and both times behind it */
         CHECK(ip_serial_due(&l, begin + 200, look, 0) == open && ip_serial_due(&l, begin + 200, look, 1) == open);
         CHECK(ip_serial_due(&l, look - 1, look, 0) == open && ip_serial_due(&l, look, look, 0) && ip_serial_due(&l, look + 100000, look, 0));
         /* Behind it only the time counts, and what waits. */

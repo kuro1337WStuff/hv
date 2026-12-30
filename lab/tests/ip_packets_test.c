@@ -264,6 +264,15 @@ static int check_silent(void)
     board.log_lock = 0;
     step();
     CHECK(texts == 1 && !wrong);
+    /* The chip has no place for an answer, and no text waits: it goes out at the first exit behind that. */
+    deaf = 1;
+    for (unsigned n = 0; n < IpNetPlaces; ++n) { say(100); step(); }
+    send(IpSerialState, 0, 0, 0);
+    CHECK(looks_in(Silent / Step) == Silent / Step && !port_waits() && !heard.whole);
+    deaf = 0;
+    hears();
+    step();
+    CHECK(heard.whole && !wrong);
     return 0;
 }
 /** The end of a session waits for the answer to Bye, however long the chip has no place for it. */
