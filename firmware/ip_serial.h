@@ -423,7 +423,8 @@ enum {
      * the look up. With one frame for each look 128 frames a second that somebody else sent kept every order out
      * while processor 0 made 64 exits a second: they filled the port, and behind 20 s without an order the session
      * ended. 16 are what the port of ip_net_82574.h can hold, so one look empties it. The guest pays with at most
-     * 16 HMACs of IpLinkOrderMost bytes. More frames than that for each exit still keep orders out. */
+     * 16 HMACs of IpLinkOrderMost bytes, and with a copy and the checksums of 16 frames; one that is longer than an
+     * order has no HMAC. More frames than that for each exit still keep orders out. */
     IpPacketsIn = 16
 };
 

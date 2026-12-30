@@ -11,6 +11,20 @@
  * is a window in each round, IP_LINK_PORT_WINDOW(), and never inside a call of ip_link.h. Whoever defines it
  * knows whether NMI and #SX have gates that return; without them it is empty, and an SMI waits.
  *
+ * From the ring. A received frame lies in memory that devices write, and one that can write there can change it at
+ * any moment, also between a check and a use. So ip_link_port_take() reads each byte once, into IpLinkPort.come, and
+ * gives the place back. ip_udp.h and ip_link.h see that copy only: the order that is carried out is the one whose
+ * HMAC was right. Who sees to what:
+ *  - the driver: it takes the length of a frame from the descriptor in one read, and judges that;
+ *  - ip_link_port_take(): one read of each byte, none behind ip_net_taken(), and never more than IpUdpFrame bytes. The
+ *    longest packet of the PC makes a frame of IpUdpText + IpLinkOrderMost bytes, 122. A longer one is copied as well,
+ *    for its checksum covers all of it, and is dropped without an HMAC;
+ *  - the nested tables: no processor of the guest reaches the copy, the key or the rings;
+ *  - nobody yet: that no device writes to the copy. It lies in the hypervisor's block as the rings do, at an address
+ *    that no chip is given, but only the maps of an IOMMU forbid it: the port's, which has nothing but the rings,
+ *    and that of all other devices, which has nothing of the block (ip_iommu_map.h). No image has them and a port.
+ * Host test with a device that changes the frame between any two reads: lab/tests/ip_link_in_test.c.
+ *
  * Host test with a chip and a PC of its own: lab/tests/ip_link_port_test.c. */
 #ifndef HV_IP_LINK_PORT_H
 #define HV_IP_LINK_PORT_H
@@ -23,6 +37,7 @@ enum { IpLinkKeyTries = 60 };                      /**< the PC's end may be star
 /** Zeroed; then `cable`, and `key`, `piece` and `peer` of `link`, and `net` by ip_net_start(). */
 typedef struct {
     IpLink link;
+    uint8_t come[IpUdpFrame]; /**< the received frame, read once out of the ring: only this copy is judged and used */
     IpUdpCable cable;
     IpNet net;
     uint8_t repeats; /**< the answer that goes out was asked for again. Anybody on the cable can send an old order
@@ -31,20 +46,25 @@ typedef struct {
 
 /** Take the next frame, if one has come. A question for our address (ARP) is answered here; without a free
  * place it is dropped, and whoever asked asks again.
+ *
+ * All of it is judged and used in a copy: "From the ring" above. That costs one more pass over the bytes of a frame,
+ * at most IpUdpFrame of them.
  * @param order,why as for ip_link_take().
  * @return IpLinkNone: there was none. IpLinkDrop also for a frame that is no packet of ip_link.h. */
 static inline IpLinkTook ip_link_port_take(IpLinkPort *p, IpSerialOrder *order, const char **why)
 {
     IpLinkTook took = IpLinkDrop;
     uint32_t bytes, count;
-    const uint8_t *text, *frame = ip_net_take(&p->net, &bytes);
+    const uint8_t *text;
+    const volatile uint8_t *frame = ip_net_take(&p->net, &bytes); /* volatile: the compiler reads no byte twice either */
     IpUdpPeer from;
     if (!frame) return IpLinkNone;
+    for (uint32_t i = 0; i < bytes && i < IpUdpFrame; ++i) p->come[i] = frame[i]; /* ip_udp.h drops a longer one */
+    ip_net_taken(&p->net); /* the chip may write there from here on */
     uint8_t *out = ip_net_room(&p->net);
-    const uint32_t answer = out ? ip_udp_arp(&p->cable, frame, bytes, out) : 0;
+    const uint32_t answer = out ? ip_udp_arp(&p->cable, p->come, bytes, out) : 0;
     if (answer) ip_net_send(&p->net, answer);
-    else if (!ip_udp_take(&p->cable, frame, bytes, &text, &count, &from)) took = ip_link_take(&p->link, text, count, &from, order, why);
-    ip_net_taken(&p->net); /* only now: `text` points into the frame */
+    else if (!ip_udp_take(&p->cable, p->come, bytes, &text, &count, &from)) took = ip_link_take(&p->link, text, count, &from, order, why);
     if (took == IpLinkAgain) p->repeats = 1;
     else if (took == IpLinkDo || took == IpLinkRefuse) p->repeats = 0;
     return took;

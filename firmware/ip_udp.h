@@ -25,8 +25,10 @@
  * The time to live is not looked at (3.2.1.7), nor is the identification: datagrams here are atomic
  * (RFC 6864 section 4.1).
  *
- * Bounded: each function reads the frame at most three times and waits for nothing. Pure. Host test:
- * lab/tests/ip_udp_test.c. */
+ * Bounded: each function reads the frame at most three times and waits for nothing. So what it has judged it
+ * reads again, and nobody may change the frame during a call, nor its text before that is used. A receive ring
+ * does not promise this, as a device writes it: ip_link_port.h hands over a copy. ip_net_echo.c hands over the ring
+ * itself; it has no key and no orders, and sends back whatever came. Pure. Host test: lab/tests/ip_udp_test.c. */
 #ifndef HV_IP_UDP_H
 #define HV_IP_UDP_H
 #include <stdint.h>
@@ -91,7 +93,7 @@ static inline uint32_t ip_udp_whole(const uint8_t *ip, uint32_t udp)
 
 /** Take the datagram out of a frame.
  * @param frame readable for `bytes`, which is what the chip says has come.
- * @param text  the text, inside the frame; written on success only, as are the next two.
+ * @param text  the text, inside `frame` and not a copy of it; written on success only, as are the next two.
  * @return NULL; else why it is dropped, for the one who counts: "UDP FRAME": its length; "UDP TYPE": no
  *         IPv4; "UDP OTHER": for or from somebody else; "UDP HEADER": version, options, lengths or header
  *         checksum; "UDP FRAGMENT"; "UDP PROTOCOL": no UDP; "UDP LENGTH"; "UDP SUM": none or a wrong one. */

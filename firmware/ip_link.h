@@ -130,7 +130,9 @@ static inline uint32_t ip_link_key(IpLink *l, uint8_t *text)
 }
 
 /** Take a packet from the line.
- * @param text  readable for `bytes`; nobody may change it during the call.
+ * @param text  readable for `bytes`. Nobody may change it during the call, for its HMAC is judged first and its fields
+ *              are read behind that. The caller sees to it: ip_link_port_take() hands over a copy and never the
+ *              receive ring, which a device writes.
  * @param from  who has sent it. Kept only from a Ready that counts and from a new order: a packet that
  *              somebody sends again does not turn the answers to him.
  * @param order written for IpLinkDo and IpLinkRefuse only. Its number is 0 always: repeats are decided
