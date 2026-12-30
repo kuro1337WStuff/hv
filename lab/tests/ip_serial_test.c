@@ -308,6 +308,31 @@ static int check_kept_out(void)
     return 0;
 }
 
+/** Between the knock and Hello the looks are those of a session, and no process is met yet. */
+static int check_knocked(void)
+{
+    for (unsigned n = 1; n <= Look / Step; ++n) {
+        fresh(0);
+        board.port.in[board.port.in_count++] = IpSerialBegin;
+        while (!board.line.session.open) step();
+        one.vmcb[0x4cb] = 3;    /* as in check_silent() */
+        one.vmcb[0x551] = 0x50;
+        steps(Silent / Step);
+        while (looked != ticks) step();
+        CHECK(board.line.session.open && !board.line.session.on && !board.met.seen[0].times);
+        /* Another processor writes its line, and the next byte of the PC is taken at the first exit behind that. */
+        const uint64_t bytes = board.heard.bytes;
+        board.port.in[board.port.in_count++] = 'x';
+        board.log_lock = 2;
+        steps(Look / Step + n);
+        CHECK(board.heard.busy && board.heard.bytes == bytes);
+        board.log_lock = 0;
+        step();
+        CHECK(board.heard.bytes == bytes + 1);
+    }
+    return 0;
+}
+
 /** Each order of a trap asks for what it says. */
 static int check_traps(void)
 {
@@ -422,8 +447,8 @@ static int check_rows(void)
 
 int main(void)
 {
-    if (check_half() || check_rests() || check_exchange() || check_silent() || check_begins() || check_kept_out() || check_traps() ||
-        check_calls() || check_registers() || check_rows())
+    if (check_half() || check_rests() || check_exchange() || check_silent() || check_begins() || check_kept_out() ||
+        check_knocked() || check_traps() || check_calls() || check_registers() || check_rows())
         return 1;
     puts("ip_serial: whatever the PC orders, the machine runs for half of the time, and a silent line has few looks");
     return 0;

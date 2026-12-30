@@ -772,6 +772,7 @@ HOST_CASES = (
     ('stock_exit_profile', '/DHV_WITH_EXIT_PROFILE=0'),
     ('ip_hmac', ''), ('ip_hmac', '/O1 /GS-'),  # as the firmware is built: what stays on the stack depends on it
     ('ip_fixture_delivery', ''), ('ip_fixture_delivery', '/DHV_IP_SCREEN=1'),  # INT1 is the last kind there
+    ('ip_fixture_serial_run', ''), ('ip_fixture_serial_run', '/DHV_IP_ORDERS=2'), ('ip_fixture_serial_run', '/DHV_IP_ORDERS=7'),
     ('ip_iommu_take', ''), ('ip_iommu_take', '/DHV_INPLACE=1 /DHV_IP_IOMMU=2'), ('ip_iommu_take', '/DHV_INPLACE=1 /DHV_IP_IOMMU=3'),
     ('ip_pci_hide', ''), ('ip_pci_hide', '/DHV_INPLACE=1 /DHV_IP_IOMMU=1'),
     ('stock_clock_fault', ''),

@@ -4,7 +4,9 @@
  * The hypervisor moves bytes only at interrupts of processor 0 while it listens. C code runs with IF = 0
  * here, as the gates of ip_fixture_delivery.asm save no register, so each interrupt is taken in ticks().
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46. */
+#ifndef HV_NPT_HOST_TYPES /* its host test has no EDK II */
 #include <Uefi.h>
+#endif
 #include "hv_config.h"
 #include "ip_copy.h"
 #include "ip_fixture_blocks.h"

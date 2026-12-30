@@ -10,8 +10,10 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#define HV_TRAPS 1 /* as hv_config.h has them with the orders */
+#ifndef HV_TRAPS /* as hv_config.h has them with the orders, if it is not there itself */
+#define HV_TRAPS 1
 #define HV_CALLS 1
+#endif
 #include "../../firmware/ip_calls.h"
 #include "../../firmware/ip_clock.h"
 #include "../../firmware/ip_copy.h"
@@ -149,8 +151,8 @@ static void ip_log_give(int taken) { if (taken) board.log_lock = 0; }
 #include "../../firmware/ip_serial.h"
 
 /** What ip_order.h promises, in ticks and not by the names of ip_serial.h: a silent line is looked at once in 1 ms. A
- * PC that goes on within 15 ms finds a look at each exit, and behind 30 ms the line is silent. */
-enum { Look = 10000, Reply = 150000, Silent = 300000 };
+ * PC that goes on within 15 ms finds a look at each exit, and behind 25 ms the line is silent. */
+enum { Look = 10000, Reply = 150000, Silent = 250000 };
 static uint64_t looked; /* when the last exit looked at the port */
 /** One exit of processor 0. */
 static void leaves(void)

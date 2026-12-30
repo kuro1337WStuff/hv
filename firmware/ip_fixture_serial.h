@@ -6,7 +6,8 @@
  *
  * This header has the parts without a machine: the program that waits, the PC's ear and the verdict on
  * the exits.
- * Host test: lab/tests/ip_fixture_serial_test.c.
+ * Host tests: lab/tests/ip_fixture_serial_test.c, and lab/tests/ip_fixture_serial_run_test.c for the count of the
+ * looks and the orders into a silent line, with fast and slow timers.
  *
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46. */
 #ifndef HV_IP_FIXTURE_SERIAL_H
@@ -166,8 +167,10 @@ static inline const char *sf_exits(uint64_t silent, uint64_t listening, uint64_t
 }
 /** @param looks,exits of the same time in a session, of which the PC was silent for nearly all.
  * @return NULL or the name of a stop. Both exits of an interrupt are close together, so with 1 ms between two looks
- *         at most one of them looks, whatever the rate of the timer. The quarter above that half is for the exits
- *         behind an answer, all of which look. */
+ *         at most one of them looks. The quarter above that half is for the exits behind an answer, all of which look.
+ *         By a model that is enough from 0.3 ms for an interrupt on. With a faster timer a VM that stands still for
+ *         400 ms or more of the count leaves too few other exits, and a good image can stop. The fastest timer that
+ *         was seen beneath VMware had 0.53 ms, on the average of 20 s. */
 static inline const char *sf_looks(uint64_t looks, uint64_t exits)
 {
     if (!looks || !exits) return "ORDERS NOT LISTENED";
