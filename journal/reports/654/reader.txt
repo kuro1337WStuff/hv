@@ -1,0 +1,664 @@
+START 01-one-1: shape=0 (the hub: 0), 9 Key, Windows' entry before: Stale <another VM's card>, the card: <the hypervisor's card>
+    lost: Ready 1, last seen: old card; Order 1, last seen: old card; Order 2, last seen: old card; Order 3, last seen: old card; Order 4, last seen: old card; Ready 2, last seen: old card; Order 5, last seen: old card; Order 6, last seen: old card; Order 7, last seen: old card; Order 8, last seen: old card; Ready 3, last seen: old card; Order 9, last seen: old card; Order 10, last seen: old card; Order 11, last seen: old card; Order 12, last seen: old card; Ready 4, last seen: old card; Order 13, last seen: old card; Order 14, last seen: old card; Order 15, last seen: old card; Order 16, last seen: old card; Ready 5, last seen: old card; Order 17, last seen: old card; Order 18, last seen: old card; Order 19, last seen: old card; Order 20, last seen: old card; Ready 6, last seen: old card; Order 21, last seen: old card; Order 22, last seen: old card; Order 23, last seen: old card; Order 24, last seen: old card; Ready 7, last seen: old card; Order 25, last seen: old card; Order 26, last seen: old card; Order 27, last seen: old card; Order 28, last seen: old card; Ready 8, last seen: old card; Order 29, last seen: old card; Order 30, last seen: old card; Order 31, last seen: old card; Order 32, last seen: old card
+       -5705.894 ms  table        Stale <another VM's card>
+          -9.775 ms  hub          Key to <this PC's adapter>
+          -8.876 ms  adapter      Key to <this PC's adapter>
+          -2.609 ms  program in   Key
+          -0.775 ms  hub          Ready to <another VM's card>
+           0.000 ms  program out  Ready
+           0.040 ms  adapter      Ready to <another VM's card>
+           1.225 ms  hub          Order to <another VM's card>
+           1.873 ms  program out  Order
+           1.899 ms  adapter      Order to <another VM's card>
+           4.099 ms  table        Probe <another VM's card>
+         252.225 ms  hub          Order to <another VM's card>
+         253.073 ms  program out  Order
+         253.113 ms  adapter      Order to <another VM's card>
+         503.225 ms  hub          Order to <another VM's card>
+         504.005 ms  program out  Order
+         504.061 ms  adapter      Order to <another VM's card>
+         754.225 ms  hub          Order to <another VM's card>
+         755.041 ms  program out  Order
+         755.079 ms  adapter      Order to <another VM's card>
+         990.225 ms  hub          Key to <this PC's adapter>
+         991.144 ms  adapter      Key to <this PC's adapter>
+        1001.225 ms  hub          Ready to <another VM's card>
+        1001.524 ms  program in   Key
+        1001.638 ms  program out  Ready
+        1001.684 ms  adapter      Ready to <another VM's card>
+        1006.221 ms  program out  Order
+        1006.225 ms  hub          Order to <another VM's card>
+        1006.250 ms  adapter      Order to <another VM's card>
+        1256.225 ms  hub          Order to <another VM's card>
+        1256.320 ms  program out  Order
+        1256.363 ms  adapter      Order to <another VM's card>
+        1508.225 ms  hub          Order to <another VM's card>
+        1508.490 ms  program out  Order
+        1508.531 ms  adapter      Order to <another VM's card>
+        1759.225 ms  hub          Order to <another VM's card>
+        1759.776 ms  program out  Order
+        1759.812 ms  adapter      Order to <another VM's card>
+        1990.225 ms  hub          Key to <this PC's adapter>
+        1991.145 ms  adapter      Key to <this PC's adapter>
+        1994.225 ms  hub          Ready to <another VM's card>
+        1994.353 ms  program in   Key
+        1994.429 ms  program out  Ready
+        1994.452 ms  adapter      Ready to <another VM's card>
+        2011.225 ms  hub          Order to <another VM's card>
+        2011.559 ms  program out  Order
+        2011.588 ms  adapter      Order to <another VM's card>
+        2261.225 ms  hub          Order to <another VM's card>
+        2261.893 ms  program out  Order
+        2261.926 ms  adapter      Order to <another VM's card>
+        2512.223 ms  program out  Order
+        2512.225 ms  hub          Order to <another VM's card>
+        2512.264 ms  adapter      Order to <another VM's card>
+        2762.225 ms  hub          Order to <another VM's card>
+        2762.346 ms  program out  Order
+        2762.380 ms  adapter      Order to <another VM's card>
+        2990.225 ms  hub          Key to <this PC's adapter>
+        2991.131 ms  adapter      Key to <this PC's adapter>
+        2998.225 ms  hub          Ready to <another VM's card>
+        2999.055 ms  program in   Key
+        2999.140 ms  program out  Ready
+        2999.168 ms  adapter      Ready to <another VM's card>
+        3013.225 ms  hub          Order to <another VM's card>
+        3013.423 ms  program out  Order
+        3013.452 ms  adapter      Order to <another VM's card>
+        3264.223 ms  program out  Order
+        3264.225 ms  hub          Order to <another VM's card>
+        3264.258 ms  adapter      Order to <another VM's card>
+        3515.225 ms  hub          Order to <another VM's card>
+        3515.873 ms  program out  Order
+        3515.922 ms  adapter      Order to <another VM's card>
+        3767.225 ms  hub          Order to <another VM's card>
+        3767.234 ms  program out  Order
+        3767.272 ms  adapter      Order to <another VM's card>
+        3990.225 ms  hub          Key to <this PC's adapter>
+        3991.131 ms  adapter      Key to <this PC's adapter>
+        3998.225 ms  hub          Ready to <another VM's card>
+        3998.391 ms  program in   Key
+        3998.504 ms  program out  Ready
+        3998.549 ms  adapter      Ready to <another VM's card>
+        4019.225 ms  hub          Order to <another VM's card>
+        4019.572 ms  program out  Order
+        4019.609 ms  adapter      Order to <another VM's card>
+        4269.225 ms  hub          Order to <another VM's card>
+        4269.878 ms  program out  Order
+        4269.927 ms  adapter      Order to <another VM's card>
+        4520.225 ms  hub          Order to <another VM's card>
+        4520.981 ms  program out  Order
+        4521.029 ms  adapter      Order to <another VM's card>
+        4771.225 ms  hub          Order to <another VM's card>
+        4771.279 ms  program out  Order
+        4771.330 ms  adapter      Order to <another VM's card>
+        4938.225 ms  hub          ARP? to <another VM's card>
+        4938.988 ms  adapter      ARP? to <another VM's card>
+        4990.225 ms  hub          Key to <this PC's adapter>
+        4991.130 ms  adapter      Key to <this PC's adapter>
+        4995.225 ms  hub          Ready to <another VM's card>
+        4995.747 ms  program in   Key
+        4995.838 ms  program out  Ready
+        4995.872 ms  adapter      Ready to <another VM's card>
+        5022.225 ms  hub          Order to <another VM's card>
+        5023.028 ms  program out  Order
+        5023.072 ms  adapter      Order to <another VM's card>
+        5273.225 ms  hub          Order to <another VM's card>
+        5273.532 ms  program out  Order
+        5273.567 ms  adapter      Order to <another VM's card>
+        5523.225 ms  hub          Order to <another VM's card>
+        5524.053 ms  program out  Order
+        5524.098 ms  adapter      Order to <another VM's card>
+        5775.225 ms  hub          Order to <another VM's card>
+        5775.784 ms  program out  Order
+        5775.840 ms  adapter      Order to <another VM's card>
+        5944.225 ms  hub          ARP? to <another VM's card>
+        5944.935 ms  adapter      ARP? to <another VM's card>
+        5990.225 ms  hub          Key to <this PC's adapter>
+        5991.127 ms  adapter      Key to <this PC's adapter>
+        5992.225 ms  hub          Ready to <another VM's card>
+        5992.356 ms  program in   Key
+        5992.430 ms  program out  Ready
+        5992.453 ms  adapter      Ready to <another VM's card>
+        6026.225 ms  hub          Order to <another VM's card>
+        6026.991 ms  program out  Order
+        6027.037 ms  adapter      Order to <another VM's card>
+        6278.225 ms  hub          Order to <another VM's card>
+        6278.788 ms  program out  Order
+        6278.825 ms  adapter      Order to <another VM's card>
+        6528.225 ms  hub          Order to <another VM's card>
+        6529.145 ms  program out  Order
+        6529.181 ms  adapter      Order to <another VM's card>
+        6779.225 ms  hub          Order to <another VM's card>
+        6779.865 ms  program out  Order
+        6779.895 ms  adapter      Order to <another VM's card>
+        6949.225 ms  hub          ARP? to <another VM's card>
+        6950.154 ms  adapter      ARP? to <another VM's card>
+        6990.225 ms  hub          Key to <this PC's adapter>
+        6991.127 ms  adapter      Key to <this PC's adapter>
+        6994.225 ms  hub          Ready to <another VM's card>
+        6994.560 ms  program in   Key
+        6994.639 ms  program out  Ready
+        6994.671 ms  adapter      Ready to <another VM's card>
+        7032.225 ms  hub          Order to <another VM's card>
+        7032.293 ms  program out  Order
+        7032.324 ms  adapter      Order to <another VM's card>
+        7282.225 ms  hub          Order to <another VM's card>
+        7283.043 ms  program out  Order
+        7283.082 ms  adapter      Order to <another VM's card>
+        7534.225 ms  hub          Order to <another VM's card>
+        7534.411 ms  program out  Order
+        7534.467 ms  adapter      Order to <another VM's card>
+        7785.225 ms  hub          Order to <another VM's card>
+        7786.010 ms  program out  Order
+        7786.044 ms  adapter      Order to <another VM's card>
+        7944.496 ms  table        Unreachable <another VM's card>
+        7990.225 ms  hub          Key to <this PC's adapter>
+        7991.125 ms  adapter      Key to <this PC's adapter>
+        7995.225 ms  hub          ARP! to <this PC's adapter>
+        7995.225 ms  hub          ARP? to <all>
+        7995.582 ms  program in   Key
+        7995.688 ms  program out  Ready
+        7995.735 ms  adapter      ARP? to <all>
+        7995.791 ms  adapter      ARP! to <this PC's adapter>
+        7997.225 ms  hub          Ready to <the hypervisor's card>
+        7997.552 ms  adapter      Ready to <the hypervisor's card>
+        7997.689 ms  table        Reachable <the hypervisor's card>
+        8000.225 ms  hub          Log to <this PC's adapter>
+        8000.225 ms  hub          Log to <this PC's adapter>
+        8001.140 ms  adapter      Log to <this PC's adapter>
+        8001.161 ms  adapter      Log to <this PC's adapter>
+        8001.178 ms  adapter      Log to <this PC's adapter>
+        8001.225 ms  hub          Log to <this PC's adapter>
+        8003.225 ms  hub          Log to <this PC's adapter>
+        8003.645 ms  adapter      Log to <this PC's adapter>
+        8005.225 ms  hub          Log to <this PC's adapter>
+        8005.289 ms  adapter      Log to <this PC's adapter>
+        8007.225 ms  hub          Log to <this PC's adapter>
+        8007.621 ms  adapter      Log to <this PC's adapter>
+        8009.225 ms  hub          Log to <this PC's adapter>
+        8009.416 ms  adapter      Log to <this PC's adapter>
+        8009.849 ms  program in   Log
+        8009.947 ms  program in   Log
+        8009.969 ms  program in   Log
+        8009.982 ms  program in   Log
+        8009.992 ms  program in   Log
+        8010.003 ms  program in   Log
+        8011.225 ms  hub          Log to <this PC's adapter>
+        8012.006 ms  adapter      Log to <this PC's adapter>
+        8016.647 ms  program in   Log
+        8016.719 ms  program in   Log
+        8032.225 ms  hub          Log to <this PC's adapter>
+        8032.705 ms  adapter      Log to <this PC's adapter>
+        8034.225 ms  hub          Log to <this PC's adapter>
+        8034.725 ms  adapter      Log to <this PC's adapter>
+        8036.225 ms  hub          Order to <the hypervisor's card>
+        8036.351 ms  program out  Order
+        8036.392 ms  adapter      Order to <the hypervisor's card>
+        8036.455 ms  program in   Log
+        8036.477 ms  program in   Log
+        8040.225 ms  hub          Answer to <this PC's adapter>
+        8041.144 ms  adapter      Answer to <this PC's adapter>
+        8048.391 ms  program in   Answer
+START 02-two-1: shape=0 (the hub: 0), 1 Key, Windows' entry before: Unreachable <the hypervisor's card>, the card: <the hypervisor's card>
+    lost: nothing
+       -4877.073 ms  table        Unreachable <the hypervisor's card>
+         -14.898 ms  hub          Key to <this PC's adapter>
+         -14.499 ms  adapter      Key to <this PC's adapter>
+          -2.204 ms  program in   Key
+          -0.898 ms  hub          ARP? to <all>
+           0.000 ms  program out  Ready
+           0.044 ms  adapter      ARP? to <all>
+           0.071 ms  adapter      ARP! to <this PC's adapter>
+           0.102 ms  hub          ARP! to <this PC's adapter>
+           0.102 ms  hub          Ready to <the hypervisor's card>
+           0.781 ms  adapter      Ready to <the hypervisor's card>
+           1.102 ms  hub          Order to <the hypervisor's card>
+           1.207 ms  table        Reachable <the hypervisor's card>
+           1.733 ms  program out  Order
+           1.762 ms  adapter      Order to <the hypervisor's card>
+           4.102 ms  hub          Answer to <this PC's adapter>
+           4.346 ms  adapter      Answer to <this PC's adapter>
+           6.422 ms  program in   Answer
+START 03-four-1: shape=0 (the hub: 0), 1 Key, Windows' entry before: Unreachable <the hypervisor's card>, the card: <the hypervisor's card>
+    lost: nothing
+       -4976.144 ms  table        Unreachable <the hypervisor's card>
+          -7.350 ms  adapter      Key to <this PC's adapter>
+          -6.827 ms  hub          Key to <this PC's adapter>
+          -2.545 ms  program in   Key
+          -0.827 ms  hub          ARP! to <this PC's adapter>
+          -0.827 ms  hub          ARP? to <all>
+           0.000 ms  program out  Ready
+           0.072 ms  adapter      ARP? to <all>
+           0.117 ms  adapter      ARP! to <this PC's adapter>
+           0.173 ms  hub          Ready to <the hypervisor's card>
+           0.462 ms  adapter      Ready to <the hypervisor's card>
+           1.173 ms  hub          Order to <the hypervisor's card>
+           1.516 ms  table        Reachable <the hypervisor's card>
+           1.891 ms  program out  Order
+           1.933 ms  adapter      Order to <the hypervisor's card>
+           4.173 ms  hub          Answer to <this PC's adapter>
+           4.182 ms  adapter      Answer to <this PC's adapter>
+           6.543 ms  program in   Answer
+START 04-one-2: shape=0 (the hub: 0), 1 Key, Windows' entry before: Unreachable <the hypervisor's card>, the card: <the hypervisor's card>
+    lost: nothing
+       -4808.998 ms  table        Unreachable <the hypervisor's card>
+          -5.749 ms  hub          Key to <this PC's adapter>
+          -5.374 ms  adapter      Key to <this PC's adapter>
+          -2.415 ms  program in   Key
+          -0.749 ms  hub          ARP! to <this PC's adapter>
+          -0.749 ms  hub          ARP? to <all>
+           0.000 ms  program out  Ready
+           0.068 ms  adapter      ARP? to <all>
+           0.124 ms  adapter      ARP! to <this PC's adapter>
+           0.251 ms  hub          Ready to <the hypervisor's card>
+           0.604 ms  adapter      Ready to <the hypervisor's card>
+           0.680 ms  table        Reachable <the hypervisor's card>
+           1.251 ms  hub          Order to <the hypervisor's card>
+           1.859 ms  program out  Order
+           1.891 ms  adapter      Order to <the hypervisor's card>
+           3.251 ms  hub          Answer to <this PC's adapter>
+           4.033 ms  adapter      Answer to <this PC's adapter>
+           6.644 ms  program in   Answer
+START 05-two-2: shape=4 (the hub: 4), 2 Key, Windows' entry before: Unreachable <the hypervisor's card>, the card: <the hypervisor's card>
+    lost: Ready 1, last seen: program (ARP: the answer came 0.1 ms behind the question, the next packet came 1.9 ms behind this one)
+       -4930.514 ms  table        Unreachable <the hypervisor's card>
+         -15.925 ms  hub          Key to <this PC's adapter>
+         -15.677 ms  adapter      Key to <this PC's adapter>
+          -2.218 ms  program in   Key
+           0.000 ms  program out  Ready
+           0.050 ms  adapter      ARP? to <all>
+           0.075 ms  hub          ARP! to <this PC's adapter>
+           0.075 ms  hub          ARP? to <all>
+           0.102 ms  adapter      ARP! to <this PC's adapter>
+           1.950 ms  program out  Order
+           3.746 ms  table        Incomplete <the hypervisor's card>
+          11.075 ms  hub          Order to <the hypervisor's card>
+          11.767 ms  adapter      Order to <the hypervisor's card>
+          14.344 ms  table        Reachable <the hypervisor's card>
+         252.076 ms  hub          Order to <the hypervisor's card>
+         252.421 ms  program out  Order
+         252.458 ms  adapter      Order to <the hypervisor's card>
+         504.075 ms  hub          Order to <the hypervisor's card>
+         504.481 ms  program out  Order
+         504.515 ms  adapter      Order to <the hypervisor's card>
+         755.076 ms  hub          Order to <the hypervisor's card>
+         755.322 ms  program out  Order
+         755.366 ms  adapter      Order to <the hypervisor's card>
+         984.076 ms  hub          Key to <this PC's adapter>
+         984.345 ms  adapter      Key to <this PC's adapter>
+         990.076 ms  hub          Ready to <the hypervisor's card>
+         990.136 ms  program in   Key
+         990.243 ms  program out  Ready
+         990.266 ms  adapter      Ready to <the hypervisor's card>
+         993.076 ms  hub          Log to <this PC's adapter>
+         993.076 ms  hub          Log to <this PC's adapter>
+         993.076 ms  hub          Log to <this PC's adapter>
+         993.715 ms  adapter      Log to <this PC's adapter>
+         993.740 ms  adapter      Log to <this PC's adapter>
+         993.750 ms  adapter      Log to <this PC's adapter>
+         994.076 ms  hub          Log to <this PC's adapter>
+         994.697 ms  adapter      Log to <this PC's adapter>
+         996.076 ms  hub          Log to <this PC's adapter>
+         996.472 ms  adapter      Log to <this PC's adapter>
+         996.844 ms  program in   Log
+         997.012 ms  program in   Log
+         997.050 ms  program in   Log
+         997.632 ms  program in   Log
+         997.657 ms  program in   Log
+         998.076 ms  hub          Log to <this PC's adapter>
+         998.110 ms  adapter      Log to <this PC's adapter>
+         999.725 ms  program in   Log
+        1000.076 ms  hub          Log to <this PC's adapter>
+        1000.385 ms  adapter      Log to <this PC's adapter>
+        1002.076 ms  hub          Log to <this PC's adapter>
+        1002.105 ms  adapter      Log to <this PC's adapter>
+        1004.076 ms  hub          Log to <this PC's adapter>
+        1004.211 ms  adapter      Log to <this PC's adapter>
+        1004.746 ms  program in   Log
+        1004.786 ms  program in   Log
+        1007.076 ms  hub          Order to <the hypervisor's card>
+        1007.262 ms  program out  Order
+        1007.289 ms  adapter      Order to <the hypervisor's card>
+        1012.389 ms  program in   Log
+        1014.076 ms  hub          Answer to <this PC's adapter>
+        1014.095 ms  adapter      Answer to <this PC's adapter>
+        1019.360 ms  program in   Answer
+START 06-four-2: shape=4 (the hub: 4), 2 Key, Windows' entry before: Unreachable <the hypervisor's card>, the card: <the hypervisor's card>
+    lost: Ready 1, last seen: program (ARP: the answer came 0.1 ms behind the question, the next packet came 1.7 ms behind this one)
+       -5046.475 ms  table        Unreachable <the hypervisor's card>
+         -13.136 ms  hub          Key to <this PC's adapter>
+         -12.447 ms  adapter      Key to <this PC's adapter>
+          -2.610 ms  program in   Key
+          -0.136 ms  hub          ARP! to <this PC's adapter>
+          -0.136 ms  hub          ARP? to <all>
+           0.000 ms  program out  Ready
+           0.061 ms  adapter      ARP? to <all>
+           0.119 ms  adapter      ARP! to <this PC's adapter>
+           1.656 ms  program out  Order
+           1.864 ms  hub          Order to <the hypervisor's card>
+           2.466 ms  adapter      Order to <the hypervisor's card>
+           3.521 ms  table        Reachable <the hypervisor's card>
+         253.864 ms  hub          Order to <the hypervisor's card>
+         253.985 ms  program out  Order
+         254.026 ms  adapter      Order to <the hypervisor's card>
+         503.864 ms  hub          Order to <the hypervisor's card>
+         504.505 ms  program out  Order
+         504.538 ms  adapter      Order to <the hypervisor's card>
+         754.864 ms  hub          Order to <the hypervisor's card>
+         754.937 ms  program out  Order
+         754.971 ms  adapter      Order to <the hypervisor's card>
+         986.864 ms  hub          Key to <this PC's adapter>
+         987.572 ms  adapter      Key to <this PC's adapter>
+         989.864 ms  hub          Ready to <the hypervisor's card>
+         990.063 ms  program in   Key
+         990.201 ms  program out  Ready
+         990.236 ms  adapter      Ready to <the hypervisor's card>
+         992.864 ms  hub          Log to <this PC's adapter>
+         993.848 ms  adapter      Log to <this PC's adapter>
+         993.864 ms  hub          Log to <this PC's adapter>
+         993.864 ms  hub          Log to <this PC's adapter>
+         993.867 ms  adapter      Log to <this PC's adapter>
+         993.877 ms  adapter      Log to <this PC's adapter>
+         995.073 ms  program in   Log
+         995.138 ms  program in   Log
+         995.156 ms  program in   Log
+         995.864 ms  hub          Log to <this PC's adapter>
+         996.449 ms  adapter      Log to <this PC's adapter>
+         997.864 ms  hub          Log to <this PC's adapter>
+         998.081 ms  program in   Log
+         998.093 ms  adapter      Log to <this PC's adapter>
+         999.864 ms  hub          Log to <this PC's adapter>
+        1000.412 ms  adapter      Log to <this PC's adapter>
+        1000.632 ms  program in   Log
+        1000.696 ms  program in   Log
+        1001.864 ms  hub          Log to <this PC's adapter>
+        1002.305 ms  adapter      Log to <this PC's adapter>
+        1003.864 ms  hub          Log to <this PC's adapter>
+        1003.952 ms  adapter      Log to <this PC's adapter>
+        1004.864 ms  hub          Order to <the hypervisor's card>
+        1005.471 ms  program out  Order
+        1005.511 ms  adapter      Order to <the hypervisor's card>
+        1014.864 ms  hub          Answer to <this PC's adapter>
+        1015.194 ms  adapter      Answer to <this PC's adapter>
+        1017.505 ms  program in   Log
+        1017.552 ms  program in   Log
+        1017.562 ms  program in   Answer
+START 07-one-3: shape=4 (the hub: 4), 2 Key, Windows' entry before: Unreachable <the hypervisor's card>, the card: <the hypervisor's card>
+    lost: Ready 1, last seen: program (ARP: the answer came 0.0 ms behind the question, the next packet came 1.7 ms behind this one)
+       -4944.262 ms  table        Unreachable <the hypervisor's card>
+          -9.992 ms  hub          Key to <this PC's adapter>
+          -9.084 ms  adapter      Key to <this PC's adapter>
+          -2.395 ms  program in   Key
+           0.000 ms  program out  Ready
+           0.008 ms  hub          ARP! to <this PC's adapter>
+           0.008 ms  hub          ARP? to <all>
+           0.048 ms  adapter      ARP? to <all>
+           0.094 ms  adapter      ARP! to <this PC's adapter>
+           1.687 ms  program out  Order
+           1.897 ms  table        Incomplete <the hypervisor's card>
+           7.008 ms  hub          Order to <the hypervisor's card>
+           7.548 ms  adapter      Order to <the hypervisor's card>
+          13.184 ms  table        Reachable <the hypervisor's card>
+         252.008 ms  hub          Order to <the hypervisor's card>
+         252.294 ms  program out  Order
+         252.363 ms  adapter      Order to <the hypervisor's card>
+         502.008 ms  hub          Order to <the hypervisor's card>
+         502.658 ms  program out  Order
+         502.709 ms  adapter      Order to <the hypervisor's card>
+         752.008 ms  hub          Order to <the hypervisor's card>
+         752.903 ms  program out  Order
+         752.935 ms  adapter      Order to <the hypervisor's card>
+         990.008 ms  hub          Key to <this PC's adapter>
+         990.943 ms  adapter      Key to <this PC's adapter>
+         996.008 ms  hub          Ready to <the hypervisor's card>
+         996.054 ms  program in   Key
+         996.159 ms  program out  Ready
+         996.183 ms  adapter      Ready to <the hypervisor's card>
+         999.008 ms  hub          Log to <this PC's adapter>
+         999.008 ms  hub          Log to <this PC's adapter>
+         999.008 ms  hub          Log to <this PC's adapter>
+         999.757 ms  adapter      Log to <this PC's adapter>
+         999.780 ms  adapter      Log to <this PC's adapter>
+         999.790 ms  adapter      Log to <this PC's adapter>
+        1002.008 ms  hub          Log to <this PC's adapter>
+        1002.279 ms  adapter      Log to <this PC's adapter>
+        1002.850 ms  program in   Log
+        1002.924 ms  program in   Log
+        1002.944 ms  program in   Log
+        1003.008 ms  hub          Answer to <this PC's adapter>
+        1003.008 ms  hub          Order to <the hypervisor's card>
+        1003.428 ms  program out  Order
+        1003.448 ms  adapter      Order to <the hypervisor's card>
+        1003.889 ms  adapter      Answer to <this PC's adapter>
+        1005.874 ms  program in   Log
+        1005.909 ms  program in   Answer
+START 08-two-3: shape=4 (the hub: 4), 2 Key, Windows' entry before: Unreachable <the hypervisor's card>, the card: <the hypervisor's card>
+    lost: Ready 1, last seen: program (ARP: the answer came 0.0 ms behind the question, the next packet came 1.7 ms behind this one)
+       -4864.323 ms  table        Unreachable <the hypervisor's card>
+          -8.714 ms  hub          Key to <this PC's adapter>
+          -8.263 ms  adapter      Key to <this PC's adapter>
+          -2.176 ms  program in   Key
+          -0.714 ms  hub          ARP! to <this PC's adapter>
+          -0.714 ms  hub          ARP? to <all>
+           0.000 ms  program out  Ready
+           0.056 ms  adapter      ARP? to <all>
+           0.084 ms  adapter      ARP! to <this PC's adapter>
+           1.504 ms  table        Incomplete <the hypervisor's card>
+           1.713 ms  program out  Order
+           3.286 ms  hub          Order to <the hypervisor's card>
+           3.866 ms  adapter      Order to <the hypervisor's card>
+           6.927 ms  table        Reachable <the hypervisor's card>
+         252.286 ms  hub          Order to <the hypervisor's card>
+         253.083 ms  program out  Order
+         253.122 ms  adapter      Order to <the hypervisor's card>
+         504.286 ms  hub          Order to <the hypervisor's card>
+         504.406 ms  program out  Order
+         504.439 ms  adapter      Order to <the hypervisor's card>
+         755.286 ms  hub          Order to <the hypervisor's card>
+         755.836 ms  program out  Order
+         755.890 ms  adapter      Order to <the hypervisor's card>
+         991.286 ms  hub          Key to <this PC's adapter>
+         991.758 ms  adapter      Key to <this PC's adapter>
+         995.286 ms  hub          Ready to <the hypervisor's card>
+         996.089 ms  program in   Key
+         996.195 ms  program out  Ready
+         996.216 ms  adapter      Ready to <the hypervisor's card>
+         999.286 ms  hub          Log to <this PC's adapter>
+         999.286 ms  hub          Log to <this PC's adapter>
+         999.286 ms  hub          Log to <this PC's adapter>
+         999.790 ms  adapter      Log to <this PC's adapter>
+         999.904 ms  adapter      Log to <this PC's adapter>
+         999.916 ms  adapter      Log to <this PC's adapter>
+        1000.286 ms  hub          Log to <this PC's adapter>
+        1000.818 ms  adapter      Log to <this PC's adapter>
+        1001.124 ms  program in   Log
+        1001.216 ms  program in   Log
+        1001.239 ms  program in   Log
+        1001.762 ms  program in   Log
+        1002.286 ms  hub          Log to <this PC's adapter>
+        1002.761 ms  adapter      Log to <this PC's adapter>
+        1004.140 ms  program in   Log
+        1004.286 ms  hub          Log to <this PC's adapter>
+        1004.369 ms  adapter      Log to <this PC's adapter>
+        1005.286 ms  hub          Order to <the hypervisor's card>
+        1006.191 ms  program out  Order
+        1006.209 ms  adapter      Order to <the hypervisor's card>
+        1006.286 ms  hub          Answer to <this PC's adapter>
+        1006.611 ms  adapter      Answer to <this PC's adapter>
+        1010.551 ms  program in   Log
+        1010.586 ms  program in   Answer
+START 09-four-3: shape=0 (the hub: 0), 1 Key, Windows' entry before: Unreachable <the hypervisor's card>, the card: <the hypervisor's card>
+    lost: nothing
+       -5871.574 ms  table        Unreachable <the hypervisor's card>
+          -5.994 ms  hub          Key to <this PC's adapter>
+          -5.606 ms  adapter      Key to <this PC's adapter>
+          -2.357 ms  program in   Key
+           0.000 ms  program out  Ready
+           0.006 ms  hub          ARP! to <this PC's adapter>
+           0.006 ms  hub          ARP? to <all>
+           0.006 ms  hub          Ready to <the hypervisor's card>
+           0.058 ms  adapter      ARP? to <all>
+           0.100 ms  adapter      ARP! to <this PC's adapter>
+           0.681 ms  adapter      Ready to <the hypervisor's card>
+           1.006 ms  hub          Order to <the hypervisor's card>
+           1.693 ms  program out  Order
+           1.721 ms  adapter      Order to <the hypervisor's card>
+           2.355 ms  table        Reachable <the hypervisor's card>
+           4.006 ms  hub          Answer to <this PC's adapter>
+           4.681 ms  adapter      Answer to <this PC's adapter>
+           6.734 ms  program in   Answer
+START 10-one-4: shape=4 (the hub: 4), 2 Key, Windows' entry before: Unreachable <the hypervisor's card>, the card: <the hypervisor's card>
+    lost: Ready 1, last seen: program (ARP: the answer came 0.0 ms behind the question, the next packet came 1.7 ms behind this one)
+       -4936.204 ms  table        Unreachable <the hypervisor's card>
+          -6.127 ms  hub          Key to <this PC's adapter>
+          -5.156 ms  adapter      Key to <this PC's adapter>
+          -1.896 ms  program in   Key
+          -0.127 ms  hub          ARP! to <this PC's adapter>
+          -0.127 ms  hub          ARP? to <all>
+           0.000 ms  program out  Ready
+           0.044 ms  adapter      ARP? to <all>
+           0.070 ms  adapter      ARP! to <this PC's adapter>
+           1.598 ms  table        Incomplete <the hypervisor's card>
+           1.693 ms  program out  Order
+           6.873 ms  hub          Order to <the hypervisor's card>
+           7.409 ms  adapter      Order to <the hypervisor's card>
+          12.079 ms  table        Reachable <the hypervisor's card>
+         252.873 ms  hub          Order to <the hypervisor's card>
+         253.643 ms  program out  Order
+         253.679 ms  adapter      Order to <the hypervisor's card>
+         504.873 ms  hub          Order to <the hypervisor's card>
+         505.037 ms  program out  Order
+         505.072 ms  adapter      Order to <the hypervisor's card>
+         754.873 ms  hub          Order to <the hypervisor's card>
+         755.612 ms  program out  Order
+         755.659 ms  adapter      Order to <the hypervisor's card>
+         994.873 ms  hub          Key to <this PC's adapter>
+         994.902 ms  adapter      Key to <this PC's adapter>
+         995.873 ms  hub          Ready to <the hypervisor's card>
+         996.472 ms  program in   Key
+         996.581 ms  program out  Ready
+         996.605 ms  adapter      Ready to <the hypervisor's card>
+         999.873 ms  hub          Log to <this PC's adapter>
+         999.873 ms  hub          Log to <this PC's adapter>
+         999.873 ms  hub          Log to <this PC's adapter>
+        1000.149 ms  adapter      Log to <this PC's adapter>
+        1000.172 ms  adapter      Log to <this PC's adapter>
+        1000.182 ms  adapter      Log to <this PC's adapter>
+        1001.873 ms  hub          Log to <this PC's adapter>
+        1002.661 ms  adapter      Log to <this PC's adapter>
+        1003.534 ms  program in   Log
+        1003.616 ms  program in   Log
+        1003.635 ms  program in   Log
+        1003.873 ms  hub          Log to <this PC's adapter>
+        1003.908 ms  program in   Log
+        1004.265 ms  adapter      Log to <this PC's adapter>
+        1005.873 ms  hub          Answer to <this PC's adapter>
+        1005.873 ms  hub          Order to <the hypervisor's card>
+        1006.047 ms  program out  Order
+        1006.069 ms  adapter      Order to <the hypervisor's card>
+        1006.088 ms  program in   Log
+        1006.539 ms  adapter      Answer to <this PC's adapter>
+        1008.577 ms  program in   Answer
+START 11-two-4: shape=0 (the hub: 0), 1 Key, Windows' entry before: Unreachable <the hypervisor's card>, the card: <the hypervisor's card>
+    lost: nothing
+       -4788.272 ms  table        Unreachable <the hypervisor's card>
+          -4.456 ms  hub          Key to <this PC's adapter>
+          -3.868 ms  adapter      Key to <this PC's adapter>
+          -2.405 ms  program in   Key
+          -0.456 ms  hub          ARP! to <this PC's adapter>
+          -0.456 ms  hub          ARP? to <all>
+           0.000 ms  program out  Ready
+           0.043 ms  adapter      ARP? to <all>
+           0.082 ms  adapter      ARP! to <this PC's adapter>
+           0.544 ms  hub          Ready to <the hypervisor's card>
+           0.586 ms  adapter      Ready to <the hypervisor's card>
+           1.544 ms  hub          Order to <the hypervisor's card>
+           1.672 ms  table        Reachable <the hypervisor's card>
+           1.680 ms  program out  Order
+           1.707 ms  adapter      Order to <the hypervisor's card>
+           3.544 ms  hub          Answer to <this PC's adapter>
+           4.026 ms  adapter      Answer to <this PC's adapter>
+           6.645 ms  program in   Answer
+START 12-four-4: shape=0 (the hub: 0), 1 Key, Windows' entry before: Unreachable <the hypervisor's card>, the card: <the hypervisor's card>
+    lost: nothing
+       -4917.535 ms  table        Unreachable <the hypervisor's card>
+          -4.005 ms  hub          Key to <this PC's adapter>
+          -3.435 ms  adapter      Key to <this PC's adapter>
+          -2.323 ms  program in   Key
+          -0.005 ms  hub          ARP! to <this PC's adapter>
+          -0.005 ms  hub          ARP? to <all>
+          -0.005 ms  hub          Ready to <the hypervisor's card>
+           0.000 ms  program out  Ready
+           0.049 ms  adapter      ARP? to <all>
+           0.080 ms  adapter      ARP! to <this PC's adapter>
+           0.239 ms  adapter      Ready to <the hypervisor's card>
+           0.995 ms  hub          Order to <the hypervisor's card>
+           1.811 ms  program out  Order
+           1.842 ms  adapter      Order to <the hypervisor's card>
+           2.995 ms  hub          Answer to <this PC's adapter>
+           3.745 ms  table        Reachable <the hypervisor's card>
+           3.957 ms  adapter      Answer to <this PC's adapter>
+           6.730 ms  program in   Answer
+START 13-one-5: shape=0 (the hub: 0), 1 Key, Windows' entry before: Unreachable <the hypervisor's card>, the card: <the hypervisor's card>
+    lost: nothing
+       -5183.473 ms  table        Unreachable <the hypervisor's card>
+          -9.138 ms  hub          Key to <this PC's adapter>
+          -8.988 ms  adapter      Key to <this PC's adapter>
+          -2.524 ms  program in   Key
+          -0.138 ms  hub          ARP! to <this PC's adapter>
+          -0.138 ms  hub          ARP? to <all>
+          -0.138 ms  hub          Ready to <the hypervisor's card>
+           0.000 ms  program out  Ready
+           0.058 ms  adapter      ARP? to <all>
+           0.109 ms  adapter      ARP! to <this PC's adapter>
+           0.599 ms  adapter      Ready to <the hypervisor's card>
+           0.862 ms  hub          Order to <the hypervisor's card>
+           1.752 ms  program out  Order
+           1.783 ms  adapter      Order to <the hypervisor's card>
+           2.640 ms  table        Reachable <the hypervisor's card>
+           3.862 ms  hub          Answer to <this PC's adapter>
+           4.123 ms  adapter      Answer to <this PC's adapter>
+          13.709 ms  program in   Answer
+START 14-two-5: shape=0 (the hub: 0), 1 Key, Windows' entry before: Unreachable <the hypervisor's card>, the card: <the hypervisor's card>
+    lost: nothing
+       -4776.799 ms  table        Unreachable <the hypervisor's card>
+         -11.597 ms  adapter      Key to <this PC's adapter>
+         -11.423 ms  hub          Key to <this PC's adapter>
+          -2.442 ms  program in   Key
+          -0.423 ms  hub          ARP! to <this PC's adapter>
+          -0.423 ms  hub          ARP? to <all>
+           0.000 ms  program out  Ready
+           0.055 ms  adapter      ARP? to <all>
+           0.085 ms  adapter      ARP! to <this PC's adapter>
+           0.577 ms  hub          Ready to <the hypervisor's card>
+           0.916 ms  adapter      Ready to <the hypervisor's card>
+           1.157 ms  table        Reachable <the hypervisor's card>
+           1.577 ms  hub          Order to <the hypervisor's card>
+           1.893 ms  program out  Order
+           1.926 ms  adapter      Order to <the hypervisor's card>
+           3.577 ms  hub          Answer to <this PC's adapter>
+           4.462 ms  adapter      Answer to <this PC's adapter>
+           6.936 ms  program in   Answer
+START 15-four-5: shape=0 (the hub: 0), 1 Key, Windows' entry before: Unreachable <the hypervisor's card>, the card: <the hypervisor's card>
+    lost: nothing
+       -5298.886 ms  table        Unreachable <the hypervisor's card>
+          -5.653 ms  hub          Key to <this PC's adapter>
+          -4.991 ms  adapter      Key to <this PC's adapter>
+          -2.291 ms  program in   Key
+          -0.653 ms  hub          ARP! to <this PC's adapter>
+          -0.653 ms  hub          ARP? to <all>
+           0.000 ms  program out  Ready
+           0.063 ms  adapter      ARP? to <all>
+           0.101 ms  adapter      ARP! to <this PC's adapter>
+           0.347 ms  hub          Ready to <the hypervisor's card>
+           0.894 ms  adapter      Ready to <the hypervisor's card>
+           1.347 ms  hub          Order to <the hypervisor's card>
+           1.771 ms  table        Reachable <the hypervisor's card>
+           1.829 ms  program out  Order
+           1.873 ms  adapter      Order to <the hypervisor's card>
+           4.347 ms  hub          Answer to <this PC's adapter>
+           4.819 ms  adapter      Answer to <this PC's adapter>
+          11.771 ms  program in   Answer
+SUM 5 of 15 starts with dropped packets, shape [4, 4, 4, 4, 4]; starts with a lost packet, by kind and last place: {'Ready at old card': 1, 'Order at old card': 1, 'Ready at program': 5}
+READ 0 differences
