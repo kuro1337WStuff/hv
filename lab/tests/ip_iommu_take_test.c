@@ -4,7 +4,8 @@
  * it is walked as the unit and the hypervisor would. Not shown: that ip_loader.c calls the steps in this order.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_iommu_take_test.c, run without arguments. With /DHV_INPLACE=1 and
- * /DHV_IP_IOMMU=2 or 3 the two negatives, for which the page of the hypervisor has to be open. */
+ * /DHV_IP_IOMMU=2 or 3 the two negatives, for which the page of the hypervisor has to be open. With /DHV_UNIT_PORT=1 what
+ * an image with a network port of its own has. */
 #define HV_NPT_HOST_TYPES
 #ifndef HV_IP_IOMMU
 #define HV_INPLACE 1
@@ -214,6 +215,22 @@ static void questions(void)
             NO("NOT UNCACHED");
         }
     xsdt_table[4] = 36; sums(xsdt_table, 36, 9); CHECK(!ask() && strstr(said, ":IVRS=NO ACPI TABLE\r\n")); bench(); /* it demands nothing */
+#if HV_UNIT_PORT
+    /* A line for each memory block of the table, up to a limit, and then how many there are more. */
+    CHECK(!ask() && !strstr(said, ":MEMORY:")); bench();
+    for (uint32_t n = 0; n < 10; ++n) {
+        uint8_t *b = ivrs + stock_smp_le32(ivrs + 4);
+        memset(b, 0, 32);
+        b[0] = n ? 0x22 : 0x20; b[1] = n ? 8 : 7;
+        put16(b + 2, 32); put16(b + 4, n); put16(b + 6, 0xfff);
+        put64(b + 16, 0x7f000000 + n * 0x1000); put64(b + 24, 1);
+        put16(ivrs + 4, stock_smp_le32(ivrs + 4) + 32);
+        sums(ivrs, stock_smp_le32(ivrs + 4), 9);
+    }
+    CHECK(!ask() && said_times("HV:IP:IOMMU:MEMORY:TYPE=") == 8 && strstr(said, "HV:IP:IOMMU:MEMORY:CUT=2\r\n"));
+    CHECK(strstr(said, "HV:IP:IOMMU:MEMORY:TYPE=20:PA=7F000000:BYTES=1:FLAGS=7:FIRST=0:LAST=FFFF:PORT=0\r\n"));
+    CHECK(strstr(said, "HV:IP:IOMMU:MEMORY:TYPE=22:PA=7F007000:BYTES=1:FLAGS=8:FIRST=7:LAST=FFF:PORT=0\r\n")); bench();
+#endif
     ++ivrs[60]; NO("ACPI TABLE");
     unit.control = 0x401; NO("IOMMU IS ON");
 }

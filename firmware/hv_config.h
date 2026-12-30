@@ -969,6 +969,13 @@
 #error hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1 and no other variant
 #endif
 
+/** 1 in an image that has that unit and a network port of the hypervisor's own: the port gets a map of its own then, its
+ * rings and nothing else (ip_iommu_map.h). What only such an image needs stands under this, so the images with a unit and no
+ * port, and the look program, keep their bytes. A host test may set it by itself. */
+#ifndef HV_UNIT_PORT
+#define HV_UNIT_PORT (HV_IP_IOMMU && HV_IP_LINK && HV_IP_PACKETS == 1)
+#endif
+
 /** The in-place loader that asks the processors a list of questions before the entry and as guests,
  * and compares the answers (ip_ask_cpu.h); for the VM only:
  *   1  ask-cpu

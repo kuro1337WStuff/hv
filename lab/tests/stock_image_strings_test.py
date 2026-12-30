@@ -773,6 +773,9 @@ HOST_CASES = (
     ('ip_hmac', ''), ('ip_hmac', '/O1 /GS-'),  # as the firmware is built: what stays on the stack depends on it
     ('ip_fixture_delivery', ''), ('ip_fixture_delivery', '/DHV_IP_SCREEN=1'),  # INT1 is the last kind there
     ('ip_iommu_take', ''), ('ip_iommu_take', '/DHV_INPLACE=1 /DHV_IP_IOMMU=2'), ('ip_iommu_take', '/DHV_INPLACE=1 /DHV_IP_IOMMU=3'),
+    # as in an image with a unit and a network port of its own
+    ('ip_iommu_map', ''), ('ip_iommu_map', '/DHV_UNIT_PORT=1'), ('ip_iommu_start', ''), ('ip_iommu_start', '/DHV_UNIT_PORT=1'),
+    ('ip_iommu_take', '/DHV_INPLACE=1 /DHV_IP_IOMMU=6 /DHV_UNIT_PORT=1'),
     ('ip_pci_hide', ''), ('ip_pci_hide', '/DHV_INPLACE=1 /DHV_IP_IOMMU=1'),
     ('stock_clock_fault', ''),
     ('stock_hypercall', ''), ('stock_hypercall', '/DHV_STOCK_SMP=2'),

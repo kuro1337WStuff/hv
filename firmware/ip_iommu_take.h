@@ -15,6 +15,9 @@
  *   HV:IP:IOMMU:UNITS=     capability blocks on PCI; AT, BASE and what was read of the first; IVRS=, the answer about
  *                          that table
  *   HV:IP:IOMMU:TABLES=    pages of the map, its ROOT and its leaves; SHUT is the page that no device reaches
+ *   HV:IP:IOMMU:MEMORY:TYPE=  with a port: a memory block of that table, the first UnitMemory of them, and CUT= says how
+ *                          many more there are. PORT=1: it covers the port, which does not get that memory
+ *                          (ip_iommu_port_needs() in ip_iommu_ask.h). BYTES can be 1: a system may round it up (p. 309)
  *   HV:IP:IOMMU:REFUSED=   in front of a refusal of this name, with the value that it was found at
  *   HV:IP:IOMMU:HIDDEN=    the place of the unit's function, bus << 8 | device << 3 | function; PAGE, its configuration
  *                          space in memory
@@ -78,6 +81,19 @@ static const char *unit_said(IpIommuAnswer a)
     return a.why;
 }
 
+#if HV_UNIT_PORT
+enum { UnitMemory = 8 /**< lines about memory blocks */ };
+/** IpIvrsSee of unit_ask(): one line for each of them. @param ctx a count of the blocks. */
+static void unit_memory(void *ctx, const IpIvrsItem *i)
+{
+    uint32_t *blocks = ctx;
+    if (i->kind != IpIvrsMemory || ++*blocks > UnitMemory) return;
+    ip_field("HV:IP:IOMMU:MEMORY:TYPE=", i->type); ip_field(":PA=", i->base); ip_field(":BYTES=", i->bytes);
+    ip_field(":FLAGS=", i->flags); ip_field(":FIRST=", i->first); ip_field(":LAST=", i->last);
+    ip_field(":PORT=", (uint64_t)ip_iommu_covers(i, unit_found.asked.port)); ip_out("\r\n");
+}
+#endif
+
 /** May the hypervisor take the unit? All that can be asked without memory.
  * @param hwcr    of this processor; bit 20 is IoCfgGpFault, with which the ports of configuration space fault.
  * @param svm_edx CPUID Fn8000_000A_EDX; bit 7 is DecodeAssists.
@@ -109,6 +125,13 @@ static const char *unit_ask(uint64_t hwcr, uint32_t svm_edx, const StockMemoryVi
     ip_field(":BASE=", unit_found.block.base);
     ip_field(":CONTROL=", unit_found.registers.control); ip_field(":EFR=", unit_found.registers.features);
     ip_field(":MISC=", unit_found.more.misc); ip_out(":IVRS="); ip_out(q->ivrs ? q->ivrs : "OK"); ip_out("\r\n");
+#if HV_UNIT_PORT
+    if (!q->ivrs) {
+        uint32_t blocks = 0, where;
+        (void)ip_ivrs_walk(q->table, q->len, unit_memory, &blocks, &where); /* a damaged table is refused below */
+        if (blocks > UnitMemory) { ip_field("HV:IP:IOMMU:MEMORY:CUT=", blocks - UnitMemory); ip_out("\r\n"); }
+    }
+#endif
     return unit_said(ip_iommu_ask(q, &unit_found.more, d));
 }
 
