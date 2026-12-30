@@ -6,6 +6,7 @@
  *   bytes N          N times: reads its page .site in three ways and compares it with the file of this program; then changes code there
  *   breaks PHASE N   N times: runs into its own hardware breakpoints. PHASE: none, beside, same, four
  *   times ROUNDS     single executes, reads and writes, ROUNDS (1 to ROUNDS_MOST) of each kind in each of two groups
+ *   frames N         N times: stops a thread that runs `site` in a loop, and N times one in a string instruction; looks at its flags
  *   end
  *
  * Pages. hvnotice.asm makes the same code page twice, each alone in its section. In .site are the two places that an analysis traps, `site`
@@ -34,6 +35,17 @@
  * access behind the first of them where it serializes dispatch, which `lfence=1` says (p. 1548). There is a rest behind every BURST rounds. It is
  * for the hypervisor of this repository: more than IpTrackCycles writes without a quiet second open a page (ip_track.h), and traps
  * that take most of the time are paused (ip_trap.h). So this measures single accesses, and not a loop.
+ * The count can stand still while its processor does not run, behind a rest above all. So each burst begins when the count has moved, or after
+ * COUNT_MS without that, and the line `bursts` says how long it took and how far the count came in the burst: the reader leaves out the count
+ * where it stood.
+ *
+ * frames. Which flags does an interrupt push that comes at the instruction which the analysis resumes? The frame is on the stack of the kernel.
+ * SuspendThread() has a thread interrupted where it runs, and GetThreadContext() gives the flags of that frame. Without an analysis RF is 0 at
+ * `site`. A stop falls where it falls: `there` is how many were at the place.
+ * Does this way of looking show RF at all? A thread that is stopped within a long string instruction gets RF = 1, which stays until the
+ * instruction is done (24593 Rev. 3.46, physical p. 517), goes on, and is stopped again within the same one: this second stop has to show it.
+ * The manual also says there that an interrupted string instruction normally gets RF = 1 in the frame by itself. That is no use as the check:
+ * where this was tried without a hypervisor, Windows showed RF = 0 there.
  *
  * Lines: `hvnotice begin pid= base= bytes= negative=`, `place= address=`, `processors measured= other= lfence=`, `hvnotice ready`. Then for the orders
  *   bytes who= passes= differ= first= read= file=             `read` and `file`: a sum over the page, the last one that was read
@@ -43,7 +55,11 @@
  *                                                             it was: ran, site, store, load, elsewhere; pushf-ran, pushf-site; fault-ran,
  *                                                             fault-site; or `lost`, for which there was no room. `flags` without the
  *                                                             arithmetic ones. DR6 and DR7 are 0 where no breakpoint was reported
+ *   bursts n= rounds= waited= ticks= moved=                   `rounds` in a burst; then one number for each burst: TSC ticks from the end of the
+ *                                                             rest until the count moved, and of the burst; how far the count came in it
  *   time op= page= group= clock= n= values=                   every sample, in the order they were taken; `clock` is tsc or count
+ *   stopped at= stops= there= rf=                             `at`: site or string; `there`: at the place, and for `string` twice in the same
+ *                                                             instruction, which had gone on; `rf`: how many of those showed RF = 1
  *   spin=
  * and at the end of each order but `spin` `done=<order> calls= faults= results_wrong= ms=`: how often the two trapped instructions ran, and how
  * many calls returned something wrong. At the end `hvnotice-v1 result=DONE`.
@@ -58,12 +74,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { PAGE = 0x1000, FAULT_BYTES = 2, WRITTEN = 0x800, CHANGED = 0x7f0, CHANGES = 6, BURST = 3, REST_MS = 1200, PASS_MS = 15, ROUNDS_MOST = 500, KINDS = 64 };
+enum { PAGE = 0x1000, FAULT_BYTES = 2, WRITTEN = 0x800, CHANGED = 0x7f0, CHANGES = 6, BURST = 3, REST_MS = 1200, COUNT_MS = 500, PASS_MS = 15,
+       ROUNDS_MOST = 500, KINDS = 64, STOP_MS = 100, STOP_US = 1500, AGAIN_US = 300, STRING = 16 << 20 };
 enum { FLAG_RF = 0x10000 };
 
 /* hvnotice.asm */
 extern unsigned char site_begin[PAGE], ran_begin[PAGE];
-extern const unsigned char at_stored[], at_loaded[];
+extern const unsigned char at_stored[], at_loaded[], at_string[];
 ULONG64 site_site(ULONG64 x, ULONG64 *flags);
 ULONG64 ran_site(ULONG64 x, ULONG64 *flags);
 ULONG site_fault(const ULONG *at);
@@ -73,6 +90,7 @@ void site_stay(ULONG64 x, ULONG64 *flags, volatile LONG *inside);
 void site_copy(void *to, ULONG64 x, ULONG64 *flags);
 void at_store(ULONG *to, ULONG value);
 ULONG at_load(const ULONG *from);
+void string_read(const void *from, SIZE_T bytes);
 
 static unsigned char filed[PAGE];         /* .site as the file has it */
 static unsigned char *data;               /* the page that never runs */
@@ -338,12 +356,28 @@ enum { Site, Ran, Data, Pages };
 enum { Groups = 2, Each = 8 }; /* of the nine pairs of an access and a page one does not exist: `data` never runs */
 static const char *const op_name[] = {"execute", "read", "write"}, *const page_name[] = {"site", "ran", "data"};
 static ULONG64 took[Each][Groups][2][ROUNDS_MOST];
+static ULONG64 waited[ROUNDS_MOST], ticks_of[ROUNDS_MOST], moved[ROUNDS_MOST]; /* of each burst */
 
 static DWORD WINAPI count(void *unused)
 {
     (void)unused;
     while (counting) ++counter;
     return 0;
+}
+/** Wait until the count moves, for COUNT_MS at most. @return TSC ticks */
+static ULONG64 until_it_counts(void)
+{
+    const LONG64 before = counter;
+    const ULONG64 from = __rdtsc();
+    LARGE_INTEGER begun;
+    QueryPerformanceCounter(&begun);
+    while (counter == before && ms_since(begun) < COUNT_MS) _mm_pause();
+    return __rdtsc() - from;
+}
+static void print_list(const char *name, const ULONG64 *values, unsigned n)
+{
+    printf(" %s=", name);
+    for (unsigned i = 0; i < n; ++i) printf(i ? ",%llu" : "%llu", values[i]);
 }
 /** One access between two readings of both clocks. What runs or is touched here did so once just before, untimed. */
 static void sample(unsigned op, unsigned page, ULONG64 *ticks, ULONG64 *counted)
@@ -374,7 +408,8 @@ static void sample(unsigned op, unsigned page, ULONG64 *ticks, ULONG64 *counted)
 static void times(unsigned rounds)
 {
     unsigned order[Each * Groups];
-    ULONG64 random = 0x9e3779b97f4a7c15;
+    ULONG64 random = 0x9e3779b97f4a7c15, from = 0;
+    LONG64 first = 0;
     const HANDLE me = GetCurrentThread();
     const int before = GetThreadPriority(me);
     counting = 1;
@@ -387,7 +422,13 @@ static void times(unsigned rounds)
     site_begin[WRITTEN] = ran_begin[WRITTEN] = data[WRITTEN] = 0xcc; /* the first write behind protect() is a page fault of Windows */
     for (unsigned i = 0; i < Each * Groups; ++i) order[i] = i;
     for (unsigned round = 0; round < rounds; ++round) {
-        if (round % BURST == 0) Sleep(REST_MS);
+        const unsigned burst = round / BURST;
+        if (round % BURST == 0) {
+            Sleep(REST_MS);
+            waited[burst] = until_it_counts();
+            first = counter;
+            from = __rdtsc();
+        }
         for (unsigned i = Each * Groups - 1; i; --i) {
             random ^= random << 13; random ^= random >> 7; random ^= random << 17;
             const unsigned j = (unsigned)(random % (i + 1)), kept = order[i];
@@ -399,6 +440,8 @@ static void times(unsigned rounds)
             const unsigned op = which < 2 ? Execute : which < 5 ? Read : Write;
             sample(op, op == Execute ? which : (which - 2) % Pages, &took[which][group][0][round], &took[which][group][1][round]);
         }
+        ticks_of[burst] = __rdtsc() - from; /* the last round of the burst has the last word */
+        moved[burst] = (ULONG64)(counter - first);
     }
     protect(site_begin, PAGE_EXECUTE_READ);
     protect(ran_begin, PAGE_EXECUTE_READ);
@@ -406,15 +449,95 @@ static void times(unsigned rounds)
     InterlockedExchange(&counting, 0);
     WaitForSingleObject(thread, INFINITE);
     CloseHandle(thread);
+    const unsigned bursts = (rounds + BURST - 1) / BURST;
+    printf("bursts n=%u rounds=%d", bursts, BURST);
+    print_list("waited", waited, bursts);
+    print_list("ticks", ticks_of, bursts);
+    print_list("moved", moved, bursts);
+    printf("\n");
     for (unsigned which = 0; which < Each; ++which)
         for (unsigned group = 0; group < Groups; ++group)
             for (unsigned clock = 0; clock < 2; ++clock) {
                 const unsigned op = which < 2 ? Execute : which < 5 ? Read : Write;
-                printf("time op=%s page=%s group=%u clock=%s n=%u values=", op_name[op], page_name[op == Execute ? which : (which - 2) % Pages], group,
+                printf("time op=%s page=%s group=%u clock=%s n=%u", op_name[op], page_name[op == Execute ? which : (which - 2) % Pages], group,
                        clock ? "count" : "tsc", rounds);
-                for (unsigned i = 0; i < rounds; ++i) printf(i ? ",%llu" : "%llu", took[which][group][clock][i]);
+                print_list("values", took[which][group][clock], rounds);
                 printf("\n");
             }
+}
+
+/* ---- frames ---- */
+enum { Rest, InSite, InString, Leave };
+static volatile LONG wanted_there, is_there;
+static unsigned char *string;
+
+static DWORD WINAPI be_stopped(void *unused)
+{
+    LONG what;
+    (void)unused;
+    while ((what = wanted_there) != Leave) {
+        is_there = what;
+        if (what == InSite) call_site(0);
+        else if (what == InString) string_read(string, STRING);
+        else Sleep(1);
+    }
+    return 0;
+}
+static void stop_it(HANDLE thread, CONTEXT *c)
+{
+    c->ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    if (SuspendThread(thread) == (DWORD)-1 || !GetThreadContext(thread, c)) missing("context");
+}
+static void go_on(HANDLE thread)
+{
+    if (ResumeThread(thread) == (DWORD)-1) missing("context");
+}
+static void busy(double ms)
+{
+    LARGE_INTEGER begun;
+    QueryPerformanceCounter(&begun);
+    while (ms_since(begun) < ms) _mm_pause();
+}
+/** Stop the thread of be_stopped() `stops` times at each of the two places, and look at the flags where it was. It rests between two stops, as
+ * the bursts of times() do. */
+static void frames(unsigned stops)
+{
+    ULONG64 random = 0x9e3779b97f4a7c15;
+    wanted_there = is_there = Rest;
+    const HANDLE thread = CreateThread(0, 0, be_stopped, 0, CREATE_SUSPENDED, 0);
+    if (!thread || !SetThreadAffinityMask(thread, other) || ResumeThread(thread) == (DWORD)-1) missing("thread");
+    for (LONG what = InSite; what <= InString; ++what) {
+        const ULONG_PTR at = what == InSite ? (ULONG_PTR)site_site : (ULONG_PTR)at_string;
+        unsigned there = 0, rf = 0;
+        for (unsigned i = 0; i < stops; ++i) {
+            CONTEXT c = {0};
+            Sleep(STOP_MS);
+            random ^= random << 13; random ^= random >> 7; random ^= random << 17;
+            InterlockedExchange(&wanted_there, what);
+            while (is_there != what) _mm_pause();
+            busy((double)(random % STOP_US) / 1000.0);
+            stop_it(thread, &c);
+            int in = c.Rip == at;
+            if (in && what == InString) {
+                const ULONG64 left = c.Rcx;
+                c.EFlags |= FLAG_RF;
+                if (!SetThreadContext(thread, &c)) missing("context");
+                go_on(thread);
+                busy(AGAIN_US / 1000.0);
+                stop_it(thread, &c);
+                in = c.Rip == at && c.Rcx < left;
+            }
+            InterlockedExchange(&wanted_there, Rest);
+            go_on(thread);
+            while (is_there != Rest) _mm_pause();
+            there += in;
+            rf += in && (c.EFlags & FLAG_RF);
+        }
+        printf("stopped at=%s stops=%u there=%u rf=%u\n", what == InSite ? "site" : "string", stops, there, rf);
+    }
+    InterlockedExchange(&wanted_there, Leave);
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
 }
 
 /* ---- the program ---- */
@@ -464,11 +587,12 @@ int main(void)
     own_pages();
     data = VirtualAlloc(0, PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
     nobody = VirtualAlloc(0, PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS);
+    string = VirtualAlloc(0, STRING, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     b.ready = CreateEventW(0, FALSE, FALSE, 0);
     b.go = CreateEventW(0, FALSE, FALSE, 0);
     b.done = CreateEventW(0, FALSE, FALSE, 0);
     b.leave = CreateEventW(0, FALSE, FALSE, 0);
-    if (!data || !nobody || !b.ready || !b.go || !b.done || !b.leave || !AddVectoredExceptionHandler(1, on_exception)) missing("memory");
+    if (!data || !nobody || !string || !b.ready || !b.go || !b.done || !b.leave || !AddVectoredExceptionHandler(1, on_exception)) missing("memory");
     memcpy(data, site_begin, PAGE);
     printf("place=site address=%llx\nplace=fault address=%llx\nplace=ran address=%llx\nplace=data address=%llx\n", (ULONG64)(ULONG_PTR)site_site,
            (ULONG64)(ULONG_PTR)site_fault, (ULONG64)(ULONG_PTR)ran_site, (ULONG64)(ULONG_PTR)data);
@@ -489,6 +613,9 @@ int main(void)
         } else if (sscanf(line, "times %u", &n) == 1 && n && n <= ROUNDS_MOST) {
             times(n);
             done = "times";
+        } else if (sscanf(line, "frames %u", &n) == 1 && n) {
+            frames(n);
+            done = "frames";
         } else if (!strncmp(line, "spin ", 5)) {
             InterlockedExchange(&spinning, line[5] == '1');
             if (spinning && !spinner) spinner = CreateThread(0, 0, spin, 0, 0, 0);

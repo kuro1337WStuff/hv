@@ -102,8 +102,20 @@ at_loaded::
         ret
 at_load endp
 
+; void string_read(const void *from, UINT64 bytes);     an interrupt within the string has RIP at at_string
+string_read proc
+        push    rsi
+        mov     rsi, rcx
+        mov     rcx, rdx
+at_string::
+        rep lodsb
+        pop     rsi
+        ret
+string_read endp
+
 public at_stored
 public at_loaded
+public at_string
 
 _TEXT ends
 end
