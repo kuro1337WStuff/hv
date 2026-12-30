@@ -74,8 +74,9 @@ static void made_write(uint32_t msr, uint64_t value) { if (msr == 0xc0010117u) s
 #define __readcr0() UINT64_C(0x80010011)
 #define __readcr3() UINT64_C(0)
 #define __readcr4() UINT64_C(0x660)
-static uint64_t dropped; /* the last page whose translation INVLPG has dropped */
-#define __invlpg(at) ((void)(dropped = (uint64_t)(at)))
+static uint64_t dropped[4]; /* the last pages whose translation INVLPG has dropped */
+static unsigned drops;
+#define __invlpg(at) ((void)(dropped[drops++ % 4] = (uint64_t)(at)))
 #define __wbinvd() ((void)(made_clock += Work))
 #define __halt() longjmp(stopped, 1)
 #define __ud2() longjmp(stopped, 1)
@@ -375,15 +376,15 @@ static int writes_msr(IpCpu *c, uint32_t msr, uint64_t value)
 static unsigned leaf_at(uint64_t root, uint64_t at) { return stock_npt_lookup(&ip_hv->map.pool, root, at, 52).shift; }
 
 /** The guest moves TSeg, which has a memory type of its own, while a process is watched. Its smallest size is 128 KiB
- * (p. 797), so there no page of 2 MiB is left, in neither root. */
-static int check_types(void)
+ * (p. 797), so there no page of 2 MiB is left, in neither root. With a second processor, that one has to flush too. */
+static int check_types(uint32_t cpus)
 {
     enum { Block = 0x40000000, BlockBytes = 0x200000, Top = 0x12345000, First = 0x16000000, Next = 0x18000000, Dropped = 0x400000 };
     const uint64_t top[2] = {Top, 0}, mask = UINT64_C(0xfffffe0000); /* 128 KiB, p. 796 */
     const IpMapHidden hidden = {Block, BlockBytes, Block + BlockBytes};
     BOOLEAN flush = FALSE;
     IpMapCpu types;
-    machine(1);
+    machine(cpus);
     IpHv *hv = ip_hv;
     IpCpu *c = ip_cpu_at(hv, this_cpu = 0);
     typed = 1;
@@ -403,6 +404,14 @@ static int check_types(void)
     CHECK(!writes_msr(c, 0xc0010113u, 0));
     CHECK(!writes_msr(c, 0xc0010113u, 0) && !c->vmcb[0x05c]);
     CHECK(leaf_at(o, First) == 21 && leaf_at(w, First) == 21);
+    /* The other processor has no reason to flush yet. Then it is in its exit code, so nobody has to wait for it. */
+    IpCpu *other = cpus > 1 ? ip_cpu_at(hv, 1) : 0;
+    if (other) {
+        ip_vmcb_put64(other->vmcb, 0x0b0, o);
+        CHECK(!leaves(1, 0x76));
+        CHECK(!leaves(1, 0x76) && !other->vmcb[0x05c]);
+        ip_smp_left(&hv->smp[1]);
+    }
 
     /* TE, bit 1, turns TSeg on (p. 797). The pages are others now under the same ASID: TLB_CONTROL is 1 or 3 (pp. 1014,
      * 1244). A table that a trap has made from the old ones is old. */
@@ -412,6 +421,10 @@ static int check_types(void)
     CHECK(!writes_msr(c, 0xc0010113u, mask | 2) && smm[1] == (mask | 2));
     CHECK(leaf_at(o, First) == 12 && leaf_at(w, First) == 12);
     CHECK(c->vmcb[0x05c] == 1 || c->vmcb[0x05c] == 3);
+    if (other) {
+        CHECK(!leaves(1, 0x76) && (other->vmcb[0x05c] == 1 || other->vmcb[0x05c] == 3));
+        ip_smp_left(&hv->smp[1]);
+    }
 #if HV_TRAPS
     CHECK(hv->track->traps.epoch != epoch);
 #endif
@@ -428,22 +441,28 @@ static int check_types(void)
 }
 #endif
 
-/** The first processor starts. The page with the loader's code, which the operating system will own, is in the
- * hypervisor's tables no more, nor in the TLB: a change of a table alone does not say which entry is used (p. 624). */
+/** The first processor starts. The pages with the loader's code, which the operating system will own, are in the
+ * hypervisor's tables no more, nor in the TLB: a change of a table alone does not say which entry is used (p. 624).
+ * VMRUN saves the host's state in this processor's own page (p. 1072). */
 static int check_bridge(void)
 {
-    enum { Bridge = 0x7654000, Tables = 8 };
+    enum { Bridge = 0x7654000, Pages = 2, Tables = 8 };
     machine(1);
     IpCpu *c = ip_cpu_at(ip_hv, this_cpu = 0);
     uint64_t *table = pages(Tables * 0x1000);
     ip_hv->pool = (StockNptPool){.virt = (UINT64 *)table, .phys = (uint64_t)table, .pages = Tables};
     CHECK(stock_npt_pool_take(&ip_hv->pool, &c->start.cr3));
-    CHECK(!ip_host_map(&ip_hv->pool, c->start.cr3, Bridge, 0x1000, IpMapExec));
+    CHECK(!ip_host_map(&ip_hv->pool, c->start.cr3, Bridge, Pages * 0x1000, IpMapExec));
     ip_hv->bridge = Bridge;
-    ip_hv->bridge_bytes = 0x1000;
-    dropped = 0;
-    CHECK(*ip_host_leaf(&ip_hv->pool, c->start.cr3, Bridge) & 1);
-    CHECK(!IpHostStart(&c->start) && !*ip_host_leaf(&ip_hv->pool, c->start.cr3, Bridge) && dropped == Bridge);
+    ip_hv->bridge_bytes = Pages * 0x1000;
+    for (uint64_t at = Bridge; at < Bridge + Pages * 0x1000; at += 0x1000)
+        CHECK(*ip_host_leaf(&ip_hv->pool, c->start.cr3, at) & 1);
+    drops = 0;
+    save_area = 0;
+    CHECK(!IpHostStart(&c->start) && drops == Pages);
+    for (unsigned i = 0; i < Pages; ++i)
+        CHECK(!*ip_host_leaf(&ip_hv->pool, c->start.cr3, Bridge + i * 0x1000) && dropped[i] == Bridge + i * 0x1000);
+    CHECK(save_area == (uint64_t)c->save);
     return 0;
 }
 
@@ -458,7 +477,7 @@ int main(void)
 #endif
     if (check_exits() || check_bridge()) return 1;
 #if HV_VIEWS
-    if (check_views() || check_types()) return 1;
+    if (check_views() || check_types(1) || check_types(2)) return 1;
 #endif
 #if HV_CALLS
     if (check_roots() || check_known() || check_stores()) return 1;

@@ -264,7 +264,8 @@ static void chip_write(uint32_t at, uint32_t value)
             RULE(!rings.in[i].rest, "a place given back without a cleared status");
             RULE(rings.in[i].at == (uint64_t)(uintptr_t)rings.get[i], "a place given back without its address");
         }
-        /* p. 147: the chip owns [head ... tail], so the place at the tail has to be ready too. */
+        /* p. 147 can be read in two ways: the chip owns [head ... tail], and the tail is beyond the last descriptor that
+         * it can process, as on p. 146. This is the careful reading: the place at the tail has to be ready too. */
         RULE(!rings.in[value % IpNetPlaces].rest &&
              rings.in[value % IpNetPlaces].at == (uint64_t)(uintptr_t)rings.get[value % IpNetPlaces],
              "the tail is written before the descriptor at it");

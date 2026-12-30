@@ -542,6 +542,8 @@ static const struct { const char *code, *what; } stays[] = {
      "no configuration space is read by memory that the firmware has not mapped"},
     {"    const int file = why || ip_shut_names_file(&o);\n    options[kind].files += (uint32_t)file;\n",
      "FILES counts the options that name a file"},
+    {"text(ip_boot_kind[k]); small(\"=\", options[k].files); small(\"/\", options[k].seen);\n",
+     "FILES prints how many options name a file, and of how many"},
     {"    place[places++] = p->f->at;\n    for (uint32_t i = 0; i < p->bridges; ++i) place[places++] = functions.f[p->way[i]].at;\n",
      "HEST is asked about the port and about each bridge above it"},
     {"        if (entry) bs->FreePool(entry);\n", "the list of those who have the port open is given back"},
