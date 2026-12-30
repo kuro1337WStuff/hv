@@ -4,6 +4,7 @@
  * behind access n, for every n, or each byte behind its first, second or third read. Then the same the other way round.
  * What comes out has to be what a frame that stands still gives, with the bytes that were read first, and each byte has
  * to be read once. An order that is carried out has to be one that the PC has signed, and its repeat has to be known as one.
+ * And the other frame has to stand in the ring when the device should have put it there: without that a run shows nothing.
  *
  * From the repository root: cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_link_in_test.c && ip_link_in_test.exe */
 #include <stdio.h>
@@ -101,15 +102,17 @@ static uint8_t good[Bytes], less[Bytes]; /* both are order 3, with three words a
 
 /* ---- the device ---- */
 static const uint8_t *later;
-static uint32_t turn;
-static void swaps(void) { if (watch.accesses == turn) memcpy(ring_, later, Bytes); }
-static void follows(void) { if (watch.at < Bytes && watch.read[watch.at] == turn) ring_[watch.at] = later[watch.at]; }
+static uint32_t turn, since; /* `since`: the first access behind which all of `later` stood in the ring, 0: none */
+static void looks(void) { if (!since && !memcmp(ring_, later, Bytes)) since = watch.accesses; }
+static void swaps(void) { if (watch.accesses == turn) memcpy(ring_, later, Bytes); looks(); }
+static void follows(void) { if (watch.at < Bytes && watch.read[watch.at] == turn) ring_[watch.at] = later[watch.at]; looks(); }
 
 static uint32_t accesses, carried;
 /** One run. @return what is wrong, NULL: nothing. */
 static const char *run(const uint8_t *here, void (*device)(void))
 {
     uint8_t seen[Bytes];
+    since = 0;
     const Outcome o = judge(&ready.link, here, Bytes, device);
     accesses = watch.accesses;
     for (uint32_t i = 0; i < Bytes; ++i) if (watch.read[i] != 1) return "a byte of the frame was not read exactly once";
@@ -131,10 +134,16 @@ static void pair(const char *name, const uint8_t *here, const uint8_t *then)
     const char *wrong = 0;
     later = then;
     accesses = 1;
-    for (turn = 1; turn <= accesses && !wrong; ++turn) wrong = run(here, swaps);
+    for (turn = 1; turn <= accesses && !wrong; ++turn)
+        if ((wrong = run(here, swaps)) == 0 && since != turn) wrong = "the device did not change the frame there";
+    if (!wrong && turn <= watch.accesses) wrong = "the device did not have its turn behind each access";
     if (wrong) printf("%s, all of it changed behind access %u: %s\n", name, turn - 1, wrong);
-    for (turn = 1; turn <= 3 && !wrong; ++turn)
-        if ((wrong = run(here, follows)) != 0) printf("%s, each byte changed behind read %u: %s\n", name, turn, wrong);
+    for (turn = 1; turn <= 3 && !wrong; ++turn) {
+        wrong = run(here, follows);
+        /* Never all of them behind the first read: no two frames here differ only in the byte that is read first. */
+        if (!wrong && (turn > 1 ? since > 0 : since < 2)) wrong = "the device did not change each byte behind its only read";
+        if (wrong) printf("%s, each byte changed behind read %u: %s\n", name, turn, wrong);
+    }
     CHECK(!wrong);
 }
 

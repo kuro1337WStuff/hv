@@ -1,0 +1,5 @@
+# A capture is stored as it was received.
+*-serial.txt -text
+calls-orders.txt -text
+calls-program.txt -text
+judged.txt -text

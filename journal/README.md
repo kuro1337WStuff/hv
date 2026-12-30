@@ -8,6 +8,30 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[647 · Windows with orders over the serial line that is read less often: no byte lost](trials/647.md) — `perf/listen-fewer-looks` at `2630b86c`.** Nothing declared, and `good=True` by its runner. One course on four processors with the tracking, the call view and the page traps. The PC sent 11601 bytes and the hypervisor read 11601; no order was sent again. The serial port of this VM may hide a loss that a real port would have.
+
+**[646 · The declared series of the port for orders that is read less often: as declared](trials/646.md) — `perf/listen-fewer-looks` at `2c783f48`.** Declared, and as declared. Twenty boots without an operating system, eleven of them negatives with their own stops. In a session without orders 28 or 29 of 100 exits looked at the port where the timer was not slow. One boot had a slow timer, as in 642 and 645, and why is not known.
+
+**[645 · The first boots of the order fixtures behind the review: all as expected, and one timer that changed its rate](trials/645.md) — `perf/listen-fewer-looks` at `2630b86c`.** Nothing declared. Seventeen boots without an operating system, all as the posted text had expected, and each negative with its own stop. In one boot the fixture's timer was slow for a part of the time, and why is not known.
+
+**[644 · Windows with orders above the image that reads its port less often: one count not as expected, and an order takes 13 ms](trials/644.md) — `perf/listen-fewer-looks` at `8ccfef43`.** Nothing declared, and `good=False` by its runner. One session on four processors. The hypervisor had dropped three packets early in the first session; 11 of 29 older starts without this change had such drops too. All orders were answered. Above an idle Windows one took about 13 ms, the time to the next interrupt of processor 0.
+
+**[643 · The image for analysts that reads its port less often: about half of what it adds to one row is gone](trials/643.md) — `perf/listen-fewer-looks` at `8ccfef43`.** Nothing declared. Sixteen boots, fifteen that count, five for each of three arms. `ipi_wake_pingpong` took 72.07 µs, against 98.16 above the image for analysts of `main` and 49.85 above the plain one. Observed on VMware nested SVM, where the port is emulated. What one read of it costs there was not measured, and nothing is said about a real machine.
+
+**[642 · The first boots of the images that read the port for orders less often](trials/642.md) — `perf/listen-fewer-looks` at `8ccfef43`.** Nothing declared. Twenty boots without an operating system, all as the posted text had expected, and each negative with its own stop. One boot had a slow timer, and why is not known.
+
+**[641 · The declared series of the link that judges orders in its own memory: as declared](trials/641.md) — `fix/link-order-copy` at `303e271d`.** Declared, and as declared. Twelve boots without an operating system, five of them negatives with their own stops. Orders in packets worked as before. The repair itself needs a device that writes at the right moment, and only the host tests have one.
+
+**[640 · The first boots of the images that judge orders in their own memory](trials/640.md) — `fix/link-order-copy` at `7a3ce38e`.** Nothing declared. The same twelve boots, all as the posted text had expected.
+
+**[639 · Windows above the image that judges orders in its own memory](trials/639.md) — `fix/link-order-copy` at `7a3ce38e`.** Nothing declared. One session on four processors, with orders over the closed port and no packet dropped on either side. One mark of our own course was wrong: the start script of the Windows PE had run.
+
+**[638 · The image for analysts with no order given, against the plain one: waking another processor takes twice as long](trials/638.md) — `main` at `d20ca1e9`.** Nothing declared. Fifteen boots, five for each of three arms, all with good clocks. By the rule fixed before, two of 32 rows are slower above the image for analysts than above the plain one: `ipi_wake_pingpong`, 98.27 against 49.63 µs, and `timer_wake_5ms`, by 1.9 %. The rest is unresolved. That the listening on the serial line is the cause is inferred.
+
+**[637 · What the analysis costs, six arms with good clocks: exits counted, two for each call](trials/637.md) — `main` at `d20ca1e9`.** Nothing declared. The six arms of 636 again, one boot each, and the clocks good in all. Above the plain image Windows caused no exit during the benchmark; the image for analysts had 852 a second, nearly all from listening to the serial line. Each call of the watched program into a named library cost two exits. The PC was not quiet in the first two boots, so counts only.
+
+**[636 · What the analysis costs, a first look: counts for four arms, and no usable control](trials/636.md) — `main` at `d20ca1e9`.** Nothing declared, and not good by its own rule. Six boots, one for each arm. The benchmark failed on the clocks of the machine in the arm without the hypervisor and in the one with the call view. Above the plain image Windows caused no exit during the benchmark; the image for analysts had 815 a second, nearly all from listening to the serial line.
+
 **[635 · The call view in Windows with the repaired pause: paused in the loop and nowhere else](trials/635.md) — `feature/call-view` at `5504f605`.** Nothing declared. One session on four processors, the course of trial 626 again. No call of the program is missing, and 7 more were counted than it made, within the number that was posted before.
 
 **[634 · The declared series of the call view with the repaired pause: as declared](trials/634.md) — `feature/call-view` at `5504f605`.** Declared, and as declared. All seventeen boots ended as posted, with the breakpoints in pages and five negative images among them. No short gap came in the loop, so the repair was not put to the test again.

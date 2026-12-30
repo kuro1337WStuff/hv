@@ -1,0 +1,11 @@
+17:26:44.941 hvcalls begin pid=3788 base=7ff785850000 bytes=33000
+17:26:44.943 place=one from=7ff785870000 library=ntdll function=RtlCrc64 address=7ffc7efa6400
+17:26:44.943 place=two from=7ff785870030 library=ntdll function=RtlCrc64 address=7ffc7efa6400
+17:26:44.943 place=scale from=7ff785870060 library=kernel32 function=MulDiv address=7ffc7df25780
+17:26:44.943 place=search from=7ff78587008c library=ntdll function=bsearch address=7ffc7ef3ee00
+17:26:44.943 place=net from=7ff785870110 library=ws2_32 function=htonl address=7ffc7dc12520
+17:26:44.943 place=wait from=7ff785870134 library=kernel32 function=Sleep address=7ffc7df1b530
+17:26:44.943 place=fast from=7ff785870158 library=ntdll function=RtlCrc64 address=7ffc7efa6400
+17:26:44.944 hvcalls ready
+17:29:46.450 round=1 passes=3500 one=3500 two=7000 scale=3500 search=3500 net=3500 wait=3500 came=7ffc7ef3ee81:9000,7ffc7ef3eeb4:2400 more=0 sum=6129a3ce69212f48
+17:29:46.979 hvcalls-v1 result=DONE calls=24500

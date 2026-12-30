@@ -1,0 +1,184 @@
+every arm: 4 processors in one package, 8192 MB
+file hv-inplace.iso: sha256 de3a16bdef6c190e673b6fa388e0b0e214979558370eadaae6d01f932b6a5d78
+file hv-inplace-serial.iso: sha256 c97d0cbe9c25a4a8c612c0fa3596e5e86a35e5a1d46881384ecd1ab442c674d5
+file hvbench.exe: sha256 0a54e4a09e382b17a7c1e096ee0a808d543705924b49b9701c70f1c3a083448d
+file hvcalls.exe: sha256 5622837e0762cac65944fe0f0568b140998a2c90e025ad50406e3e197e224da5
+file hvwire.exe: sha256 1030b0e5ecc5a761301cabf7ec31292818c099c8e714b705df2ba8133a6c7843
+file hvorder.py: sha256 2f54fb98163664d7d0755cf4b28eaf8737a995cfa7c4212264a48b7cb51c354d
+file run_analysis.py: sha256 2eb20facf7880c2c719475ecea58cdcbdbf8d30e96dcf3b4a6c28d49fb4cbdb0
+file lab/hvbench_results.py: sha256 3df0d716ee073cd530319c3b4c18a17209150fbb8011074a2b0543f518fd249f
+file ../inplace-calls-windows-2/run_calls.py: sha256 e012aacdfab8e8d2e669061c7416f43d2dfb7800167f27d406043b0ecd4620fe
+file ../AfterBench-1/run_bench.py: sha256 c93e1222261bbc32a459ba1d785669c21718abf4e70c0e7c1bfa34bdcf9258b9
+file ../inplace-page-traps-windows-look-3/run_traps.py: sha256 6ff3f3baf9106df9726a92d81d922c27d0034c3d4b9dcd773e0e755da9a92bb4
+file ../inplace-iommu-windows-6/run_held.py: sha256 c4481558edfdd370edd2897f309b21a388d3b23a2d6fb4e8e15a3372076b7fcd
+file ../inplace-iommu-windows-4/run_quiet.py: sha256 6ad7977d9930776c02c85d07d3a36c96d6d84fda506b87443f1f83b72ace52ef
+file ../inplace-link-medium-look-3/run_medium.py: sha256 40a76070c093c2100d43f68b30500980578324473664b1b10de77c36a6183433
+file ../inplace-link-medium-look-3/run_look.py: sha256 23f9ce1b317a95a9a0f46bb3c32a14a665c3fccf9ede40c1dfe53df435291448
+file ../InplaceBench/inplace_windows.py: sha256 990ba0a8c4290997038aaf1fbc7b2edc54fe35ad26194b5d5f453e0a8be199cc
+disk mode independent-nonpersistent, lane held True, HOLD set True, 67.0 GB free
+PREFLIGHT good
+17:19:21 start 0 
+17:19:26 01-without stop 255
+17:19:39 01-without stop 0
+17:19:50 01-without update 0
+17:20:03 01-without stop 0
+17:20:14 01-without update 0
+17:20:47 01-without clocks 0
+17:20:58 01-without modules 0
+17:21:09 01-without facts 0
+17:22:10 01-without wire 0
+17:22:45 01-without hvbench 0
+17:24:14 01-without whea 0
+17:24:26 01-without update-end 0
+17:24:39 01-without log 0
+17:24:49 01-without shutdown 0
+17:25:04 SESSION 01-without: to its end, 345 s, gaps [], settings back True
+17:25:06 start 0 
+17:25:11 02-plain stop 255
+17:25:26 02-plain stop 255
+17:25:44 02-plain stop 0
+17:25:59 02-plain update 0
+17:26:34 02-plain clocks 0
+17:26:47 02-plain modules 0
+17:27:00 02-plain facts 0
+17:27:55 02-plain wire 0
+17:28:31 02-plain hvbench 0
+17:29:57 02-plain whea 0
+17:30:11 02-plain update-end 0
+17:30:29 02-plain log 0
+17:30:40 02-plain shutdown 0
+17:30:57 SESSION 02-plain: to its end, 353 s, gaps [], settings back True
+17:30:59 start 0 
+17:31:08 03-idle stop 255
+17:31:22 03-idle stop 255
+17:31:40 03-idle stop 0
+17:31:55 03-idle update 0
+17:32:30 03-idle clocks 0
+17:32:43 03-idle modules 0
+17:32:56 03-idle facts 0
+17:33:51 03-idle wire 0
+17:34:27 03-idle hvbench 0
+17:35:56 03-idle whea 0
+17:36:10 03-idle update-end 0
+17:36:27 03-idle log 0
+17:36:38 03-idle shutdown 0
+17:36:54 SESSION 03-idle: to its end, 357 s, gaps [], settings back True
+17:36:56 start 0 
+17:37:04 04-track stop 255
+17:37:25 04-track stop 0
+17:37:40 04-track update 0
+17:38:15 04-track clocks 0
+17:38:27 04-track modules 0
+17:38:40 04-track facts 0
+17:39:36 04-track wire 0
+17:40:12 04-track hvbench 0
+17:41:44 04-track whea 0
+17:41:58 04-track update-end 0
+17:42:16 04-track log 0
+17:42:26 04-track shutdown 0
+17:42:42 SESSION 04-track: to its end, 348 s, gaps [], settings back True
+17:42:44 start 0 
+17:42:52 05-trap stop 255
+17:43:13 05-trap stop 0
+17:43:28 05-trap update 0
+17:44:02 05-trap clocks 0
+17:44:15 05-trap modules 0
+17:44:28 05-trap facts 0
+17:45:24 05-trap wire 0
+17:45:59 05-trap hvbench 0
+17:47:37 05-trap whea 0
+17:47:50 05-trap update-end 0
+17:48:08 05-trap log 0
+17:48:18 05-trap shutdown 0
+17:48:35 SESSION 05-trap: to its end, 352 s, gaps [], settings back True
+17:48:36 start 0 
+17:48:44 06-calls stop 255
+17:49:05 06-calls stop 0
+17:49:20 06-calls update 0
+17:49:54 06-calls clocks 0
+17:50:07 06-calls modules 0
+17:50:20 06-calls facts 0
+17:51:16 06-calls wire 0
+17:51:51 06-calls hvbench 0
+17:53:33 06-calls whea 0
+17:53:47 06-calls update-end 0
+17:54:04 06-calls log 0
+17:54:15 06-calls shutdown 0
+17:54:31 SESSION 06-calls: to its end, 357 s, gaps [], settings back True
+== 01-without: to its end; the hypervisor: nothing to name
+   QPC flags 0x83
+   this PC: {"processors in use": 5.81, "most": {"python.exe": 2.85, "vmware-vmx.exe": 1.72, "WmiPrvSE.exe": 0.38, "parsecd.exe": 0.21, "Taskmgr.exe": 0.11, "System": 0.09}, "free MB": 20923}
+== 02-plain: to its end; the hypervisor: nothing to name
+   QPC flags 0x83
+   this PC: {"processors in use": -7.96, "most": {"vmware-vmx.exe": 1.4, "WmiPrvSE.exe": 0.48, "parsecd.exe": 0.27, "System": 0.19, "Taskmgr.exe": 0.13, "tern.exe": 0.12}, "free MB": 22888}
+   quiet: {"seconds": 14.8, "exits": 0, "exits by processor": [3, 3, 3, 3], "exits a second": 0.0}
+   hvbench: {"seconds": 20.88, "exits": 0, "exits by processor": [30, 5, 179, 89], "requests of hvbench.exe, taken out": 291, "exits a second": 0.0}
+== 03-idle: to its end; the hypervisor: nothing to name
+   QPC flags 0x83
+   this PC: {"processors in use": 2.95, "most": {"vmware-vmx.exe": 1.47, "WmiPrvSE.exe": 0.46, "parsecd.exe": 0.22, "MsMpEng.exe": 0.18, "svchost.exe": 0.14, "System": 0.13}, "free MB": 23047}
+   quiet: {"seconds": 10.23, "exits": 1830, "exits by processor": [1830, 0, 0, 0], "exits a second": 178.9, "counted": {"listening on processor 0 (60h, 64h)": 1878, "our own requests (81h)": 0}, "rest": [-48, 44]}
+   hvbench: {"seconds": 24.723, "exits": 21061, "exits by processor": [21042, 7, 6, 6], "exits a second": 851.9, "counted": {"listening on processor 0 (60h, 64h)": 21082, "our own requests (81h)": 25}, "rest": [-46, 44]}
+   quick 1: {"seconds": 0.198, "exits": 40, "exits by processor": [40, 0, 0, 0], "exits a second": 202.0, "counted": {"listening on processor 0 (60h, 64h)": 138, "our own requests (81h)": 0}, "rest": [-98, 62]}
+   quick 2: {"seconds": 0.25, "exits": 48, "exits by processor": [48, 0, 0, 0], "exits a second": 192.0, "counted": {"listening on processor 0 (60h, 64h)": 104, "our own requests (81h)": 0}, "rest": [-56, 100]}
+   quick 3: {"seconds": 0.33, "exits": 50, "exits by processor": [50, 0, 0, 0], "exits a second": 151.5, "counted": {"listening on processor 0 (60h, 64h)": 102, "our own requests (81h)": 0}, "rest": [-52, 58]}
+== 04-track: to its end; the hypervisor: nothing to name
+   QPC flags 0x83
+   this PC: {"processors in use": 2.6, "most": {"vmware-vmx.exe": 1.41, "WmiPrvSE.exe": 0.36, "parsecd.exe": 0.22, "svchost.exe": 0.14, "Taskmgr.exe": 0.1, "System": 0.09}, "free MB": 22738}
+   quiet: {"seconds": 9.719, "exits": 3114, "exits by processor": [1997, 1059, 49, 9], "exits a second": 320.4, "counted": {"listening on processor 0 (60h, 64h)": 2086, "our own requests (81h)": 0, "writes of CR3 (13h)": 347, "into the watched process (400h)": 347, "tracking (400h)": 5}, "rest": [329, 733], "watching says": "on", "tracking says": "on"}
+   hvbench: {"seconds": 23.922, "exits": 23047, "exits by processor": [20692, 1856, 299, 200], "exits a second": 963.4, "counted": {"listening on processor 0 (60h, 64h)": 20764, "our own requests (81h)": 25, "writes of CR3 (13h)": 794, "into the watched process (400h)": 794, "tracking (400h)": 2}, "rest": [668, 1750], "watching says": "on", "tracking says": "on"}
+   quick 1: {"seconds": 0.248, "exits": 56, "exits by processor": [54, 0, 2, 0], "exits a second": 225.8, "counted": {"listening on processor 0 (60h, 64h)": 206, "our own requests (81h)": 0, "writes of CR3 (13h)": 3, "into the watched process (400h)": 3, "tracking (400h)": 0}, "rest": [-156, 132], "watching says": "on", "tracking says": "on"}
+   quick 2: {"seconds": 0.313, "exits": 56, "exits by processor": [54, 0, 2, 0], "exits a second": 178.9, "counted": {"listening on processor 0 (60h, 64h)": 178, "our own requests (81h)": 0, "writes of CR3 (13h)": 2, "into the watched process (400h)": 2, "tracking (400h)": 0}, "rest": [-126, 170], "watching says": "on", "tracking says": "on"}
+   quick 3: {"seconds": 0.39, "exits": 60, "exits by processor": [58, 0, 2, 0], "exits a second": 153.8, "counted": {"listening on processor 0 (60h, 64h)": 214, "our own requests (81h)": 0, "writes of CR3 (13h)": 2, "into the watched process (400h)": 2, "tracking (400h)": 0}, "rest": [-158, 118], "watching says": "on", "tracking says": "on"}
+== 05-trap: to its end; the hypervisor: nothing to name
+   QPC flags 0x83
+   this PC: {"processors in use": 2.59, "most": {"vmware-vmx.exe": 1.46, "WmiPrvSE.exe": 0.38, "parsecd.exe": 0.19, "Taskmgr.exe": 0.1, "System": 0.1, "svchost.exe": 0.07}, "free MB": 22576}
+   quiet: {"seconds": 9.421, "exits": 5402, "exits by processor": [1572, 3568, 249, 13], "exits a second": 573.4, "counted": {"listening on processor 0 (60h, 64h)": 1714, "our own requests (81h)": 0, "writes of CR3 (13h)": 351, "into the watched process (400h)": 351, "tracking (400h)": 2, "breakpoint (400h, 41h)": 2979}, "rest": [5, 1113], "traps says": "on", "watching says": "on", "tracking says": "on", "hits": 981, "visits": 999}
+   hvbench: {"seconds": 23.727, "exits": 31827, "exits by processor": [20977, 8891, 1258, 701], "exits a second": 1341.4, "counted": {"listening on processor 0 (60h, 64h)": 20776, "our own requests (81h)": 25, "writes of CR3 (13h)": 807, "into the watched process (400h)": 807, "tracking (400h)": 63, "breakpoint (400h, 41h)": 7706}, "rest": [1643, 3841], "traps says": "on", "watching says": "on", "tracking says": "on", "hits": 2204, "visits": 2751}
+   quick 1: {"seconds": 3.265, "exits": 14637, "exits by processor": [533, 9507, 1104, 3493], "exits a second": 4483.0, "counted": {"listening on processor 0 (60h, 64h)": 718, "our own requests (81h)": 0, "writes of CR3 (13h)": 8, "into the watched process (400h)": 8, "tracking (400h)": 2, "breakpoint (400h, 41h)": 13253}, "rest": [648, 1236], "traps says": "PAUSED", "watching says": "on", "tracking says": "on", "hits": 4279, "visits": 4487}
+   quick 2: {"seconds": 0.328, "exits": 236, "exits by processor": [234, 0, 0, 2], "exits a second": 719.5, "counted": {"listening on processor 0 (60h, 64h)": 618, "our own requests (81h)": 0, "writes of CR3 (13h)": 2, "into the watched process (400h)": 2, "tracking (400h)": 0, "breakpoint (400h, 41h)": 0}, "rest": [-386, 180], "traps says": "PAUSED", "watching says": "on", "tracking says": "on", "hits": 0, "visits": 0}
+   quick 3: {"seconds": 0.266, "exits": 44, "exits by processor": [42, 0, 0, 2], "exits a second": 165.4, "counted": {"listening on processor 0 (60h, 64h)": 210, "our own requests (81h)": 0, "writes of CR3 (13h)": 3, "into the watched process (400h)": 3, "tracking (400h)": 0, "breakpoint (400h, 41h)": 0}, "rest": [-172, 146], "traps says": "PAUSED", "watching says": "on", "tracking says": "on", "hits": 0, "visits": 0}
+== 06-calls: to its end; the hypervisor: nothing to name
+   QPC flags 0x83
+   this PC: {"processors in use": 2.49, "most": {"vmware-vmx.exe": 1.29, "WmiPrvSE.exe": 0.35, "parsecd.exe": 0.21, "System": 0.11, "Taskmgr.exe": 0.1, "svchost.exe": 0.07}, "free MB": 22960}
+   quiet: {"seconds": 8.514, "exits": 7990, "exits by processor": [1688, 6065, 235, 2], "exits a second": 938.5, "counted": {"listening on processor 0 (60h, 64h)": 2026, "our own requests (81h)": 0, "writes of CR3 (13h)": 346, "into the watched process (400h)": 346, "tracking (400h)": 0, "calls and returns (400h)": 6620}, "rest": [-1348, 2396], "calls says": "on", "watching says": "on", "tracking says": "on", "calls": 3480, "returns": 3140, "pauses": 0, "share": 0.003, "least": 12119}
+   hvbench: {"seconds": 22.399, "exits": 34351, "exits by processor": [19777, 10280, 2035, 2259], "exits a second": 1533.6, "counted": {"listening on processor 0 (60h, 64h)": 19490, "our own requests (81h)": 25, "writes of CR3 (13h)": 793, "into the watched process (400h)": 793, "tracking (400h)": 3, "calls and returns (400h)": 14158}, "rest": [-911, 2800], "calls says": "on", "watching says": "on", "tracking says": "on", "calls": 7444, "returns": 6714, "pauses": 0, "share": 0.002, "least": 12076}
+   quick 1: {"seconds": 0.389, "exits": 33205, "exits by processor": [59, 1, 33144, 1], "exits a second": 85359.9, "counted": {"listening on processor 0 (60h, 64h)": 504, "our own requests (81h)": 0, "writes of CR3 (13h)": 4, "into the watched process (400h)": 4, "tracking (400h)": 1, "calls and returns (400h)": 33109}, "rest": [-417, 543], "calls says": "on", "watching says": "on", "tracking says": "on", "calls": 16555, "returns": 16554, "pauses": 0, "share": 0.0, "least": 12268}
+   quick 2: {"seconds": 0.514, "exits": 33241, "exits by processor": [88, 0, 0, 33153], "exits a second": 64671.2, "counted": {"listening on processor 0 (60h, 64h)": 598, "our own requests (81h)": 0, "writes of CR3 (13h)": 5, "into the watched process (400h)": 5, "tracking (400h)": 0, "calls and returns (400h)": 33109}, "rest": [-476, 474], "calls says": "on", "watching says": "on", "tracking says": "on", "calls": 16555, "returns": 16554, "pauses": 0, "share": 0.031, "least": 12406}
+   quick 3: {"seconds": 0.436, "exits": 33213, "exits by processor": [70, 0, 0, 33143], "exits a second": 76176.6, "counted": {"listening on processor 0 (60h, 64h)": 500, "our own requests (81h)": 0, "writes of CR3 (13h)": 5, "into the watched process (400h)": 5, "tracking (400h)": 0, "calls and returns (400h)": 33109}, "rest": [-406, 538], "calls says": "on", "watching says": "on", "tracking says": "on", "calls": 16555, "returns": 16554, "pauses": 0, "share": 0.031, "least": 12406}
+ns for a unit, ONE run each: no row here is called slower, faster or equal
+                                   without         plain          idle         track          trap         calls
+compute_splitmix *                     0.6           0.6           0.6           0.6           0.6           0.6
+cpuid_leaf0                          234.5         265.4         249.4         237.8         241.0         239.1
+cpuid_leaf1                          241.5         256.7         252.3         247.1         248.2         247.1
+mem_first_touch_4k                   221.7        1401.6        1417.8        1430.3        1442.1         946.8
+syscall_nt_query_process             171.1        2583.4        2365.6        2329.8        2321.8        2301.5
+qpc_read                              15.1          15.7          15.3          14.9          15.0          15.0
+rdtsc_lfence                          11.4          11.6          11.5          11.1          11.2          11.1
+rdtscp                                12.9          13.4          13.4          12.7          12.9          12.8
+syscall_process_id                   178.1        2577.9        2420.1        2410.8        2370.8        2375.0
+current_processor_number *             1.3           1.4           1.3           1.3           1.3           1.3
+yield_sleep0                         138.3        2456.1         118.2         114.4         112.9         115.4
+yield_switch_thread                  125.8        2750.2         116.5         112.9         114.4         114.5
+context_switch_same_vp               827.1        5888.5        5620.9        5576.9        5575.7        5489.0
+timer_arm_cancel                     365.5        5241.5        5133.0        5095.5        5004.9        4980.6
+timer_wake_500us                  998650.0     1074221.9     1098484.4     1110192.2     1125401.6     1105343.8
+timer_wake_5ms                   5396237.5     5550887.5     5682937.5     5661087.5     5614225.0     5602650.0
+tlb_shootdown_protect                255.3        2699.1        2655.3        2621.9        2579.5        2569.0
+mem_page_touch                         6.7           7.6           6.7           6.5           6.7           6.5
+mem_bandwidth_read_64mib           27699.9       30926.5       27795.8       26858.9       27028.5       27084.0
+mem_bandwidth_read_256mib          28002.1       31072.5       28235.1       26373.1       27154.1       26740.9
+mem_dense_chase_64mib                101.5         103.7          96.0          91.0          92.1          91.8
+mem_dense_chase_256mib               108.1         109.9         109.8         105.1         107.4         103.9
+process_spawn                   26577700.0    59196200.0    56753500.0    56724900.0    56581300.0    56173400.0
+file_write_unbuffered             386585.9      494064.1      460314.1      472596.9      459290.6      466767.2
+file_read_unbuffered              344939.1      420714.1      427821.9      404178.1      380728.1      393264.1
+tsc_cross_lp_monotonic             13981.2       30241.0       29737.3       29668.9       32122.6       28884.5
+mem_random_chase                      24.6          27.5          24.1          25.4          24.2          23.1
+timer_wait_500us                 1127232.8     1092148.4     1153768.8     1174979.7     1138062.5     1137059.4
+ipi_wake_pingpong                  27652.2       52821.3      103789.8      102441.2      100815.4       90934.6
+ipi_broadcast_flush                12224.5       20212.9       20192.5       20170.8       20946.7       20267.9
+tlb_remote_protect                  7840.4       22373.7       18811.1       18650.8       20178.6       18990.7
+tlb_remote_decommit                14674.0       41368.9       36144.1       36519.8       34934.4       37883.1
+* should not move
+ANALYSIS COST nothing to name , 6 boots, 6 arms with 32 rows
+trial 637 EXIT good=True

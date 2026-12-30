@@ -1,0 +1,86 @@
+PREFLIGHT good
+20:49:16 start 0 
+20:49:21 with stop-1 255
+20:49:36 with stop-1 255
+20:49:49 with stop-1 0
+20:50:01 with update-1 0
+20:50:45 with disks-first 0
+20:50:57 with parts-first 0
+20:51:07 with system-first 0
+20:51:17 with entries-first 0
+20:51:28 with runtime-first 0
+20:51:39 with variables-first 0
+20:51:50 with hibernation 0
+20:52:00 with entries-before 0
+20:52:22 with pci-first 0
+20:52:32 with com1 0
+20:52:42 with entry-first-0 0
+20:52:52 with entry-first-1 0
+20:53:03 with entry-out-0 0
+20:53:13 with entry-out-1 0
+20:53:23 with entry-out-2 0
+20:53:33 with entry-out-3 0
+20:53:44 with entries-deleted 0
+20:53:55 with own-files 0
+20:54:06 with task-delete 0
+20:54:21 with pe-in-delete-0 1
+20:54:32 with update-1-end 0
+20:54:45 with log-1 0
+20:54:55 with restart-delete 0
+20:57:31 with stop-2 255
+20:57:45 with stop-2 255
+20:58:00 with stop-2 0
+20:58:14 with update-2 0
+20:58:48 with pe-delete 0
+20:59:06 with disks-with 0
+20:59:20 with parts-with 0
+20:59:30 with system-with 1
+20:59:41 with entries-with 1
+20:59:53 with runtime-with 0
+21:00:06 with variables-with 0
+21:00:19 with pci-with 0
+21:00:20 pc {'step': 'first', 'exit': 0, 'seconds': 385.8}
+21:00:21 pc {'step': 'look', 'exit': 0, 'seconds': 1.2}
+21:00:53 pc {'step': 'watch', 'exit': 0, 'seconds': 23.8}
+21:03:56 pc {'step': 'end', 'exit': 0, 'seconds': 1.2}
+21:04:12 with disks-last 0
+21:04:26 with parts-last 0
+21:04:36 with system-last 1
+21:04:47 with entries-last 1
+21:04:59 with runtime-last 0
+21:05:12 with variables-last 0
+21:05:25 with pci-last 0
+21:05:35 with sleep 0
+21:05:46 with events 0
+21:05:57 with whea 0
+21:06:07 with dumps 0
+21:06:19 with booted 0
+21:06:33 with update-2-end 0
+21:06:50 with log-2 0
+21:07:01 with shutdown 0
+21:07:17 SESSION with: to its end, gaps [], shutdown 11 s, settings back True
+== with: nothing to name
+   marks: ['20:50:32 first starts=0', "20:54:07 connect sata0:0 by vmcli.exe code=0 '' starts=0", '20:57:25 the Windows PE said nothing on COM1 (delete), its start script did not run starts=0', '20:57:25 pe-delete starts=0', "20:57:25 connect sata0:1 by vmcli.exe code=0 '' starts=0", "20:57:26 disconnect sata0:0 by vmcli.exe code=0 '' starts=0", '20:58:48 with starts=1', '21:03:56 last starts=1']
+   seconds of the shutdown: 11
+   stop-1: {'TrustedInstaller.exe': 2, 'TiWorker.exe': 2, 'HvControl.exe': 0}
+   update-1: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 42, 'locked at': {'TrustedInstaller.exe': 29, 'TiWorker.exe': 29}, 'starts of the installer that failed': ['30']}
+   update-1-end: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 313, 'locked at': {'TrustedInstaller.exe': 26, 'TiWorker.exe': 26}, 'starts of the installer that failed': ['28']}
+   log-1: {'events': 12, 'tasks': {'WaaSMedic': 1, 'UpdateOrchestrator': 8, 'WindowsUpdate': 1}}
+   stop-2: {'TrustedInstaller.exe': 2, 'TiWorker.exe': 2, 'HvControl.exe': 0}
+   update-2: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 42, 'locked at': {'TrustedInstaller.exe': -466, 'TiWorker.exe': -466}, 'starts of the installer that failed': ['28']}
+   update-2-end: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Running, Manual', 'wuauserv': 'Running, Manual'}, 'runs': [], 'events': [], 'seconds behind the start': 541, 'locked at': {'TrustedInstaller.exe': -466, 'TiWorker.exe': -466}, 'starts of the installer that failed': ['28']}
+   log-2: {'events': 8, 'tasks': {'WaaSMedic': 1, 'UpdateOrchestrator': 8, 'WindowsUpdate': 1}}
+   NESTED: 115Ah
+   ROOM: 1101h
+   WATCH: ['HV:IP:WATCH:ON:ID=0000000000000001:CPU=0000000000000000:N=0000000000000001:PROCESS=000000022ADC4000:SECOND=0000000000000000:PAGES=0000000000000006', 'HV:IP:WATCH:OFF=ORDER:ID=0000000000000001:CPU=0000000000000000:N=0000000000000002:PROCESS=000000022ADC4000:SECOND=0000000000000000:PAGES=0000000000000006']
+   TRACK: ['HV:IP:TRACK:ON:ID=0000000000000001:CPU=0000000000000000:N=0000000000000001:RECORDS=0000000000000000:COPIES=0000000000000000:FULL=0000000000000000:OPENED=0000000000000000:DEVICE=0000000000000000:FRAMES=0000000000000000:PAGES=0000000000000000', 'HV:IP:TRACK:OFF=ORDER:ID=0000000000000001:CPU=0000000000000000:N=0000000000000002:RECORDS=0000000000000015:COPIES=0000000000000015:FULL=0000000000000000:OPENED=0000000000000000:DEVICE=0000000000000000:FRAMES=00000000000000DB:PAGES=0000000000000053:TRAPS=0000000000000000']
+   FRAMES: DBh
+   PAGES: 53h
+   sessions: ['BYE', 'BYE', 'BYE', 'BYE']
+   tracking: ['tracking on id=1 keeps=first pages=83 open=0 records=21 copies=21 full=0 full_first=0 skipped=0 first=21 again=0 kernel=198 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=219 spent=64.482ms compared=22334 hashed=2883 device=0 gap=16.750ms gap_hashed=1516.171ms comparing=54.268ms left=0 gone=0']
+   records of the tracking: 21
+   load: files=558 all=3BA237E97731A95E2F26686138864104B0944A24E69B06F902761DA9ACA0ADCF kernel=3A7BBE1C5FE0CD115EDE21A01341F9E2BE30B4BDF81FEB89E982DE5630CE883F
+   versions: [10, 10, 10, 10]
+   dropped by the hypervisor: [{'shape': '0', 'forged': '0', 'old': '0'}, {'shape': '0', 'forged': '0', 'old': '0'}, {'shape': '0', 'forged': '0', 'old': '0'}]
+   dropped by this PC: [{'shape': '0', 'forged': '0', 'late': '0', 'seen': '0', 'old_key': '0'}, {'shape': '0', 'forged': '0', 'late': '0', 'seen': '0', 'old_key': '0'}, {'shape': '0', 'forged': '0', 'late': '0', 'seen': '0', 'old_key': '0'}]
+TABLES WINDOWS EXIT good=True
