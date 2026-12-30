@@ -1,0 +1,384 @@
+every arm: 4 processors in one package, 8192 MB; 15 boots and 4 spare ones
+file hv-inplace.iso: sha256 de3a16bdef6c190e673b6fa388e0b0e214979558370eadaae6d01f932b6a5d78
+file hv-inplace-serial.iso: sha256 c97d0cbe9c25a4a8c612c0fa3596e5e86a35e5a1d46881384ecd1ab442c674d5
+file hvbench.exe: sha256 0a54e4a09e382b17a7c1e096ee0a808d543705924b49b9701c70f1c3a083448d
+file hvwire.exe: sha256 1030b0e5ecc5a761301cabf7ec31292818c099c8e714b705df2ba8133a6c7843
+file hvorder.py: sha256 2f54fb98163664d7d0755cf4b28eaf8737a995cfa7c4212264a48b7cb51c354d
+file run_analysis.py: sha256 2eb20facf7880c2c719475ecea58cdcbdbf8d30e96dcf3b4a6c28d49fb4cbdb0
+file lab/hvbench_results.py: sha256 3df0d716ee073cd530319c3b4c18a17209150fbb8011074a2b0543f518fd249f
+file ../inplace-calls-windows-2/run_calls.py: sha256 e012aacdfab8e8d2e669061c7416f43d2dfb7800167f27d406043b0ecd4620fe
+file ../AfterBench-1/run_bench.py: sha256 c93e1222261bbc32a459ba1d785669c21718abf4e70c0e7c1bfa34bdcf9258b9
+file ../inplace-page-traps-windows-look-3/run_traps.py: sha256 6ff3f3baf9106df9726a92d81d922c27d0034c3d4b9dcd773e0e755da9a92bb4
+file ../inplace-iommu-windows-6/run_held.py: sha256 c4481558edfdd370edd2897f309b21a388d3b23a2d6fb4e8e15a3372076b7fcd
+file ../inplace-iommu-windows-4/run_quiet.py: sha256 6ad7977d9930776c02c85d07d3a36c96d6d84fda506b87443f1f83b72ace52ef
+file ../inplace-link-medium-look-3/run_medium.py: sha256 40a76070c093c2100d43f68b30500980578324473664b1b10de77c36a6183433
+file ../inplace-link-medium-look-3/run_look.py: sha256 23f9ce1b317a95a9a0f46bb3c32a14a665c3fccf9ede40c1dfe53df435291448
+file ../InplaceBench/inplace_windows.py: sha256 990ba0a8c4290997038aaf1fbc7b2edc54fe35ad26194b5d5f453e0a8be199cc
+file ../plain-idle-1/run_cohort.py: sha256 32f2741dd5da23178256a452a87d61239087d5873daa4d9a78348c0ec22725ac
+disk mode independent-nonpersistent, lane held True, HOLD set True, 67.3 GB free
+PREFLIGHT good
+18:35:29 start 0 
+18:35:34 01-without stop 255
+18:35:47 01-without stop 0
+18:35:58 01-without update 0
+18:36:11 01-without stop 0
+18:36:22 01-without update 0
+18:36:55 01-without clocks 0
+18:37:06 01-without facts 0
+18:38:18 01-without wire 0
+18:38:52 01-without hvbench 0
+18:39:02 01-without whea 0
+18:39:13 01-without update-end 0
+18:39:26 01-without log 0
+18:39:36 01-without shutdown 0
+18:39:51 SESSION 01-without: to its end, 263 s, gaps [], settings back True, this PC before it 1.43, does not count for []
+18:40:22 start 0 
+18:40:27 02-plain stop 255
+18:40:42 02-plain stop 255
+18:40:57 02-plain stop 0
+18:41:11 02-plain update 0
+18:41:46 02-plain clocks 0
+18:41:58 02-plain facts 0
+18:43:08 02-plain wire 0
+18:43:44 02-plain hvbench 0
+18:43:54 02-plain whea 0
+18:44:08 02-plain update-end 0
+18:44:25 02-plain log 0
+18:44:35 02-plain shutdown 0
+18:44:49 SESSION 02-plain: to its end, 269 s, gaps [], settings back True, this PC before it 1.54, does not count for []
+18:45:21 start 0 
+18:45:29 03-idle stop 255
+18:45:44 03-idle stop 255
+18:45:59 03-idle stop 0
+18:46:14 03-idle update 0
+18:46:48 03-idle clocks 0
+18:47:00 03-idle facts 0
+18:48:10 03-idle wire 0
+18:48:45 03-idle hvbench 0
+18:48:56 03-idle whea 0
+18:49:10 03-idle update-end 0
+18:49:27 03-idle log 0
+18:49:38 03-idle shutdown 0
+18:49:54 SESSION 03-idle: to its end, 275 s, gaps [], settings back True, this PC before it 1.69, does not count for []
+18:50:26 start 0 
+18:50:34 04-idle stop 255
+18:50:55 04-idle stop 0
+18:51:10 04-idle update 0
+18:51:44 04-idle clocks 0
+18:51:57 04-idle facts 0
+18:53:06 04-idle wire 0
+18:53:41 04-idle hvbench 0
+18:53:52 04-idle whea 0
+18:54:06 04-idle update-end 0
+18:54:23 04-idle log 0
+18:54:34 04-idle shutdown 0
+18:54:50 SESSION 04-idle: to its end, 266 s, gaps [], settings back True, this PC before it 1.18, does not count for []
+18:55:22 start 0 
+18:55:27 05-plain stop 255
+18:55:49 05-plain stop 0
+18:56:04 05-plain update 0
+18:56:38 05-plain clocks 0
+18:56:50 05-plain facts 0
+18:58:00 05-plain wire 0
+18:58:35 05-plain hvbench 0
+18:58:46 05-plain whea 0
+18:59:00 05-plain update-end 0
+18:59:17 05-plain log 0
+18:59:27 05-plain shutdown 0
+18:59:44 SESSION 05-plain: to its end, 263 s, gaps [], settings back True, this PC before it 1.39, does not count for []
+19:00:16 start 0 
+19:00:21 06-without stop 255
+19:00:33 06-without stop 0
+19:00:45 06-without update 0
+19:00:57 06-without stop 0
+19:01:08 06-without update 0
+19:01:41 06-without clocks 0
+19:01:52 06-without facts 0
+19:03:04 06-without wire 0
+19:03:38 06-without hvbench 0
+19:03:49 06-without whea 0
+19:04:00 06-without update-end 0
+19:04:13 06-without log 0
+19:04:23 06-without shutdown 0
+19:04:37 SESSION 06-without: to its end, 263 s, gaps [], settings back True, this PC before it 1.38, does not count for []
+19:05:09 start 0 
+19:05:14 07-plain stop 255
+19:05:36 07-plain stop 0
+19:05:50 07-plain update 0
+19:06:24 07-plain clocks 0
+19:06:37 07-plain facts 0
+19:07:46 07-plain wire 0
+19:08:22 07-plain hvbench 0
+19:08:33 07-plain whea 0
+19:08:46 07-plain update-end 0
+19:09:03 07-plain log 0
+19:09:14 07-plain shutdown 0
+19:09:30 SESSION 07-plain: to its end, 263 s, gaps [], settings back True, this PC before it 1.23, does not count for []
+19:10:02 start 0 
+19:10:10 08-idle stop 255
+19:10:31 08-idle stop 0
+19:10:46 08-idle update 0
+19:11:20 08-idle clocks 0
+19:11:33 08-idle facts 0
+19:12:42 08-idle wire 0
+19:13:17 08-idle hvbench 0
+19:13:28 08-idle whea 0
+19:13:41 08-idle update-end 0
+19:13:59 08-idle log 0
+19:14:09 08-idle shutdown 0
+19:14:26 SESSION 08-idle: to its end, 265 s, gaps [], settings back True, this PC before it 1.2, does not count for []
+19:14:57 start 0 
+19:15:02 09-without stop 255
+19:15:15 09-without stop 0
+19:15:27 09-without update 0
+19:15:39 09-without stop 0
+19:15:50 09-without update 0
+19:16:23 09-without clocks 0
+19:16:34 09-without facts 0
+19:17:46 09-without wire 0
+19:18:20 09-without hvbench 0
+19:18:31 09-without whea 0
+19:18:42 09-without update-end 0
+19:18:55 09-without log 0
+19:19:05 09-without shutdown 0
+19:19:19 SESSION 09-without: to its end, 264 s, gaps [], settings back True, this PC before it 1.2, does not count for []
+19:19:51 start 0 
+19:19:56 10-without stop 255
+19:20:09 10-without stop 0
+19:20:20 10-without update 0
+19:20:33 10-without stop 0
+19:20:44 10-without update 0
+19:21:16 10-without clocks 0
+19:21:28 10-without facts 0
+19:22:39 10-without wire 0
+19:23:14 10-without hvbench 0
+19:23:24 10-without whea 0
+19:23:35 10-without update-end 0
+19:23:48 10-without log 0
+19:23:58 10-without shutdown 0
+19:24:12 SESSION 10-without: to its end, 263 s, gaps [], settings back True, this PC before it 1.88, does not count for []
+19:24:44 start 0 
+19:24:52 11-idle stop 255
+19:25:13 11-idle stop 0
+19:25:28 11-idle update 0
+19:26:03 11-idle clocks 0
+19:26:15 11-idle facts 0
+19:27:24 11-idle wire 0
+19:27:59 11-idle hvbench 0
+19:28:10 11-idle whea 0
+19:28:24 11-idle update-end 0
+19:28:41 11-idle log 0
+19:28:52 11-idle shutdown 0
+19:29:08 SESSION 11-idle: to its end, 266 s, gaps [], settings back True, this PC before it 1.2, does not count for []
+19:29:41 start 0 
+19:29:46 12-plain stop 255
+19:30:08 12-plain stop 0
+19:30:22 12-plain update 0
+19:30:56 12-plain clocks 0
+19:31:09 12-plain facts 0
+19:32:18 12-plain wire 0
+19:32:54 12-plain hvbench 0
+19:33:04 12-plain whea 0
+19:33:17 12-plain update-end 0
+19:33:35 12-plain log 0
+19:33:45 12-plain shutdown 0
+19:33:59 SESSION 12-plain: to its end, 261 s, gaps [], settings back True, this PC before it 1.23, does not count for []
+19:34:31 start 0 
+19:34:39 13-idle stop 255
+19:34:54 13-idle stop 255
+19:35:09 13-idle stop 0
+19:35:23 13-idle update 0
+19:35:58 13-idle clocks 0
+19:36:10 13-idle facts 0
+19:37:19 13-idle wire 0
+19:37:55 13-idle hvbench 0
+19:38:05 13-idle whea 0
+19:38:19 13-idle update-end 0
+19:38:36 13-idle log 0
+19:38:47 13-idle shutdown 0
+19:39:03 SESSION 13-idle: to its end, 274 s, gaps [], settings back True, this PC before it 2.28, does not count for []
+19:39:35 start 0 
+19:39:40 14-without stop 255
+19:39:53 14-without stop 0
+19:40:05 14-without update 0
+19:40:17 14-without stop 0
+19:40:28 14-without update 0
+19:41:01 14-without clocks 0
+19:41:12 14-without facts 0
+19:42:24 14-without wire 0
+19:42:58 14-without hvbench 0
+19:43:08 14-without whea 0
+19:43:20 14-without update-end 0
+19:43:32 14-without log 0
+19:43:43 14-without shutdown 0
+19:43:56 SESSION 14-without: to its end, 263 s, gaps [], settings back True, this PC before it 1.1, does not count for []
+19:44:29 start 0 
+19:44:34 15-plain stop 255
+19:44:49 15-plain stop 255
+19:45:03 15-plain stop 0
+19:45:18 15-plain update 0
+19:45:52 15-plain clocks 0
+19:46:04 15-plain facts 0
+19:47:14 15-plain wire 0
+19:47:50 15-plain hvbench 0
+19:48:01 15-plain whea 0
+19:48:14 15-plain update-end 0
+19:48:31 15-plain log 0
+19:48:42 15-plain shutdown 0
+19:48:58 SESSION 15-plain: to its end, 272 s, gaps [], settings back True, this PC before it 1.1, does not count for []
+== 01-without: counts; the hypervisor: nothing to name; other programs 1.45 processors to the logon, 1.24 beside the run
+   yields (ns, calls, switched): {'yield_sleep0': [114.989, 3670016, 0], 'yield_switch_thread': [113.063, 3670016, 2]}; 0 of 14336 rounds of ipi_wake_pingpong above 1 ms
+== 02-plain: counts; the hypervisor: nothing to name; other programs 1.49 processors to the logon, 1.23 beside the run
+   quiet: {"seconds": 14.89, "exits": 0, "exits by processor": [3, 3, 3, 3], "exits a second": 0.0}
+   hvbench: {"seconds": 20.67, "exits": 0, "exits by processor": [4, 7, 3, 289], "requests of hvbench.exe, taken out": 291, "exits a second": 0.0}
+   yields (ns, calls, switched): {'yield_sleep0': [116.961, 3670016, 0], 'yield_switch_thread': [115.926, 3670016, 0]}; 0 of 7168 rounds of ipi_wake_pingpong above 1 ms
+== 03-idle: counts; the hypervisor: nothing to name; other programs 1.68 processors to the logon, 1.28 beside the run
+   quiet: {"seconds": 10.187, "exits": 1764, "exits by processor": [1764, 0, 0, 0], "exits a second": 173.2, "counted": {"listening on processor 0 (60h, 64h)": 1816, "our own requests (81h)": 0}, "rest": [-52, 46]}
+   hvbench: {"seconds": 24.85, "exits": 22647, "exits by processor": [22628, 7, 6, 6], "exits a second": 911.3, "counted": {"listening on processor 0 (60h, 64h)": 22698, "our own requests (81h)": 25}, "rest": [-76, 112]}
+   yields (ns, calls, switched): {'yield_sleep0': [114.286, 3670016, 0], 'yield_switch_thread': [113.745, 3670016, 1]}; 0 of 3584 rounds of ipi_wake_pingpong above 1 ms
+== 04-idle: counts; the hypervisor: nothing to name; other programs 1.95 processors to the logon, 1.64 beside the run
+   quiet: {"seconds": 10.185, "exits": 2016, "exits by processor": [2016, 0, 0, 0], "exits a second": 197.9, "counted": {"listening on processor 0 (60h, 64h)": 2060, "our own requests (81h)": 0}, "rest": [-44, 58]}
+   hvbench: {"seconds": 24.455, "exits": 19939, "exits by processor": [19920, 6, 7, 6], "exits a second": 815.3, "counted": {"listening on processor 0 (60h, 64h)": 19980, "our own requests (81h)": 25}, "rest": [-66, 52]}
+   yields (ns, calls, switched): {'yield_sleep0': [115.712, 3670016, 0], 'yield_switch_thread': [115.392, 3670016, 1]}; 1 of 3584 rounds of ipi_wake_pingpong above 1 ms
+== 05-plain: counts; the hypervisor: nothing to name; other programs 1.44 processors to the logon, 1.19 beside the run
+   quiet: {"seconds": 14.86, "exits": 0, "exits by processor": [3, 3, 3, 3], "exits a second": 0.0}
+   hvbench: {"seconds": 20.56, "exits": 0, "exits by processor": [108, 5, 5, 185], "requests of hvbench.exe, taken out": 291, "exits a second": 0.0}
+   yields (ns, calls, switched): {'yield_sleep0': [114.241, 3670016, 0], 'yield_switch_thread': [113.559, 3670016, 0]}; 1 of 7168 rounds of ipi_wake_pingpong above 1 ms
+== 06-without: counts; the hypervisor: nothing to name; other programs 1.35 processors to the logon, 1.21 beside the run
+   yields (ns, calls, switched): {'yield_sleep0': [119.287, 3670016, 0], 'yield_switch_thread': [118.163, 3670016, 490]}; 1 of 14336 rounds of ipi_wake_pingpong above 1 ms
+== 07-plain: counts; the hypervisor: nothing to name; other programs 1.36 processors to the logon, 1.19 beside the run
+   quiet: {"seconds": 14.87, "exits": 0, "exits by processor": [3, 3, 3, 3], "exits a second": 0.0}
+   hvbench: {"seconds": 20.5, "exits": 0, "exits by processor": [5, 158, 4, 136], "requests of hvbench.exe, taken out": 291, "exits a second": 0.0}
+   yields (ns, calls, switched): {'yield_sleep0': [113.9, 3670016, 0], 'yield_switch_thread': [113.678, 3670016, 0]}; 0 of 7168 rounds of ipi_wake_pingpong above 1 ms
+== 08-idle: counts; the hypervisor: nothing to name; other programs 1.42 processors to the logon, 1.2 beside the run
+   quiet: {"seconds": 10.202, "exits": 3416, "exits by processor": [3416, 0, 0, 0], "exits a second": 334.8, "counted": {"listening on processor 0 (60h, 64h)": 3460, "our own requests (81h)": 0}, "rest": [-44, 44]}
+   hvbench: {"seconds": 24.179, "exits": 20427, "exits by processor": [20408, 7, 6, 6], "exits a second": 844.8, "counted": {"listening on processor 0 (60h, 64h)": 20458, "our own requests (81h)": 25}, "rest": [-56, 44]}
+   yields (ns, calls, switched): {'yield_sleep0': [113.958, 3670016, 0], 'yield_switch_thread': [112.092, 3670016, 1]}; 0 of 3584 rounds of ipi_wake_pingpong above 1 ms
+== 09-without: counts; the hypervisor: nothing to name; other programs 1.51 processors to the logon, 2.19 beside the run
+   yields (ns, calls, switched): {'yield_sleep0': [147.875, 3670016, 0], 'yield_switch_thread': [113.174, 3670016, 11]}; 0 of 14336 rounds of ipi_wake_pingpong above 1 ms
+== 10-without: counts; the hypervisor: nothing to name; other programs 1.32 processors to the logon, 1.28 beside the run
+   yields (ns, calls, switched): {'yield_sleep0': [115.463, 3670016, 0], 'yield_switch_thread': [121.861, 3670016, 1418]}; 0 of 14336 rounds of ipi_wake_pingpong above 1 ms
+== 11-idle: counts; the hypervisor: nothing to name; other programs 1.46 processors to the logon, 1.18 beside the run
+   quiet: {"seconds": 10.106, "exits": 1876, "exits by processor": [1876, 0, 0, 0], "exits a second": 185.6, "counted": {"listening on processor 0 (60h, 64h)": 1942, "our own requests (81h)": 0}, "rest": [-66, 44]}
+   hvbench: {"seconds": 24.366, "exits": 19765, "exits by processor": [19747, 6, 6, 6], "exits a second": 811.2, "counted": {"listening on processor 0 (60h, 64h)": 19792, "our own requests (81h)": 25}, "rest": [-52, 44]}
+   yields (ns, calls, switched): {'yield_sleep0': [114.709, 3670016, 0], 'yield_switch_thread': [113.369, 3670016, 1]}; 0 of 3584 rounds of ipi_wake_pingpong above 1 ms
+== 12-plain: counts; the hypervisor: nothing to name; other programs 1.35 processors to the logon, 1.17 beside the run
+   quiet: {"seconds": 14.9, "exits": 0, "exits by processor": [3, 3, 3, 3], "exits a second": 0.0}
+   hvbench: {"seconds": 20.32, "exits": 0, "exits by processor": [3, 47, 174, 79], "requests of hvbench.exe, taken out": 291, "exits a second": 0.0}
+   yields (ns, calls, switched): {'yield_sleep0': [112.896, 3670016, 0], 'yield_switch_thread': [112.214, 3670016, 0]}; 0 of 7168 rounds of ipi_wake_pingpong above 1 ms
+== 13-idle: counts; the hypervisor: nothing to name; other programs 1.4 processors to the logon, 1.74 beside the run
+   quiet: {"seconds": 10.156, "exits": 4068, "exits by processor": [4068, 0, 0, 0], "exits a second": 400.6, "counted": {"listening on processor 0 (60h, 64h)": 4142, "our own requests (81h)": 0}, "rest": [-74, 55]}
+   hvbench: {"seconds": 24.536, "exits": 20213, "exits by processor": [20194, 6, 7, 6], "exits a second": 823.8, "counted": {"listening on processor 0 (60h, 64h)": 20242, "our own requests (81h)": 25}, "rest": [-54, 44]}
+   yields (ns, calls, switched): {'yield_sleep0': [115.259, 3670016, 0], 'yield_switch_thread': [114.138, 3670016, 0]}; 0 of 3584 rounds of ipi_wake_pingpong above 1 ms
+== 14-without: counts; the hypervisor: nothing to name; other programs 1.22 processors to the logon, 1.19 beside the run
+   yields (ns, calls, switched): {'yield_sleep0': [115.319, 3670016, 0], 'yield_switch_thread': [113.56, 3670016, 12]}; 1 of 14336 rounds of ipi_wake_pingpong above 1 ms
+== 15-plain: counts; the hypervisor: nothing to name; other programs 1.28 processors to the logon, 1.06 beside the run
+   quiet: {"seconds": 14.92, "exits": 0, "exits by processor": [3, 3, 3, 3], "exits a second": 0.0}
+   hvbench: {"seconds": 21.11, "exits": 0, "exits by processor": [3, 8, 136, 156], "requests of hvbench.exe, taken out": 291, "exits a second": 0.0}
+   yields (ns, calls, switched): {'yield_sleep0': [112.371, 3670016, 0], 'yield_switch_thread': [112.42, 3670016, 0]}; 25 of 7168 rounds of ipi_wake_pingpong above 1 ms
+
+idle against plain, medians of 5 and 5 boots, ns for a unit
+* compute_splitmix                     0.6           0.6   1.007  unresolved difference 0.0, 95 % -0.0 to 0.0, run spread 0.0
+  cpuid_leaf0                        238.3         239.5   1.005  unresolved difference 1.2, 95 % 0.3 to 3.7, run spread 2.9
+  cpuid_leaf1                        246.0         247.0   1.004  unresolved difference 0.9, 95 % -0.8 to 2.8, run spread 3.5
+k mem_first_touch_4k                1365.4        1371.7   1.005  unresolved difference 6.3, 95 % -19.6 to 21.7, run spread 40.5
+k syscall_nt_query_process          2303.7        2320.9   1.007  unresolved difference 17.2, 95 % -43.7 to 63.5, run spread 95.5
+  qpc_read                            14.8          14.9   1.008  unresolved difference 0.1, 95 % 0.0 to 0.2, run spread 0.1
+  rdtsc_lfence                        11.1          11.2   1.005  unresolved difference 0.1, 95 % -0.0 to 0.1, run spread 0.1
+  rdtscp                              12.7          12.8   1.004  unresolved difference 0.0, 95 % -0.0 to 0.1, run spread 0.1
+k syscall_process_id                2372.8        2384.4   1.005  unresolved difference 11.6, 95 % -24.3 to 38.1, run spread 51.5
+* current_processor_number             1.3           1.3   1.000  unresolved difference 0.0, 95 % -0.0 to 0.0, run spread 0.0
+  yield_sleep0                       113.9         114.7   1.007  unresolved difference 0.8, 95 % -2.3 to 2.8, run spread 4.6
+  yield_switch_thread                113.6         113.7   1.002  unresolved difference 0.2, 95 % -2.2 to 1.9, run spread 3.7
+k context_switch_same_vp            5519.6        5545.9   1.005  unresolved difference 26.4, 95 % -122.0 to 191.2, run spread 232.9
+k timer_arm_cancel                  5003.5        5048.7   1.009  unresolved difference 45.2, 95 % -33.6 to 96.3, run spread 96.9
+  timer_wake_500us               1075253.1     1088635.9   1.012  unresolved difference 13382.8, 95 % 1567.2 to 37387.5, run spread 35809.4
+  timer_wake_5ms                 5505687.5     5610612.5   1.019  slower     difference 104925.0, 95 % 64850.0 to 161600.0, run spread 72325.0
+k tlb_shootdown_protect             2616.9        2600.7   0.994  unresolved difference -16.1, 95 % -60.5 to 247.1, run spread 276.8
+  mem_page_touch                       6.5           6.7   1.029  unresolved difference 0.2, 95 % -0.1 to 0.3, run spread 0.3
+  mem_bandwidth_read_64mib         26724.3       27100.6   1.014  unresolved difference 376.4, 95 % -299.6 to 1554.2, run spread 1451.5
+  mem_bandwidth_read_256mib        26761.2       26871.9   1.004  unresolved difference 110.6, 95 % -397.4 to 1775.6, run spread 1916.6
+  mem_dense_chase_64mib               90.4          92.6   1.024  unresolved difference 2.2, 95 % -0.4 to 6.1, run spread 4.8
+  mem_dense_chase_256mib             103.8         103.6   0.998  unresolved difference -0.2, 95 % -1.7 to 5.0, run spread 6.7
+k process_spawn                 53489800.0    55173200.0   1.031  unresolved difference 1683400.0, 95 % -344700.0 to 2635400.0, run spread 2180200.0
+  file_write_unbuffered           435198.4      447417.2   1.028  unresolved difference 12218.8, 95 % -8551.6 to 47103.1, run spread 46179.7
+  file_read_unbuffered            376135.9      392007.8   1.042  unresolved difference 15871.9, 95 % -929.7 to 71631.2, run spread 68545.3
+  tsc_cross_lp_monotonic           29763.2       30347.9   1.020  unresolved difference 584.6, 95 % -1902.2 to 2059.3, run spread 3806.9
+  mem_random_chase                    24.5          24.6   1.001  unresolved difference 0.0, 95 % -1.2 to 1.7, run spread 2.8
+  timer_wait_500us               1134584.4     1128518.8   0.995  unresolved difference -6065.6, 95 % -29731.2 to 129462.5, run spread 146645.3
+1 ipi_wake_pingpong                49631.1       98273.0   1.980  slower     difference 48642.0, 95 % 36126.8 to 55531.4, run spread 16715.6
+  ipi_broadcast_flush              20087.7       19775.3   0.984  unresolved difference -312.4, 95 % -1152.2 to 170.1, run spread 1322.3
+  tlb_remote_protect               19076.5       18900.3   0.991  unresolved difference -176.2, 95 % -1533.0 to 810.2, run spread 2188.2
+  tlb_remote_decommit              35909.5       36539.7   1.018  unresolved difference 630.2, 95 % -316.0 to 2126.4, run spread 2227.9
+
+plain against without, medians of 5 and 5 boots, ns for a unit
+* compute_splitmix                     0.6           0.6   1.000  unresolved difference 0.0, 95 % -0.0 to 0.0, run spread 0.0
+  cpuid_leaf0                        230.5         238.3   1.034  slower     difference 7.8, 95 % 5.7 to 10.0, run spread 3.3
+  cpuid_leaf1                        239.5         246.0   1.027  unresolved difference 6.6, 95 % -10.4 to 8.5, run spread 18.7
+k mem_first_touch_4k                 215.2        1365.4   6.345  slower     difference 1150.2, 95 % 1111.5 to 1176.6, run spread 41.5
+k syscall_nt_query_process           169.7        2303.7  13.578  slower     difference 2134.1, 95 % 2119.6 to 2164.9, run spread 45.2
+  qpc_read                            14.9          14.8   0.996  unresolved difference -0.1, 95 % -0.3 to -0.0, run spread 0.2
+  rdtsc_lfence                        11.2          11.1   0.996  unresolved difference -0.0, 95 % -0.2 to -0.0, run spread 0.2
+  rdtscp                              12.7          12.7   0.999  unresolved difference -0.0, 95 % -0.1 to 0.1, run spread 0.1
+k syscall_process_id                 173.9        2372.8  13.641  slower     difference 2198.8, 95 % 2177.5 to 2224.9, run spread 47.4
+* current_processor_number             1.3           1.3   1.005  unresolved difference 0.0, 95 % -0.0 to 0.0, run spread 0.0
+  yield_sleep0                       115.5         113.9   0.986  unresolved difference -1.6, 95 % -34.0 to 1.5, run spread 32.9
+  yield_switch_thread                113.6         113.6   1.000  unresolved difference -0.0, 95 % -8.3 to 2.4, run spread 8.8
+k context_switch_same_vp             796.2        5519.6   6.933  slower     difference 4723.4, 95 % 4675.4 to 4871.8, run spread 181.7
+k timer_arm_cancel                   360.1        5003.5  13.896  slower     difference 4643.4, 95 % 4625.4 to 4722.2, run spread 96.9
+  timer_wake_500us               1038504.7     1075253.1   1.035  unresolved difference 36748.4, 95 % 2703.1 to 100596.9, run spread 97893.8
+  timer_wake_5ms                 5401212.5     5505687.5   1.019  slower     difference 104475.0, 95 % 70537.5 to 175337.5, run spread 81250.0
+k tlb_shootdown_protect              246.4        2616.9  10.620  slower     difference 2370.5, 95 % 2319.5 to 2409.1, run spread 87.9
+  mem_page_touch                       6.6           6.5   0.989  unresolved difference -0.1, 95 % -0.1 to 0.1, run spread 0.3
+  mem_bandwidth_read_64mib         27210.5       26724.3   0.982  unresolved difference -486.2, 95 % -1597.4 to 533.6, run spread 1451.5
+  mem_bandwidth_read_256mib        26531.8       26761.2   1.009  unresolved difference 229.4, 95 % -1872.7 to 756.0, run spread 1916.6
+  mem_dense_chase_64mib               92.5          90.4   0.977  unresolved difference -2.1, 95 % -4.8 to 0.2, run spread 4.8
+  mem_dense_chase_256mib             105.3         103.8   0.986  unresolved difference -1.5, 95 % -6.6 to 3.6, run spread 7.9
+k process_spawn                 13660300.0    53489800.0   3.916  slower     difference 39829500.0, 95 % 39385300.0 to 41675200.0, run spread 2180200.0
+  file_write_unbuffered           354460.9      435198.4   1.228  slower     difference 80737.5, 95 % 41348.4 to 101507.8, run spread 46179.7
+  file_read_unbuffered            314225.0      376135.9   1.197  slower     difference 61910.9, 95 % 46431.2 to 78712.5, run spread 24285.9
+  tsc_cross_lp_monotonic           14201.1       29763.2   2.096  slower     difference 15562.2, 95 % 14087.5 to 17894.4, run spread 3806.9
+  mem_random_chase                    23.8          24.5   1.031  unresolved difference 0.7, 95 % -1.2 to 2.0, run spread 2.8
+  timer_wait_500us               1138853.1     1134584.4   0.996  unresolved difference -4268.8, 95 % -139796.9 to 61534.4, run spread 146645.3
+1 ipi_wake_pingpong                26606.0       49631.1   1.865  slower     difference 23025.1, 95 % 17041.3 to 33040.0, run spread 15998.7
+  ipi_broadcast_flush              12256.9       20087.7   1.639  slower     difference 7830.8, 95 % 7348.3 to 8670.7, run spread 1322.3
+  tlb_remote_protect                7863.7       19076.5   2.426  slower     difference 11212.7, 95 % 10309.5 to 12497.8, run spread 2188.2
+  tlb_remote_decommit              14501.6       35909.5   2.476  slower     difference 21408.0, 95 % 20126.2 to 22354.1, run spread 2227.9
+
+idle against without, medians of 5 and 5 boots, ns for a unit
+* compute_splitmix                     0.6           0.6   1.007  unresolved difference 0.0, 95 % -0.0 to 0.0, run spread 0.0
+  cpuid_leaf0                        230.5         239.5   1.039  slower     difference 9.0, 95 % 7.3 to 11.2, run spread 3.3
+  cpuid_leaf1                        239.5         247.0   1.031  unresolved difference 7.5, 95 % -9.5 to 9.2, run spread 18.7
+k mem_first_touch_4k                 215.2        1371.7   6.374  slower     difference 1156.5, 95 % 1117.8 to 1165.9, run spread 41.5
+k syscall_nt_query_process           169.7        2320.9  13.680  slower     difference 2151.3, 95 % 2102.1 to 2197.5, run spread 95.5
+  qpc_read                            14.9          14.9   1.003  unresolved difference 0.1, 95 % -0.1 to 0.1, run spread 0.2
+  rdtsc_lfence                        11.2          11.2   1.001  unresolved difference 0.0, 95 % -0.2 to 0.1, run spread 0.2
+  rdtscp                              12.7          12.8   1.002  unresolved difference 0.0, 95 % -0.0 to 0.1, run spread 0.1
+k syscall_process_id                 173.9        2384.4  13.708  slower     difference 2210.5, 95 % 2174.6 to 2226.1, run spread 51.5
+* current_processor_number             1.3           1.3   1.005  unresolved difference 0.0, 95 % 0.0 to 0.0, run spread 0.0
+  yield_sleep0                       115.5         114.7   0.993  unresolved difference -0.8, 95 % -33.2 to 0.3, run spread 32.9
+  yield_switch_thread                113.6         113.7   1.002  unresolved difference 0.2, 95 % -8.1 to 1.8, run spread 8.8
+k context_switch_same_vp             796.2        5545.9   6.966  slower     difference 4749.8, 95 % 4681.7 to 4914.6, run spread 232.9
+k timer_arm_cancel                   360.1        5048.7  14.021  slower     difference 4688.6, 95 % 4643.6 to 4739.7, run spread 96.1
+  timer_wake_500us               1038504.7     1088635.9   1.048  unresolved difference 50131.2, 95 % 16085.9 to 113979.7, run spread 97893.8
+  timer_wake_5ms                 5401212.5     5610612.5   1.039  slower     difference 209400.0, 95 % 177675.0 to 280262.5, run spread 81250.0
+k tlb_shootdown_protect              246.4        2600.7  10.555  slower     difference 2354.3, 95 % 2340.7 to 2617.5, run spread 276.8
+  mem_page_touch                       6.6           6.7   1.018  unresolved difference 0.1, 95 % -0.1 to 0.3, run spread 0.3
+  mem_bandwidth_read_64mib         27210.5       27100.6   0.996  unresolved difference -109.9, 95 % -596.2 to 956.2, run spread 1349.8
+  mem_bandwidth_read_256mib        26531.8       26871.9   1.013  unresolved difference 340.1, 95 % -583.3 to 866.6, run spread 1293.9
+  mem_dense_chase_64mib               92.5          92.6   1.001  unresolved difference 0.1, 95 % -1.8 to 2.5, run spread 4.4
+  mem_dense_chase_256mib             105.3         103.6   0.984  unresolved difference -1.7, 95 % -4.5 to 3.4, run spread 7.9
+k process_spawn                 13660300.0    55173200.0   4.039  slower     difference 41512900.0, 95 % 40574200.0 to 42464900.0, run spread 1890700.0
+  file_write_unbuffered           354460.9      447417.2   1.262  slower     difference 92956.2, 95 % 60929.7 to 125201.6, run spread 46139.1
+  file_read_unbuffered            314225.0      392007.8   1.248  slower     difference 77782.8, 95 % 64889.1 to 133542.2, run spread 68545.3
+  tsc_cross_lp_monotonic           14201.1       30347.9   2.137  slower     difference 16146.8, 95 % 14493.6 to 16505.5, run spread 2012.0
+  mem_random_chase                    23.8          24.6   1.032  unresolved difference 0.8, 95 % -0.5 to 1.2, run spread 1.6
+  timer_wait_500us               1138853.1     1128518.8   0.991  unresolved difference -10334.4, 95 % -34000.0 to 72109.4, run spread 80928.1
+1 ipi_wake_pingpong                26606.0       98273.0   3.694  slower     difference 71667.1, 95 % 60078.2 to 76793.8, run spread 16715.6
+  ipi_broadcast_flush              12256.9       19775.3   1.613  slower     difference 7518.5, 95 % 7258.5 to 7840.3, run spread 581.8
+  tlb_remote_protect                7863.7       18900.3   2.403  slower     difference 11036.5, 95 % 10577.4 to 12023.0, run spread 1445.6
+  tlb_remote_decommit              14501.6       36539.7   2.520  slower     difference 22038.1, 95 % 21722.4 to 22983.6, run spread 1256.7
+1 the row of the question, k a row that enters the kernel, * should not move
+
+PLAIN AND IDLE complete: 15 boots, 15 count, 32 rows
+trial 638 EXIT good=True

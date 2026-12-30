@@ -1,0 +1,29 @@
+19:34:33.884 session version=10 window=15 processors=4 hz=4300055636
+19:37:20.098 processor 0 id=0 state=guest exits=253050 out=2.529ms out_exit=64 held=2.529ms held_exit=64
+19:37:20.098 processor 1 id=1 state=guest exits=1163 out=1.084ms out_exit=7c held=0.188ms held_exit=7c
+19:37:20.098 processor 2 id=2 state=guest exits=1131 out=2.162ms out_exit=7c held=0.184ms held_exit=7c
+19:37:20.098 processor 3 id=3 state=guest exits=1098 out=1.626ms out_exit=7c held=0.193ms held_exit=7c
+19:37:20.268 state session=1 orders=35 damaged=0 listened=233111 looks=219 busy=31 gone=0 bytes=459 begun=38
+19:37:20.425 processor 0 id=0 state=guest exits=253133 out=0.328ms out_exit=60 held=0.328ms held_exit=60
+19:37:20.425 processor 1 id=1 state=guest exits=1163 out=none held=none
+19:37:20.425 processor 2 id=2 state=guest exits=1131 out=none held=none
+19:37:20.425 processor 3 id=3 state=guest exits=1098 out=none held=none
+19:37:30.581 processor 0 id=0 state=guest exits=257201 out=0.408ms out_exit=64 held=0.408ms held_exit=64
+19:37:30.581 processor 1 id=1 state=guest exits=1163 out=none held=none
+19:37:30.581 processor 2 id=2 state=guest exits=1131 out=none held=none
+19:37:30.581 processor 3 id=3 state=guest exits=1098 out=none held=none
+19:37:30.704 state session=1 orders=39 damaged=0 listened=237253 looks=219 busy=31 gone=0 bytes=511 begun=42
+19:37:30.909 processor 0 id=0 state=guest exits=257247 out=0.696ms out_exit=60 held=0.696ms held_exit=60
+19:37:30.909 processor 1 id=1 state=guest exits=1163 out=none held=none
+19:37:30.909 processor 2 id=2 state=guest exits=1131 out=none held=none
+19:37:30.909 processor 3 id=3 state=guest exits=1098 out=none held=none
+19:37:55.445 processor 0 id=0 state=guest exits=277441 out=0.471ms out_exit=60 held=0.471ms held_exit=60
+19:37:55.445 processor 1 id=1 state=guest exits=1169 out=0.002ms out_exit=81 held=0.002ms held_exit=81
+19:37:55.445 processor 2 id=2 state=guest exits=1138 out=0.002ms out_exit=81 held=0.002ms held_exit=81
+19:37:55.445 processor 3 id=3 state=guest exits=1104 out=0.002ms out_exit=81 held=0.002ms held_exit=81
+19:37:55.567 state session=1 orders=46 damaged=0 listened=257495 looks=219 busy=31 gone=0 bytes=602 begun=49
+19:37:55.757 processor 0 id=0 state=guest exits=277493 out=0.328ms out_exit=60 held=0.328ms held_exit=60
+19:37:55.757 processor 1 id=1 state=guest exits=1169 out=none held=none
+19:37:55.757 processor 2 id=2 state=guest exits=1138 out=none held=none
+19:37:55.757 processor 3 id=3 state=guest exits=1104 out=none held=none
+19:38:54.044 hvorder: the line is gone: [WinError 109] The pipe has been ended.

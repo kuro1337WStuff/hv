@@ -1,0 +1,111 @@
+AT 1 18:38:35.57 
+hvwire establish r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire diag r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire retire r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire-v5 result=NOHV
+hvwire establish r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire diag r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire retire r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire-v5 result=NOHV
+hvwire establish r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire diag r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire retire r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire-v5 result=NOHV
+hvwire establish r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire diag r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire retire r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire-v5 result=NOHV
+AT 2 18:38:35.57 
+HVBENCH_RUN v=1 arm=nohv wire=nohv profile=off qpc_hz=10000000 target_ms=40 batches=7 cpus=4 uptime_ms=180984 cpu_vendor=AuthenticAMD cpuid1_eax=0x00b40f40 hv_vendor=none hv_exits_start=0 rev=d20ca1e98047 rows=36 windows=10.0.19044 mem_mb=8191 wire_by=vmmcall timer=high_resolution clock_proof=1 lfence_serializing=1 tsc_invariant=1
+HVBENCH_ROW v=1 workload=compute_splitmix index=0
+HVBENCH v=1 workload=compute_splitmix index=0 unit=iteration ratio=1 batches=7 batch_units=67108864 units=469762048 capped=0 qpc_ticks=2821043 qpc_hz=10000000 qpc_ns=282104300 tsc_cycles=1213037783 ns_per_unit_p50=0.601 ns_per_unit_min=0.599 ns_per_unit_max=0.603 tsc_per_unit_p50=2.582 tsc_per_unit_min=2.575 tsc_per_unit_max=2.591 check=0x4fa91314bd2b4a5b errors=0 calib_units=134152192 check_kind=value
+HVBENCH_ROW v=1 workload=cpuid_leaf0 index=1
+HVBENCH v=1 workload=cpuid_leaf0 index=1 unit=op ratio=1 batches=7 batch_units=262144 units=1835008 capped=0 qpc_ticks=4255043 qpc_hz=10000000 qpc_ns=425504300 tsc_cycles=1829631870 ns_per_unit_p50=232.151 ns_per_unit_min=230.692 ns_per_unit_max=233.205 tsc_per_unit_p50=998.230 tsc_per_unit_min=991.965 tsc_per_unit_max=1002.763 check=0x1c00000 errors=0 calib_units=524272 check_kind=value
+HVBENCH_ROW v=1 workload=cpuid_leaf1 index=2
+HVBENCH v=1 workload=cpuid_leaf1 index=2 unit=op ratio=1 batches=7 batch_units=262144 units=1835008 capped=0 qpc_ticks=4390489 qpc_hz=10000000 qpc_ns=439048900 tsc_cycles=1887882868 ns_per_unit_p50=239.451 ns_per_unit_min=237.984 ns_per_unit_max=240.202 tsc_per_unit_p50=1029.625 tsc_per_unit_min=1023.329 tsc_per_unit_max=1032.847 check=0x13b1ab000000 errors=0 calib_units=524272 check_kind=value
+HVBENCH_ROW v=1 workload=mem_first_touch_4k index=3
+HVBENCH v=1 workload=mem_first_touch_4k index=3 unit=page ratio=1 batches=7 batch_units=16384 units=114688 capped=1 qpc_ticks=242700 qpc_hz=10000000 qpc_ns=24270000 tsc_cycles=104356786 ns_per_unit_p50=213.916 ns_per_unit_min=203.680 ns_per_unit_max=217.487 tsc_per_unit_p50=919.807 tsc_per_unit_min=875.747 tsc_per_unit_max=935.177 check=0x77 errors=0 calib_units=32512 check_kind=value
+HVBENCH_ROW v=1 workload=syscall_nt_query_process index=4
+HVBENCH v=1 workload=syscall_nt_query_process index=4 unit=op ratio=1 batches=7 batch_units=262144 units=1835008 capped=0 qpc_ticks=3113308 qpc_hz=10000000 qpc_ns=311330800 tsc_cycles=1338690960 ns_per_unit_p50=169.663 ns_per_unit_min=168.760 ns_per_unit_max=170.880 tsc_per_unit_p50=729.536 tsc_per_unit_min=725.656 tsc_per_unit_max=734.765 check=0x0 errors=0 calib_units=524224 check_kind=failed_units
+HVBENCH_ROW v=1 workload=qpc_read index=5
+HVBENCH v=1 workload=qpc_read index=5 unit=op ratio=1 batches=7 batch_units=4194304 units=29360128 capped=0 qpc_ticks=4374897 qpc_hz=10000000 qpc_ns=437489700 tsc_cycles=1881227511 ns_per_unit_p50=14.882 ns_per_unit_min=14.807 ns_per_unit_max=15.055 tsc_per_unit_p50=63.994 tsc_per_unit_min=63.671 tsc_per_unit_max=64.737 check=0x0 errors=0 calib_units=8388544 check_kind=clock clock_backward=0 clock_early=0 clock_late=0 clock_stalled=0
+HVBENCH_ROW v=1 workload=rdtsc_lfence index=6
+HVBENCH v=1 workload=rdtsc_lfence index=6 unit=op ratio=1 batches=7 batch_units=4194304 units=29360128 capped=0 qpc_ticks=3275351 qpc_hz=10000000 qpc_ns=327535100 tsc_cycles=1408375712 ns_per_unit_p50=11.137 ns_per_unit_min=11.109 ns_per_unit_max=11.224 tsc_per_unit_p50=47.890 tsc_per_unit_min=47.769 tsc_per_unit_max=48.264 check=0x0 errors=0 calib_units=8388544 check_kind=clock clock_backward=0 clock_early=0 clock_late=0 clock_stalled=0
+HVBENCH_ROW v=1 workload=rdtscp index=7
+HVBENCH v=1 workload=rdtscp index=7 unit=op ratio=1 batches=7 batch_units=4194304 units=29360128 capped=0 qpc_ticks=3757424 qpc_hz=10000000 qpc_ns=375742400 tsc_cycles=1615651105 ns_per_unit_p50=12.778 ns_per_unit_min=12.731 ns_per_unit_max=12.932 tsc_per_unit_p50=54.944 tsc_per_unit_min=54.744 tsc_per_unit_max=55.608 check=0x0 errors=0 calib_units=8388544 check_kind=clock clock_backward=0 clock_early=0 clock_late=0 clock_stalled=0
+HVBENCH_ROW v=1 workload=syscall_process_id index=8
+HVBENCH v=1 workload=syscall_process_id index=8 unit=op ratio=1 batches=7 batch_units=262144 units=1835008 capped=0 qpc_ticks=3188830 qpc_hz=10000000 qpc_ns=318883000 tsc_cycles=1371189373 ns_per_unit_p50=173.735 ns_per_unit_min=173.365 ns_per_unit_max=174.377 tsc_per_unit_p50=747.056 tsc_per_unit_min=745.466 tsc_per_unit_max=749.814 check=0x0 errors=0 calib_units=524224 check_kind=failed_units
+HVBENCH_ROW v=1 workload=current_processor_number index=9
+HVBENCH v=1 workload=current_processor_number index=9 unit=op ratio=1 batches=7 batch_units=33554432 units=234881024 capped=0 qpc_ticks=2949561 qpc_hz=10000000 qpc_ns=294956100 tsc_cycles=1268290376 ns_per_unit_p50=1.256 ns_per_unit_min=1.252 ns_per_unit_max=1.260 tsc_per_unit_p50=5.400 tsc_per_unit_min=5.386 tsc_per_unit_max=5.417 check=0xe000000 errors=0 calib_units=67107840 check_kind=value
+HVBENCH_ROW v=1 workload=yield_sleep0 index=10
+HVBENCH v=1 workload=yield_sleep0 index=10 unit=op ratio=1 batches=7 batch_units=524288 units=3670016 capped=0 qpc_ticks=4262736 qpc_hz=10000000 qpc_ns=426273600 tsc_cycles=1832964338 ns_per_unit_p50=114.989 ns_per_unit_min=113.533 ns_per_unit_max=124.135 tsc_per_unit_p50=494.453 tsc_per_unit_min=488.190 tsc_per_unit_max=533.778 check=0x0 errors=0 calib_units=1048512 check_kind=value
+HVBENCH_ROW v=1 workload=yield_switch_thread index=11
+HVBENCH v=1 workload=yield_switch_thread index=11 unit=op ratio=1 batches=7 batch_units=524288 units=3670016 capped=0 qpc_ticks=4163749 qpc_hz=10000000 qpc_ns=416374900 tsc_cycles=1790404352 ns_per_unit_p50=113.063 ns_per_unit_min=112.400 ns_per_unit_max=114.496 tsc_per_unit_p50=486.170 tsc_per_unit_min=483.317 tsc_per_unit_max=492.333 check=0x2 errors=0 calib_units=1048512 check_kind=value
+HVBENCH_ROW v=1 workload=context_switch_same_vp index=12
+HVBENCH v=1 workload=context_switch_same_vp index=12 unit=roundtrip ratio=1 batches=7 batch_units=65536 units=458752 capped=0 qpc_ticks=3646513 qpc_hz=10000000 qpc_ns=364651300 tsc_cycles=1567991947 ns_per_unit_p50=796.167 ns_per_unit_min=786.870 ns_per_unit_max=801.672 tsc_per_unit_p50=3423.488 tsc_per_unit_min=3383.491 tsc_per_unit_max=3447.176 check=0x0 errors=0 calib_units=131056 check_kind=failed_units
+HVBENCH_ROW v=1 workload=timer_arm_cancel index=13
+HVBENCH v=1 workload=timer_arm_cancel index=13 unit=op ratio=1 batches=7 batch_units=131072 units=917504 capped=0 qpc_ticks=3262864 qpc_hz=10000000 qpc_ns=326286400 tsc_cycles=1403025909 ns_per_unit_p50=355.670 ns_per_unit_min=353.167 ns_per_unit_max=357.948 tsc_per_unit_p50=1529.375 tsc_per_unit_min=1518.618 tsc_per_unit_max=1539.164 check=0x0 errors=0 calib_units=262080 check_kind=failed_units
+HVBENCH_ROW v=1 workload=timer_wake_500us index=14
+HVBENCH v=1 workload=timer_wake_500us index=14 unit=wait ratio=1 batches=7 batch_units=64 units=448 capped=0 qpc_ticks=4699026 qpc_hz=10000000 qpc_ns=469902600 tsc_cycles=2020572341 ns_per_unit_p50=1038504.688 ns_per_unit_min=1029242.188 ns_per_unit_max=1071614.062 tsc_per_unit_p50=4465547.312 tsc_per_unit_min=4425687.141 tsc_per_unit_max=4607938.781 check=0x0 errors=0 calib_units=127 check_kind=failed_units
+HVBENCH_ROW v=1 workload=timer_wake_5ms index=15
+HVBENCH v=1 workload=timer_wake_5ms index=15 unit=wait ratio=1 batches=7 batch_units=8 units=56 capped=0 qpc_ticks=3022004 qpc_hz=10000000 qpc_ns=302200400 tsc_cycles=1299434723 ns_per_unit_p50=5403150.000 ns_per_unit_min=5305662.500 ns_per_unit_max=5511775.000 tsc_per_unit_p50=23233230.500 tsc_per_unit_min=22814176.750 tsc_per_unit_max=23700133.250 check=0x0 errors=0 calib_units=15 check_kind=failed_units
+HVBENCH_ROW v=1 workload=tlb_shootdown_protect index=16
+HVBENCH v=1 workload=tlb_shootdown_protect index=16 unit=protect ratio=1 batches=7 batch_units=262144 units=1835008 capped=0 qpc_ticks=4474965 qpc_hz=10000000 qpc_ns=447496500 tsc_cycles=1924224888 ns_per_unit_p50=243.904 ns_per_unit_min=243.119 ns_per_unit_max=244.218 tsc_per_unit_p50=1048.779 tsc_per_unit_min=1045.409 tsc_per_unit_max=1050.129 check=0x0 errors=0 calib_units=524224 check_kind=failed_units
+HVBENCH_ROW v=1 workload=mem_page_touch index=17
+HVBENCH v=1 workload=mem_page_touch index=17 unit=page ratio=1 batches=7 batch_units=8388608 units=58720256 capped=0 qpc_ticks=3866706 qpc_hz=10000000 qpc_ns=386670600 tsc_cycles=1662650105 ns_per_unit_p50=6.609 ns_per_unit_min=6.496 ns_per_unit_max=6.647 tsc_per_unit_p50=28.416 tsc_per_unit_min=27.933 tsc_per_unit_max=28.583 check=0x3800000 errors=0 calib_units=16776192 check_kind=value
+HVBENCH_ROW v=1 workload=mem_bandwidth_read_64mib index=18
+HVBENCH v=1 workload=mem_bandwidth_read_64mib index=18 unit=MiB ratio=1 batches=7 batch_units=2048 units=14336 capped=0 qpc_ticks=3904208 qpc_hz=10000000 qpc_ns=390420800 tsc_cycles=1678759025 ns_per_unit_p50=27316.309 ns_per_unit_min=26802.051 ns_per_unit_max=27582.617 tsc_per_unit_p50=117454.227 tsc_per_unit_min=115245.312 tsc_per_unit_max=118601.811 check=0x1c000000 errors=0 calib_units=4080 check_kind=value
+HVBENCH_ROW v=1 workload=mem_bandwidth_read_256mib index=19
+HVBENCH v=1 workload=mem_bandwidth_read_256mib index=19 unit=MiB ratio=1 batches=7 batch_units=2048 units=14336 capped=0 qpc_ticks=3807017 qpc_hz=10000000 qpc_ns=380701700 tsc_cycles=1636982738 ns_per_unit_p50=26435.547 ns_per_unit_min=26058.203 ns_per_unit_max=27237.109 tsc_per_unit_p50=113670.836 tsc_per_unit_min=112048.216 tsc_per_unit_max=117117.765 check=0x1c000000 errors=0 calib_units=4080 check_kind=value
+HVBENCH_ROW v=1 workload=mem_dense_chase_64mib index=20
+HVBENCH v=1 workload=mem_dense_chase_64mib index=20 unit=access ratio=1 batches=7 batch_units=524288 units=3670016 capped=0 qpc_ticks=3397780 qpc_hz=10000000 qpc_ns=339778000 tsc_cycles=1461005109 ns_per_unit_p50=92.003 ns_per_unit_min=91.288 ns_per_unit_max=95.323 tsc_per_unit_p50=395.599 tsc_per_unit_min=392.526 tsc_per_unit_max=409.876 check=0x357c77 errors=0 calib_units=1044480 check_kind=value
+HVBENCH_ROW v=1 workload=mem_dense_chase_256mib index=21
+HVBENCH v=1 workload=mem_dense_chase_256mib index=21 unit=access ratio=1 batches=7 batch_units=524288 units=3670016 capped=0 qpc_ticks=3877896 qpc_hz=10000000 qpc_ns=387789600 tsc_cycles=1667461418 ns_per_unit_p50=105.299 ns_per_unit_min=103.541 ns_per_unit_max=110.211 tsc_per_unit_p50=452.776 tsc_per_unit_min=445.217 tsc_per_unit_max=473.899 check=0x105b831 errors=0 calib_units=1044480 check_kind=value
+HVBENCH_ROW v=1 workload=process_spawn index=22
+HVBENCH v=1 workload=process_spawn index=22 unit=process ratio=1 batches=7 batch_units=4 units=28 capped=0 qpc_ticks=3876539 qpc_hz=10000000 qpc_ns=387653900 tsc_cycles=1666915959 ns_per_unit_p50=13660300.000 ns_per_unit_min=13545050.000 ns_per_unit_max=14773375.000 tsc_per_unit_p50=58739564.250 tsc_per_unit_min=58243682.500 tsc_per_unit_max=63525488.500 check=0x0 errors=0 calib_units=7 check_kind=failed_units
+HVBENCH_ROW v=1 workload=file_write_unbuffered index=23
+HVBENCH v=1 workload=file_write_unbuffered index=23 unit=MiB ratio=1 batches=7 batch_units=64 units=448 capped=1 qpc_ticks=1691864 qpc_hz=10000000 qpc_ns=169186400 tsc_cycles=727479826 ns_per_unit_p50=374337.500 ns_per_unit_min=365517.188 ns_per_unit_max=394417.188 tsc_per_unit_p50=1609587.781 tsc_per_unit_min=1571680.906 tsc_per_unit_max=1695962.328 check=0x0 errors=0 calib_units=127 check_kind=failed_units
+HVBENCH_ROW v=1 workload=file_read_unbuffered index=24
+HVBENCH v=1 workload=file_read_unbuffered index=24 unit=MiB ratio=1 batches=7 batch_units=64 units=448 capped=1 qpc_ticks=1445379 qpc_hz=10000000 qpc_ns=144537900 tsc_cycles=621492303 ns_per_unit_p50=322645.312 ns_per_unit_min=313000.000 ns_per_unit_max=329193.750 tsc_per_unit_p50=1387278.094 tsc_per_unit_min=1345873.797 tsc_per_unit_max=1415486.625 check=0x0 errors=0 calib_units=127 check_kind=failed_units
+HVBENCH_ROW v=1 workload=mem_first_touch_large_page index=25
+HVBENCH v=1 workload=mem_first_touch_large_page index=25 unit=page ratio=0 status=unsupported reason=large_pages_error_1300
+HVBENCH_ROW v=1 workload=hypercall_ping index=26
+HVBENCH v=1 workload=hypercall_ping index=26 unit=request ratio=0 status=unsupported reason=no_hypervisor
+HVBENCH_ROW v=1 workload=idle_sleep index=27
+HVBENCH v=1 workload=idle_sleep index=27 unit=ms ratio=0 batches=1 batch_units=1000 units=1000 capped=0 qpc_ticks=10042611 qpc_hz=10000000 qpc_ns=1004261100 tsc_cycles=4318375489 ns_per_unit_p50=1004261.100 ns_per_unit_min=1004261.100 ns_per_unit_max=1004261.100 tsc_per_unit_p50=4318375.489 tsc_per_unit_min=4318375.489 tsc_per_unit_max=4318375.489 check=0x0 errors=0 calib_units=0 check_kind=value
+HVBENCH_ROW v=1 workload=tsc_cross_lp_monotonic index=28
+HVBENCH v=1 workload=tsc_cross_lp_monotonic index=28 unit=roundtrip ratio=1 batches=7 batch_units=4096 units=28672 capped=0 qpc_ticks=4095172 qpc_hz=10000000 qpc_ns=409517200 tsc_cycles=1760945417 ns_per_unit_p50=14110.718 ns_per_unit_min=13528.931 ns_per_unit_max=15550.488 tsc_per_unit_p50=60676.884 tsc_per_unit_min=58175.126 tsc_per_unit_max=66867.939 check=0x0 errors=0 calib_units=8176 check_kind=clock
+HVBENCH_ROW v=1 workload=mem_random_chase index=29
+HVBENCH v=1 workload=mem_random_chase index=29 unit=access ratio=1 batches=7 batch_units=2097152 units=14680064 capped=0 qpc_ticks=3498971 qpc_hz=10000000 qpc_ns=349897100 tsc_cycles=1504517451 ns_per_unit_p50=23.804 ns_per_unit_min=22.847 ns_per_unit_max=25.531 tsc_per_unit_p50=102.355 tsc_per_unit_min=98.239 tsc_per_unit_max=109.783 check=0x0 errors=0 calib_units=4190208 check_kind=failed_units
+HVBENCH_ROW v=1 workload=timer_wait_500us index=30
+HVBENCH v=1 workload=timer_wait_500us index=30 unit=wait ratio=1 batches=7 batch_units=64 units=448 capped=0 qpc_ticks=5160209 qpc_hz=10000000 qpc_ns=516020900 tsc_cycles=2218866931 ns_per_unit_p50=1138853.125 ns_per_unit_min=1131760.938 ns_per_unit_max=1187350.000 tsc_per_unit_p50=4897024.750 tsc_per_unit_min=4866531.703 tsc_per_unit_max=5105547.922 check=0x0 errors=0 calib_units=120 check_kind=failed_units
+HVBENCH_ROW v=1 workload=ipi_wake_pingpong index=31
+HVBENCH v=1 workload=ipi_wake_pingpong index=31 unit=roundtrip ratio=1 batches=7 batch_units=2048 units=14336 capped=0 qpc_ticks=3915883 qpc_hz=10000000 qpc_ns=391588300 tsc_cycles=1683848028 ns_per_unit_p50=27129.297 ns_per_unit_min=26603.906 ns_per_unit_max=28990.820 tsc_per_unit_p50=116657.164 tsc_per_unit_min=114397.982 tsc_per_unit_max=124662.175 check=0x0 errors=0 calib_units=4080 check_kind=failed_units round_max_ticks=5680 round_max_ns=568000 round_bound_ns=1000000 rounds_late=0 round_result=ok
+HVBENCH_ROW v=1 workload=ipi_broadcast_flush index=32
+HVBENCH v=1 workload=ipi_broadcast_flush index=32 unit=op ratio=1 batches=7 batch_units=4096 units=28672 capped=0 qpc_ticks=3468235 qpc_hz=10000000 qpc_ns=346823500 tsc_cycles=1491334752 ns_per_unit_p50=12085.303 ns_per_unit_min=11994.507 ns_per_unit_max=12200.098 tsc_per_unit_p50=51966.545 tsc_per_unit_min=51576.169 tsc_per_unit_max=52460.126 check=0x0 errors=0 calib_units=8128 check_kind=failed_units
+HVBENCH_ROW v=1 workload=tlb_remote_protect index=33
+HVBENCH v=1 workload=tlb_remote_protect index=33 unit=protect ratio=1 batches=7 batch_units=8192 units=57344 capped=0 qpc_ticks=4634330 qpc_hz=10000000 qpc_ns=463433000 tsc_cycles=1992757836 ns_per_unit_p50=8048.730 ns_per_unit_min=7938.892 ns_per_unit_max=8304.102 tsc_per_unit_p50=34609.447 tsc_per_unit_min=34137.097 tsc_per_unit_max=35707.655 check=0x0 errors=0 calib_units=16368 check_kind=failed_units protect_takes=28672 protect_helpers=3 protect_faults=86016 protect_failed=0 protect_unseen=0 protect_late_writes=0 protect_same_processor=0
+HVBENCH_ROW v=1 workload=tlb_remote_decommit index=34
+HVBENCH v=1 workload=tlb_remote_decommit index=34 unit=decommit ratio=1 batches=7 batch_units=4096 units=28672 capped=0 qpc_ticks=4192528 qpc_hz=10000000 qpc_ns=419252800 tsc_cycles=1802777602 ns_per_unit_p50=14541.870 ns_per_unit_min=14377.661 ns_per_unit_max=15097.876 tsc_per_unit_p50=62529.716 tsc_per_unit_min=61823.082 tsc_per_unit_max=64920.993 check=0x0 errors=0 calib_units=8128 check_kind=failed_units
+HVBENCH_ROW v=1 workload=vcpu_state_isolation index=35
+HVBENCH v=1 workload=vcpu_state_isolation index=35 unit=ms ratio=0 batches=1 batch_units=3000 units=3000 capped=0 qpc_ticks=30214063 qpc_hz=10000000 qpc_ns=3021406300 tsc_cycles=12992228593 ns_per_unit_p50=1007135.433 ns_per_unit_min=1007135.433 ns_per_unit_max=1007135.433 tsc_per_unit_p50=4330742.864 tsc_per_unit_min=4330742.864 tsc_per_unit_max=4330742.864 check=0x0 errors=0 calib_units=0 check_kind=failed_units state_checks=22720 state_gpr=0 state_sse=0 state_x87=0 state_control=0 state_idle=0
+HVBENCH_END v=1 result=PASS arm=nohv profile=off workloads=36 wire_requests=1 hv_exits_end=0 run_qpc_ns=18964742700 run_tsc_cycles=81549540898 run_tsc_outer=81549545757 tsc_hz_est=4300060496 clock_reads=2254 qpc_backward=0 tsc_backward=0
+ENDED 0 
+AT 3 18:38:54.55 
+hvwire establish r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire diag r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire retire r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire-v5 result=NOHV
+hvwire establish r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire diag r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire retire r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire-v5 result=NOHV
+hvwire establish r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire diag r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire retire r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire-v5 result=NOHV
+hvwire establish r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire diag r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire retire r10=4856523353454e54 rax=00000000ffffffff NOHV
+hvwire-v5 result=NOHV
+AT 4 18:38:54.56
