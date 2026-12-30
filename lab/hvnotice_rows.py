@@ -85,13 +85,14 @@ def read_run(text):
 
 
 def read_traps(text):
-    """@return for each whole answer to `traps` {address: its counts}"""
+    """@return for each whole answer to `traps` that says they are on, {address: its counts}"""
     found, rows = [], {}
     for line in text.splitlines():
         if m := SITE.match(line):
             rows[int(m['address'], 16)] = {k: int(m[k]) for k in ('hits', 'interrupted', 'visits', 'waits', 'silent')} | {'paused': bool(m['paused'])}
-        elif re.match(r'(?:\S+ )?traps ', line):
-            found.append(rows)
+        elif m := re.match(r'(?:\S+ )?traps (on )?', line):
+            if m[1]:
+                found.append(rows)
             rows = {}
     return found
 

@@ -197,6 +197,7 @@ class NotDecided(unittest.TestCase):
     def test_answers_that_are_missing(self):
         self.none_decided(good(), '')
         self.none_decided(good(), answers().replace('traps on sites=2\n', '', 1))
+        self.none_decided(good(), answers().replace('traps on sites=2\n', 'traps order sites=2\n', 1))
         self.none_decided(good(), answers().replace(f'{FAULT:#x}', f'{FAULT + 1:#x}'))
 
 
