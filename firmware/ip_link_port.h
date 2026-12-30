@@ -7,10 +7,10 @@
  * One processor at a time. IpLinkPort holds the key, so it lies in the hidden block.
  *
  * To the ring. A packet is made, signed and given its headers in IpLinkPort.goes, and the finished frame is copied into
- * a free place. So HMAC and checksums are those of what this processor has written, and nothing is read back from the
- * ring. If a packet were made there, a device could change it in front of its HMAC, the direction and the kind too, and
- * the hypervisor would sign an order to itself. What a device can still do there: spoil a frame, and read it, so it
- * finds the key at the start, as does whoever is on the cable. The answer to ARP is written into the ring at once,
+ * a free place. So HMAC and checksums are those of what this processor has written, and nothing of a frame is read back
+ * from the ring. If a packet were made there, a device could change it in front of its HMAC, the direction and the kind
+ * too, and the hypervisor would sign an order to itself. What a device can still do there: spoil a frame, and read it,
+ * so it finds the key at the start, as does whoever is on the cable. The answer to ARP is written into the ring at once,
  * for nothing of it is signed or read back. `goes` lies in the hypervisor's block: no chip is given its address, but
  * only the maps of an IOMMU forbid a device to go there, and no image has them and a port.
  * Host test with a device that writes between any two accesses: lab/tests/ip_link_out_test.c.
@@ -24,7 +24,8 @@
  * any moment, also between a check and a use. So ip_link_port_take() reads each byte once, into IpLinkPort.come, and
  * gives the place back. ip_udp.h and ip_link.h see that copy only: the order that is carried out is the one whose
  * HMAC was right. Who sees to what:
- *  - the driver: it takes the length of a frame from the descriptor in one read, and judges that;
+ *  - the driver: it takes the length of a frame from the descriptor in one read, and judges that. Its host test changes
+ *    the descriptor behind that read;
  *  - ip_link_port_take(): one read of each byte, none behind ip_net_taken(), and never more than IpUdpFrame bytes. The
  *    longest packet of the PC makes a frame of IpUdpText + IpLinkOrderMost bytes, 122. A longer one is copied as well,
  *    for its checksum covers all of it, and is dropped without an HMAC;
@@ -48,8 +49,10 @@ typedef struct {
     IpLink link;
     uint8_t come[IpUdpFrame]; /**< the received frame, read once out of the ring: only this copy is judged and used */
     IpUdpCable cable;
-    uint8_t goes[IpUdpFrame]; /**< the frame that goes out next, until it is finished. The key stays in it until another
-                               *   frame is made, as it does in `link` */
+    uint8_t goes[IpUdpFrame]; /**< the frame that goes out next, until it is finished. Nobody wipes it, so the key stays
+                               *   here behind its packet: a later body of less than IpHmacKey bytes covers a part of it,
+                               *   and if no packet follows, all of it stays. `link` holds the key in any case, and only
+                               *   the bytes of a finished frame get into the ring */
     IpNet net;
     uint8_t repeats; /**< the answer that goes out was asked for again. Anybody on the cable can send an old order
                       *   once more, so its pieces keep no session alive */
@@ -82,7 +85,7 @@ static inline IpLinkTook ip_link_port_take(IpLinkPort *p, IpSerialOrder *order, 
 }
 
 /** Put the headers before the packet that stands in `goes`, and the finished frame into the ring.
- * @param place the last ip_net_room(), not NULL. It is written once and never read.
+ * @param place the last ip_net_room(), not NULL. Each byte of the frame is written there once, and none is read.
  * @param count bytes of the packet. */
 static inline void ip_link_port_send(IpLinkPort *p, uint8_t *place, uint32_t count)
 {
@@ -134,8 +137,8 @@ static inline void ip_link_port_drain(IpLinkPort *p, const char *ring, uint32_t 
  * @param left receives what ip_net_stop() has said, NULL if it was not called. Another name than NULL: the chip may
  *             still read the frame, before it is wiped or behind it, and use its rings. The key is worth nothing
  *             then, as no order counts any more, but the memory stays the chip's until the machine is reset.
- * @return NULL: the PC has the key, and no frame holds it any more. Otherwise the name of the stop; the port was
- *         told to stop then, the frame is wiped, and nothing is sent any more:
+ * @return NULL: the PC has the key, and no frame in the ring holds it any more. Otherwise the name of the stop; the port
+ *         was told to stop then, the frame is wiped, and nothing is sent any more:
  *         "LINK NO PC"    no good Ready has come;
  *         "LINK KEY HELD" one has, but the chip does not say that it has fetched the frame. */
 static inline const char *ip_link_port_key(IpLinkPort *p, const IpClock *clock, const char **left)

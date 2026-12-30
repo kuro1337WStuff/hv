@@ -2,8 +2,8 @@
  *
  * Each case has two frames of one length. The place holds the one, and the device puts the other there: all of it
  * behind access n, for every n, or each byte behind its first, second or third read. Then the same the other way round.
- * What comes out has to be what a frame that stands still gives, with the bytes that were read first. An order that is
- * carried out has to be one that the PC has signed, and its repeat has to be known as one.
+ * What comes out has to be what a frame that stands still gives, with the bytes that were read first, and each byte has
+ * to be read once. An order that is carried out has to be one that the PC has signed, and its repeat has to be known as one.
  *
  * From the repository root: cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_link_in_test.c && ip_link_in_test.exe */
 #include <stdio.h>
@@ -112,6 +112,7 @@ static const char *run(const uint8_t *here, void (*device)(void))
     uint8_t seen[Bytes];
     const Outcome o = judge(&ready.link, here, Bytes, device);
     accesses = watch.accesses;
+    for (uint32_t i = 0; i < Bytes; ++i) if (watch.read[i] != 1) return "a byte of the frame was not read exactly once";
     for (uint32_t i = 0; i < Bytes; ++i) seen[i] = watch.read[i] ? watch.first[i] : here[i];
     if (o.took == IpLinkDo) {
         const uint64_t order[4] = {o.order.kind, o.order.word[0], o.order.word[1], o.order.word[2]};
@@ -145,7 +146,7 @@ int main(void)
                                               "an old order", "a shorter order", "a sender that is a group", "a sender without a port"};
     static const uint8_t question[] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 2, 0, 0, 0, 0, 2, 8, 6, 0, 1, 8, 0, 6, 4, 0, 1,
                                        2, 0, 0, 0, 0, 2, 192, 168, 77, 2, 0, 0, 0, 0, 0, 0, 192, 168, 77, 1};
-    ring_new();
+    ring_new(0);
     ready.cable = cable;
     ready.link.piece = IpLinkPiece;
     ready.link.ready = 1;

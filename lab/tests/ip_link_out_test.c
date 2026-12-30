@@ -2,9 +2,9 @@
  *
  * The device wants an order to the hypervisor with a good HMAC. So it puts one where the packet's fields and body stand,
  * behind access n for every n, once or again behind each later access. What goes out has to have the HMAC and the
- * headers of the packet that the hypervisor meant, and nothing may be read back from the ring. The packets are the one
- * with the key, text of the log, an answer, and the last piece of a longer one, whose bytes the guest has chosen; with a
- * body of 8, 16, 24 and 32 bytes, for an order has one of these lengths.
+ * headers of the packet that the hypervisor meant. Each byte of it is written into the ring once, and none is read back.
+ * The packets are the one with the key, text of the log, an answer, and the last piece of a longer one, whose bytes the
+ * guest has chosen; with a body of 8, 16, 24 and 32 bytes, for an order has one of these lengths.
  *
  * From the repository root: cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_link_out_test.c && ip_link_out_test.exe */
 #include <stdio.h>
@@ -123,6 +123,7 @@ static const char *wrong(void)
     if (taken(packet, IpLinkHead + body, &l) != IpLinkDrop || l.forged != 1) return "the hypervisor has signed an order to itself";
     if (memcmp(got, still, Fields)) return "the HMAC or a header is not that of the packet that was meant";
     for (uint32_t i = RingPage; i < RingBytes; ++i) if (watch.read[i]) return "the send ring was read";
+    if (watch.accesses != got_bytes) return "the frame was not written into the ring exactly once";
     return 0;
 }
 
@@ -130,7 +131,7 @@ int main(void)
 {
     static const uint8_t kind[4] = {IpSerialState, IpSerialRegisters, IpSerialWatch, IpSerialMemory}; /* with 0 to 3 words */
     static IpLink l;
-    ring_new();
+    ring_new(0);
     for (unsigned i = 0; i < sizeof key; ++i) key[i] = (uint8_t)(0x91 + 7 * i);
     for (unsigned i = 0; i < sizeof line; ++i) line[i] = (char)(1 + i % 3); /* the log has every character but 0 */
 
@@ -155,6 +156,8 @@ int main(void)
             ip_serial_put(kept + 2, (from == Piece ? 64 + body : body) - 4, 2);
 
             sends((From)from, 0);
+            CHECK(got_bytes);
+            if (!got_bytes) return 1; /* no frame to compare with, and a watched wait for the PC would take minutes */
             memcpy(still, got, sizeof still);
             still_bytes = got_bytes;
             const uint8_t *text;

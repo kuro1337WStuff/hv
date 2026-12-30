@@ -1,5 +1,5 @@
-/** @file The rings of a network port for host tests of firmware/ip_link_port.h, on pages where each access of the
- * code under test is seen, and a device that writes there in between. That code needs no hook for it.
+/** @file The rings of a network port for host tests of firmware/ip_link_port.h and of the drivers below it, on pages where
+ * each access of the code under test is seen, and a device that writes there in between. That code needs no hook for it.
  *
  * Between ring_watch() and ring_rest() nobody may touch the pages. An access ends in an exception. Its handler notes
  * the place, opens the pages, and lets the processor carry out that one instruction with the trap flag set. Behind it
@@ -8,7 +8,8 @@
  *
  * An instruction that reads and writes counts as a write. Of one that moves several bytes the first place is noted.
  *
- * Page 0 is a place of the receive ring, page 1 one of the send ring. */
+ * In the tests of the link page 0 is a place of the receive ring, page 1 one of the send ring. In those of a driver page 0
+ * holds the descriptors. */
 #ifndef IP_LINK_RING_H
 #define IP_LINK_RING_H
 #include <stdint.h>
@@ -54,10 +55,11 @@ static LONG CALLBACK ring_seen(EXCEPTION_POINTERS *e)
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
-/** Once, before the others. */
-static inline void ring_new(void)
+/** Once, before the others.
+ * @param pages RingBytes on a page boundary that the code under test uses; NULL: new ones. */
+static inline void ring_new(void *pages)
 {
-    ring_ = VirtualAlloc(0, RingBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    ring_ = pages ? pages : VirtualAlloc(0, RingBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!ring_ || !AddVectoredExceptionHandler(1, ring_seen)) ExitProcess(3);
 }
 static inline void ring_watch(void (*device)(void))

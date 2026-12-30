@@ -4,13 +4,14 @@
  * access too early behind a reset, a ring moved while it runs, an address that is not in the caller's memory,
  * a tail before its descriptor, transfers cut off before the chip has said that none is open.
  * Kinder than a chip may be: it writes each descriptor back at once and alone, and fetches none ahead. It shows
- * nothing of a PHY, of half duplex, of ASPM or of the errata.
+ * nothing of a PHY, of half duplex, of ASPM or of the errata. In one test a device changes a descriptor behind its read.
  *
  * From the repository root:
  *   cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_net_82574_test.c && ip_net_82574_test.exe */
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include "ip_link_ring.h"
 
 static int failed;
 #define RULE(what, name) do { if (!(what)) { printf("line %d: failed: %s\n", __LINE__, name); failed = 1; } } while (0)
@@ -544,6 +545,32 @@ static void test_bad_frames(void)
     ip_net_stop(&n);
 }
 
+/** Whoever can write to the rings can change a descriptor at any moment. What comes out is the length that was judged:
+ * the word is read once, and what a device writes there behind that does not count. */
+static uint32_t word; /* its place in the pages */
+static uint64_t later;
+static void changes(void) { if (watch.at == word) memcpy(ring_ + word, &later, sizeof later); }
+static void test_one_read(void)
+{
+    static const uint64_t then[] = {IP_NET_DONE | IP_NET_LAST | 0xffff, IP_NET_DONE | IP_NET_LAST, IP_NET_DONE | 60,
+                                    IP_NET_DONE | IP_NET_LAST | IP_NET_BAD | 60, 0}; /* too long, empty, no end, bad, none */
+    IpNet n;
+    uint8_t frame[Most];
+    for (unsigned i = 0; i < sizeof then / sizeof *then; ++i) {
+        uint32_t bytes = 0;
+        good_start(&n);
+        CHECK(chip_hears(made(frame, own, 60, i), 60, 0));
+        word = (uint32_t)((uint8_t *)&rings.in[n.in].rest - ring_);
+        later = then[i];
+        ring_watch(changes);
+        const uint8_t *got = ip_net_take(&n, &bytes);
+        ring_rest();
+        CHECK(watch.read[word] == 1 && rings.in[n.in].rest == later); /* the device had its turn */
+        CHECK(got == rings.get[n.in] && bytes == 60 && !n.errors && !n.spans && !n.lengths);
+        ip_net_stop(&n);
+    }
+}
+
 static void test_send(void)
 {
     IpNet n;
@@ -771,10 +798,12 @@ static void test_mixed(void)
 
 int main(void)
 {
+    ring_new(&rings);
     test_start();
     test_filter();
     test_receive();
     test_bad_frames();
+    test_one_read();
     test_send();
     test_link();
     test_stop();
