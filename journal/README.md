@@ -8,6 +8,12 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[638 · The image for analysts with no order given, against the plain one: waking another processor takes twice as long](trials/638.md) — `main` at `d20ca1e9`.** Nothing declared. Fifteen boots, five for each of three arms, all with good clocks. By the rule fixed before, two of 32 rows are slower above the image for analysts than above the plain one: `ipi_wake_pingpong`, 98.27 against 49.63 µs, and `timer_wake_5ms`, by 1.9 %. The rest is unresolved. That the listening on the serial line is the cause is inferred.
+
+**[637 · What the analysis costs, six arms with good clocks: exits counted, two for each call](trials/637.md) — `main` at `d20ca1e9`.** Nothing declared. The six arms of 636 again, one boot each, and the clocks good in all. Above the plain image Windows caused no exit during the benchmark; the image for analysts had 852 a second, nearly all from listening to the serial line. Each call of the watched program into a named library cost two exits. The PC was not quiet in the first two boots, so counts only.
+
+**[636 · What the analysis costs, a first look: counts for four arms, and no usable control](trials/636.md) — `main` at `d20ca1e9`.** Nothing declared, and not good by its own rule. Six boots, one for each arm. The benchmark failed on the clocks of the machine in the arm without the hypervisor and in the one with the call view. Above the plain image Windows caused no exit during the benchmark; the image for analysts had 815 a second, nearly all from listening to the serial line.
+
 **[635 · The call view in Windows with the repaired pause: paused in the loop and nowhere else](trials/635.md) — `feature/call-view` at `5504f605`.** Nothing declared. One session on four processors, the course of trial 626 again. No call of the program is missing, and 7 more were counted than it made, within the number that was posted before.
 
 **[634 · The declared series of the call view with the repaired pause: as declared](trials/634.md) — `feature/call-view` at `5504f605`.** Declared, and as declared. All seventeen boots ended as posted, with the breakpoints in pages and five negative images among them. No short gap came in the loop, so the repair was not put to the test again.

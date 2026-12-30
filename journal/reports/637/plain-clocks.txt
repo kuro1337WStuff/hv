@@ -1,0 +1,10 @@
+HVBENCH_RUN v=1 arm=nohv wire=nohv profile=off qpc_hz=10000000 target_ms=40 batches=7 cpus=4 uptime_ms=80562 cpu_vendor=AuthenticAMD cpuid1_eax=0x00b40f40 hv_vendor=none hv_exits_start=0 rev=d20ca1e98047 rows=36 windows=10.0.19044 mem_mb=8187 wire_by=cpuid timer=high_resolution clock_proof=1 lfence_serializing=1 tsc_invariant=1
+HVBENCH_ROW v=1 workload=qpc_read index=5
+HVBENCH v=1 workload=qpc_read index=5 unit=op ratio=1 batches=7 batch_units=4194304 units=29360128 capped=0 qpc_ticks=4912843 qpc_hz=10000000 qpc_ns=491284300 tsc_cycles=2112536823 ns_per_unit_p50=16.737 ns_per_unit_min=16.488 ns_per_unit_max=16.994 tsc_per_unit_p50=71.970 tsc_per_unit_min=70.899 tsc_per_unit_max=73.076 check=0x0 errors=0 calib_units=8388544 check_kind=clock clock_backward=0 clock_early=0 clock_late=0 clock_stalled=0
+HVBENCH_END v=1 result=PASS arm=nohv profile=off workloads=1 wire_requests=1 hv_exits_end=0 run_qpc_ns=634960900 run_tsc_cycles=2730363038 run_tsc_outer=2730406812 tsc_hz_est=4300049086 clock_reads=102 qpc_backward=0 tsc_backward=0
+HVBENCH_RUN v=1 arm=nohv wire=nohv profile=off qpc_hz=10000000 target_ms=40 batches=7 cpus=4 uptime_ms=81234 cpu_vendor=AuthenticAMD cpuid1_eax=0x00b40f40 hv_vendor=none hv_exits_start=0 rev=d20ca1e98047 rows=36 windows=10.0.19044 mem_mb=8187 wire_by=cpuid timer=high_resolution clock_proof=1 lfence_serializing=1 tsc_invariant=1
+HVBENCH_ROW v=1 workload=tsc_cross_lp_monotonic index=28
+HVBENCH v=1 workload=tsc_cross_lp_monotonic index=28 unit=roundtrip ratio=1 batches=7 batch_units=512 units=3584 capped=0 qpc_ticks=3250309 qpc_hz=10000000 qpc_ns=325030900 tsc_cycles=1397641339 ns_per_unit_p50=63437.305 ns_per_unit_min=48759.766 ns_per_unit_max=281389.648 tsc_per_unit_p50=272781.797 tsc_per_unit_min=209667.494 tsc_per_unit_max=1209988.160 check=0x0 errors=0 calib_units=1008 check_kind=clock
+HVBENCH_END v=1 result=PASS arm=nohv profile=off workloads=1 wire_requests=1 hv_exits_end=0 run_qpc_ns=410955500 run_tsc_cycles=1767129168 run_tsc_outer=1767158537 tsc_hz_est=4300049928 clock_reads=58 qpc_backward=0 tsc_backward=0
+QPC_FLAGS 
+131

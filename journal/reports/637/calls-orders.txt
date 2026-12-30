@@ -1,0 +1,308 @@
+17:48:39.009 session version=10 window=15 processors=4 hz=4300058554
+17:50:27.437 found hvcalls.exe process=0x18c023000 base=0x7ff7e16b0000
+17:50:27.611 watch id=1
+17:50:27.705 track id=1
+17:50:27.705 track: from now on each processor leaves the program at its interrupts, to look for what devices have written. The program can notice that in its own timing
+17:50:27.828 calls id=1 libraries=1
+17:50:27.953 calls id=1 libraries=2
+17:50:28.079 calls id=1 libraries=3
+17:50:28.266 calls id=1 libraries=4
+17:50:28.391 calls id=1 libraries=5
+17:51:16.573 processor 0 id=0 state=guest exits=243721 out=3.902ms out_exit=60 held=3.130ms held_exit=60
+17:51:16.574 processor 1 id=1 state=guest exits=2004 out=1.658ms out_exit=7c held=0.189ms held_exit=7c
+17:51:16.574 processor 2 id=2 state=guest exits=1831 out=1.093ms out_exit=7c held=0.263ms held_exit=400
+17:51:16.574 processor 3 id=3 state=guest exits=1784 out=2.198ms out_exit=7c held=0.267ms held_exit=400
+17:51:16.761 state session=1 orders=144 damaged=0 listened=222973 looks=228 busy=30 gone=0 bytes=5341 begun=147
+17:51:16.953 watching on id=1 process=0x18c023000 second=0x0 pages=6 in=79 out=79 outside=0 stray=0 early=0
+17:51:16.953   processor 0 inside=0 in=40 user=0 delivery=0 outside=0 out=40 same=0 stray=0 early=0
+17:51:16.953   processor 1 inside=0 in=31 user=0 delivery=0 outside=0 out=31 same=0 stray=0 early=0
+17:51:16.953   processor 2 inside=0 in=5 user=0 delivery=0 outside=0 out=5 same=0 stray=0 early=0
+17:51:16.953   processor 3 inside=0 in=3 user=0 delivery=0 outside=0 out=3 same=0 stray=0 early=0
+17:51:17.152 tracking on id=1 keeps=first pages=183 open=0 records=50 copies=50 full=0 full_first=0 skipped=0 first=50 again=0 kernel=574 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=624 spent=38.239ms compared=4357 hashed=261 device=0 gap=5228.162ms gap_hashed=40720.044ms comparing=8.574ms left=0 gone=0
+17:51:17.152 compared so far: longest time between two looks at a page 5228.162ms with a copy, 40720.044ms without one. What a device has written and replaced within that time can have run unseen
+17:51:17.777 calls on id=1 libraries=5 places=17 calls=462 unplaced=0 returns=416 began=108.803874 pauses=0 missed=0.000ms share=0.000 least=13037
+17:51:17.917 call function=0x7ff88b726290 back=0x7ff7e16c0b76 count=10 first=156.856736 last=156.857842
+17:51:17.965 call function=0x7ff88ba5ee81 back=0xc2450ffb50 count=2 first=156.891318 last=156.891353 no CALL in front of the return address
+17:51:18.012 call function=0x7ff88b7261d0 back=0x7ff7e16c0b43 count=10 first=156.856346 last=156.857724
+17:51:18.057 call function=0x7ff88b72b530 back=0x7ff7e16d013e count=42 first=156.891621 last=158.190452
+17:51:18.105 call function=0x7ff88b728c70 back=0x7ff7e16c0b5a count=10 first=156.856592 last=156.857758
+17:51:18.152 call function=0x7ff88bac6400 back=0x7ff7e16d0019 count=42 first=156.858151 last=158.190335
+17:51:18.152 call function=0x7ff88ba6d094 back=0x7ff8897cb39f count=1 first=156.854276 last=156.854276 the return address lies in a library
+17:51:18.200 call function=0x7ff88bac6400 back=0x7ff7e16d0049 count=86 first=156.890914 last=158.190365
+17:51:18.200 call function=0x7ff88ba5eeb4 back=? count=28 first=156.925101 last=158.190437 the top of the stack could not be read, or is 0
+17:51:18.246 call function=0x7ff88ba5ee00 back=0x7ff7e16d00e0 count=42 first=156.891215 last=158.190395
+17:51:18.246 call function=0x7ff88ba6d694 back=0x7ff88974b4ee count=41 first=156.925032 last=158.190314 the return address lies in a library
+17:51:18.246 call function=0x7ff88ba5eeb4 back=0xc2450ffb50 count=1 first=156.891447 last=156.891447 no CALL in front of the return address
+17:51:18.246 call function=0x7ff88ba70aa4 back=0x7ff88ba22e27 count=1 first=116.132241 last=116.132241 the return address lies in a library
+17:51:18.246 call function=0x7ff88ba5ee81 back=? count=102 first=156.925087 last=158.190424 the top of the stack could not be read, or is 0
+17:51:18.294 call function=0x7ff88b9ff230 back=0x7ff7e16c7d70 count=1 first=156.855059 last=156.855059
+17:51:18.329 call function=0x7ff88b9ff230 back=0x7ff7e16b51cb count=1 first=156.855631 last=156.855631
+17:51:18.372 call function=0x7ff88b735780 back=0x7ff7e16d0073 count=42 first=156.891046 last=158.190380
+17:51:18.497 processor 0 id=0 state=guest exits=244080 out=0.752ms out_exit=60 held=0.752ms held_exit=60
+17:51:18.497 processor 1 id=1 state=guest exits=3266 out=0.177ms out_exit=400 held=0.177ms held_exit=400
+17:51:18.497 processor 2 id=2 state=guest exits=1948 out=0.131ms out_exit=400 held=0.131ms held_exit=400
+17:51:18.497 processor 3 id=3 state=guest exits=1807 out=0.034ms out_exit=61 held=0.004ms held_exit=400
+17:51:27.011 processor 0 id=0 state=guest exits=245768 out=0.328ms out_exit=60 held=0.328ms held_exit=60
+17:51:27.011 processor 1 id=1 state=guest exits=9331 out=2.166ms out_exit=400 held=0.313ms held_exit=400
+17:51:27.011 processor 2 id=2 state=guest exits=2183 out=0.118ms out_exit=400 held=0.118ms held_exit=400
+17:51:27.011 processor 3 id=3 state=guest exits=1809 out=0.106ms out_exit=400 held=0.106ms held_exit=400
+17:51:27.199 state session=1 orders=164 damaged=0 listened=224999 looks=228 busy=30 gone=0 bytes=5975 begun=167
+17:51:27.525 watching on id=1 process=0x18c023000 second=0x0 pages=6 in=425 out=425 outside=0 stray=0 early=0
+17:51:27.525   processor 0 inside=0 in=48 user=0 delivery=0 outside=0 out=48 same=0 stray=0 early=0
+17:51:27.525   processor 1 inside=0 in=349 user=0 delivery=0 outside=0 out=349 same=0 stray=0 early=0
+17:51:27.525   processor 2 inside=0 in=23 user=0 delivery=0 outside=0 out=23 same=0 stray=0 early=0
+17:51:27.525   processor 3 inside=0 in=5 user=0 delivery=0 outside=0 out=5 same=0 stray=0 early=0
+17:51:27.824 tracking on id=1 keeps=first pages=183 open=0 records=50 copies=50 full=0 full_first=0 skipped=0 first=50 again=0 kernel=574 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=624 spent=82.684ms compared=22141 hashed=945 device=0 gap=5228.162ms gap_hashed=52618.721ms comparing=47.845ms left=0 gone=0
+17:51:27.824 compared so far: longest time between two looks at a page 5228.162ms with a copy, 52618.721ms without one. What a device has written and replaced within that time can have run unseen
+17:51:28.448 calls on id=1 libraries=5 places=17 calls=3942 unplaced=0 returns=3556 began=108.803874 pauses=0 missed=0.000ms share=0.003 least=12119
+17:51:28.682 call function=0x7ff88b726290 back=0x7ff7e16c0b76 count=10 first=156.856736 last=156.857842
+17:51:28.730 call function=0x7ff88ba5ee81 back=0xc2450ffb50 count=2 first=156.891318 last=156.891353 no CALL in front of the return address
+17:51:28.776 call function=0x7ff88b7261d0 back=0x7ff7e16c0b43 count=10 first=156.856346 last=156.857724
+17:51:28.822 call function=0x7ff88b72b530 back=0x7ff7e16d013e count=381 first=156.891621 last=168.908057
+17:51:28.870 call function=0x7ff88b728c70 back=0x7ff7e16c0b5a count=10 first=156.856592 last=156.857758
+17:51:28.917 call function=0x7ff88bac6400 back=0x7ff7e16d0019 count=381 first=156.858151 last=168.907992
+17:51:28.917 call function=0x7ff88ba6d094 back=0x7ff8897cb39f count=1 first=156.854276 last=156.854276 the return address lies in a library
+17:51:28.963 call function=0x7ff88bac6400 back=0x7ff7e16d0049 count=764 first=156.890914 last=168.908007
+17:51:28.963 call function=0x7ff88ba5eeb4 back=? count=259 first=156.925101 last=168.908049 the top of the stack could not be read, or is 0
+17:51:29.010 call function=0x7ff88ba5ee00 back=0x7ff7e16d00e0 count=382 first=156.891215 last=168.908022
+17:51:29.010 call function=0x7ff88ba6d694 back=0x7ff88974b4ee count=380 first=156.925032 last=168.907980 the return address lies in a library
+17:51:29.010 call function=0x7ff88ba5eeb4 back=0xc2450ffb50 count=1 first=156.891447 last=156.891447 no CALL in front of the return address
+17:51:29.010 call function=0x7ff88ba70aa4 back=0x7ff88ba22e27 count=1 first=116.132241 last=116.132241 the return address lies in a library
+17:51:29.010 call function=0x7ff88ba5ee81 back=? count=977 first=156.925087 last=168.908043 the top of the stack could not be read, or is 0
+17:51:29.058 call function=0x7ff88b9ff230 back=0x7ff7e16c7d70 count=1 first=156.855059 last=156.855059
+17:51:29.104 call function=0x7ff88b9ff230 back=0x7ff7e16b51cb count=1 first=156.855631 last=156.855631
+17:51:29.151 call function=0x7ff88b735780 back=0x7ff7e16d0073 count=381 first=156.891046 last=168.908015
+17:51:29.307 processor 0 id=0 state=guest exits=246098 out=0.673ms out_exit=60 held=0.673ms held_exit=60
+17:51:29.307 processor 1 id=1 state=guest exits=10938 out=0.259ms out_exit=400 held=0.259ms held_exit=400
+17:51:29.308 processor 2 id=2 state=guest exits=2229 out=0.103ms out_exit=400 held=0.103ms held_exit=400
+17:51:29.308 processor 3 id=3 state=guest exits=1809 out=none held=none
+17:51:51.707 processor 0 id=0 state=guest exits=265875 out=0.600ms out_exit=64 held=0.599ms held_exit=64
+17:51:51.707 processor 1 id=1 state=guest exits=21218 out=2.397ms out_exit=400 held=0.273ms held_exit=400
+17:51:51.707 processor 2 id=2 state=guest exits=4264 out=2.207ms out_exit=400 held=0.227ms held_exit=400
+17:51:51.707 processor 3 id=3 state=guest exits=4068 out=0.252ms out_exit=400 held=0.252ms held_exit=400
+17:51:51.829 state session=1 orders=187 damaged=0 listened=244489 looks=228 busy=30 gone=0 bytes=6648 begun=190
+17:51:52.096 watching on id=1 process=0x18c023000 second=0x0 pages=6 in=1218 out=1218 outside=0 stray=0 early=0
+17:51:52.096   processor 0 inside=0 in=104 user=0 delivery=0 outside=0 out=104 same=0 stray=0 early=0
+17:51:52.096   processor 1 inside=0 in=886 user=0 delivery=0 outside=0 out=886 same=0 stray=0 early=0
+17:51:52.096   processor 2 inside=0 in=123 user=0 delivery=0 outside=0 out=123 same=0 stray=0 early=0
+17:51:52.096   processor 3 inside=0 in=105 user=0 delivery=0 outside=0 out=105 same=0 stray=0 early=0
+17:51:52.347 tracking on id=1 keeps=first pages=183 open=0 records=50 copies=50 full=0 full_first=0 skipped=0 first=50 again=0 kernel=577 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=627 spent=174.558ms compared=60777 hashed=2431 device=0 gap=5228.162ms gap_hashed=52618.721ms comparing=128.692ms left=0 gone=0
+17:51:52.347 compared so far: longest time between two looks at a page 5228.162ms with a copy, 52618.721ms without one. What a device has written and replaced within that time can have run unseen
+17:51:52.862 calls on id=1 libraries=5 places=17 calls=11386 unplaced=0 returns=10270 began=108.803874 pauses=0 missed=0.000ms share=0.002 least=12076
+17:51:53.128 call function=0x7ff88b726290 back=0x7ff7e16c0b76 count=10 first=156.856736 last=156.857842
+17:51:53.174 call function=0x7ff88ba5ee81 back=0xc2450ffb50 count=2 first=156.891318 last=156.891353 no CALL in front of the return address
+17:51:53.221 call function=0x7ff88b7261d0 back=0x7ff7e16c0b43 count=10 first=156.856346 last=156.857724
+17:51:53.270 call function=0x7ff88b72b530 back=0x7ff7e16d013e count=1107 first=156.891621 last=193.384743
+17:51:53.315 call function=0x7ff88b728c70 back=0x7ff7e16c0b5a count=10 first=156.856592 last=156.857758
+17:51:53.363 call function=0x7ff88bac6400 back=0x7ff7e16d0019 count=1107 first=156.858151 last=193.384684
+17:51:53.363 call function=0x7ff88ba6d094 back=0x7ff8897cb39f count=1 first=156.854276 last=156.854276 the return address lies in a library
+17:51:53.409 call function=0x7ff88bac6400 back=0x7ff7e16d0049 count=2216 first=156.890914 last=193.384700
+17:51:53.409 call function=0x7ff88ba5eeb4 back=? count=754 first=156.925101 last=193.088295 the top of the stack could not be read, or is 0
+17:51:53.457 call function=0x7ff88ba5ee00 back=0x7ff7e16d00e0 count=1108 first=156.891215 last=193.384715
+17:51:53.457 call function=0x7ff88ba6d694 back=0x7ff88974b4ee count=1107 first=156.925032 last=193.384671 the return address lies in a library
+17:51:53.457 call function=0x7ff88ba5eeb4 back=0xc2450ffb50 count=1 first=156.891447 last=156.891447 no CALL in front of the return address
+17:51:53.457 call function=0x7ff88ba70aa4 back=0x7ff88ba22e27 count=1 first=116.132241 last=116.132241 the return address lies in a library
+17:51:53.457 call function=0x7ff88ba5ee81 back=? count=2842 first=156.925087 last=193.384736 the top of the stack could not be read, or is 0
+17:51:53.503 call function=0x7ff88b9ff230 back=0x7ff7e16c7d70 count=1 first=156.855059 last=156.855059
+17:51:53.549 call function=0x7ff88b9ff230 back=0x7ff7e16b51cb count=1 first=156.855631 last=156.855631
+17:51:53.598 call function=0x7ff88b735780 back=0x7ff7e16d0073 count=1108 first=156.891046 last=193.384707
+17:51:53.753 processor 0 id=0 state=guest exits=266177 out=0.745ms out_exit=60 held=0.745ms held_exit=60
+17:51:53.753 processor 1 id=1 state=guest exits=22531 out=0.180ms out_exit=400 held=0.180ms held_exit=400
+17:51:53.753 processor 2 id=2 state=guest exits=4377 out=0.123ms out_exit=400 held=0.123ms held_exit=400
+17:51:53.753 processor 3 id=3 state=guest exits=4068 out=none held=none
+17:53:08.340 processor 0 id=0 state=guest exits=281815 out=0.694ms out_exit=60 held=0.694ms held_exit=60
+17:53:08.340 processor 1 id=1 state=guest exits=72507 out=2.421ms out_exit=400 held=0.305ms held_exit=400
+17:53:08.340 processor 2 id=2 state=guest exits=8527 out=2.161ms out_exit=13 held=0.252ms held_exit=400
+17:53:08.340 processor 3 id=3 state=guest exits=4620 out=2.289ms out_exit=400 held=0.206ms held_exit=400
+17:53:08.466 state session=1 orders=220 damaged=0 listened=260029 looks=228 busy=30 gone=0 bytes=7451 begun=223
+17:53:08.715 watching on id=1 process=0x18c023000 second=0x0 pages=6 in=3738 out=3738 outside=0 stray=0 early=0
+17:53:08.715   processor 0 inside=0 in=188 user=0 delivery=0 outside=0 out=188 same=0 stray=0 early=0
+17:53:08.715   processor 1 inside=0 in=3112 user=0 delivery=0 outside=0 out=3112 same=0 stray=0 early=0
+17:53:08.715   processor 2 inside=0 in=311 user=0 delivery=0 outside=0 out=311 same=0 stray=0 early=0
+17:53:08.715   processor 3 inside=0 in=127 user=0 delivery=0 outside=0 out=127 same=0 stray=0 early=0
+17:53:08.996 tracking on id=1 keeps=first pages=228 open=0 records=92 copies=92 full=0 full_first=0 skipped=0 first=92 again=0 kernel=659 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=751 spent=509.645ms compared=204270 hashed=7329 device=0 gap=5228.162ms gap_hashed=52618.721ms comparing=421.026ms left=0 gone=0
+17:53:08.996 compared so far: longest time between two looks at a page 5228.162ms with a copy, 52618.721ms without one. What a device has written and replaced within that time can have run unseen
+17:53:09.966 calls on id=1 libraries=5 places=31 calls=35960 unplaced=0 returns=32444 began=108.803874 pauses=0 missed=0.000ms share=0.003 least=12765
+17:53:10.215 call function=0x7ff88b726290 back=0x7ff7e16c0b76 count=10 first=156.856736 last=156.857842
+17:53:10.262 call function=0x7ff88ba5ee81 back=0xc2450ffb50 count=2 first=156.891318 last=156.891353 no CALL in front of the return address
+17:53:10.310 call function=0x7ff88b7261d0 back=0x7ff7e16c0b43 count=10 first=156.856346 last=156.857724
+17:53:10.356 call function=0x7ff88b9ffaa0 back=0x7ff7e16b535d count=1 first=269.097435 last=269.097435
+17:53:10.402 call function=0x7ff88b72b530 back=0x7ff7e16d013e count=3500 first=156.891621 last=269.050638
+17:53:10.402 call function=0x7ff88ba6d0f4 back=0x7ff889717861 count=1 first=233.366393 last=233.366393 the return address lies in a library
+17:53:10.449 call function=0x7ff88b728c70 back=0x7ff7e16c0b5a count=10 first=156.856592 last=156.857758
+17:53:10.498 call function=0x7ff88bac6400 back=0x7ff7e16d0019 count=3500 first=156.858151 last=269.050570
+17:53:10.498 call function=0x7ff88ba44c20 back=? count=1 first=233.364481 last=233.364481 the top of the stack could not be read, or is 0
+17:53:10.498 call function=0x7ff88ba6d094 back=0x7ff8897cb39f count=1 first=156.854276 last=156.854276 the return address lies in a library
+17:53:10.543 call function=0x7ff88bac6400 back=0x7ff7e16d0049 count=7002 first=156.890914 last=269.050586
+17:53:10.543 call function=0x7ff88ba5eeb4 back=? count=2399 first=156.925101 last=269.050630 the top of the stack could not be read, or is 0
+17:53:10.591 call function=0x7ff88b9ffaa0 back=0x7ff7e16c187a count=1 first=269.097513 last=269.097513
+17:53:10.638 call function=0x7ff88ba5ee00 back=0x7ff7e16d00e0 count=3502 first=156.891215 last=269.050602
+17:53:10.685 call function=0x7ff88b735660 back=0x7ff7e16c80ce count=1 first=269.097966 last=269.097966
+17:53:10.685 call function=0x7ff88ba6d694 back=0x7ff88974b4ee count=3502 first=156.925032 last=269.097153 the return address lies in a library
+17:53:10.685 call function=0x7ff88ba13a0f back=0x7ff889ede150 count=1 first=233.367736 last=233.367736 the return address lies in a library
+17:53:10.685 call function=0x7ff88ba5eeb4 back=0xc2450ffb50 count=1 first=156.891447 last=156.891447 no CALL in front of the return address
+17:53:10.731 call function=0x7ff88b9ff230 back=0x7ff7e16b5370 count=1 first=269.097498 last=269.097498
+17:53:10.795 call function=0x7ff88b9e9a1d back=0x7ff88a9d0000 count=1 first=233.366554 last=233.366554 the memory in front of the return address could not be read
+17:53:10.841 call function=0x7ff88b9ffaa0 back=0x7ff7e16b516d count=1 first=269.097951 last=269.097951
+17:53:10.888 call function=0x7ff88b9ffaa0 back=0x7ff7e16c7d2c count=1 first=269.097958 last=269.097958
+17:53:10.888 call function=0x7ff88ba70aa4 back=0x7ff88ba22e27 count=1 first=116.132241 last=116.132241 the return address lies in a library
+17:53:10.888 call function=0x7ff88ba5ee81 back=? count=9003 first=156.925087 last=269.050623 the top of the stack could not be read, or is 0
+17:53:10.935 call function=0x7ff88b9ff230 back=0x7ff7e16b4ec7 count=1 first=269.097944 last=269.097944
+17:53:10.981 call function=0x7ff88b735750 back=0x7ff7e16c1466 count=1 first=269.097630 last=269.097630
+17:53:11.027 call function=0x7ff88b9ffaa0 back=0x7ff7e16b4eb1 count=1 first=269.097506 last=269.097506
+17:53:11.074 call function=0x7ff88b9ff230 back=0x7ff7e16c7d70 count=1 first=156.855059 last=156.855059
+17:53:11.121 call function=0x7ff88b9ff230 back=0x7ff7e16b51cb count=1 first=156.855631 last=156.855631
+17:53:11.169 call function=0x7ff88b9ff230 back=0x7ff7e16c18c7 count=1 first=269.097937 last=269.097937
+17:53:11.217 call function=0x7ff88b735780 back=0x7ff7e16d0073 count=3501 first=156.891046 last=269.050594
+17:53:11.372 processor 0 id=0 state=guest exits=282267 out=0.958ms out_exit=60 held=0.958ms held_exit=60
+17:53:11.372 processor 1 id=1 state=guest exits=72507 out=none held=none
+17:53:11.372 processor 2 id=2 state=guest exits=8527 out=none held=none
+17:53:11.372 processor 3 id=3 state=guest exits=4620 out=none held=none
+17:53:11.761 processor 0 id=0 state=guest exits=282326 out=0.326ms out_exit=60 held=0.326ms held_exit=60
+17:53:11.761 processor 1 id=1 state=guest exits=72508 out=0.028ms out_exit=61 held=0.002ms held_exit=61
+17:53:11.761 processor 2 id=2 state=guest exits=41671 out=2.207ms out_exit=400 held=0.164ms held_exit=400
+17:53:11.761 processor 3 id=3 state=guest exits=4621 out=0.024ms out_exit=61 held=0.001ms held_exit=61
+17:53:11.886 state session=1 orders=250 damaged=0 listened=260533 looks=228 busy=30 gone=0 bytes=8567 begun=253
+17:53:12.124 watching on id=1 process=0x18c023000 second=0x0 pages=6 in=3742 out=3742 outside=0 stray=0 early=0
+17:53:12.124   processor 0 inside=0 in=191 user=0 delivery=0 outside=0 out=191 same=0 stray=0 early=0
+17:53:12.124   processor 1 inside=0 in=3112 user=0 delivery=0 outside=0 out=3112 same=0 stray=0 early=0
+17:53:12.124   processor 2 inside=0 in=312 user=0 delivery=0 outside=0 out=312 same=0 stray=0 early=0
+17:53:12.124   processor 3 inside=0 in=127 user=0 delivery=0 outside=0 out=127 same=0 stray=0 early=0
+17:53:12.434 tracking on id=1 keeps=first pages=228 open=0 records=92 copies=92 full=0 full_first=0 skipped=0 first=92 again=0 kernel=660 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=752 spent=536.127ms compared=211266 hashed=7541 device=0 gap=5228.162ms gap_hashed=52618.721ms comparing=429.173ms left=0 gone=0
+17:53:12.434 compared so far: longest time between two looks at a page 5228.162ms with a copy, 52618.721ms without one. What a device has written and replaced within that time can have run unseen
+17:53:13.528 calls on id=1 libraries=5 places=31 calls=52515 unplaced=0 returns=48998 began=108.803874 pauses=0 missed=0.000ms share=0.000 least=12268
+17:53:13.777 call function=0x7ff88b726290 back=0x7ff7e16c0b76 count=20 first=156.856736 last=272.388135
+17:53:13.824 call function=0x7ff88ba5ee81 back=0xc2450ffb50 count=5142 first=156.891318 last=272.513489 no CALL in front of the return address
+17:53:13.871 call function=0x7ff88b7261d0 back=0x7ff7e16c0b43 count=20 first=156.856346 last=272.388121
+17:53:13.918 call function=0x7ff88b9ffaa0 back=0x7ff7e16b535d count=2 first=269.097435 last=272.513506
+17:53:13.964 call function=0x7ff88b72b530 back=0x7ff7e16d013e count=3500 first=156.891621 last=269.050638
+17:53:13.964 call function=0x7ff88ba6d0f4 back=0x7ff889717861 count=1 first=233.366393 last=233.366393 the return address lies in a library
+17:53:14.012 call function=0x7ff88b728c70 back=0x7ff7e16c0b5a count=20 first=156.856592 last=272.388128
+17:53:14.058 call function=0x7ff88bac6400 back=0x7ff7e16d0019 count=5500 first=156.858151 last=272.513449
+17:53:14.058 call function=0x7ff88ba44c20 back=? count=1 first=233.364481 last=233.364481 the top of the stack could not be read, or is 0
+17:53:14.058 call function=0x7ff88ba6d094 back=0x7ff8897cb39f count=2 first=156.854276 last=272.387892 the return address lies in a library
+17:53:14.107 call function=0x7ff88bac6400 back=0x7ff7e16d0049 count=11002 first=156.890914 last=272.513462
+17:53:14.107 call function=0x7ff88ba5eeb4 back=? count=2399 first=156.925101 last=269.050630 the top of the stack could not be read, or is 0
+17:53:14.154 call function=0x7ff88b9ffaa0 back=0x7ff7e16c187a count=2 first=269.097513 last=272.513531
+17:53:14.200 call function=0x7ff88ba5ee00 back=0x7ff7e16d00e0 count=5502 first=156.891215 last=272.513476
+17:53:14.248 call function=0x7ff88b735660 back=0x7ff7e16c80ce count=2 first=269.097966 last=272.513622
+17:53:14.248 call function=0x7ff88ba6d694 back=0x7ff88974b4ee count=3502 first=156.925032 last=269.097153 the return address lies in a library
+17:53:14.248 call function=0x7ff88ba13a0f back=0x7ff889ede150 count=1 first=233.367736 last=233.367736 the return address lies in a library
+17:53:14.248 call function=0x7ff88ba5eeb4 back=0xc2450ffb50 count=1373 first=156.891447 last=272.513495 no CALL in front of the return address
+17:53:14.294 call function=0x7ff88b9ff230 back=0x7ff7e16b5370 count=2 first=269.097498 last=272.513516
+17:53:14.356 call function=0x7ff88b9e9a1d back=0x7ff88a9d0000 count=1 first=233.366554 last=233.366554 the memory in front of the return address could not be read
+17:53:14.403 call function=0x7ff88b9ffaa0 back=0x7ff7e16b516d count=2 first=269.097951 last=272.513607
+17:53:14.449 call function=0x7ff88b9ffaa0 back=0x7ff7e16c7d2c count=2 first=269.097958 last=272.513614
+17:53:14.449 call function=0x7ff88ba70aa4 back=0x7ff88ba22e27 count=1 first=116.132241 last=116.132241 the return address lies in a library
+17:53:14.449 call function=0x7ff88ba5ee81 back=? count=9003 first=156.925087 last=269.050623 the top of the stack could not be read, or is 0
+17:53:14.497 call function=0x7ff88b9ff230 back=0x7ff7e16b4ec7 count=2 first=269.097944 last=272.513601
+17:53:14.544 call function=0x7ff88b735750 back=0x7ff7e16c1466 count=2 first=269.097630 last=272.513539
+17:53:14.591 call function=0x7ff88b9ffaa0 back=0x7ff7e16b4eb1 count=2 first=269.097506 last=272.513523
+17:53:14.636 call function=0x7ff88b9ff230 back=0x7ff7e16c7d70 count=2 first=156.855059 last=272.387907
+17:53:14.686 call function=0x7ff88b9ff230 back=0x7ff7e16b51cb count=2 first=156.855631 last=272.387917
+17:53:14.731 call function=0x7ff88b9ff230 back=0x7ff7e16c18c7 count=2 first=269.097937 last=272.513594
+17:53:14.779 call function=0x7ff88b735780 back=0x7ff7e16d0073 count=5501 first=156.891046 last=272.513469
+17:53:14.919 processor 0 id=0 state=guest exits=282834 out=0.831ms out_exit=60 held=0.830ms held_exit=60
+17:53:14.919 processor 1 id=1 state=guest exits=72508 out=none held=none
+17:53:14.919 processor 2 id=2 state=guest exits=41671 out=none held=none
+17:53:14.919 processor 3 id=3 state=guest exits=4621 out=none held=none
+17:53:15.433 processor 0 id=0 state=guest exits=282922 out=0.324ms out_exit=60 held=0.324ms held_exit=60
+17:53:15.433 processor 1 id=1 state=guest exits=72508 out=none held=none
+17:53:15.433 processor 2 id=2 state=guest exits=41671 out=none held=none
+17:53:15.433 processor 3 id=3 state=guest exits=37774 out=2.172ms out_exit=400 held=0.167ms held_exit=400
+17:53:15.622 state session=1 orders=280 damaged=0 listened=261131 looks=228 busy=30 gone=0 bytes=9683 begun=283
+17:53:15.887 watching on id=1 process=0x18c023000 second=0x0 pages=6 in=3747 out=3747 outside=0 stray=0 early=0
+17:53:15.887   processor 0 inside=0 in=195 user=0 delivery=0 outside=0 out=195 same=0 stray=0 early=0
+17:53:15.887   processor 1 inside=0 in=3112 user=0 delivery=0 outside=0 out=3112 same=0 stray=0 early=0
+17:53:15.887   processor 2 inside=0 in=312 user=0 delivery=0 outside=0 out=312 same=0 stray=0 early=0
+17:53:15.887   processor 3 inside=0 in=128 user=0 delivery=0 outside=0 out=128 same=0 stray=0 early=0
+17:53:16.073 tracking on id=1 keeps=first pages=228 open=0 records=92 copies=92 full=0 full_first=0 skipped=0 first=92 again=0 kernel=660 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=752 spent=561.962ms compared=218196 hashed=7751 device=0 gap=5228.162ms gap_hashed=52618.721ms comparing=437.000ms left=0 gone=0
+17:53:16.074 compared so far: longest time between two looks at a page 5228.162ms with a copy, 52618.721ms without one. What a device has written and replaced within that time can have run unseen
+17:53:17.153 calls on id=1 libraries=5 places=31 calls=69070 unplaced=0 returns=65552 began=108.803874 pauses=0 missed=0.000ms share=0.031 least=12406
+17:53:17.434 call function=0x7ff88b726290 back=0x7ff7e16c0b76 count=30 first=156.856736 last=276.011246
+17:53:17.481 call function=0x7ff88ba5ee81 back=0xc2450ffb50 count=10282 first=156.891318 last=276.136885 no CALL in front of the return address
+17:53:17.527 call function=0x7ff88b7261d0 back=0x7ff7e16c0b43 count=30 first=156.856346 last=276.011232
+17:53:17.575 call function=0x7ff88b9ffaa0 back=0x7ff7e16b535d count=3 first=269.097435 last=276.136903
+17:53:17.622 call function=0x7ff88b72b530 back=0x7ff7e16d013e count=3500 first=156.891621 last=269.050638
+17:53:17.622 call function=0x7ff88ba6d0f4 back=0x7ff889717861 count=1 first=233.366393 last=233.366393 the return address lies in a library
+17:53:17.668 call function=0x7ff88b728c70 back=0x7ff7e16c0b5a count=30 first=156.856592 last=276.011239
+17:53:17.715 call function=0x7ff88bac6400 back=0x7ff7e16d0019 count=7500 first=156.858151 last=276.136845
+17:53:17.715 call function=0x7ff88ba44c20 back=? count=1 first=233.364481 last=233.364481 the top of the stack could not be read, or is 0
+17:53:17.715 call function=0x7ff88ba6d094 back=0x7ff8897cb39f count=3 first=156.854276 last=276.010998 the return address lies in a library
+17:53:17.762 call function=0x7ff88bac6400 back=0x7ff7e16d0049 count=15002 first=156.890914 last=276.136858
+17:53:17.762 call function=0x7ff88ba5eeb4 back=? count=2399 first=156.925101 last=269.050630 the top of the stack could not be read, or is 0
+17:53:17.809 call function=0x7ff88b9ffaa0 back=0x7ff7e16c187a count=3 first=269.097513 last=276.136928
+17:53:17.856 call function=0x7ff88ba5ee00 back=0x7ff7e16d00e0 count=7502 first=156.891215 last=276.136872
+17:53:17.903 call function=0x7ff88b735660 back=0x7ff7e16c80ce count=3 first=269.097966 last=276.137024
+17:53:17.903 call function=0x7ff88ba6d694 back=0x7ff88974b4ee count=3502 first=156.925032 last=269.097153 the return address lies in a library
+17:53:17.903 call function=0x7ff88ba13a0f back=0x7ff889ede150 count=1 first=233.367736 last=233.367736 the return address lies in a library
+17:53:17.903 call function=0x7ff88ba5eeb4 back=0xc2450ffb50 count=2745 first=156.891447 last=276.136891 no CALL in front of the return address
+17:53:17.950 call function=0x7ff88b9ff230 back=0x7ff7e16b5370 count=3 first=269.097498 last=276.136913
+17:53:17.996 call function=0x7ff88b9e9a1d back=0x7ff88a9d0000 count=1 first=233.366554 last=233.366554 the memory in front of the return address could not be read
+17:53:18.044 call function=0x7ff88b9ffaa0 back=0x7ff7e16b516d count=3 first=269.097951 last=276.137009
+17:53:18.089 call function=0x7ff88b9ffaa0 back=0x7ff7e16c7d2c count=3 first=269.097958 last=276.137016
+17:53:18.089 call function=0x7ff88ba70aa4 back=0x7ff88ba22e27 count=1 first=116.132241 last=116.132241 the return address lies in a library
+17:53:18.089 call function=0x7ff88ba5ee81 back=? count=9003 first=156.925087 last=269.050623 the top of the stack could not be read, or is 0
+17:53:18.137 call function=0x7ff88b9ff230 back=0x7ff7e16b4ec7 count=3 first=269.097944 last=276.137003
+17:53:18.185 call function=0x7ff88b735750 back=0x7ff7e16c1466 count=3 first=269.097630 last=276.136936
+17:53:18.231 call function=0x7ff88b9ffaa0 back=0x7ff7e16b4eb1 count=3 first=269.097506 last=276.136920
+17:53:18.276 call function=0x7ff88b9ff230 back=0x7ff7e16c7d70 count=3 first=156.855059 last=276.011018
+17:53:18.324 call function=0x7ff88b9ff230 back=0x7ff7e16b51cb count=3 first=156.855631 last=276.011033
+17:53:18.371 call function=0x7ff88b9ff230 back=0x7ff7e16c18c7 count=3 first=269.097937 last=276.136996
+17:53:18.418 call function=0x7ff88b735780 back=0x7ff7e16d0073 count=7501 first=156.891046 last=276.136865
+17:53:18.560 processor 0 id=0 state=guest exits=283364 out=0.840ms out_exit=60 held=0.840ms held_exit=60
+17:53:18.560 processor 1 id=1 state=guest exits=72508 out=none held=none
+17:53:18.560 processor 2 id=2 state=guest exits=41671 out=none held=none
+17:53:18.560 processor 3 id=3 state=guest exits=37774 out=none held=none
+17:53:18.996 processor 0 id=0 state=guest exits=283434 out=0.565ms out_exit=60 held=0.565ms held_exit=60
+17:53:18.996 processor 1 id=1 state=guest exits=72508 out=none held=none
+17:53:18.996 processor 2 id=2 state=guest exits=41671 out=none held=none
+17:53:18.996 processor 3 id=3 state=guest exits=70917 out=2.176ms out_exit=400 held=0.274ms held_exit=400
+17:53:19.120 state session=1 orders=310 damaged=0 listened=261631 looks=228 busy=30 gone=0 bytes=10799 begun=313
+17:53:19.417 watching on id=1 process=0x18c023000 second=0x0 pages=6 in=3752 out=3752 outside=0 stray=0 early=0
+17:53:19.417   processor 0 inside=0 in=199 user=0 delivery=0 outside=0 out=199 same=0 stray=0 early=0
+17:53:19.417   processor 1 inside=0 in=3112 user=0 delivery=0 outside=0 out=3112 same=0 stray=0 early=0
+17:53:19.417   processor 2 inside=0 in=312 user=0 delivery=0 outside=0 out=312 same=0 stray=0 early=0
+17:53:19.417   processor 3 inside=0 in=129 user=0 delivery=0 outside=0 out=129 same=0 stray=0 early=0
+17:53:19.651 tracking on id=1 keeps=first pages=228 open=0 records=92 copies=92 full=0 full_first=0 skipped=0 first=92 again=0 kernel=660 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=752 spent=588.555ms compared=225060 hashed=7959 device=0 gap=5228.162ms gap_hashed=52618.721ms comparing=445.223ms left=0 gone=0
+17:53:19.651 compared so far: longest time between two looks at a page 5228.162ms with a copy, 52618.721ms without one. What a device has written and replaced within that time can have run unseen
+17:53:20.652 calls on id=1 libraries=5 places=31 calls=85625 unplaced=0 returns=82106 began=108.803874 pauses=0 missed=0.000ms share=0.031 least=12406
+17:53:20.903 call function=0x7ff88b726290 back=0x7ff7e16c0b76 count=40 first=156.856736 last=279.636172
+17:53:20.950 call function=0x7ff88ba5ee81 back=0xc2450ffb50 count=15422 first=156.891318 last=279.760131 no CALL in front of the return address
+17:53:20.997 call function=0x7ff88b7261d0 back=0x7ff7e16c0b43 count=40 first=156.856346 last=279.636159
+17:53:21.044 call function=0x7ff88b9ffaa0 back=0x7ff7e16b535d count=4 first=269.097435 last=279.760149
+17:53:21.089 call function=0x7ff88b72b530 back=0x7ff7e16d013e count=3500 first=156.891621 last=269.050638
+17:53:21.089 call function=0x7ff88ba6d0f4 back=0x7ff889717861 count=1 first=233.366393 last=233.366393 the return address lies in a library
+17:53:21.137 call function=0x7ff88b728c70 back=0x7ff7e16c0b5a count=40 first=156.856592 last=279.636165
+17:53:21.184 call function=0x7ff88bac6400 back=0x7ff7e16d0019 count=9500 first=156.858151 last=279.760092
+17:53:21.184 call function=0x7ff88ba44c20 back=? count=1 first=233.364481 last=233.364481 the top of the stack could not be read, or is 0
+17:53:21.184 call function=0x7ff88ba6d094 back=0x7ff8897cb39f count=4 first=156.854276 last=279.635935 the return address lies in a library
+17:53:21.230 call function=0x7ff88bac6400 back=0x7ff7e16d0049 count=19002 first=156.890914 last=279.760105
+17:53:21.230 call function=0x7ff88ba5eeb4 back=? count=2399 first=156.925101 last=269.050630 the top of the stack could not be read, or is 0
+17:53:21.277 call function=0x7ff88b9ffaa0 back=0x7ff7e16c187a count=4 first=269.097513 last=279.760173
+17:53:21.294 call function=0x7ff88ba5ee00 back=0x7ff7e16d00e0 count=9502 first=156.891215 last=279.760118
+17:53:21.340 call function=0x7ff88b735660 back=0x7ff7e16c80ce count=4 first=269.097966 last=279.760272
+17:53:21.340 call function=0x7ff88ba6d694 back=0x7ff88974b4ee count=3502 first=156.925032 last=269.097153 the return address lies in a library
+17:53:21.340 call function=0x7ff88ba13a0f back=0x7ff889ede150 count=1 first=233.367736 last=233.367736 the return address lies in a library
+17:53:21.340 call function=0x7ff88ba5eeb4 back=0xc2450ffb50 count=4117 first=156.891447 last=279.760138 no CALL in front of the return address
+17:53:21.387 call function=0x7ff88b9ff230 back=0x7ff7e16b5370 count=4 first=269.097498 last=279.760159
+17:53:21.449 call function=0x7ff88b9e9a1d back=0x7ff88a9d0000 count=1 first=233.366554 last=233.366554 the memory in front of the return address could not be read
+17:53:21.495 call function=0x7ff88b9ffaa0 back=0x7ff7e16b516d count=4 first=269.097951 last=279.760257
+17:53:21.542 call function=0x7ff88b9ffaa0 back=0x7ff7e16c7d2c count=4 first=269.097958 last=279.760264
+17:53:21.542 call function=0x7ff88ba70aa4 back=0x7ff88ba22e27 count=1 first=116.132241 last=116.132241 the return address lies in a library
+17:53:21.542 call function=0x7ff88ba5ee81 back=? count=9003 first=156.925087 last=269.050623 the top of the stack could not be read, or is 0
+17:53:21.590 call function=0x7ff88b9ff230 back=0x7ff7e16b4ec7 count=4 first=269.097944 last=279.760250
+17:53:21.638 call function=0x7ff88b735750 back=0x7ff7e16c1466 count=4 first=269.097630 last=279.760181
+17:53:21.683 call function=0x7ff88b9ffaa0 back=0x7ff7e16b4eb1 count=4 first=269.097506 last=279.760166
+17:53:21.731 call function=0x7ff88b9ff230 back=0x7ff7e16c7d70 count=4 first=156.855059 last=279.635950
+17:53:21.776 call function=0x7ff88b9ff230 back=0x7ff7e16b51cb count=4 first=156.855631 last=279.635959
+17:53:21.824 call function=0x7ff88b9ff230 back=0x7ff7e16c18c7 count=4 first=269.097937 last=279.760244
+17:53:21.872 call function=0x7ff88b735780 back=0x7ff7e16d0073 count=9501 first=156.891046 last=279.760111
+17:53:22.013 processor 0 id=0 state=guest exits=283936 out=0.813ms out_exit=60 held=0.813ms held_exit=60
+17:53:22.013 processor 1 id=1 state=guest exits=72508 out=none held=none
+17:53:22.013 processor 2 id=2 state=guest exits=41671 out=none held=none
+17:53:22.013 processor 3 id=3 state=guest exits=70917 out=none held=none
+17:53:22.513 uncalls id=1 libraries=5
+17:53:22.665 untrack id=1
+17:53:22.748 unwatch id=1
+17:54:21.560 hvorder: the line is gone: [WinError 109] The pipe has been ended.
