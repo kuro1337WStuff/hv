@@ -26,11 +26,18 @@
  * `fault`. By 24593 Rev. 3.46, physical pages: DR6 has the bit of the breakpoint (857); one on an instruction comes before it, with RF = 0 in the
  * frame, and the handler has to set RF to go on (517, 869); one on data comes behind the access (870); the frame of another exception has
  * RF = 1 (517). PUSHF never shows RF (24594 Rev. 3.39, physical p. 1627).
+ * DR0 to DR3 are kept at each report and at each page fault, as words, so that an address of the analysis in one of them is seen if Windows hands it
+ * on. Whether Windows takes them from the processor each time or from what it has kept of the thread is not known here, least of all in `none`, where
+ * the thread has no breakpoint. A #DB that no breakpoint of the program can have caused is reported at `elsewhere`, or at `fault` for the trap there.
+ * One in another thread or in another order is a stray. Each goes on with RF = 1, so none comes twice for one instruction.
+ * The trap at `fault` has a register in `none` only, for `site` gets the free one of `beside` and `same`. The frame there has RF = 1 without an
+ * analysis too, so it can show an RF that is lost and not one that is too much.
  *
  * times. One thread on one processor, and a counting thread on another one. In front of each sample the page has run and was read once, not timed
- * (for `data` it was .ran that ran), so no sample is the first run behind a write. The order within a round is drawn anew each time, from the same
- * numbers in every boot. A time this short "is not guaranteed to be identical each time it is made" (24593 Rev. 3.46, physical p. 887), so there
- * are many samples, in two groups that differ in nothing: what they differ by is the noise.
+ * (for `data` it was .ran that ran), so no sample is the first run behind a write, and none is the first read behind a visit to a trapped page: what
+ * those two cost is not measured. The order within a round is drawn anew each time, from the same numbers in every boot. A time this short "is not
+ * guaranteed to be identical each time it is made" (24593 Rev. 3.46, physical p. 887), so there are many samples, in two groups that differ in
+ * nothing: what they differ by is the noise.
  * RDTSCP waits until "all older instructions" have retired (24594 Rev. 3.39, physical p. 1771), RDTSC does not (p. 1769); LFENCE keeps the
  * access behind the first of them where it serializes dispatch, which `lfence=1` says (p. 1548). There is a rest behind every BURST rounds. It is
  * for the hypervisor of this repository: more than IpTrackCycles writes without a quiet second open a page (ip_track.h), and traps
@@ -47,26 +54,33 @@
  * The manual also says there that an interrupted string instruction normally gets RF = 1 in the frame by itself. That is no use as the check:
  * where this was tried without a hypervisor, Windows showed RF = 0 there.
  *
- * Lines: `hvnotice begin pid= base= bytes= negative=`, `place= address=`, `processors measured= other= lfence=`, `hvnotice ready`. Then for the orders
+ * Lines: `hvnotice begin pid= base= bytes= negative= form=`, `place= address=`, `processors measured= other= lfence=`, `hvnotice ready`. `form` is 2;
+ * the program of trials 652 and 653 did not print it, and had no `regs` and no `strays`. Then for the orders
  *   bytes who= passes= differ= first= read= file=             `read` and `file`: a sum over the page, the last one that was read
  *   changed rounds= read_wrong= ran_wrong=
- *   set phase= wanted= dr7=                                   `dr7`: as Windows gives it back
- *   seen phase= at= n= dr6= dr7= flags=                       one line for each different set of values, hexadecimal but for `n`. `at` is where
- *                                                             it was: ran, site, store, load, elsewhere; pushf-ran, pushf-site; fault-ran,
- *                                                             fault-site; or `lost`, for which there was no room. `flags` without the
- *                                                             arithmetic ones. DR6 and DR7 are 0 where no breakpoint was reported
+ *   set phase= wanted= dr7= regs=                             `dr7` and `regs`: as Windows gives them back
+ *   seen phase= at= n= dr6= dr7= flags= regs=                 one line for each different set of values, hexadecimal but for `n`. `at` is where
+ *                                                             it was: ran, site, store, load, fault, elsewhere; pushf-ran, pushf-site;
+ *                                                             fault-ran, fault-site; or `lost`, for which there was no room. `flags` without
+ *                                                             the arithmetic ones. DR6 and DR7 are 0 where no breakpoint was reported.
+ *                                                             `regs`: DR0 to DR3, each as 0, the name of a place, or an address that is none;
+ *                                                             `-` where they were not read
  *   bursts n= rounds= waited= ticks= moved=                   `rounds` in a burst; then one number for each burst: TSC ticks from the end of the
  *                                                             rest until the count moved, and of the burst; how far the count came in it
  *   time op= page= group= clock= n= values=                   every sample, in the order they were taken; `clock` is tsc or count
  *   stopped at= stops= there= rf=                             `at`: site or string; `there`: at the place, and for `string` twice in the same
  *                                                             instruction, which had gone on; `rf`: how many of those showed RF = 1
  *   spin=
- * and at the end of each order but `spin` `done=<order> calls= faults= results_wrong= ms=`: how often the two trapped instructions ran, and how
- * many calls returned something wrong. At the end `hvnotice-v1 result=DONE`.
+ * and at the end of each order but `spin` `done=<order> calls= faults= results_wrong= strays= ms=`: how often the two trapped instructions ran, how
+ * many calls returned something wrong, and how many strays came. At the end `hvnotice-v1 result=DONE`.
  * Exit code: 0; 1 for a bad order, or if something that this program needs is missing.
  *
- * Two negatives, for the reader: with HVNOTICE_ONE_BYTE one byte of .site is another one than in the file; with HVNOTICE_THREE the phase `four`
- * sets three breakpoints. The line `begin` names them. */
+ * Negatives, for the reader; the line `begin` names them:
+ *   HVNOTICE_ONE_BYTE  one byte of .site is another one than in the file
+ *   HVNOTICE_OLD_CODE  `changed` reads and runs a page that did not get the change
+ *   HVNOTICE_THREE     the phase `four` sets three breakpoints
+ *   HVNOTICE_ADDRESS   in `beside` DR1 has the address of `site`, though DR7 does not turn it on: what a trap that leaks its address would show
+ *   HVNOTICE_SLOW      each timed read of `site` takes SLOW_TICKS or more */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <intrin.h>
@@ -75,7 +89,7 @@
 #include <string.h>
 
 enum { PAGE = 0x1000, FAULT_BYTES = 2, WRITTEN = 0x800, CHANGED = 0x7f0, CHANGES = 6, BURST = 3, REST_MS = 1200, COUNT_MS = 500, PASS_MS = 15,
-       ROUNDS_MOST = 500, KINDS = 64, STOP_MS = 100, STOP_US = 1500, AGAIN_US = 300, STRING = 16 << 20 };
+       ROUNDS_MOST = 500, KINDS = 64, STOP_MS = 100, STOP_US = 1500, AGAIN_US = 300, STRING = 16 << 20, SLOW_TICKS = 1000 };
 enum { FLAG_RF = 0x10000 };
 
 /* hvnotice.asm */
@@ -86,6 +100,7 @@ ULONG64 ran_site(ULONG64 x, ULONG64 *flags);
 ULONG site_fault(const ULONG *at);
 ULONG ran_fault(const ULONG *at);
 ULONG site_value(void);
+ULONG ran_value(void);
 void site_stay(ULONG64 x, ULONG64 *flags, volatile LONG *inside);
 void site_copy(void *to, ULONG64 x, ULONG64 *flags);
 void at_store(ULONG *to, ULONG value);
@@ -98,6 +113,7 @@ static const ULONG *nobody;               /* a page that nobody may read */
 static DWORD_PTR measured, other;         /* one processor each */
 static ULONG64 calls, faults, wrong;      /* of this order */
 static volatile LONG spinning, counting, inside;
+static volatile LONG strays;              /* a #DB of this order that came outside of run_into() */
 static __declspec(align(64)) volatile LONG64 counter;
 
 /** End the program: something that it needs is not there. */
@@ -233,49 +249,76 @@ static void bytes(unsigned rounds)
 static void change(void)
 {
     volatile ULONG *const at = (volatile ULONG *)((ULONG_PTR)site_value + 1);
+#ifdef HVNOTICE_OLD_CODE
+    ULONG (*const run)(void) = ran_value;
+#else
+    ULONG (*const run)(void) = site_value;
+#endif
+    const volatile ULONG *const read = (const volatile ULONG *)((ULONG_PTR)run + 1);
     const ULONG old = *at;
     unsigned read_wrong = 0, ran_wrong = 0;
     protect(site_begin, PAGE_EXECUTE_READWRITE);
     for (unsigned i = 1; i <= CHANGES; ++i) {
         const ULONG value = i == CHANGES ? old : old + i;
         *at = value;
-        read_wrong += *at != value;
-        ran_wrong += site_value() != value;
+        read_wrong += *read != value;
+        ran_wrong += run() != value;
     }
     protect(site_begin, PAGE_EXECUTE_READ);
     printf("changed rounds=%d read_wrong=%u ran_wrong=%u\n", CHANGES, read_wrong, ran_wrong);
 }
 
 /* ---- breaks ---- */
-typedef struct { const char *at; ULONG64 dr6, dr7, flags, n; } Seen;
+typedef struct { const char *at; ULONG64 dr6, dr7, flags, n, dr[4]; int has; } Seen; /* `has`: DR0 to DR3 were read */
 static struct { Seen seen[KINDS]; unsigned used, passes; ULONG64 lost; DWORD thread; HANDLE ready, go, done, leave; } b;
 static volatile ULONG stored, loaded;
 
-/** The arithmetic flags are left out: they are those of the compiler's code in front. */
-static void saw(const char *at, ULONG64 dr6, ULONG64 dr7, ULONG64 flags)
+/** The arithmetic flags are left out: they are those of the compiler's code in front. @param dr DR0 to DR3, or 0 */
+static void saw(const char *at, ULONG64 dr6, ULONG64 dr7, ULONG64 flags, const ULONG64 *dr)
 {
+    static const ULONG64 none[4] = {0};
+    const int has = dr != 0;
     unsigned i = 0;
+    if (!has) dr = none;
     flags &= ~0x8d5ull;
-    while (i < b.used && (strcmp(b.seen[i].at, at) || b.seen[i].dr6 != dr6 || b.seen[i].dr7 != dr7 || b.seen[i].flags != flags)) ++i;
+    while (i < b.used && (strcmp(b.seen[i].at, at) || b.seen[i].dr6 != dr6 || b.seen[i].dr7 != dr7 || b.seen[i].flags != flags || b.seen[i].has != has
+                          || memcmp(b.seen[i].dr, dr, sizeof none))) ++i;
     if (i == KINDS) { ++b.lost; return; }
-    if (i == b.used) b.seen[b.used++] = (Seen){at, dr6, dr7, flags, 0};
+    if (i == b.used) b.seen[b.used++] = (Seen){at, dr6, dr7, flags, 0, {dr[0], dr[1], dr[2], dr[3]}, has};
     ++b.seen[i].n;
+}
+/** DR0 to DR3 as words, for an address is another one in each boot, and the end of the line. */
+static void print_registers(const ULONG64 *dr)
+{
+    const struct { const char *name; ULONG64 at; } places[] = {{"0", 0}, {"ran", (ULONG_PTR)ran_site}, {"site", (ULONG_PTR)site_site},
+        {"fault", (ULONG_PTR)site_fault}, {"store", (ULONG_PTR)&stored}, {"load", (ULONG_PTR)&loaded}};
+    printf(" regs=");
+    for (unsigned i = 0; i < 4; ++i) {
+        unsigned p = 0;
+        while (p < sizeof places / sizeof *places && places[p].at != dr[i]) ++p;
+        if (i) printf(",");
+        if (p < sizeof places / sizeof *places) printf("%s", places[p].name);
+        else printf("%llx", dr[i]);
+    }
+    printf("\n");
 }
 static LONG CALLBACK on_exception(EXCEPTION_POINTERS *info)
 {
     CONTEXT *const c = info->ContextRecord;
     const DWORD code = info->ExceptionRecord->ExceptionCode;
-    if (GetCurrentThreadId() != b.thread) return EXCEPTION_CONTINUE_SEARCH;
-    if (code == (DWORD)EXCEPTION_ACCESS_VIOLATION && (c->Rip == (ULONG_PTR)site_fault || c->Rip == (ULONG_PTR)ran_fault)) {
-        saw(c->Rip == (ULONG_PTR)site_fault ? "fault-site" : "fault-ran", 0, 0, c->EFlags); /* no #DB: what DR6 has is from before */
+    const int mine = GetCurrentThreadId() == b.thread;
+    if (mine && code == (DWORD)EXCEPTION_ACCESS_VIOLATION && (c->Rip == (ULONG_PTR)site_fault || c->Rip == (ULONG_PTR)ran_fault)) {
+        saw(c->Rip == (ULONG_PTR)site_fault ? "fault-site" : "fault-ran", 0, 0, c->EFlags, &c->Dr0); /* no #DB: what DR6 has is from before */
         c->Rip += FAULT_BYTES;
         return EXCEPTION_CONTINUE_EXECUTION;
     }
     if (code != (DWORD)EXCEPTION_SINGLE_STEP) return EXCEPTION_CONTINUE_SEARCH;
-    const char *const at = c->Rip == (ULONG_PTR)ran_site ? "ran" : c->Rip == (ULONG_PTR)site_site ? "site"
+    const char *const at = c->Rip == (ULONG_PTR)ran_site ? "ran" : c->Rip == (ULONG_PTR)site_site ? "site" : c->Rip == (ULONG_PTR)site_fault ? "fault"
                          : c->Rip == (ULONG_PTR)at_stored ? "store" : c->Rip == (ULONG_PTR)at_loaded ? "load" : "elsewhere";
-    saw(at, c->Dr6, c->Dr7, c->EFlags);
-    if (*at == 'r' || at[1] == 'i') c->EFlags |= FLAG_RF; /* in front of an instruction: it has to run now */
+    if (mine) saw(at, c->Dr6, c->Dr7, c->EFlags, &c->Dr0);
+    else InterlockedIncrement(&strays);
+    /* An instruction with a breakpoint in front has to run now. Behind an access the next instruction is a NOP without one, and takes RF away. */
+    c->EFlags |= FLAG_RF;
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 static DWORD WINAPI run_into(void *unused)
@@ -284,8 +327,8 @@ static DWORD WINAPI run_into(void *unused)
     SetEvent(b.ready);
     WaitForSingleObject(b.go, INFINITE);
     for (unsigned i = 0; i < b.passes; ++i) {
-        saw("pushf-ran", 0, 0, call_ran(i));
-        saw("pushf-site", 0, 0, call_site(i));
+        saw("pushf-ran", 0, 0, call_ran(i), 0);
+        saw("pushf-site", 0, 0, call_site(i), 0);
         at_store((ULONG *)&stored, i);
         at_load((const ULONG *)&loaded);
         ran_fault(nobody);
@@ -327,6 +370,9 @@ static int breaks(const char *phase, unsigned passes)
         (&c.Dr0)[i] = at[i];
         c.Dr7 |= 1ull << 2 * i | kind[i] << (16 + 4 * i);
     }
+#ifdef HVNOTICE_ADDRESS
+    if (set == 13) c.Dr1 = at[1];
+#endif
     b.used = 0;
     b.lost = 0;
     b.passes = passes;
@@ -335,7 +381,8 @@ static int breaks(const char *phase, unsigned passes)
     WaitForSingleObject(b.ready, INFINITE);
     debug_registers(thread, &c, 1);
     debug_registers(thread, &end, 0);
-    printf("set phase=%s wanted=%llx dr7=%llx\n", phase, wanted, end.Dr7);
+    printf("set phase=%s wanted=%llx dr7=%llx", phase, wanted, end.Dr7);
+    print_registers(&end.Dr0);
     SetEvent(b.go);
     WaitForSingleObject(b.done, INFINITE);
     memset(&c, 0, sizeof c);
@@ -344,9 +391,12 @@ static int breaks(const char *phase, unsigned passes)
     WaitForSingleObject(thread, INFINITE);
     CloseHandle(thread);
     b.thread = 0;
-    for (unsigned i = 0; i < b.used; ++i)
-        printf("seen phase=%s at=%s n=%llu dr6=%llx dr7=%llx flags=%llx\n", phase, b.seen[i].at, b.seen[i].n, b.seen[i].dr6, b.seen[i].dr7, b.seen[i].flags);
-    if (b.lost) printf("seen phase=%s at=lost n=%llu dr6=0 dr7=0 flags=0\n", phase, b.lost);
+    for (unsigned i = 0; i < b.used; ++i) {
+        printf("seen phase=%s at=%s n=%llu dr6=%llx dr7=%llx flags=%llx", phase, b.seen[i].at, b.seen[i].n, b.seen[i].dr6, b.seen[i].dr7, b.seen[i].flags);
+        if (b.seen[i].has) print_registers(b.seen[i].dr);
+        else printf(" regs=-\n");
+    }
+    if (b.lost) printf("seen phase=%s at=lost n=%llu dr6=0 dr7=0 flags=0 regs=-\n", phase, b.lost);
     return 1;
 }
 
@@ -397,6 +447,9 @@ static void sample(unsigned op, unsigned page, ULONG64 *ticks, ULONG64 *counted)
     if (op == Execute) result = run(0, &flags);
     else if (op == Read) (void)*byte;
     else *byte = 0xcc; /* what it has already */
+#ifdef HVNOTICE_SLOW
+    if (op == Read && page == Site) while (__rdtsc() - from < SLOW_TICKS) _mm_pause();
+#endif
     to = __rdtscp(&cpu);
     _mm_lfence();
     last = counter;
@@ -574,15 +627,21 @@ int main(void)
     const char *const negative =
 #if defined(HVNOTICE_ONE_BYTE)
         "one-byte";
+#elif defined(HVNOTICE_OLD_CODE)
+        "old-code";
 #elif defined(HVNOTICE_THREE)
         "three";
+#elif defined(HVNOTICE_ADDRESS)
+        "address";
+#elif defined(HVNOTICE_SLOW)
+        "slow";
 #else
         "none";
 #endif
     char line[128], phase[16];
     HANDLE spinner = 0;
     LARGE_INTEGER begun;
-    printf("hvnotice begin pid=%lu base=%llx bytes=%lx negative=%s\n", GetCurrentProcessId(), (ULONG64)base, head->OptionalHeader.SizeOfImage, negative);
+    printf("hvnotice begin pid=%lu base=%llx bytes=%lx negative=%s form=2\n", GetCurrentProcessId(), (ULONG64)base, head->OptionalHeader.SizeOfImage, negative);
     read_file();
     own_pages();
     data = VirtualAlloc(0, PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
@@ -604,6 +663,7 @@ int main(void)
         unsigned n = 0;
         QueryPerformanceCounter(&begun);
         calls = faults = wrong = 0;
+        strays = 0;
         if (sscanf(line, "bytes %u", &n) == 1 && n) {
             bytes(n);
             change();
@@ -631,7 +691,7 @@ int main(void)
             printf("hvnotice-v1 result=BAD order=%s", line);
             return 1;
         }
-        if (done) printf("done=%s calls=%llu faults=%llu results_wrong=%llu ms=%.1f\n", done, calls, faults, wrong, ms_since(begun));
+        if (done) printf("done=%s calls=%llu faults=%llu results_wrong=%llu strays=%ld ms=%.1f\n", done, calls, faults, wrong, strays, ms_since(begun));
         fflush(stdout);
     }
     printf("hvnotice-v1 result=DONE\n");
