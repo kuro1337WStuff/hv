@@ -21,13 +21,14 @@ CALLS = {'bytes': 3 * PASSES, 'times': 8 * ROUNDS, 'frames': 977}
 BURST, STOPS = 3, 40
 
 
-def program(slow=(), group=(), seed=1, dead=(), half=(), there=(9, 38), rf=(0, 38), form=2, negative='none'):
+def program(slow=(), group=(), seed=1, dead=(), half=(), there=(9, 38), rf=(0, 38), form=3, negative='none', again=0):
     """What hvnotice.exe says. @param slow (op, page) that take an exit. @param group (op, page) of which only group 1 does
     @param dead bursts in which the count does not move. @param half bursts in which it does so for a part of the time, and the samples are of that
-    part. @param there, rf stops at `site` and in the string instruction that had RF = 1, and those that showed RF = 1. @param form 1: the lines of
-    trial 653, without DR0 to DR3 and without strays. 0: those of trial 652, without the bursts and the order `frames` too"""
+    part. @param there, rf stops at `site` and in the string instruction that had RF = 1, and those that showed RF = 1. @param again how often the
+    first burst was taken again. @param form 2: the lines of trial 656, without `again`. 1: those of trial 653, without DR0 to DR3 and without strays.
+    0: those of trial 652, without the bursts and the order `frames` too"""
     draw = random.Random(seed)
-    lines = [f'hvnotice begin pid=1 base=7ff712320000 bytes=55000 negative={negative} form=2', f'place=site address={SITE:x}', f'place=fault address={FAULT:x}',
+    lines = [f'hvnotice begin pid=1 base=7ff712320000 bytes=55000 negative={negative} form={form}', f'place=site address={SITE:x}', f'place=fault address={FAULT:x}',
              'place=ran address=7ff712342000', 'place=data address=730000', 'processors measured=8 other=4 lfence=1', 'hvnotice ready']
     lines += [f'bytes who={who} passes={PASSES} differ=0 first=0 read=ab file=ab' for who in ('inside', 'outside', 'other')]
     lines += ['changed rounds=6 read_wrong=0 ran_wrong=0', f'done=bytes calls={CALLS["bytes"]} faults=0 results_wrong=0 ms=1.0']
@@ -42,7 +43,8 @@ def program(slow=(), group=(), seed=1, dead=(), half=(), there=(9, 38), rf=(0, 3
     ticks = [900000 + draw.randrange(90000) for _ in range(ROUNDS // BURST)]
     moved = [0 if b in dead else t // 5 if b in half else 2 * t for b, t in enumerate(ticks)]
     listed = lambda values: ','.join(map(str, values))
-    lines.append(f'bursts n={len(ticks)} rounds={BURST} waited={listed([500] * len(ticks))} ticks={listed(ticks)} moved={listed(moved)}')
+    lines.append(f'bursts n={len(ticks)} rounds={BURST} waited={listed([500] * len(ticks))} ticks={listed(ticks)} moved={listed(moved)} '
+                 f'again={listed([again] + [0] * (len(ticks) - 1))}')
     for op, page in rows.KINDS:
         for n in (0, 1):
             exits = (op, page) in slow or n and (op, page) in group
@@ -51,12 +53,13 @@ def program(slow=(), group=(), seed=1, dead=(), half=(), there=(9, 38), rf=(0, 3
                 if clock == 'count':
                     values = [0 if i // BURST in (*dead, *half) else x for i, x in enumerate(values)]
                 lines.append(f'time op={op} page={page} group={n} clock={clock} n={ROUNDS} values={listed(values)}')
-    lines.append(f'done=times calls={CALLS["times"]} faults=0 results_wrong=0 ms=1.0')
+    lines.append(f'done=times calls={CALLS["times"] + 8 * BURST * again} faults=0 results_wrong=0 ms=1.0')
     lines += [f'stopped at={at} stops={STOPS} there={a} rf={b}' for at, a, b in zip(rows.STOPS, there, rf)]
     text = '\n'.join([*lines, f'done=frames calls={CALLS["frames"]} faults=0 results_wrong=0 ms=1.0', 'hvnotice-v1 result=DONE', ''])
-    if form == 2:
-        return text.replace('results_wrong=0 ms', 'results_wrong=0 strays=0 ms')
-    text = re.sub(r' form=2| regs=\S+', '', text)
+    if form > 1:
+        text = text.replace('results_wrong=0 ms', 'results_wrong=0 strays=0 ms')
+        return text if form > 2 else re.sub(r' again=\S+', '', text)
+    text = re.sub(r' form=\d| regs=\S+| again=\S+', '', text)
     return text if form else re.sub(r'(bursts n|stopped at|done=frames).*\n', '', text)
 
 
@@ -69,8 +72,31 @@ def timed(text, op, page, values, clocks=rows.CLOCKS, groups=(0, 1)):
     return text
 
 
-def answers(change=lambda step, site, fault: None):
-    """What hvorder.py says to `traps` in front of the first order and behind each. `change` can spoil the counts of a step."""
+def no_tsc(text):
+    """The same run, and in no burst of it the TSC came anywhere"""
+    text, n = re.subn(r' ticks=\S+', f' ticks={",".join(["0"] * (ROUNDS // BURST))}', text)
+    assert n == 1
+    return text
+
+
+def zeros(text, burst, n, clock='count'):
+    """The same run, and `n` samples of this burst are 0 by this clock. A burst has 48"""
+    lines = text.splitlines()
+    for at, line in enumerate(lines):
+        if line.startswith('time op=') and f'clock={clock}' in line:
+            head, values = line.split('values=')
+            values = values.split(',')
+            for i in range(burst * BURST, (burst + 1) * BURST):
+                if n:
+                    values[i], n = '0', n - 1
+            lines[at] = f'{head}values={",".join(values)}'
+    assert not n
+    return '\n'.join(lines)
+
+
+def answers(change=lambda step, site, fault: None, again=0):
+    """What hvorder.py says to `traps` in front of the first order and behind each. `change` can spoil the counts of a step.
+    @param again how many bursts the program in the arm `trap` took again"""
     site, fault = (dict(hits=0, interrupted=0, visits=0, waits=0, silent=0, paused='') for _ in range(2))
     lines = []
 
@@ -81,7 +107,7 @@ def answers(change=lambda step, site, fault: None):
         lines.append('10:00:00.000 traps on sites=2')
     tell()
     for step in rows.STEPS:
-        calls = CALLS.get(step, PASSES)
+        calls = CALLS.get(step, PASSES) + (8 * BURST * again if step == 'times' else 0)
         for c in (site, fault):
             c['visits'] += 2 * calls
         site['silent' if step in ('same', 'four') else 'hits'] += calls
@@ -151,6 +177,25 @@ class Verdicts(unittest.TestCase):
         self.differs('dbg_rf_visibility', 'phase=none at=pushf-site n=5 dr6=0 dr7=0 flags=202', 'phase=none at=pushf-site n=5 dr6=0 dr7=0 flags=10202')
         self.differs('dbg_rf_visibility', 'phase=none at=fault-site n=5 dr6=0 dr7=0 flags=10202', 'phase=none at=fault-site n=5 dr6=0 dr7=0 flags=202')
 
+    def split(self, line, *parts):
+        """@return two lines for this one of the program: three passes and two"""
+        return line, '\n'.join(line.replace(f'n={PASSES}', f'n={n}').replace(*part) for n, part in zip((3, 2), parts))
+
+    def test_other_registers_at_a_fault_are_no_other_flags(self):
+        for phase in rows.PLACES:
+            for page in ('ran', 'site'):
+                line = f'seen phase={phase} at=fault-{page} n={PASSES} dr6=0 dr7=0 flags=10202 regs={rows.REGISTERS[phase]}'
+                one = self.differs('dbg_guest_hwbp_works', *self.split(line, ('', ''), (rows.REGISTERS[phase], '0,site,0,0')))
+                self.assertTrue(any(f'DR0 to DR3 at a page fault' in x and "'0,site,0,0'" in x for x in one['why']), one['why'])
+
+    def test_other_flags_at_a_report_are_no_other_report(self):
+        line = f'seen phase=four at=site n={PASSES} dr6=ffff0ff2 dr7=fd000455 flags=202 regs=ran,site,store,load'
+        self.differs('dbg_rf_visibility', *self.split(line, ('', ''), ('flags=202', 'flags=10202')))
+
+    def test_other_flags_in_some_of_the_faults_differ(self):
+        line = f'seen phase=none at=fault-site n={PASSES} dr6=0 dr7=0 flags=10202 regs=0,0,0,0'
+        self.differs('dbg_rf_visibility', *self.split(line, ('', ''), ('flags=10202', 'flags=202')))
+
     def test_a_bench_that_is_not_as_the_manual_says_is_noted(self):
         texts = {arm: text.replace('dr6=ffff0ff8', 'dr6=ffff0ff0').replace('at=pushf-ran n=5 dr6=0 dr7=0 flags=202', 'at=pushf-ran n=5 dr6=0 dr7=0 flags=10202')
                  for arm, text in good().items()}
@@ -160,6 +205,15 @@ class Verdicts(unittest.TestCase):
             self.assertTrue(any('not as in the manual' in x for x in found[row]['notes']))
         self.assertFalse(any('manual' in x for one in usual.values() for x in one['notes']))
         self.assertEqual({row for row, one in usual.items() if one['notes']}, {'dbg_rf_visibility'})
+
+    def test_registers_that_no_arm_has_as_they_were_set_are_noted(self):
+        for at, where in (('store n=5 dr6=ffff0ff4 dr7=fd000451 flags=202', 'beside store'), ('fault-ran n=5 dr6=0 dr7=0 flags=10202', 'beside fault-ran')):
+            old = f'phase=beside at={at} regs=ran,0,store,load'
+            texts = good()
+            self.assertTrue(all(old in text for text in texts.values()))
+            one = rows.judge({arm: text.replace(old, old.replace('ran,0,', 'ran,site,')) for arm, text in texts.items()}, answers())['dbg_guest_hwbp_works']
+            self.assertEqual(one['verdict'], 'equal')
+            self.assertTrue(any('not as the program has set them' in x and f'{where}: ran,site,store,load' in x for x in one['notes']), one['notes'])
 
     def test_whose_it_is_follows_from_the_first_arm_that_shows_it(self):
         change = ('mem_read_vs_execute', 'ran_wrong=0', 'ran_wrong=1', 1)
@@ -185,7 +239,10 @@ class Verdicts(unittest.TestCase):
         self.assertEqual((found['dbg_guest_hwbp_works'], found['dbg_rf_visibility']), ('differs', 'not decided'))
 
     def test_a_stray_debug_exception_differs(self):
-        self.differs('dbg_guest_hwbp_works', 'done=times calls=480 faults=0 results_wrong=0 strays=0', 'done=times calls=480 faults=0 results_wrong=0 strays=1')
+        for step in rows.STEPS:
+            line = next(x for x in good()['trap'].splitlines() if x.startswith(f'done={step} '))
+            one = self.differs('dbg_guest_hwbp_works', line, line.replace('strays=0', 'strays=1'))
+            self.assertTrue(any(x.startswith('trap ') and 'strays' in x for x in one['why']), one['why'])
 
     def test_a_call_that_returned_something_wrong_shows_in_its_row(self):
         for step, names in (('bytes', ('mem_read_vs_execute',)), ('times', ('mem_hook_latency',)), ('frames', ('dbg_rf_visibility',)),
@@ -202,6 +259,33 @@ class Verdicts(unittest.TestCase):
         self.assertTrue(any('DR0 to DR3' in x for x in found['dbg_guest_hwbp_works']['notes']))
 
 
+class Repeats(unittest.TestCase):
+    """A burst with a bad count is taken again: more calls of the trapped instruction, and no other order."""
+    def test_they_are_counted_and_named_and_change_no_verdict(self):
+        texts = {arm: program(EXITS if arm == 'trap' else (), seed=n, again=2 * n) for n, arm in enumerate(rows.ARMS)}
+        found = rows.judge(texts, answers(again=6))
+        self.assertEqual([found[row]['verdict'] for row in rows.ROWS], ['equal', 'equal', 'equal', 'differs'], found)
+        said = [x for x in found['mem_hook_latency']['notes'] if 'taken again' in x]
+        self.assertEqual([x.split(' bursts')[0] for x in said], ['plain: 2', 'idle: 4', 'trap: 6'])
+
+    def test_the_traps_have_to_see_the_calls_of_them_too(self):
+        texts = good() | {'trap': program(EXITS, seed=4, again=6)}
+        self.assertEqual(verdicts(texts, answers(again=5))['mem_hook_latency'], 'not decided')
+        self.assertEqual(verdicts(texts, answers(again=6))['mem_hook_latency'], 'differs')
+
+    def test_calls_that_do_not_fit_them(self):
+        text = program(again=2)
+        for old, new in ((f'done=times calls={CALLS["times"] + 48}', f'done=times calls={CALLS["times"]}'), ('again=2,', 'again=3,'), ('again=2,', 'again=')):
+            self.assertIn(old, text)
+            with self.assertRaises(ValueError):
+                rows.read_run(text.replace(old, new))
+
+    def test_a_program_that_does_not_do_it_is_read(self):
+        texts = {arm: program(EXITS if arm == 'trap' else (), seed=n, form=2) for n, arm in enumerate(rows.ARMS)}
+        self.assertNotIn('again', texts['trap'])
+        self.assertEqual(list(verdicts(texts).values()), ['equal', 'equal', 'equal', 'differs'])
+
+
 class OldProgram(unittest.TestCase):
     """The program of trial 652 has no order `frames` and no line of the bursts. Its runs are read, and what they do not say is named."""
     def judged(self, **arms):
@@ -216,7 +300,7 @@ class OldProgram(unittest.TestCase):
 
     def test_a_count_that_stood_still_is_seen_by_its_samples(self):
         self.assertEqual(self.judged(trap=program(seed=9, form=0))['mem_hook_latency']['verdict'], 'equal')
-        self.assertEqual(self.judged(trap=program(seed=9, form=0, dead=MOST))['mem_hook_latency']['verdict'], 'not decided')
+        self.assertEqual(self.judged(trap=program(seed=9, form=0, dead=MOST))['mem_hook_latency']['verdict'], rows.BY_TSC)
 
     def test_a_newer_run_that_was_cut_is_none_of_these(self):
         for text in (re.sub(r'(bursts n|stopped at|done=frames).*\n', '', program()), re.sub(r'(stopped at|done=frames).*\n', '', program(form=1))):
@@ -231,18 +315,31 @@ class StillClocks(unittest.TestCase):
         self.assertEqual({row: one['verdict'] for row, one in found.items() if row != 'mem_hook_latency'}, dict.fromkeys(rows.ROWS[:3], 'equal'))
         return found['mem_hook_latency']
 
-    def test_no_difference_with_a_clock_that_stood_still_is_not_decided(self):
+    def test_no_difference_with_a_count_that_stood_still_is_equal_by_the_tsc_alone(self):
         for arm in rows.ARMS:
             one = self.latency(**{'trap': program(seed=9)} | {arm: program(seed=5, dead=MOST)})
+            self.assertEqual((one['verdict'], one['why']), ('equal by the TSC alone', []))
+            self.assertTrue(any(f'{arm}: the clock `count` stood still in 8 of 20 bursts, 36 samples' in x for x in one['notes']), one['notes'])
+
+    def test_a_count_that_has_nothing_to_compare_it_with_is_not_equal_by_the_tsc(self):
+        without = program(seed=5, dead=MOST)
+        for times in ([1000] * ROUNDS, [3000 if n % 4 == 0 else 100 for n in range(ROUNDS)]):  # slower, and often long
+            one = self.latency(without=without, trap=timed(program(seed=9), 'read', 'site', times, ('count',)))
             self.assertEqual(one['verdict'], 'not decided')
-            self.assertTrue(any(x.startswith('no difference') and f'{arm}: the clock `count` stood still in 8 of 20' in x for x in one['why']), one['why'])
+            self.assertTrue(any(x.startswith('trap: read') and '`without` has no samples' in x for x in one['why']), one['why'])
+            one = self.latency(without=without, trap=timed(program(EXITS, seed=4), 'read', 'site', times, ('count',)))
+            self.assertEqual((one['verdict'], one['arms']), ('differs', ['trap']))  # by the TSC, and the rest is a note
+            self.assertTrue(any(x.startswith('trap: read') and '`without` has no samples' in x for x in one['notes']), one['notes'])
 
     def test_a_difference_by_the_other_clock_stands_and_the_still_one_is_named(self):
         for arm in rows.ARMS:
             one = self.latency(**{arm: program(EXITS if arm == 'trap' else (), seed=5, dead=MOST)})
             self.assertEqual((one['verdict'], one['arms']), ('differs', ['trap']))
-            self.assertEqual(len(one['notes']), 1)
-            self.assertIn(f'{arm}: the clock `count` stood still', one['notes'][0])
+            alone = [x for x in one['notes'] if '`without` has no samples by this clock' in x]
+            self.assertEqual(len(alone), 3 if arm == 'without' else 0, alone)  # what `trap` shows by the count then has no measure
+            other = [x for x in one['notes'] if x not in alone]
+            self.assertEqual(len(other), 1, other)
+            self.assertIn(f'{arm}: the clock `count` stood still', other[0])
 
     def test_a_few_still_bursts_are_left_out(self):
         self.assertEqual(self.latency(trap=program(seed=9, dead=FIRST))['verdict'], 'equal')
@@ -264,11 +361,22 @@ class StillClocks(unittest.TestCase):
         moved[4] = str(int(moved[4]) // 10)
         self.assertEqual(rows.still(rows.read_run(re.sub(r'moved=\S+', f'moved={",".join(moved)}', text)), 'count'), [4])
 
+    def test_how_much_less_far_and_how_many_samples_of_0_are_too_much(self):
+        text = program()
+        bursts = rows.read_run(text)['bursts']
+        for part, out in ((.45, [4]), (.55, [])):  # of the usual two counts for a tick: SLOW_COUNT
+            moved = [*bursts['moved'][:4], int(2 * part * bursts['ticks'][4]), *bursts['moved'][5:]]
+            run = rows.read_run(re.sub(r'moved=\S+', f'moved={",".join(map(str, moved))}', text))
+            self.assertEqual(rows.still(run, 'count'), out)
+        for clock in rows.CLOCKS:
+            for n, out in ((12, [4]), (11, [])):  # of 48: ZEROS
+                self.assertEqual(rows.still(rows.read_run(zeros(text, 4, n, clock)), clock), out)
+
     def test_most_bursts_that_stood_in_a_part_are_not_the_measure_for_the_rest(self):
         most = tuple(range(11))  # the usual burst of this run is one of them, so only the samples of 0 tell
         texts = {arm: program(seed=n, half=most) for n, arm in enumerate(rows.ARMS)}
         self.assertEqual(rows.still(rows.read_run(texts['trap']), 'count'), list(most))
-        self.assertEqual(rows.judge(texts, answers())['mem_hook_latency']['verdict'], 'not decided')
+        self.assertEqual(rows.judge(texts, answers())['mem_hook_latency']['verdict'], rows.BY_TSC)
 
     def test_a_count_that_never_moved(self):
         run = rows.read_run(program(dead=tuple(range(ROUNDS // BURST))))
@@ -281,13 +389,13 @@ class StillClocks(unittest.TestCase):
             one = self.latency(**{arm: program(EXITS if arm == 'trap' else (), seed=5, dead=never)})
             self.assertEqual((one['verdict'], one['arms']), ('differs', ['trap']))
             one = self.latency(**{'trap': program(seed=9)} | {arm: program(seed=5, dead=never)})
-            self.assertEqual(one['verdict'], 'not decided')
+            self.assertEqual(one['verdict'], rows.BY_TSC)
 
     def test_a_tsc_that_stands_still_is_named(self):
-        lines = [' '.join(x if not x.startswith('ticks=') else 'ticks=' + ','.join(['0'] * 20) for x in line.split(' ')) for line in program(seed=9).splitlines()]
-        one = self.latency(trap='\n'.join(lines))
-        self.assertEqual(one['verdict'], 'not decided')
-        self.assertIn('trap: the clock `tsc` stood still in 20 of 20', one['why'][0])
+        for text in (program(seed=9), program(seed=9, dead=MOST)):  # the count alone is no evidence for `equal`, and none is none
+            one = self.latency(trap=no_tsc(text))
+            self.assertEqual(one['verdict'], 'not decided')
+            self.assertIn('trap: the clock `tsc` stood still in 20 of 20', one['why'][0])
 
     def test_bursts_that_are_not_whole(self):
         for old, new in (('bursts n=20', 'burst n=20'), ('bursts n=20', 'bursts n=19'), ('rounds=3 waited', 'rounds=4 waited')):
@@ -305,6 +413,14 @@ class Interrupts(unittest.TestCase):
     def test_rf_of_the_resume_in_the_frame_differs(self):
         one = self.flags(trap=program(EXITS, seed=4, rf=(1, 38)))
         self.assertEqual((one['verdict'], one['arms']), ('differs', ['trap']))
+
+    def test_rf_in_another_part_of_the_stops_differs(self):
+        some = {arm: program(EXITS if arm == 'trap' else (), seed=n, there=(40, 38), rf=(8, 38)) for n, arm in enumerate(rows.ARMS)}
+        for there, rf, verdict in (((40, 38), (8, 38), 'equal'), ((40, 38), (11, 38), 'equal'), ((40, 38), (36, 38), 'differs'), ((40, 38), (0, 38), 'differs'),
+                                   ((40, 38), (8, 37), 'differs'), ((40, 38), (8, 0), 'differs')):
+            one = self.flags(**some | {'trap': program(EXITS, seed=4, there=there, rf=rf)})
+            self.assertEqual(one['verdict'], verdict, (there, rf))
+            self.assertTrue(any(f'without in 8 of 40 stops, plain in 8 of 40 stops, idle in 8 of 40 stops, trap in {rf[0]} of 40 stops' in x for x in one['notes']), one['notes'])
 
     def test_rf_with_nothing_to_compare_it_with_is_never_equal(self):
         for seen, blind in (('trap', 'without'), ('idle', 'without'), ('without', 'plain')):
@@ -380,10 +496,39 @@ class Rounds(unittest.TestCase):
             self.assertIn('ROW mem_read_vs_execute: equal', lines)
 
     def test_one_round_that_has_not_decided_is_named(self):
-        one = self.both(program(EXITS, seed=4), program(seed=5, dead=MOST))
-        self.assertEqual((one['verdict'], one['why']), ('differs', ['round 2 has not decided']))
+        one = self.both(program(EXITS, seed=4), no_tsc(program(seed=5)))
+        self.assertEqual((one['verdict'], len(one['why'])), ('differs', 1))
+        self.assertIn('round 2 has not decided: no difference is found, but trap: the clock `tsc` stood still in 20 of 20', one['why'][0])
         self.assertIn('from 1 boot ', one['sure'])
-        self.assertEqual(self.both(program(seed=5, dead=MOST))['verdict'], 'not decided')
+        self.assertEqual(self.both(no_tsc(program(seed=5)))['verdict'], 'not decided')
+
+    def test_no_equal_stands_with_a_round_that_has_not_decided(self):
+        same = good() | {'trap': program(seed=9)}
+        by_tsc = same | {'trap': program(seed=9, dead=MOST)}
+        cut = {arm: text for arm, text in same.items() if arm != 'idle'}
+        for whole in (same, by_tsc):
+            for order in ((whole, cut), (cut, whole), (whole, whole, cut)):
+                lines = []
+                both = rows.together([rows.judge(x, answers()) for x in order])
+                rows.tell(both, lines.append)
+                n = order.index(cut) + 1
+                for row in rows.ROWS:
+                    self.assertEqual((both[row]['verdict'], both[row]['why']), ('not decided', [f'round {n} has not decided: idle: there is no such arm']))
+                    self.assertIn(f'ROW {row}: not decided', lines)
+                self.assertFalse([x for x in lines if 'equal' in x], lines)
+
+    def test_a_round_that_is_equal_by_the_tsc_alone(self):
+        still = program(seed=9, dead=MOST)
+        for trap in ((still, program(seed=5)), (program(seed=5), still), (still, still)):
+            self.assertEqual((self.both(*trap)['verdict'], self.both(*trap)['why']), (rows.BY_TSC, []))
+        one = self.both(still, program(EXITS, seed=4))
+        self.assertEqual((one['verdict'], one['why']), ('not decided', ['round 1: equal by the TSC alone', 'round 2: differs trap']))
+
+    def test_the_notes_of_a_round_that_has_not_decided_are_kept(self):
+        spoiled = {arm: text.replace('wanted=fd000055 dr7=fd000055', 'wanted=fd000055 dr7=d000015') for arm, text in good().items()} | {'idle': program(seed=3, there=(0, 38))}
+        one = rows.together([rows.judge(good(), answers()), rows.judge(spoiled, answers())])['dbg_rf_visibility']
+        self.assertEqual(one['verdict'], 'not decided')
+        self.assertTrue(any('round 2: ' in x and 'idle: no stop fell at `site`' in x for x in one['notes']), one['notes'])
 
 
 class Files(unittest.TestCase):
@@ -407,30 +552,41 @@ class Files(unittest.TestCase):
         self.assertIn('-- 2 rounds together', said)
 
     def test_a_row_that_one_round_has_not_decided(self):
-        undecided = good() | {'trap': program(seed=9, dead=MOST)}, answers()
+        undecided = good() | {'trap': no_tsc(program(seed=9))}, answers()
         for rounds, where in (((undecided,), '1'), ((undecided, (good(), answers())), '1'), (((good(), answers()), undecided), '2')):
             code, said = self.called(*rounds)
             self.assertEqual((code, said[-1]), (3, f'HVNOTICE ROWS NOT DECIDED: mem_hook_latency in round {where}'))
 
     def test_the_second_round_reads_its_own_files(self):
         changed = {arm: text.replace('ran_wrong=0', 'ran_wrong=1') if arm != 'without' else text for arm, text in good().items()}
-        self.assertEqual(self.called((good(), answers()), (changed, answers()))[1][-1], 'HVNOTICE ROWS NOT DECIDED: mem_read_vs_execute in the rounds together')
+        code, said = self.called((good(), answers()), (changed, answers()))
+        self.assertEqual((code, said[-1]), (3, 'HVNOTICE ROWS NOT DECIDED: mem_read_vs_execute in the rounds together'))
         said = self.called((good(), answers()), (good(), ''))[1][-1]
         self.assertTrue(all(f'{row} in round 2' in said for row in rows.ROWS), said)
 
     def test_equal_times_say_what_that_means(self):
-        said = self.called((good() | {'trap': program(seed=9)}, answers()))[1]
-        self.assertIn('no access is twice as slow', said[said.index('ROW mem_hook_latency: equal') + 1])
+        code, said = self.called((good() | {'trap': program(seed=9)}, answers()))
+        after = said[said.index('ROW mem_hook_latency: equal') + 1]
+        for part in ('no access has 2 times the median', 'the longer one in 70% of the pairs', '10 times its own median in 15% more', 'Single slow accesses'):
+            self.assertIn(part, after)
+        self.assertEqual((code, said[-1]), (0, 'HVNOTICE ROWS each one is decided in each round'))
+
+    def test_equal_by_the_tsc_alone_is_decided_and_said_in_the_last_line(self):
+        by_tsc = good() | {'trap': program(seed=9, dead=MOST)}, answers()
+        code, said = self.called(by_tsc)
+        self.assertEqual((code, said[-1]), (0, 'HVNOTICE ROWS each one is decided in each round; equal by the TSC alone: mem_hook_latency in round 1'))
+        self.assertIn('no access has 2 times the median', said[said.index('ROW mem_hook_latency: equal by the TSC alone') + 1])
+        self.assertNotIn('ROW mem_hook_latency: equal', said)
 
 
 class Negatives(unittest.TestCase):
-    BAD = {'one-byte': lambda t: t.replace('differ=0 first=0 read=ab', 'differ=5 first=7f0 read=cd'), 'old-code': lambda t: t.replace('ran_wrong=0', 'ran_wrong=5'),
+    BAD = {'one-byte': lambda t: t.replace('differ=0 first=0 read=ab', 'differ=5 first=7f0 read=cd'), 'old-code': lambda t: t.replace('read_wrong=0 ran_wrong=0', 'read_wrong=6 ran_wrong=6'),
            'three': lambda t: re.sub(r'seen phase=four at=load .*\n', '', t).replace('wanted=fd000055 dr7=fd000055', 'wanted=fd000055 dr7=d000015'),
            'address': lambda t: t.replace('regs=ran,0,store,load', 'regs=ran,site,store,load'), 'slow': lambda t: timed(t, 'read', 'site', [1000] * ROUNDS)}
 
-    def said(self, *bad):
+    def said(self, *bad, good=None):
         lines = []
-        return rows.negatives(program(), bad, lines.append), lines
+        return rows.negatives(good or program(), bad, lines.append), lines
 
     def test_each_shows_in_its_row(self):
         self.assertEqual(set(self.BAD), set(rows.NEGATIVES))
@@ -443,6 +599,33 @@ class Negatives(unittest.TestCase):
         only_dr7 = program(seed=2, negative='three').replace('dr7=fd000055', 'dr7=d000015').replace('dr7=fd000455', 'dr7=d000415')
         self.assertEqual(self.said(only_dr7)[1][-1], 'HVNOTICE NEGATIVES NOT SEEN: three')  # the fourth report still came
         self.assertEqual(self.said(program(seed=2))[0], 3)  # the good program is no negative
+
+    def test_its_own_defect_has_to_be_there(self):
+        for name, old, new in (('one-byte', 'who=other passes=5 differ=0', 'who=other passes=5 differ=5'), ('old-code', 'ran_wrong=0', 'ran_wrong=6'),
+                               ('old-code', 'read_wrong=0', 'read_wrong=6'), ('address', 'at=ran n=5 dr6=ffff0ff1 dr7=fd000451', 'at=ran n=5 dr6=ffff0ff1 dr7=fd000459')):
+            text = program(seed=2, negative=name)
+            self.assertIn(old, text)
+            self.assertEqual(self.said(text.replace(old, new))[1][-1], f'HVNOTICE NEGATIVES NOT SEEN: {name}')
+        other_page = timed(program(seed=2, negative='slow'), 'write', 'site', [1000] * ROUNDS)
+        self.assertEqual(self.said(other_page)[1][-1], 'HVNOTICE NEGATIVES NOT SEEN: slow')
+
+    def test_only_its_own_part_of_the_row_counts(self):
+        """The good program shows the same defect, so that part is alike in both, and something else of the row is not."""
+        for name, change in self.BAD.items():
+            step, what = ('times' if name == 'slow' else 'bytes'), ('strays' if name in ('three', 'address') else 'results_wrong')
+            bad = re.sub(rf'(done={step} .*{what}=)0', r'\g<1>1', change(program(seed=2, negative=name)))
+            code, lines = self.said(bad, good=change(program(seed=1)))
+            self.assertEqual((code, lines[-1]), (3, f'HVNOTICE NEGATIVES NOT SEEN: {name}'), lines)
+
+    def test_it_needs_the_orders_of_the_good_program(self):
+        bad = self.BAD['one-byte'](program(seed=2, negative='one-byte'))
+        for old, new in ((f'done=bytes calls={CALLS["bytes"]}', 'done=bytes calls=3'), (f'done=none calls={PASSES} faults={PASSES}', f'done=none calls={PASSES} faults=1'),
+                         ('at=site stops=40', 'at=site stops=50')):
+            self.assertIn(old, bad)
+            code, lines = self.said(bad.replace(old, new))
+            self.assertEqual(code, 3)
+            self.assertIn('one-byte had other orders than the good program', lines[0])
+        self.assertEqual(self.said(self.BAD['one-byte'](program(seed=2, negative='one-byte', again=4)))[0], 0)  # that is no other order
 
 
 class NotDecided(unittest.TestCase):
@@ -460,6 +643,13 @@ class NotDecided(unittest.TestCase):
                          (f'n={ROUNDS} values=', f'n={ROUNDS - 1} values=')):  # the bursts fit these samples, so the number alone tells
             self.none_decided(good() | {'idle': good()['idle'].replace(old, new)})
 
+    def test_an_order_twice_or_lines_behind_the_end(self):
+        text = program()
+        line = next(x for x in text.splitlines() if x.startswith('done=four'))
+        for spoiled, why in ((text.replace(line, f'{line}\n{line}'), 'came twice'), (f'{text}{line}\n', 'behind the end')):
+            with self.assertRaisesRegex(ValueError, why):
+                rows.read_run(spoiled)
+
     def test_other_orders_in_one_arm(self):
         self.none_decided(good() | {'plain': good()['plain'].replace(f'done=bytes calls={CALLS["bytes"]}', 'done=bytes calls=3')})
         for at in rows.STOPS:
@@ -467,7 +657,8 @@ class NotDecided(unittest.TestCase):
 
     def test_another_program_in_one_arm(self):
         self.none_decided(good() | {'idle': program(seed=3, negative='three')})
-        self.none_decided(good() | {'idle': program(seed=3, form=1)})
+        for form in (1, 2):
+            self.none_decided(good() | {'idle': program(seed=3, form=form)})
         self.none_decided({arm: program(seed=3, negative='three') for arm in rows.ARMS})
 
     def test_three_breakpoints_for_four(self):
@@ -566,6 +757,33 @@ class Times(unittest.TestCase):
         one = self.reads(300, 300, clocks=('count',))
         self.assertEqual(one['verdict'], 'differs')
         self.assertTrue(any('do not agree: read: site slower than data by count alone' in x for x in one['notes']), one['notes'])
+
+    def often(self, n, long=1000, clocks=rows.CLOCKS, groups=(0, 1)):
+        """@return a run in which a read of `site` takes `long` in the first `n` of 60 samples of these groups, and 100 in the others"""
+        return timed(timed(program(seed=9), 'read', 'site', [100] * ROUNDS), 'read', 'site', [long] * n + [100] * (ROUNDS - n), clocks, groups)
+
+    def test_an_access_that_is_often_long_differs_though_its_median_does_not(self):
+        for clocks in (rows.CLOCKS, *((x,) for x in rows.CLOCKS)):
+            one = rows.judge(good() | {'trap': self.often(9, clocks=clocks)}, answers())['mem_hook_latency']
+            self.assertEqual((one['verdict'], one['arms'], one['shown']['trap']['slower']), ('differs', ['trap'], []))
+            self.assertIn(str([f'read site by {x}' for x in sorted(clocks)]), one['what']['trap'][0])
+        for text in (self.often(8), self.often(9, long=999)):  # OFTEN of 60 is 9, and LONG times 100 is 1000
+            self.assertEqual(verdicts(good() | {'trap': text})['mem_hook_latency'], 'equal')
+
+    def test_an_access_that_is_often_long_without_the_hypervisor_is_no_measure(self):
+        one = rows.judge(good() | {'without': self.often(9), 'trap': self.often(9)}, answers())['mem_hook_latency']
+        self.assertEqual(one['verdict'], 'not decided')
+        self.assertTrue(any('often long without the hypervisor too' in x for x in one['why']), one['why'])
+
+    def test_a_little_often_without_the_hypervisor_is_taken_off(self):
+        for n, verdict in ((14, 'equal'), (15, 'differs')):  # 6 of 60 there
+            self.assertEqual(verdicts(good() | {'without': self.often(6), 'trap': self.often(n)})['mem_hook_latency'], verdict)
+
+    def test_two_groups_of_which_one_is_often_long(self):
+        for group in (0, 1):
+            one = rows.judge(good() | {'idle': self.often(12, groups=(group,))}, answers())['mem_hook_latency']
+            self.assertEqual(one['verdict'], 'not decided')
+            self.assertTrue(any('two groups that differ in nothing' in x for x in one['why']), one['why'])
 
     def test_the_least_samples_that_share_needs(self):
         error = lambda n: ((2 * n + 1) / (12 * n * n)) ** .5

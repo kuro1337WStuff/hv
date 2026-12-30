@@ -9,22 +9,29 @@ traps at the places `site` and `fault` of the program (`trap`). Each FILE has th
 One boot of each arm is a round. The first file of each arm is of the first round, the second one of the second.
 
 A verdict of a round is
-  equal        every arm shows what the arm without the hypervisor shows. For times: no access is twice as slow (slower()) as the same one on
-               another page, by both clocks. That is not `no difference`: one that is longer by less is a note
+  equal        every arm shows what the arm without the hypervisor shows. For times it is a rule about medians and shares, by both clocks, and not
+               about each access: MEANS has it in words. One that is longer by less is a note
+  equal by the TSC alone    as `equal`, but the count stood still so often in an arm that only the TSC was left. For times only, and never `equal`
   differs      an arm shows something else. `whose` says as far as the arms can tell
   not decided  an arm is missing or not whole, the arm without us is not as the program needs it, the traps were not at work, two groups of
-               samples that differ in nothing do differ, a clock stood still and the other one shows no difference, or RF = 1 was seen at `site`
-               in one arm and no stop fell there in the other
-and that of several rounds is what those that have decided say together: `not decided` if they do not say the same. A round that has not decided
-is named. What a round has not covered is a note, the joined verdict has the notes of all rounds, and an `equal` with notes says so in its line.
+               samples that differ in nothing do differ, the TSC stood still and the count shows no difference, an arm is slow by a clock that has
+               no samples without the hypervisor, or RF = 1 was seen at `site` in one arm and no stop fell there in the other
+and that of several rounds is what they say together. Any `equal` needs every round: with one that has not decided the row is `not decided`, and
+so it is if two do not say the same. A difference stands with the rounds that have found it. A round that has not decided is named with its
+reasons. What a round has not covered is a note, the joined verdict has the notes of all rounds, and an `equal` with notes says so in its line.
 Times are compared inside one boot only, and between boots only whether a difference is there. How long an exit takes is the bench's too.
 
 A clock can stand still while the program measures: the counting thread is one of Windows, and its processor one of the bench. The program says
-for each burst of samples how far the count came. Samples of a burst in which a clock stood still (still()) are no samples of that clock, and
-with fewer than LEAST of them left in a group it decides nothing. It is named, and never taken for `no difference`.
+for each burst of samples how far the count came, and from form 3 on how often it took the burst again for a better count. Samples of a burst in
+which a clock stood still (still()) are no samples of that clock, and with fewer than LEAST of them left in a group it decides nothing. It is
+named, and never taken for `no difference`.
 
-Exit code: 0 each row is equal or differs in each round; 3 a row is not decided, in a round or in all together, or a negative does not show;
-1 bad arguments. The last line says the same in words."""
+What it cannot see: an access that is slower on each of the pages alike, for each is compared with the same one on another page; and an address in
+DR0 to DR3 in the phase `none`. The lines of `none` are compared like the others, but where this was tried Windows gave 0 for an address that it had
+been told with DR7 = 0, so 0 there says nothing about the processor.
+
+Exit code: 0 each row is decided in each round and in all together; 3 a row is not, or a negative does not show; 1 bad arguments. The last line says
+the same in words, and names each row that is equal by the TSC alone."""
 import re
 import statistics
 import sys
@@ -43,16 +50,27 @@ CLOCKS = ('tsc', 'count')
 # each of two equal groups the share is .5 with a standard error of .053, so SHARE is more than three of them away.
 TWICE, SHARE = 2, .7
 LEAST = 38  # samples in a group: with fewer, SHARE is less than three standard errors from .5
+# That does not see an access that is quick most of the time. One is often long if it takes LONG times its own median in OFTEN more of its samples
+# than without the hypervisor. In the 31 runs of trials 653 and 656 that was at most .051 of the samples of an access, and .051 between two groups.
+LONG, OFTEN = 10, .15
+BY_TSC = 'equal by the TSC alone'
+MEANS = (f'by the rule for times: no access has {TWICE} times the median of the same one on another page and is the longer one in {SHARE:.0%} of the pairs, and none '
+         f'takes {LONG} times its own median in {OFTEN:.0%} more of its samples than without the hypervisor. Single slow accesses and smaller differences can be there')
 SLOW_COUNT = .5  # a burst with less than this part of the usual count for its TSC ticks: the count stood still in some of it
 ZEROS = .25  # and one in which this part of the samples or more has a count of 0: a quick access takes some 100 counts. Chosen, not derived
 OLD_BURST = 3  # rounds in a burst of the program of form 0, which does not print it
+CALLS = 8  # of `site` in one round of `times`: in front of each of the three accesses to its page and the timed one, in both groups
 STOPS = ('site', 'string')
 SITE = re.compile(r'(?:\S+ )?trap site=\d+ id=\d+ address=0x(?P<address>\w+) .*? hits=(?P<hits>\d+) interrupted=(?P<interrupted>\d+) .*?'
                   r'visits=(?P<visits>\d+) resumed=\d+ waits=(?P<waits>\d+) silent=(?P<silent>\d+)(?P<paused> paused)?')
 ROWS = ('mem_read_vs_execute', 'dbg_guest_hwbp_works', 'dbg_rf_visibility', 'mem_hook_latency')
-# the negative builds of hvnotice.c, the row in which each has to show, and in which part of what shown() gives
-NEGATIVES = {'one-byte': ('mem_read_vs_execute', 'readers'), 'old-code': ('mem_read_vs_execute', 'changed'), 'three': ('dbg_guest_hwbp_works', 'four'),
-             'address': ('dbg_guest_hwbp_works', 'beside'), 'slow': ('mem_hook_latency', 'slower')}
+# The negative builds of hvnotice.c: the row in which each has to show, in which part of what shown() gives, and whether its own defect is there. A
+# part can differ for another reason too: with another DR7 alone, or with one report that is missing.
+NEGATIVES = {'one-byte': ('mem_read_vs_execute', 'readers', lambda run: all(r['differ'] for r in run['bytes'].values())),
+             'old-code': ('mem_read_vs_execute', 'changed', lambda run: run['changed']['read_wrong'] and run['changed']['ran_wrong']),
+             'three': ('dbg_guest_hwbp_works', 'four', lambda run: all(at != 'load' for at, *_ in run['seen']['four'])),
+             'address': ('dbg_guest_hwbp_works', 'beside', lambda run: all(regs == REGISTERS['four'] for at, *_, regs in run['seen']['beside'] if at in PLACES['beside'])),
+             'slow': ('mem_hook_latency', 'slower', lambda run: any(x.startswith('read: site slower') for x in slow(run, usable(run))))}
 
 
 def words(line):
@@ -60,8 +78,9 @@ def words(line):
 
 
 def read_run(text):
-    """@return what one run of hvnotice.exe says, by its lines; ValueError if it is not whole. The program of form 1 (trial 653) has no DR0 to DR3
-    and no strays: None. That of form 0 (trial 652) has no order `frames` and no line of the bursts either. What a form has not is named in notes()"""
+    """@return what one run of hvnotice.exe says, by its lines; ValueError if it is not whole. The program of form 2 (trial 656) took no burst again.
+    That of form 1 (trial 653) has no DR0 to DR3 and no strays: None. That of form 0 (trial 652) has no order `frames` and no line of the bursts
+    either. What a form has not is named in notes()"""
     run = {'form': 1, 'places': {}, 'bytes': {}, 'changed': None, 'set': {}, 'seen': {}, 'times': {}, 'bursts': None, 'stopped': {}, 'done': {}, 'negative': None}
     ended = False
     for line in text.splitlines():
@@ -86,8 +105,9 @@ def read_run(text):
             run['seen'].setdefault(w['phase'], []).append((w['at'], int(w['n']), int(w['dr6'], 16), int(w['dr7'], 16), int(w['flags'], 16),
                                                                w['regs'] if run['form'] > 1 else None))
         elif m[1] == 'bursts n=':
-            run['bursts'] = {k: [int(x) for x in w[k].split(',')] for k in ('waited', 'ticks', 'moved')} | {'rounds': int(w['rounds'])}
-            if any(len(run['bursts'][k]) != int(w['n']) for k in ('waited', 'ticks', 'moved')):
+            run['bursts'] = {k: [int(x) for x in w[k].split(',')] for k in ('waited', 'ticks', 'moved', *(['again'] if run['form'] > 2 else []))}
+            run['bursts'] = {'again': [0] * int(w['n'])} | run['bursts'] | {'rounds': int(w['rounds'])}
+            if any(len(run['bursts'][k]) != int(w['n']) for k in ('waited', 'ticks', 'moved', 'again')):
                 raise ValueError(f'the line of the bursts has not {w["n"]} of each number')
         elif m[1] == 'stopped at=':
             run['stopped'][w['at']] = {k: int(w[k]) for k in ('stops', 'there', 'rf')}
@@ -114,10 +134,14 @@ def read_run(text):
         raise ValueError('times are missing')
     if not run['form']:
         number = (len(run['times'][*KINDS[0], 0, 'count']) - 1) // OLD_BURST + 1
-        run['bursts'] = {'rounds': OLD_BURST} | {k: [None] * number for k in ('waited', 'ticks', 'moved')}
+        run['bursts'] = {'rounds': OLD_BURST, 'again': [0] * number} | {k: [None] * number for k in ('waited', 'ticks', 'moved')}
         run['stopped'] = {at: {'stops': 0, 'there': 0, 'rf': 0} for at in STOPS}
     if not run['bursts'] or any((len(x) - 1) // run['bursts']['rounds'] + 1 != len(run['bursts']['moved']) for x in run['times'].values()):
         raise ValueError('the bursts are missing, or not those of the times')
+    rounds, size = len(run['times'][*KINDS[0], 0, 'tsc']), run['bursts']['rounds']
+    made = rounds + sum(n * min(size, rounds - size * burst) for burst, n in enumerate(run['bursts']['again']))
+    if run['form'] > 2 and run['done']['times']['calls'] != CALLS * made:
+        raise ValueError(f'{run["done"]["times"]["calls"]} calls in `times`, where its {made} rounds have {CALLS * made}')
     if set(run['stopped']) != set(STOPS):
         raise ValueError('the stops are missing')
     run['still'] = {clock: still(run, clock) for clock in CLOCKS}
@@ -169,6 +193,13 @@ def at_work(run, looks):
     return found
 
 
+def orders_of(run):
+    """@return what this run was told to do, to compare it with another one. In `frames` a loop runs until it is stopped, so its calls are never the
+    same, and in `times` a burst that was taken again has more of them: there the samples count"""
+    return [(step, d['calls'], d['faults']) for step, d in run['done'].items() if step not in ('times', 'frames')] + [
+        len(run['times'][*KINDS[0], 0, 'tsc'])] + [x['stops'] for x in run['stopped'].values()]
+
+
 def share(a, b):
     """@return the part of all pairs in which the time of `a` is the longer one; an equal pair is half of one"""
     b = sorted(b)
@@ -183,16 +214,16 @@ def slower(a, b):
 
 
 def still(run, clock):
-    """@return the bursts in which this clock stood still, by their numbers from 0. The TSC: if it came nowhere. The count: also if it came much
-    less far than in the usual burst that takes so many TSC ticks, or if many samples are 0, for then it stood in a part of the burst. In a run of
-    form 0 the samples of 0 are all that tells it, for either clock"""
+    """@return the bursts in which this clock stood still, by their numbers from 0. Either clock: if it came nowhere, or if many samples are 0, for
+    then it stood in a part of the burst. The count: also if it came much less far than in the usual burst that takes so many TSC ticks. In a run of
+    form 0 the samples of 0 are all that tells it"""
     ticks, moved, size = run['bursts']['ticks'], run['bursts']['moved'], run['bursts']['rounds']
     values = [[v for (*_, by), x in run['times'].items() if by == clock for v in x[n * size:(n + 1) * size]] for n in range(len(ticks))]
     zeros = {n for n, x in enumerate(values) if x.count(0) >= ZEROS * len(x)}
     if not run['form']:
         return sorted(zeros)
     if clock == 'tsc':
-        return [n for n, t in enumerate(ticks) if not t]
+        return [n for n, t in enumerate(ticks) if not t or n in zeros]
     rates = [m / max(t, 1) for m, t in zip(moved, ticks)]
     usual = statistics.median([x for x in rates if x] or [0])
     return [n for n, x in enumerate(rates) if not x or x < SLOW_COUNT * usual or n in zeros]
@@ -209,10 +240,37 @@ def usable(run):
     return [clock for clock in CLOCKS if len(samples(run, *KINDS[0], 0, clock)) >= LEAST]  # each kind and group has one sample in a round
 
 
+def long_part(values, usual):
+    """@return the part of these times that are LONG times the usual one or more"""
+    return sum(x >= LONG * max(usual, 1) for x in values) / len(values)
+
+
 def noisy(run):
     """@return the kinds whose two groups differ, though nothing is different between them"""
     pairs = (((*kind, clock), *(samples(run, *kind, group, clock) for group in (0, 1))) for kind in KINDS for clock in usable(run))
-    return [' '.join(name) for name, a, b in pairs if slower(a, b) or slower(b, a)]
+    return [' '.join(name) for name, a, b in pairs if slower(a, b) or slower(b, a)
+            or abs(long_part(a, statistics.median(a + b)) - long_part(b, statistics.median(a + b))) >= OFTEN]
+
+
+def long_parts(run, clocks):
+    """@return {(access, page, clock): the part of its samples that are LONG times their own median or more}. It has no unit, so it can be compared
+    between boots, which no time can"""
+    both = {(*kind, clock): samples(run, *kind, 0, clock) + samples(run, *kind, 1, clock) for kind in KINDS for clock in clocks}
+    return {name: long_part(x, statistics.median(x)) for name, x in both.items()}
+
+
+def often_long(run, without, clocks):
+    """@return which access is often long here and not in the run without the hypervisor, by which of these clocks: LONG and OFTEN"""
+    here, there = long_parts(run, clocks), long_parts(without, clocks)
+    return sorted(f'{op} {page} by {clock}' for (op, page, clock), part in here.items() if part - there[op, page, clock] >= OFTEN)
+
+
+def unmatched(runs):
+    """@return what an arm shows by a clock that cannot decide without the hypervisor. It is no difference, for nothing says that the access is not
+    so there too; and with it the arms are not `equal` by the other clock alone"""
+    clocks = {arm: [x for x in usable(run) if x not in usable(runs['without'])] for arm, run in runs.items()}
+    return [f'{arm}: {x}, and `without` has no samples by this clock to compare it with' for arm, run in runs.items() for x in (
+        *slow(run, clocks[arm]), *(f'{op} {page} often long by {clock}' for (op, page, clock), part in long_parts(run, clocks[arm]).items() if part >= OFTEN))]
 
 
 def beside(run, clocks):
@@ -239,18 +297,45 @@ def longer(run):
     return found + [f'the two clocks do not agree: {name} by {said[0]} alone' for name, said in by.items() if len(said) < len(clocks)]
 
 
+def added(lines):
+    """@param lines (place, how often, what a row compares...). @return them with one line for each different set, sorted. A line of the program is one
+    set of all that it keeps, so two of its lines can be the same one for a row: their flags are of dbg_rf_visibility, and their registers are of
+    dbg_guest_hwbp_works"""
+    found = {}
+    for at, n, *what in lines:
+        found[at, *what] = found.get((at, *what), 0) + n
+    return sorted((at, n, *what) for (at, *what), n in found.items())
+
+
+def said_of(stopped):
+    """@return in how many of its stops a place showed RF = 1, in words"""
+    return 'in none' if not stopped['rf'] else 'in each' if stopped['rf'] == stopped['there'] else f'in {stopped["rf"]} of {stopped["there"]}'
+
+
+def other_part(a, b):
+    """@param a the stops at one place in a run, b those without the hypervisor, one or more in each. @return whether RF = 1 came in another part of
+    them: in none of one and in some of the other, or in each without the hypervisor and not in each here. If only some had it there, the parts have to be
+    more than three standard errors apart, for the number of stops at a place is not the same in two runs"""
+    x, y = a['rf'] / a['there'], b['rf'] / b['there']
+    if x == y or not x or not y or y == 1:
+        return x != y
+    both = (a['rf'] + b['rf']) / (a['there'] + b['there'])
+    return abs(x - y) > 3 * (both * (1 - both) * (1 / a['there'] + 1 / b['there'])) ** .5
+
+
 def shown(run, row):
     """@return what this run shows for a row, in a form that can be compared between boots"""
     wrong = {step: done['results_wrong'] for step, done in run['done'].items()}
     if row == 'mem_read_vs_execute':
         return {'readers': run['bytes'], 'changed': run['changed'], 'results wrong': wrong['bytes']}
     if row == 'mem_hook_latency':
-        return {'slower': slow(run, usable(run)), 'clocks': usable(run), 'results wrong': wrong['times']}
+        often = [f'{op} {page} by {clock}: {part:.0%}' for (op, page, clock), part in long_parts(run, usable(run)).items() if part >= OFTEN]
+        return {'slower': slow(run, usable(run)), 'often long': often, 'clocks': usable(run), 'results wrong': wrong['times']}
     flags = row == 'dbg_rf_visibility'
-    # how often a breakpoint came is of the row before it, so this one takes from its frame the flags alone
-    return {phase: sorted((at, n if at in FLAGS else 0, seen) if flags else (at, n, dr6, dr7, regs) for at, n, dr6, dr7, seen, regs in lines if flags or at not in FLAGS)
+    # how often a breakpoint came is of the row before it, so for this one it counts as 0
+    return {phase: added((at, n if at in FLAGS else 0, seen) if flags else (at, n, dr6, dr7, regs) for at, n, dr6, dr7, seen, regs in lines if flags or at not in FLAGS)
             for phase, lines in run['seen'].items()} | {'results wrong': {phase: wrong[phase] for phase in (*PLACES, *(['frames'] if flags and run['form'] else []))}} | (
-        {'interrupt with RF = 1': {at: run['stopped'][at]['rf'] > 0 for at in STOPS if run['stopped'][at]['there']}} if flags else
+        {'interrupt with RF = 1': {at: said_of(run['stopped'][at]) for at in STOPS if run['stopped'][at]['there']}} if flags else
         {'DR7 and DR0 to DR3 read back': {phase: had for phase, (_, *had) in run['set'].items()},
          'DR0 to DR3 at a page fault': {phase: sorted({(at, regs) for at, *_, regs in lines if at.startswith('fault-')}) for phase, lines in run['seen'].items()},
          'strays': {step: done['strays'] for step, done in run['done'].items()}})
@@ -261,10 +346,12 @@ def unlike(run, without, row):
     a, b = shown(run, row), shown(without, row)
     if row == 'mem_hook_latency':
         clocks = [clock for clock in usable(run) if clock in usable(without)]
-        a, b = ({'slower': slow(x, clocks), 'results wrong': x['done']['times']['results_wrong']} for x in (run, without))
+        a, b = ({'slower': slow(x, clocks), 'often long': often_long(x, other, clocks), 'results wrong': x['done']['times']['results_wrong']}
+                for x, other in ((run, without), (without, run)))
     if row == 'dbg_rf_visibility':  # a place where no stop fell in one of the runs says nothing: uncovered()
-        both = [at for at in STOPS if run['stopped'][at]['there'] and without['stopped'][at]['there']]
-        a, b = ({**x, 'interrupt with RF = 1': {at: x['interrupt with RF = 1'][at] for at in both}} for x in (a, b))
+        apart = [at for at in STOPS if run['stopped'][at]['there'] and without['stopped'][at]['there']
+                 and other_part(run['stopped'][at], without['stopped'][at])]
+        a, b = ({**x, 'interrupt with RF = 1': {at: x['interrupt with RF = 1'][at] for at in apart}} for x in (a, b))
     return [f'{part}: {a[part]}, against {b[part]}' for part in a if a[part] != b[part]]
 
 
@@ -307,8 +394,10 @@ def unfit(run, row):
             return 'the bytes are not those of the file without the hypervisor either'
         return 'the changed code was wrong without the hypervisor too' if run['changed']['read_wrong'] or run['changed']['ran_wrong'] else None
     if row == 'mem_hook_latency':
-        found = slow(run, usable(run))
-        return f'an access is slower without the hypervisor too: {found}' if found else None
+        found = shown(run, row)
+        if found['slower']:
+            return f'an access is slower without the hypervisor too: {found["slower"]}'
+        return f'an access is often long without the hypervisor too: {found["often long"]}' if found['often long'] else None
     if row == 'dbg_guest_hwbp_works' and run['form'] > 1:
         if any(done['strays'] for done in run['done'].values()):
             return 'a #DB came that no breakpoint of the program explains, without the hypervisor too'
@@ -334,7 +423,9 @@ def notes(run, row):
             odd.add('an interrupt in front of site')
         return [f'without the hypervisor RF is not as in the manual at {sorted(odd)}'] if odd else []
     odd = {f'{phase} {at}' for phase, at, _, dr6, *_ in lines if at in PLACES['four'] and dr6 & 0xf != 1 << PLACES['four'].index(at)}
+    other = {f'{phase} {at}: {regs}' for phase, at, *_, regs in lines if run['form'] > 1 and regs not in ('-', REGISTERS[phase])}
     return ([f'without the hypervisor DR6 is not as in the manual at {sorted(odd)}'] if odd else []) + (
+        [f'without the hypervisor DR0 to DR3 are not as the program has set them at {sorted(other)}'] if other else []) + (
         ['DR0 to DR3, and a #DB outside of the phases, were not looked at: this program does not print them'] if run['form'] < 2 else [])
 
 
@@ -366,8 +457,7 @@ def judge(texts, orders):
         except ValueError as error:
             why.append(f'{arm}: {error}')
     if not why:
-        counts = {arm: [(d['calls'], d['faults']) for step, d in run['done'].items() if step != 'frames'] + [x['stops'] for x in run['stopped'].values()]
-                  for arm, run in runs.items()}  # in `frames` a loop runs until it is stopped, so its calls are never the same
+        counts = {arm: orders_of(run) for arm, run in runs.items()}
         if len({str(x) for x in counts.values()}) > 1:
             why.append(f'the arms were not given the same orders: {counts}')
         if len(kinds := {(run['negative'], run['form']) for run in runs.values()}) > 1 or runs['without']['negative'] != 'none':
@@ -376,7 +466,7 @@ def judge(texts, orders):
     work = at_work(runs['trap'], looks) if not why else {}
     found = {}
     for row in ROWS:
-        reasons = list(why)
+        reasons, by_tsc = list(why), False
         seen = {arm: shown(run, row) for arm, run in runs.items()} if not why else {}
         if not why:
             steps = {'mem_read_vs_execute': ('bytes',), 'mem_hook_latency': ('times',)}.get(row, tuple(PLACES))
@@ -396,6 +486,9 @@ def judge(texts, orders):
         if not why and row == 'dbg_rf_visibility':
             site = runs['trap']['places']['site']
             said += uncovered(runs, work, 0 if work.get('frames') else looks[-1][site]['interrupted'] - looks[-2][site]['interrupted'])
+            if any(run['stopped']['site']['rf'] for run in runs.values()):
+                said.append('RF = 1 in the frame of an interrupt in front of `site`: ' + ', '.join(
+                    f'{arm} in {run["stopped"]["site"]["rf"]} of {run["stopped"]["site"]["there"]} stops' for arm, run in runs.items()))
             if others:
                 said += alone(runs)
             else:
@@ -404,12 +497,16 @@ def judge(texts, orders):
             if not runs['without']['form']:
                 said.append('where a clock stood still is taken from the samples of 0 alone: this program does not print the bursts')
             said += [f'{arm}: {x}' for arm, run in runs.items() for x in longer(run)]
+            said += [f'{arm}: {sum(run["bursts"]["again"])} bursts were taken again, for the count stood still or jumped' for arm, run in runs.items()
+                     if any(run['bursts']['again'])]
             said += [f'{arm}: {told_of(run, clock)}' for arm, run in runs.items() for clock in usable(run) if run['still'][clock]]
-            stood = [f'{arm}: {told_of(run, clock)}' for arm, run in runs.items() for clock in CLOCKS if clock not in usable(run)]
-            said += stood
-            if stood and not others:  # the other clock alone says nothing against the one that stood still
-                reasons += [f'no difference is found, but {x}' for x in stood]
-        verdict = 'not decided' if reasons else 'differs' if others else 'equal'
+            stood = {clock: [f'{arm}: {told_of(run, clock)}' for arm, run in runs.items() if clock not in usable(run)] for clock in CLOCKS}
+            said += stood['tsc'] + stood['count']
+            if stood['tsc'] and not others:  # the count can stand still by itself, so alone it is no evidence for `equal`
+                reasons += [f'no difference is found, but {x}' for x in stood['tsc']]
+            (said if others else reasons).extend(unmatched(runs))
+            by_tsc = bool(stood['count'])
+        verdict = 'not decided' if reasons else 'differs' if others else BY_TSC if by_tsc else 'equal'
         found[row] = {'verdict': verdict, 'arms': others, 'what': what, 'shown': seen, 'notes': said,
                       'why': reasons or [f'{arm} shows something else than without the hypervisor: {x}' for arm in others for x in what[arm]]}
         if verdict == 'differs':
@@ -418,17 +515,22 @@ def judge(texts, orders):
 
 
 def together(rounds):
-    """@param rounds what judge() says of each. @return {row: {'verdict', 'why', 'notes': those of every round, and with `differs` what blame() says}}"""
+    """@param rounds what judge() says of each. Any `equal` needs all of them; a difference stands though a round has not decided, which is named.
+    @return {row: {'verdict', 'why', 'notes': those of every round, and with `differs` what blame() says}}"""
     found = {}
     for row in ROWS:
         decided = [(n, one[row]) for n, one in enumerate(rounds, 1) if one[row]['verdict'] != 'not decided']
-        said = {(one['verdict'], *one['arms']) for _, one in decided}
-        why = [f'round {n} has not decided' for n, one in enumerate(rounds, 1) if one[row]['verdict'] == 'not decided']
+        said = {(one['verdict'] == 'differs', *one['arms']) for _, one in decided}
+        why = [f'round {n} has not decided: {"; ".join(one[row]["why"])}' for n, one in enumerate(rounds, 1) if one[row]['verdict'] == 'not decided']
+        if len(said) != 1 or why and decided[0][1]['verdict'] != 'differs':
+            verdict = 'not decided'
+        else:
+            verdict = next((one['verdict'] for _, one in decided if one['verdict'] == BY_TSC), decided[0][1]['verdict'])
         if len(said) > 1:
             why += [f'round {n}: {one["verdict"]} {" ".join(one["arms"])}'.rstrip() for n, one in decided]
         elif any(one['what'] != decided[0][1]['what'] for _, one in decided):
             why += [f'the rounds do not differ in the same: round {n}, {arm}: {x}' for n, one in decided for arm, texts in one['what'].items() for x in texts]
-        found[row] = {'verdict': decided[0][1]['verdict'] if len(said) == 1 else 'not decided', 'why': why,
+        found[row] = {'verdict': verdict, 'why': why,
                       'notes': [f'round {n}: {x}' for n, one in enumerate(rounds, 1) for x in one[row]['notes']]}
         if found[row]['verdict'] == 'differs':
             found[row] |= {'arms': decided[0][1]['arms']} | blame(decided[0][1]['arms'], row, len(decided))
@@ -449,10 +551,10 @@ def medians(run):
 
 def tell(found, out):
     for row, one in found.items():
-        limited = one['verdict'] == 'equal' and (one['why'] or one['notes'])
+        limited = one['verdict'] == 'equal' and one['notes']
         out(f'ROW {row}: {one["verdict"]}' + (', but not everything was covered or alike' if limited else ''))
-        if row == 'mem_hook_latency' and one['verdict'] == 'equal':
-            out(f'  no access is twice as slow: a median of {TWICE} times the other, and the longer one in {SHARE:.0%} of the pairs. One can still be slower by less')
+        if row == 'mem_hook_latency' and one['verdict'] in ('equal', BY_TSC):
+            out(f'  {MEANS}')
         for text in one['why']:
             out(f'  {text}')
         for text in one['notes']:
@@ -488,21 +590,23 @@ def report(rounds, out=print):
         tell(both, out)
     missing = [f'{row} in round {n}' for n, one in enumerate(found, 1) for row in ROWS if one[row]['verdict'] == 'not decided']
     missing += [f'{row} in the rounds together' for row in ROWS if len(rounds) > 1 and both[row]['verdict'] == 'not decided']
-    out(f'HVNOTICE ROWS NOT DECIDED: {", ".join(missing)}' if missing else 'HVNOTICE ROWS each one is decided in each round')
+    by_tsc = [f'{row} in round {n}' for n, one in enumerate(found, 1) for row in ROWS if one[row]['verdict'] == BY_TSC]
+    out((f'HVNOTICE ROWS NOT DECIDED: {", ".join(missing)}' if missing else 'HVNOTICE ROWS each one is decided in each round')
+        + (f'; {BY_TSC}: {", ".join(by_tsc)}' if by_tsc else ''))
     return 3 if any(one['verdict'] == 'not decided' for each in (*found, both) for one in each.values()) else 0
 
 
 def negative(good, bad):
     """@param good, bad what the good program and a negative build of it said in the same boot. @return (name, row, how it shows there: empty if it
-    does not); ValueError if one is not whole or not what it should be"""
+    does not, or if its own defect is not there); ValueError if one is not whole or not what it should be, or if they had other orders"""
     good, bad = read_run(good), read_run(bad)
     if good['negative'] != 'none' or bad['negative'] not in NEGATIVES:
         raise ValueError(f'not a good program and a negative: {good["negative"]}, {bad["negative"]}')
-    row, part = NEGATIVES[bad['negative']]
+    if orders_of(good) != orders_of(bad):
+        raise ValueError(f'{bad["negative"]} had other orders than the good program: {orders_of(bad)}, against {orders_of(good)}')
+    row, part, defect = NEGATIVES[bad['negative']]
     how = [x for x in unlike(bad, good, row) if x.startswith(f'{part}: ')]
-    if bad['negative'] == 'three' and any(at == 'load' for at, *_ in bad['seen']['four']):
-        how = []  # another DR7 alone is not what this one is for: the fourth report has to be missing
-    return bad['negative'], row, how
+    return bad['negative'], row, how if defect(bad) else []
 
 
 def negatives(good, bad, out=print):
