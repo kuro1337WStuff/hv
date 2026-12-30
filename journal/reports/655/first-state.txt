@@ -1,0 +1,5 @@
+01-one-1: state session=1 orders=2 damaged=0 listened=21 looks=1024 busy=0 shape=1 forged=0 old=0
+02-two-1: state session=1 orders=2 damaged=0 listened=16 looks=42 busy=0 shape=1 forged=0 old=0
+03-four-1: state session=1 orders=2 damaged=0 listened=15 looks=1048 busy=0 shape=0 forged=0 old=0
+04-one-2: state session=1 orders=2 damaged=0 listened=17 looks=1041 busy=0 shape=0 forged=0 old=0
+05-two-2: state session=1 orders=2 damaged=0 listened=17 looks=1048 busy=0 shape=0 forged=0 old=0

@@ -1,0 +1,372 @@
+START 01-one-1: shape=1 (the hub: 1), 1 Key, the first Answer 260 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: Ready 1, last seen: program
+    Windows let its first datagram out 1.96 ms behind the answer to ARP: Order
+    DIFFERS: not expected: Ready 1 lost, last seen: program
+       -6577.329 ms  table        Unreachable, the card
+          -4.832 ms  hub          Key to this PC
+          -4.540 ms  adapter      Key to this PC
+          -1.971 ms  program in   Key
+           0.000 ms  program out  Ready
+           1.614 ms  program out  Order
+           1.642 ms  table        Incomplete, the card
+          87.168 ms  hub          ARP! to this PC
+          87.168 ms  hub          ARP? to all
+          87.311 ms  adapter      ARP? to all
+          87.391 ms  adapter      ARP! to this PC
+          89.168 ms  hub          Order to the card
+          89.356 ms  adapter      Order to the card
+          89.580 ms  table        Reachable, the card
+         251.167 ms  hub          Order to the card
+         251.167 ms  hub          Ready to the card
+         251.763 ms  program out  Ready
+         251.810 ms  adapter      Ready to the card
+         251.876 ms  program out  Order
+         251.883 ms  adapter      Order to the card
+         255.167 ms  hub          Answer to this PC
+         255.595 ms  adapter      Answer to this PC
+         261.623 ms  program in   Answer
+START 02-two-1: shape=1 (the hub: 1), 1 Key, the first Answer 276 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: Ready 1, last seen: program (ARP: the answer came 0.1 ms behind the question, the next packet came 2.9 ms behind this one)
+    Windows let its first datagram out 6.75 ms behind the answer to ARP: Order
+         -17.515 ms  hub          Key to this PC
+         -17.437 ms  adapter      Key to this PC
+          -4.197 ms  program in   Key
+          -0.515 ms  hub          ARP! to this PC
+          -0.515 ms  hub          ARP? to all
+           0.000 ms  program out  Ready
+           0.132 ms  adapter      ARP? to all
+           0.255 ms  adapter      ARP! to this PC
+           2.913 ms  program out  Order
+           6.485 ms  hub          Order to the card
+           7.008 ms  adapter      Order to the card
+           9.729 ms  table        Reachable, the card
+         252.485 ms  hub          Ready to the card
+         253.031 ms  program out  Ready
+         253.182 ms  adapter      Ready to the card
+         253.422 ms  program out  Order
+         253.476 ms  adapter      Order to the card
+         253.485 ms  hub          Order to the card
+         258.485 ms  hub          Answer to this PC
+         258.926 ms  adapter      Answer to this PC
+         260.740 ms  program in   Answer
+START 03-four-1: shape=0 (the hub: 0), 1 Key, the first Answer 13 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: nothing
+    Windows let its first datagram out 2.21 ms behind the answer to ARP: Ready
+       -7043.335 ms  table        Unreachable, the card
+          -6.131 ms  hub          Key to this PC
+          -5.994 ms  adapter      Key to this PC
+          -3.534 ms  program in   Key
+          -0.132 ms  hub          ARP! to this PC
+          -0.132 ms  hub          ARP? to all
+           0.000 ms  program out  Ready
+           0.108 ms  adapter      ARP? to all
+           0.232 ms  adapter      ARP! to this PC
+           0.772 ms  table        Incomplete, the card
+           1.869 ms  hub          Order to the card
+           1.869 ms  hub          Ready to the card
+           2.435 ms  program out  Order
+           2.443 ms  adapter      Ready to the card
+           2.494 ms  adapter      Order to the card
+           6.429 ms  table        Reachable, the card
+           6.869 ms  hub          Answer to this PC
+           6.989 ms  adapter      Answer to this PC
+           9.953 ms  program in   Answer
+START 04-one-2: shape=0 (the hub: 0), 1 Key, the first Answer 13 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: nothing
+    Windows let its first datagram out 0.63 ms behind the answer to ARP: Ready
+       -6647.544 ms  table        Unreachable, the card
+          -8.224 ms  hub          Key to this PC
+          -7.880 ms  adapter      Key to this PC
+          -2.514 ms  program in   Key
+          -0.224 ms  hub          ARP! to this PC
+          -0.224 ms  hub          ARP? to all
+          -0.224 ms  hub          Ready to the card
+           0.000 ms  program out  Ready
+           0.058 ms  adapter      ARP? to all
+           0.118 ms  adapter      ARP! to this PC
+           0.747 ms  adapter      Ready to the card
+           1.527 ms  table        Reachable, the card
+           1.776 ms  hub          Order to the card
+           2.267 ms  program out  Order
+           2.354 ms  adapter      Order to the card
+           4.776 ms  hub          Answer to this PC
+           5.225 ms  adapter      Answer to this PC
+           9.570 ms  program in   Answer
+START 05-two-2: shape=0 (the hub: 0), 1 Key, the first Answer 10 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: nothing
+    Windows let its first datagram out 1.13 ms behind the answer to ARP: Ready
+       -5270.844 ms  table        Unreachable, the card
+          -5.068 ms  hub          Key to this PC
+          -4.157 ms  adapter      Key to this PC
+          -2.802 ms  program in   Key
+          -0.068 ms  hub          ARP! to this PC
+          -0.068 ms  hub          ARP? to all
+           0.000 ms  program out  Ready
+           0.060 ms  adapter      ARP? to all
+           0.109 ms  adapter      ARP! to this PC
+           0.285 ms  table        Incomplete, the card
+           0.932 ms  hub          Ready to the card
+           1.242 ms  adapter      Ready to the card
+           1.932 ms  hub          Order to the card
+           2.342 ms  program out  Order
+           2.377 ms  adapter      Order to the card
+           4.932 ms  hub          Answer to this PC
+           5.151 ms  adapter      Answer to this PC
+           5.585 ms  table        Reachable, the card
+           7.029 ms  program in   Answer
+START 06-four-2: shape=None (the hub: 0), 0 Key, no Answer, Windows' entry before: none
+    lost: nothing
+    DIFFERS: the program has no Key, or has sent nothing
+    DIFFERS: the capture at the adapter has no Key or no Answer: it says nothing about this start
+    DIFFERS: the capture at the hub has no Key or no Answer: it says nothing about this start
+    DIFFERS: no answer to State
+    DIFFERS: no Ready on the hub that the hypervisor can have taken
+    DIFFERS: runner exit 1, declared 0
+    DIFFERS: stops [], declared ['FIXTURE LINK NO BRIDGE']
+    DIFFERS: no line '^HV:CFG:V=0000000000000001:DEBUG=0000000000000000:MASK=000000000000B000:DEF=0000000000000000:OPT=0000000000000001:FIX=0000000000000088:SMP=0000000000000000$' at its place
+    DIFFERS: no line '^HV:IP:LINK:FOR:CLASS=0000000000000200$' at its place
+    DIFFERS: no line '^HV:IP:START:IMAGE=[0-9A-F]{16}:BYTES=[0-9A-F]{16}:PORT=00000000000003F8:PORTS=0000000000000008:FOUND=0000000000000001$' at its place
+    DIFFERS: no line '^HV:IP:CONNECT:HANDLES=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:CONNECT:ODD=0000000000000000:STATUS=0000000000000000$' at its place
+    DIFFERS: no line '^HV:IP:CPU:FMS=[0-9A-F]{16}:ECX1=[0-9A-F]{16}:SIZES=[0-9A-F]{16}:SVM=[0-9A-F]{16}:SVMC=[0-9A-F]{16}:UNLOCKED=[0-9A-F]{16}:INVLPGB=[0-9A-F]{16}:RAP=[0-9A-F]{16}:SPEC=[0-9A-F]{16}:VMCR=[0-9A-F]{16}:APICBASE=[0-9A-F]{16}:HWCR=[0-9A-F]{16}:SMMOPEN=[0-9A-F]{16}:CPUS=0000000000000004:OFF=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:CPUS:MADT=0000000000000004:RAN=0000000000000004:TYPES=[0-9A-F]{16}:TSCWITHIN=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:CPUS:SMMOPEN=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:CLOCK:HZ=[0-9A-F]{16}:ERRORPPB=[0-9A-F]{16}:FACTS=[0-9A-F]{16}:PM=[0-9A-F]{16}:MEMORY=[0-9A-F]{16}:BITS=[0-9A-F]{16}:RESET=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:LINK:AT=0000000000000400:ABOVE=00000000000000A8:FUNCTIONS=0000000000000002:BRIDGES=0000000000000000:C0010058=0000000000000000:READ=0000000000000001:BUSES=0000000000000080:PM1=0000000000000444:PM1B=0000000000000000:UNKNOWN=0000000000000000$' at its place
+    DIFFERS: no line '^HV:IP:LINK:FACS=[0-9A-F]{16}:WAKE32=0000000000000000:WAKE64=0000000000000000$' at its place
+    DIFFERS: no line '^HV:IP:LINK:RANGES=0000000000000003:AT=[0-9A-F]{16}:BYTES=0000000000020000:AT=[0-9A-F]{16}:BYTES=0000000000020000:AT=[0-9A-F]{16}:BYTES=0000000000004000$' at its place
+    DIFFERS: no line '^HV:IP:ALONE:VOLUMES=0000000000000001:VARIABLES=[0-9A-F]{16}:OTHERS=0000000000000000:OWN=0000000000000001:END=0000000000000001:DISKS=0000000000000002:READONLY=0000000000000001$' at its place
+    DIFFERS: no line '^HV:IP:PACKETS:CARD=0000000010D38086:REGISTERS=(?!0{16})[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:PORT:TAKEN=(?!0{16})[0-9A-F]{16}:ENABLED=0000000000000000:GONE=0000000000000000:TOLD=0000000000000000:BEFORE=(?!0{16})[0-9A-F]{16}:HELD=0000000000000000:WAS=[0-9A-F]{16}:COMMAND=[0-9A-F]{15}[2A]$' at its place
+    DIFFERS: no line '^HV:IP:PORT:BRIDGE=(?!0{16})[0-9A-F]{16}:COMMAND=[0-9A-F]{15}[67EF]$' at its place
+    DIFFERS: no line '^HV:IP:PORT:WAY=OK:LINK=(?!0{16})[0-9A-F]{16}:L0S=0{15}[01]$' at its place
+    DIFFERS: no line '^HV:IP:MEM:BLOCK=[0-9A-F]{16}:BYTES=[0-9A-F]{16}:SHOWN=[0-9A-F]{16}:LOW=[0-9A-F]{16}:TYPE=0000000000000006:IMAGE=[0-9A-F]{16}:NESTED=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:NPT:BITS=[0-9A-F]{16}:ROOT=[0-9A-F]{16}:4K=[0-9A-F]{16}:2M=[0-9A-F]{16}:1G=[0-9A-F]{16}:TABLES=[0-9A-F]{16}:ROOM=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:HIDE:DEVICES=0000000000000001:AT=(?!0{16})[0-9A-F]{16}:' at its place
+    DIFFERS: no line '^HV:IP:ENTER:RIP=[0-9A-F]{16}:ARRIVE=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:PACKETS:KEY:PORT=000000000000C738:PEER=000000000000C739$' at its place
+    DIFFERS: no line '^HV:IP:HOST:(?:WRITEGP=0{15}1:READGP=0{15}[01]|WRITEGP=0{16}:READGP=0{15}1):CR0=[0-9A-F]{16}:CR3=[0-9A-F]{16}:CR4=[0-9A-F]{16}:EFER=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:STOCK:RUN$' at its place
+    DIFFERS: no line '^HV:IP:GUEST:EXITS=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:SAME:CPUID=[0-9A-F]{16}:MSR=[0-9A-F]{16}:FAULTS=[0-9A-F]{16}:REGISTERS=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:PORT:STILL=0000000000000000$' at its place
+    DIFFERS: no line '^HV:IP:BOOTMGR:VOLUMES=[0-9A-F]{16}:WITH=0000000000000001:PICK=[0-9A-F]{16}:OWN=0000000000000001$' at its place
+    DIFFERS: no line '^IP:FIXTURE:START:IMAGE=[0-9A-F]{16}:BYTES=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:REGISTERS:FIRMWARE:SAME=000000000000000E$' at its place
+    DIFFERS: no line '^IP:FIXTURE:HIDDEN:BLOCK=[0-9A-F]{16}:PAGES=[0-9A-F]{16}:LOW=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:BANK:PASS$' at its place
+    DIFFERS: no line '^IP:FIXTURE:CLOCK:UNITS=[0-9A-F]{16}:LEAST=[0-9A-F]{16}:MOST=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:FIRMWARETIMER:PASS$' at its place
+    DIFFERS: no line '^HV:IP:EXIT:EXITS=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:REGISTERS:LEFT:SAME=0000000000000005$' at its place
+    DIFFERS: no line '^IP:FIXTURE:OVERWRITTEN:PAGES=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:REGISTERS:ALONE:SAME=0000000000000005$' at its place
+    DIFFERS: no line '^IP:FIXTURE:HIDDEN:AGAIN$' at its place
+    DIFFERS: no line '^HV:IP:MSRGP:MSR=00000000C0000080:WRITE=0000000000000001:VALUE=[0-9A-F]{16}:RIP=[0-9A-F]{16}:N=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:INSTRUCTIONS:UNLOCKED=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:PCI:HIDDEN=0000000000000400:NEIGHBOURS=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=BASE:AT=00000000C0010058:BYTES=0000000000000008:VALUE=0000000000000000:N=0000000000000001$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=PM1:AT=0000000000000444:BYTES=0000000000000002:VALUE=0000000000000001:N=0000000000000001$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=PM1:AT=0000000000000445:BYTES=0000000000000001:VALUE=0000000000000000:N=0000000000000002$' at its place
+    DIFFERS: no line '^IP:FIXTURE:LINK:RANGES=0000000000000003:BRIDGES=0000000000000000:FUNCTIONS=[0-9A-F]{16}:SCRATCH=0000000000000000:WATCHED=0000000000000004:PM1B=0000000000000000:PORTS=(?!0000000000000000)[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:LINK:READS=00000000000003E8:EXITS=0000000000000000:LOWER=0000000000000000$' at its place
+    DIFFERS: no line '^IP:FIXTURE:TIMER:TICKS=0000000000000190:FOREIGN=[0-9A-F]{16}:X2APIC=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:BANK:PASS$' at its place
+    DIFFERS: no line '^IP:FIXTURE:CLOCK:UNITS=[0-9A-F]{16}:LEAST=[0-9A-F]{16}:MOST=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:STATE:AVX=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:OTHER:START:CPU=0000000000000001:ID=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:JOIN:CPU=0000000000000001:ID=[0-9A-F]{16}:VECTOR=[0-9A-F]{16}:START=0000000000000001:X2APIC=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:HIDDEN:AGAIN$' at its place
+    DIFFERS: no line '^HV:IP:MSRGP:MSR=00000000C0000080:WRITE=0000000000000001:VALUE=[0-9A-F]{16}:RIP=[0-9A-F]{16}:N=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:INSTRUCTIONS:UNLOCKED=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:PCI:HIDDEN=0000000000000400:NEIGHBOURS=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=BASE:AT=00000000C0010058:BYTES=0000000000000008:VALUE=0000000000000000:N=0000000000000002$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=PM1:AT=0000000000000444:BYTES=0000000000000002:VALUE=0000000000000001:N=0000000000000003$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=PM1:AT=0000000000000445:BYTES=0000000000000001:VALUE=0000000000000000:N=0000000000000004$' at its place
+    DIFFERS: no line '^IP:FIXTURE:LINK:RANGES=0000000000000003:BRIDGES=0000000000000000:FUNCTIONS=[0-9A-F]{16}:SCRATCH=0000000000000000:WATCHED=0000000000000004:PM1B=0000000000000000:PORTS=(?!0000000000000000)[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:LINK:READS=00000000000003E8:EXITS=0000000000000000:LOWER=0000000000000000$' at its place
+    DIFFERS: no line '^IP:FIXTURE:TIMER:TICKS=0000000000000190:FOREIGN=[0-9A-F]{16}:X2APIC=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:BANK:PASS$' at its place
+    DIFFERS: no line '^IP:FIXTURE:CLOCK:UNITS=[0-9A-F]{16}:LEAST=[0-9A-F]{16}:MOST=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:STATE:AVX=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:OTHER:START:CPU=0000000000000002:ID=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:JOIN:CPU=0000000000000002:ID=[0-9A-F]{16}:VECTOR=[0-9A-F]{16}:START=0000000000000001:X2APIC=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:HIDDEN:AGAIN$' at its place
+    DIFFERS: no line '^HV:IP:MSRGP:MSR=00000000C0000080:WRITE=0000000000000001:VALUE=[0-9A-F]{16}:RIP=[0-9A-F]{16}:N=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:INSTRUCTIONS:UNLOCKED=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:PCI:HIDDEN=0000000000000400:NEIGHBOURS=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=BASE:AT=00000000C0010058:BYTES=0000000000000008:VALUE=0000000000000000:N=0000000000000003$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=PM1:AT=0000000000000444:BYTES=0000000000000002:VALUE=0000000000000001:N=0000000000000005$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=PM1:AT=0000000000000445:BYTES=0000000000000001:VALUE=0000000000000000:N=0000000000000006$' at its place
+    DIFFERS: no line '^IP:FIXTURE:LINK:RANGES=0000000000000003:BRIDGES=0000000000000000:FUNCTIONS=[0-9A-F]{16}:SCRATCH=0000000000000000:WATCHED=0000000000000004:PM1B=0000000000000000:PORTS=(?!0000000000000000)[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:LINK:READS=00000000000003E8:EXITS=0000000000000000:LOWER=0000000000000000$' at its place
+    DIFFERS: no line '^IP:FIXTURE:TIMER:TICKS=0000000000000190:FOREIGN=[0-9A-F]{16}:X2APIC=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:BANK:PASS$' at its place
+    DIFFERS: no line '^IP:FIXTURE:CLOCK:UNITS=[0-9A-F]{16}:LEAST=[0-9A-F]{16}:MOST=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:STATE:AVX=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:OTHER:START:CPU=0000000000000003:ID=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:JOIN:CPU=0000000000000003:ID=[0-9A-F]{16}:VECTOR=[0-9A-F]{16}:START=0000000000000001:X2APIC=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:APICPAGE:OPEN:CPU=0000000000000003$' at its place
+    DIFFERS: no line '^IP:FIXTURE:HIDDEN:AGAIN$' at its place
+    DIFFERS: no line '^HV:IP:MSRGP:MSR=00000000C0000080:WRITE=0000000000000001:VALUE=[0-9A-F]{16}:RIP=[0-9A-F]{16}:N=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:INSTRUCTIONS:UNLOCKED=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:PCI:HIDDEN=0000000000000400:NEIGHBOURS=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=BASE:AT=00000000C0010058:BYTES=0000000000000008:VALUE=0000000000000000:N=0000000000000004$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=PM1:AT=0000000000000444:BYTES=0000000000000002:VALUE=0000000000000001:N=0000000000000007$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=PM1:AT=0000000000000445:BYTES=0000000000000001:VALUE=0000000000000000:N=0000000000000008$' at its place
+    DIFFERS: no line '^IP:FIXTURE:LINK:RANGES=0000000000000003:BRIDGES=0000000000000000:FUNCTIONS=[0-9A-F]{16}:SCRATCH=0000000000000000:WATCHED=0000000000000004:PM1B=0000000000000000:PORTS=(?!0000000000000000)[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:LINK:READS=00000000000003E8:EXITS=0000000000000000:LOWER=0000000000000000$' at its place
+    DIFFERS: no line '^IP:FIXTURE:TIMER:TICKS=0000000000000190:FOREIGN=[0-9A-F]{16}:X2APIC=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:BANK:PASS$' at its place
+    DIFFERS: no line '^IP:FIXTURE:CLOCK:UNITS=[0-9A-F]{16}:LEAST=[0-9A-F]{16}:MOST=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:STATE:AVX=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:MTRROFF:HELD=0000000000000000$' at its place
+    DIFFERS: no line '^IP:FIXTURE:MTRR:PAIR=[0-9A-F]{16}:TABLES=[0-9A-F]{16}:SPLIT=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:OTHERS:RUN=0000000000000003$' at its place
+    DIFFERS: no line '^IP:FIXTURE:APICPAGE:STORES=00000000000003E8:EXITS=0{14}[0-9A-F]{2}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:OTHER:START:CPU=0000000000000001:ID=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:LEAVE:CPU=0000000000000001:TPR=[0-9A-F]{16}:SPURIOUS=[0-9A-F]{16}:TIMER=[0-9A-F]{16}:CLOSED=[0-9A-F]{16}:DARK=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:JOIN:CPU=0000000000000001:ID=[0-9A-F]{16}:VECTOR=[0-9A-F]{16}:START=0000000000000002:X2APIC=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:APICPAGE:OPEN:CPU=0000000000000001$' at its place
+    DIFFERS: no line '^IP:FIXTURE:HIDDEN:AGAIN$' at its place
+    DIFFERS: no line '^HV:IP:MSRGP:MSR=00000000C0000080:WRITE=0000000000000001:VALUE=[0-9A-F]{16}:RIP=[0-9A-F]{16}:N=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:INSTRUCTIONS:UNLOCKED=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:PCI:HIDDEN=0000000000000400:NEIGHBOURS=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=BASE:AT=00000000C0010058:BYTES=0000000000000008:VALUE=0000000000000000:N=0000000000000005$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=PM1:AT=0000000000000444:BYTES=0000000000000002:VALUE=0000000000000001:N=0000000000000009$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=PM1:AT=0000000000000445:BYTES=0000000000000001:VALUE=0000000000000000:N=000000000000000A$' at its place
+    DIFFERS: no line '^IP:FIXTURE:LINK:RANGES=0000000000000003:BRIDGES=0000000000000000:FUNCTIONS=[0-9A-F]{16}:SCRATCH=0000000000000000:WATCHED=0000000000000004:PM1B=0000000000000000:PORTS=(?!0000000000000000)[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:LINK:READS=00000000000003E8:EXITS=0000000000000000:LOWER=0000000000000000$' at its place
+    DIFFERS: no line '^IP:FIXTURE:TIMER:TICKS=0000000000000190:FOREIGN=[0-9A-F]{16}:X2APIC=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:BANK:PASS$' at its place
+    DIFFERS: no line '^IP:FIXTURE:CLOCK:UNITS=[0-9A-F]{16}:LEAST=[0-9A-F]{16}:MOST=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:STATE:AVX=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:OTHER:START:CPU=0000000000000002:ID=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:LEAVE:CPU=0000000000000002:TPR=[0-9A-F]{16}:SPURIOUS=[0-9A-F]{16}:TIMER=[0-9A-F]{16}:CLOSED=[0-9A-F]{16}:DARK=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:JOIN:CPU=0000000000000002:ID=[0-9A-F]{16}:VECTOR=[0-9A-F]{16}:START=0000000000000002:X2APIC=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:APICPAGE:OPEN:CPU=0000000000000002$' at its place
+    DIFFERS: no line '^IP:FIXTURE:HIDDEN:AGAIN$' at its place
+    DIFFERS: no line '^HV:IP:MSRGP:MSR=00000000C0000080:WRITE=0000000000000001:VALUE=[0-9A-F]{16}:RIP=[0-9A-F]{16}:N=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:INSTRUCTIONS:UNLOCKED=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:PCI:HIDDEN=0000000000000400:NEIGHBOURS=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=BASE:AT=00000000C0010058:BYTES=0000000000000008:VALUE=0000000000000000:N=0000000000000006$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=PM1:AT=0000000000000444:BYTES=0000000000000002:VALUE=0000000000000001:N=000000000000000B$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=PM1:AT=0000000000000445:BYTES=0000000000000001:VALUE=0000000000000000:N=000000000000000C$' at its place
+    DIFFERS: no line '^IP:FIXTURE:LINK:RANGES=0000000000000003:BRIDGES=0000000000000000:FUNCTIONS=[0-9A-F]{16}:SCRATCH=0000000000000000:WATCHED=0000000000000004:PM1B=0000000000000000:PORTS=(?!0000000000000000)[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:LINK:READS=00000000000003E8:EXITS=0000000000000000:LOWER=0000000000000000$' at its place
+    DIFFERS: no line '^IP:FIXTURE:TIMER:TICKS=0000000000000190:FOREIGN=[0-9A-F]{16}:X2APIC=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:BANK:PASS$' at its place
+    DIFFERS: no line '^IP:FIXTURE:CLOCK:UNITS=[0-9A-F]{16}:LEAST=[0-9A-F]{16}:MOST=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:STATE:AVX=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:OTHER:START:CPU=0000000000000003:ID=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:LEAVE:CPU=0000000000000003:TPR=[0-9A-F]{16}:SPURIOUS=[0-9A-F]{16}:TIMER=[0-9A-F]{16}:CLOSED=[0-9A-F]{16}:DARK=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:JOIN:CPU=0000000000000003:ID=[0-9A-F]{16}:VECTOR=[0-9A-F]{16}:START=0000000000000002:X2APIC=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:APICPAGE:OPEN:CPU=0000000000000003$' at its place
+    DIFFERS: no line '^IP:FIXTURE:HIDDEN:AGAIN$' at its place
+    DIFFERS: no line '^HV:IP:MSRGP:MSR=00000000C0000080:WRITE=0000000000000001:VALUE=[0-9A-F]{16}:RIP=[0-9A-F]{16}:N=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:INSTRUCTIONS:UNLOCKED=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:PCI:HIDDEN=0000000000000400:NEIGHBOURS=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=BASE:AT=00000000C0010058:BYTES=0000000000000008:VALUE=0000000000000000:N=0000000000000007$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=PM1:AT=0000000000000444:BYTES=0000000000000002:VALUE=0000000000000001:N=000000000000000D$' at its place
+    DIFFERS: no line '^HV:IP:LINK:WROTE=PM1:AT=0000000000000445:BYTES=0000000000000001:VALUE=0000000000000000:N=000000000000000E$' at its place
+    DIFFERS: no line '^IP:FIXTURE:LINK:RANGES=0000000000000003:BRIDGES=0000000000000000:FUNCTIONS=[0-9A-F]{16}:SCRATCH=0000000000000000:WATCHED=0000000000000004:PM1B=0000000000000000:PORTS=(?!0000000000000000)[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:LINK:READS=00000000000003E8:EXITS=0000000000000000:LOWER=0000000000000000$' at its place
+    DIFFERS: no line '^IP:FIXTURE:TIMER:TICKS=0000000000000190:FOREIGN=[0-9A-F]{16}:X2APIC=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:BANK:PASS$' at its place
+    DIFFERS: no line '^IP:FIXTURE:CLOCK:UNITS=[0-9A-F]{16}:LEAST=[0-9A-F]{16}:MOST=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:STATE:AVX=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:OTHERS:RUN=0000000000000003$' at its place
+    DIFFERS: no line '^IP:FIXTURE:APICPAGE:STORES=00000000000003E8:EXITS=0{14}[0-9A-F]{2}$' at its place
+    DIFFERS: no line '^HV:IP:LEAVE:CPU=0000000000000001:TPR=[0-9A-F]{16}:SPURIOUS=[0-9A-F]{16}:TIMER=[0-9A-F]{16}:CLOSED=[0-9A-F]{16}:DARK=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:JOIN:CPU=0000000000000001:ID=[0-9A-F]{16}:VECTOR=[0-9A-F]{16}:START=0000000000000003:X2APIC=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:APICPAGE:OPEN:CPU=0000000000000001$' at its place
+    DIFFERS: no line '^HV:IP:LEAVE:CPU=0000000000000002:TPR=[0-9A-F]{16}:SPURIOUS=[0-9A-F]{16}:TIMER=[0-9A-F]{16}:CLOSED=[0-9A-F]{16}:DARK=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:JOIN:CPU=0000000000000002:ID=[0-9A-F]{16}:VECTOR=[0-9A-F]{16}:START=0000000000000003:X2APIC=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:APICPAGE:OPEN:CPU=0000000000000002$' at its place
+    DIFFERS: no line '^HV:IP:LEAVE:CPU=0000000000000003:TPR=[0-9A-F]{16}:SPURIOUS=[0-9A-F]{16}:TIMER=[0-9A-F]{16}:CLOSED=[0-9A-F]{16}:DARK=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:JOIN:CPU=0000000000000003:ID=[0-9A-F]{16}:VECTOR=[0-9A-F]{16}:START=0000000000000003:X2APIC=[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:APICPAGE:OPEN:CPU=0000000000000003$' at its place
+    DIFFERS: no line '^IP:SERVED:PLACES=0000000000000100$' at its place
+    DIFFERS: no line '^IP:SERVED:PROCESS=(?!0{16})[0-9A-F]{16}:PROGRAM=(?!0{16})[0-9A-F]{16}:BYTES=(?!0{16})[0-9A-F]{16}:CPUS=0000000000000004:SECONDS=0000000000000078$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:OFF=BYE:N=0000000000000001:ORDERS=(?!0{16})[0-9A-F]{16}:DAMAGED=0000000000000000:LISTENED=(?!0{16})[0-9A-F]{16}:EXITS=(?!0{16})[0-9A-F]{16}:SILENT=0000000000000000$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:ON=0000000000000002:WINDOW=0000000000000000:EXITS=(?!0{16})[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:OFF=BYE:N=0000000000000002:ORDERS=(?!0{16})[0-9A-F]{16}:DAMAGED=0000000000000000:LISTENED=(?!0{16})[0-9A-F]{16}:EXITS=(?!0{16})[0-9A-F]{16}:SILENT=0000000000000000$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:ON=0000000000000003:WINDOW=0000000000000000:EXITS=(?!0{16})[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:OFF=BYE:N=0000000000000003:ORDERS=(?!0{16})[0-9A-F]{16}:DAMAGED=0000000000000000:LISTENED=(?!0{16})[0-9A-F]{16}:EXITS=(?!0{16})[0-9A-F]{16}:SILENT=0000000000000000$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:ON=0000000000000004:WINDOW=0000000000000000:EXITS=(?!0{16})[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:OFF=BYE:N=0000000000000004:ORDERS=(?!0{16})[0-9A-F]{16}:DAMAGED=0000000000000000:LISTENED=(?!0{16})[0-9A-F]{16}:EXITS=(?!0{16})[0-9A-F]{16}:SILENT=0000000000000000$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:ON=0000000000000005:WINDOW=0000000000000000:EXITS=(?!0{16})[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:SITE:ARM=0000000000000000:ID=0000000000000001:CPU=[0-9A-F]{16}:N=0000000000000001:AT=(?!0{16})[0-9A-F]{16}:PROCESS=(?!0{16})[0-9A-F]{16}:CPL=0000000000000003:WHY=ORDER$' at its place
+    DIFFERS: no line '^HV:IP:SITE:DOWN=0000000000000000:ID=0000000000000001:CPU=[0-9A-F]{16}:N=0000000000000002:AT=(?!0{16})[0-9A-F]{16}:PROCESS=(?!0{16})[0-9A-F]{16}:CPL=0000000000000003:WHY=SESSION$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:OFF=BYE:N=0000000000000005:ORDERS=(?!0{16})[0-9A-F]{16}:DAMAGED=0000000000000000:LISTENED=(?!0{16})[0-9A-F]{16}:EXITS=(?!0{16})[0-9A-F]{16}:SILENT=0000000000000000$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:ON=0000000000000006:WINDOW=0000000000000000:EXITS=(?!0{16})[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:WATCH:ON:ID=0000000000000001:CPU=[0-9A-F]{16}:N=0000000000000001:PROCESS=(?!0{16})[0-9A-F]{16}:' at its place
+    DIFFERS: no line '^HV:IP:TRACK:ON:ID=0000000000000001:CPU=[0-9A-F]{16}:N=0000000000000001:' at its place
+    DIFFERS: no line '^HV:IP:SITE:ARM=0000000000000000:ID=0000000000000003:CPU=[0-9A-F]{16}:N=0000000000000003:AT=(?!0{16})[0-9A-F]{16}:PROCESS=(?!0{16})[0-9A-F]{16}:CPL=0000000000000003:VIEW=0000000000000001:WHY=ORDER$' at its place
+    DIFFERS: no line '^HV:IP:TRACK:OFF=ORDER:ID=0000000000000001:CPU=[0-9A-F]{16}:N=0000000000000002:' at its place
+    DIFFERS: no line '^HV:IP:SITE:DOWN=0000000000000000:ID=0000000000000003:CPU=[0-9A-F]{16}:N=0000000000000004:AT=(?!0{16})[0-9A-F]{16}:PROCESS=(?!0{16})[0-9A-F]{16}:CPL=0000000000000003:VIEW=0000000000000001:WHY=WATCH ENDED$' at its place
+    DIFFERS: no line '^HV:IP:WATCH:OFF=ORDER:ID=0000000000000001:CPU=[0-9A-F]{16}:N=0000000000000002:PROCESS=(?!0{16})[0-9A-F]{16}:' at its place
+    DIFFERS: no line '^HV:IP:SESSION:OFF=BYE:N=0000000000000006:ORDERS=(?!0{16})[0-9A-F]{16}:DAMAGED=0000000000000000:LISTENED=(?!0{16})[0-9A-F]{16}:EXITS=(?!0{16})[0-9A-F]{16}:SILENT=0000000000000000$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:ON=0000000000000007:WINDOW=0000000000000000:EXITS=(?!0{16})[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:OFF=BYE:N=0000000000000007:ORDERS=(?!0{16})[0-9A-F]{16}:DAMAGED=0000000000000000:LISTENED=(?!0{16})[0-9A-F]{16}:EXITS=(?!0{16})[0-9A-F]{16}:SILENT=0000000000000000$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:ON=0000000000000008:WINDOW=0000000000000000:EXITS=(?!0{16})[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:OFF=BYE:N=0000000000000008:ORDERS=(?!0{16})[0-9A-F]{16}:DAMAGED=0000000000000000:LISTENED=(?!0{16})[0-9A-F]{16}:EXITS=(?!0{16})[0-9A-F]{16}:SILENT=0000000000000000$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:ON=0000000000000009:WINDOW=0000000000000000:EXITS=(?!0{16})[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:OFF=BYE:N=0000000000000009:ORDERS=(?!0{16})[0-9A-F]{16}:DAMAGED=0000000000000000:LISTENED=(?!0{16})[0-9A-F]{16}:EXITS=(?!0{16})[0-9A-F]{16}:SILENT=0000000000000000$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:ON=000000000000000A:WINDOW=0000000000000000:EXITS=(?!0{16})[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:OFF=BYE:N=000000000000000A:ORDERS=(?!0{16})[0-9A-F]{16}:DAMAGED=0000000000000000:LISTENED=(?!0{16})[0-9A-F]{16}:EXITS=(?!0{16})[0-9A-F]{16}:SILENT=0000000000000000$' at its place
+    DIFFERS: no line '^HV:IP:SESSION:ON=000000000000000B:WINDOW=0000000000000000:EXITS=(?!0{16})[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:SERVED:PASSES=(?!0{16})[0-9A-F]{16}:LEAST=(?!0{16})[0-9A-F]{16}:TICKS=(?!0{16})[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^IP:FIXTURE:PASS:EXITS=(?!0{16})[0-9A-F]{16}$' at its place
+    DIFFERS: no line '^HV:IP:STOP=FIXTURE LINK NO BRIDGE$' at its place
+    DIFFERS: no line '^HV:IP:ON:CPU=0000000000000000$' at its place
+    DIFFERS: no line '^HV:IP:AT:EXITS=[0-9A-F]{16}:CODE=[0-9A-F]{16}:INFO1=[0-9A-F]{16}:INFO2=[0-9A-F]{16}:INT=[0-9A-F]{16}:NEXT=[0-9A-F]{16}:RIP=[0-9A-F]{16}:CS=[0-9A-F]{16}:RFLAGS=[0-9A-F]{16}:CR0=[0-9A-F]{16}:CR2=[0-9A-F]{16}:CR3=[0-9A-F]{16}:CR4=[0-9A-F]{16}:EFER=[0-9A-F]{16}(?::BYTES=[0-9A-F]+)?$' at its place
+    DIFFERS: no line '^HV:IP:REGS:RAX=[0-9A-F]{16}:RSP=[0-9A-F]{16}:RBX=[0-9A-F]{16}:RCX=[0-9A-F]{16}:RDX=[0-9A-F]{16}:RBP=[0-9A-F]{16}:RSI=[0-9A-F]{16}:RDI=[0-9A-F]{16}:R8=[0-9A-F]{16}:R9=[0-9A-F]{16}:R10=[0-9A-F]{16}:R11=[0-9A-F]{16}:R12=[0-9A-F]{16}:R13=[0-9A-F]{16}:R14=[0-9A-F]{16}:R15=[0-9A-F]{16}$' at its place
+    DIFFERS: 0 lines '^HV:IP:SESSION:ON=', declared 11
+    DIFFERS: 0 lines '^HV:IP:SESSION:OFF=', declared 10
+    DIFFERS: 0 lines '^HV:IP:SITE:', declared 4
+    DIFFERS: 0 lines '^HV:IP:WATCH:', declared 2
+    DIFFERS: 0 lines '^HV:IP:TRACK:', declared 2
+    DIFFERS: 0 lines '^HV:IP:PACKETS:', declared 2
+    DIFFERS: 0 lines '^HV:IP:PACKETS:KEY:', declared 1
+    DIFFERS: 0 lines '^IP:SERVED:', declared 3
+    DIFFERS: 0 lines '^HV:IP:PORT:', declared 4
+    DIFFERS: 0 lines '^HV:CFG:', declared 1
+    DIFFERS: 0 lines '^HV:IP:CONNECT:', declared 2
+    DIFFERS: 0 lines '^HV:IP:LINK:FOR:', declared 1
+    DIFFERS: 0 lines '^HV:IP:LINK:AT=', declared 1
+    DIFFERS: 0 lines '^HV:IP:LINK:FACS=', declared 1
+    DIFFERS: 0 lines '^HV:IP:LINK:RANGES=', declared 1
+    DIFFERS: 0 lines '^HV:IP:ALONE:VOLUMES=', declared 1
+    DIFFERS: 0 lines '^HV:IP:STOP=', declared 1
+    DIFFERS: 0 lines '^IP:FIXTURE:LINK:RANGES=', declared 7
+    DIFFERS: 0 lines '^IP:FIXTURE:LINK:READS=', declared 7
+    DIFFERS: 0 lines '^IP:FIXTURE:PCI:HIDDEN=', declared 7
+    DIFFERS: 0 lines '^HV:IP:LINK:WROTE=BASE:', declared 7
+    DIFFERS: 0 lines '^HV:IP:LINK:WROTE=PM1:', declared 14
+    DIFFERS: pc_side.py says served=None, expected True
+    DIFFERS: pc_side.py says dropped=None, expected [1, 1, 1]
+    DIFFERS: pc_side.py says stop=None, expected FIXTURE LINK NO BRIDGE
+    DIFFERS: pc_side.py says gaps=None, expected 0
+    DIFFERS: pc_side.py says exits=None, expected [0, 0, 0, 0, 0, 0, 0, 0, 0, 2]
+START 07-one-3: not run
+    DIFFERS: not run
+START 08-two-3: not run
+    DIFFERS: not run
+START 09-four-3: not run
+    DIFFERS: not run
+START 10-one-4: not run
+    DIFFERS: not run
+START 11-two-4: not run
+    DIFFERS: not run
+START 12-four-4: not run
+    DIFFERS: not run
+START 13-one-5: not run
+    DIFFERS: not run
+START 14-two-5: not run
+    DIFFERS: not run
+START 15-four-5: not run
+    DIFFERS: not run
+SUM 2 of 15 starts with dropped packets, shape [1, 1]; starts with a lost packet, by kind and last place: {'Ready at program': 2}
+TIMES from the first Key to the first Answer, ms: Ready lost in Windows [260, 276]; not lost [10, 13, 13]
+READ 243 differences
