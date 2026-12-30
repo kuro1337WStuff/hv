@@ -220,9 +220,10 @@ Lines of the hypervisor's log can come between any two bytes of a frame. They go
 standard error. --raw keeps every byte that came, which --replay reads again without a hypervisor. Of the
 network cable it keeps the log and the answers in the same form, and never the key.
 
-`state` counts what that machine has dropped. By the network cable: shape=, packets that are none of ours;
-forged=, those without the right HMAC; old=, those with a counter from before. Its second line counts what
-this program has dropped. Only somebody else on the cable makes forged ones, or a key of another start.
+`state` counts what that machine has dropped. By the network cable: shape=, packets that are none of ours, and
+orders that came before this program's first packet back, when that one was lost at the start; forged=, those
+without the right HMAC; old=, those with a counter from before. Its second line counts what this program has
+dropped. Only somebody else on the cable makes forged ones, or a key of another start.
 
 By the network cable the last line of all is `log gaps=N missing=N`: how many times text of the log is missing
 that came to this program too late or not at all, and its characters. Each place is named in the log itself,

@@ -186,6 +186,7 @@ class Hypervisor:
 class Cable:
     """The link for a Session, with the hypervisor behind it. Each harm comes to so many of the frames as
     `bad` says, and `harm` counts it. Somebody on the cable also sends old frames again, and forged ones."""
+    each = 0.05  # seconds from one turn of the hypervisor to the next
 
     def __init__(self, hypervisor, clock, seed=0, bad=0.0):
         self.hv, self.clock, self.random, self.bad = hypervisor, clock, random.Random(seed), bad
@@ -199,7 +200,7 @@ class Cable:
 
     def receive(self):
         while self.tick <= self.clock.now:
-            self.tick += 0.05
+            self.tick += self.each
             if self.bad:  # now and then more than its ring of 1024 characters keeps
                 self.say(self.random.choice((0, 1, 3, 60)))
             for frame in self.hv.give(b'T'):
@@ -272,6 +273,33 @@ class Cable:
         else:
             data += r.randbytes(r.randrange(1, 40))
         return bytes(data) if whole else frame_of(bytes(data), to_hv)
+
+
+class Start(Cable):
+    """The start of the hypervisor: until it has Ready its key goes out once a second (IP_LINK_KEY_EACH). `lose` and
+    `twice` name packets of the PC by kind and number from 1. `sent` has the kinds of all of them, R and O, and `keys`
+    counts Key. The frames stay in their order, as those of one sender on one cable do."""
+    each = 1.0
+
+    def __init__(self, hypervisor, clock, lose=(), twice=()):
+        super().__init__(hypervisor, clock)
+        self.lose, self.twice, self.sent, self.keys = lose, twice, '', 0
+
+    def _late(self, frame, to_hv):
+        self.number += 1
+        heapq.heappush(self.way, (self.clock.now + 0.002, self.number, to_hv, frame))
+
+    def _put(self, frame, to_hv):
+        kind = frame[42 + 33]
+        self.keys += not to_hv and kind == l.KEY
+        if to_hv:
+            self.sent += {l.READY: 'R', l.ORDER: 'O'}[kind]
+            one = self.sent[-1], self.sent.count(self.sent[-1])
+            if one in self.lose:
+                return
+            if one in self.twice:
+                super()._put(frame, to_hv)
+        super()._put(frame, to_hv)
 
 
 class Made(unittest.TestCase):
@@ -831,6 +859,70 @@ class BothEndsTest(Made):
                 for what in ('shape', 'forged', 'late', 'seen', 'old key', 'hv_forged', 'hv_old', 'hv_shape'):
                     self.assertGreater(dropped[what], 0, what)
                 self.assertGreater(gaps, 5)
+
+    def test_first_ready_is_lost(self):
+        """The session opens with the next try of the order and not with the second Key. The hypervisor counts each order
+        that came before Ready under `shape`, and nothing under `forged` or `old`."""
+        ready, more, order, hello = ('R', 1), ('R', 2), ('O', 1), ('O', 2)
+        for name, lose, twice, sent, repeats, shape in (  # the last O that is sent is Hello
+                ('nothing lost', (), (), 'ROO', 0, 0), ('Ready twice', (), (ready,), 'ROO', 0, 0), ('Ready lost', (ready,), (), 'ROROO', 1, 1),
+                ('Ready and the order lost', (ready, order), (), 'ROROO', 1, 0), ('Ready lost, the next one twice', (ready,), (more,), 'ROROO', 1, 1),
+                ('two Ready lost', (ready, more), (), 'ROROROO', 2, 2), ('the order lost', (order,), (), 'ROROO', 1, 0),
+                ('Hello lost', (hello,), (), 'ROOO', 1, 0)):
+            with self.subTest(name):
+                self.place = os.path.join(self.folder, name)  # a PC that knows no key yet
+                hv = self.hypervisor()
+                cable, before = Start(hv, self.clock, lose, twice), self.clock.now
+                session = self.session(cable, key=None)
+                session.begin(20)
+                took = self.clock.now - before
+                self.assertEqual((cable.keys, hv.shape, hv.forged, hv.old, cable.sent), (1, shape, 0, 0, sent))
+                self.assertLess(took, repeats * l.REPEAT + 0.1)
+                self.assertEqual(hv.guest.done, [(h.STATE,), (h.HELLO,)])  # nothing twice
+                session.ask(h.STATE)
+                self.assertEqual((hv.shape, hv.forged, hv.old), (shape, 0, 0))
+
+    def test_first_ready_is_lost_behind_another_start(self):
+        """The PC has the key of the start before, and asks with it until the new one comes. Those orders are forged for
+        the hypervisor, as they were, and nothing else is."""
+        self.session(Paper())  # KEY is the good one now
+        hv = self.hypervisor(NEXT)
+        cable = Start(hv, self.clock, lose=[('R', 1)])
+        session = self.session(cable)
+        session.begin(20)
+        self.assertEqual((cable.keys, cable.sent, hv.shape, hv.forged, hv.old), (1, 'OROROO', 0, 2, 0))
+        self.assertEqual((session.state.key, hv.guest.done), (NEXT, [(h.STATE,), (h.HELLO,)]))
+
+    def test_first_ready_is_lost_behind_a_foreign_key(self):
+        """Two new keys, somebody else's first, and the Ready under the hypervisor's own is lost. Each of the two gets
+        its second Ready, so the session opens with the next try here too."""
+        hv = self.hypervisor()
+        cable, before = Start(hv, self.clock, lose=[('R', 2)]), self.clock.now
+        cable.come.append(packet(WRONG, l.KEY, 0, WRONG))
+        session = self.session(cable, key=None)
+        session.begin(20)
+        took = self.clock.now - before
+        self.assertEqual((cable.keys, cable.sent, hv.shape, hv.forged, hv.old), (1, 'RORROROO', 0, 4, 0))
+        self.assertLess(took, l.REPEAT + 0.1)
+        self.assertEqual((session.state.key, hv.guest.done), (KEY, [(h.STATE,), (h.HELLO,)]))
+
+    def test_ready_under_another_key(self):
+        """A Key of somebody else in a good session: what goes out under it is forged for the hypervisor. That is Ready
+        and one order at first, and both again with each repeat. The good key and its counter stay."""
+        for lost in (0, 1, 3):  # tries of the good order, which goes out in front of the one under the other key
+            with self.subTest(lost=lost):
+                self.place = os.path.join(self.folder, f'lost {lost}')
+                hv = self.hypervisor()
+                cable = Start(hv, self.clock)
+                session = self.session(cable, key=None)
+                session.begin(20)
+                cable.sent, cable.lose = '', [('O', 1 + 2 * i) for i in range(lost)]
+                cable.come.append(packet(WRONG, l.KEY, 0, WRONG))
+                session._hear()
+                session.ask(h.ARM, 1, 2, 3)
+                self.assertEqual((cable.sent, hv.shape, hv.forged, hv.old), ('ROO' + 'ORO' * lost, 0, 2 + 2 * lost, 0))
+                self.assertEqual((session.state.key, session.state.new), (KEY, []))
+                self.assertEqual(hv.guest.done, [(h.STATE,), (h.HELLO,), (h.ARM, 1, 2, 3)])
 
     def test_analyst(self):
         """hvorder.py as it is, on this link: its commands, its main(), --state, --log, --raw and --replay."""
