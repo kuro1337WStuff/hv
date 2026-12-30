@@ -1,0 +1,33 @@
+03:47:17.348 session version=10 window=15 processors=4 hz=4300057835
+03:50:17.540 found hvnotice.exe process=0x184fea000 base=0x7ff6ae800000
+03:50:17.717 watch id=1
+03:50:17.811 track id=1
+03:50:17.811 track: from now on each processor leaves the program at its interrupts, to look for what devices have written. The program can notice that in its own timing
+03:50:17.932 trap site=64 id=1
+03:50:18.059 trap site=65 id=2
+03:50:18.309 trap site=64 id=1 address=0x7ff6ae81e000 frame=none cpl=3 hits=0 interrupted=0 records=0 of 3 visits=0 resumed=0 waits=0 silent=0 waits until its page runs
+03:50:18.309 trap site=65 id=2 address=0x7ff6ae81e010 frame=none cpl=3 hits=0 interrupted=0 records=0 of 3 visits=0 resumed=0 waits=0 silent=0 waits until its page runs
+03:50:18.309 traps on sites=2
+03:50:19.276 trap site=64 id=1 address=0x7ff6ae81e000 frame=0x2151a6000 cpl=3 hits=61 interrupted=1 records=3 of 3 visits=76 resumed=1 waits=0 silent=0
+03:50:19.276 trap site=65 id=2 address=0x7ff6ae81e010 frame=0x2151a6000 cpl=3 hits=0 interrupted=0 records=0 of 3 visits=76 resumed=1 waits=0 silent=0
+03:50:19.276 traps on sites=2
+03:50:20.198 trap site=64 id=1 address=0x7ff6ae81e000 frame=0x2151a6000 cpl=3 hits=81 interrupted=1 records=3 of 3 visits=138 resumed=21 waits=0 silent=0
+03:50:20.198 trap site=65 id=2 address=0x7ff6ae81e010 frame=0x2151a6000 cpl=3 hits=20 interrupted=0 records=3 of 3 visits=138 resumed=21 waits=0 silent=0
+03:50:20.198 traps on sites=2
+03:50:21.072 trap site=64 id=1 address=0x7ff6ae81e000 frame=0x2151a6000 cpl=3 hits=101 interrupted=1 records=3 of 3 visits=199 resumed=42 waits=0 silent=0
+03:50:21.072 trap site=65 id=2 address=0x7ff6ae81e010 frame=0x2151a6000 cpl=3 hits=20 interrupted=0 records=3 of 3 visits=199 resumed=42 waits=61 silent=0
+03:50:21.072 traps on sites=2
+03:50:22.041 trap site=64 id=1 address=0x7ff6ae81e000 frame=0x2151a6000 cpl=3 hits=101 interrupted=1 records=3 of 3 visits=259 resumed=82 waits=0 silent=20: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+03:50:22.041 trap site=65 id=2 address=0x7ff6ae81e010 frame=0x2151a6000 cpl=3 hits=20 interrupted=0 records=3 of 3 visits=259 resumed=82 waits=121 silent=0
+03:50:22.041 traps on sites=2
+03:50:23.088 trap site=64 id=1 address=0x7ff6ae81e000 frame=0x2151a6000 cpl=3 hits=101 interrupted=1 records=3 of 3 visits=319 resumed=122 waits=60 silent=40: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+03:50:23.088 trap site=65 id=2 address=0x7ff6ae81e010 frame=0x2151a6000 cpl=3 hits=20 interrupted=0 records=3 of 3 visits=319 resumed=122 waits=181 silent=0
+03:50:23.088 traps on sites=2
+03:50:47.873 trap site=64 id=1 address=0x7ff6ae81e000 frame=0x2151a6000 cpl=3 hits=583 interrupted=3 records=3 of 3 visits=826 resumed=122 waits=60 silent=40: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+03:50:47.873 trap site=65 id=2 address=0x7ff6ae81e010 frame=0x2151a6000 cpl=3 hits=20 interrupted=0 records=3 of 3 visits=826 resumed=122 waits=181 silent=0
+03:50:47.873 traps on sites=2
+03:50:48.102 tracking on id=1 keeps=first pages=169 open=0 records=353 copies=109 full=0 full_first=0 skipped=0 first=105 again=248 kernel=433 written=248 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=538 spent=268.879ms compared=137361 hashed=4195 device=0 gap=379.286ms gap_hashed=4867.522ms comparing=214.055ms left=0 gone=0
+03:50:48.102 compared so far: longest time between two looks at a page 379.286ms with a copy, 4867.522ms without one. What a device has written and replaced within that time can have run unseen
+03:50:49.065 untrack id=1
+03:50:49.197 unwatch id=1
+03:51:47.756 hvorder: the line is gone: [WinError 109] The pipe has been ended.

@@ -1,0 +1,36 @@
+reader: lab/hvnotice_rows.py at 1910ec609da863e9242355198b098732884cf201, sha256 b9e1dd8e8a6aac01fc9f22a04db02a66da415f20c4bdb1873350e8fa86e1110f
+input: d295c2ec429c1d8ca3c60c27923e0e2b10d23c4fc8ae73dabf36481f4a87d96b Manager/series-652/run/01-without/hvnotice.txt
+input: ec357390de8bd2a9c2a625b54e2cb1fe2ad3c6da1c766b90d0c0fdfb4a712a4c Manager/series-652/run/02-plain/hvnotice.txt
+input: 8a96b876de5c88b8a5d407688d22427b9fb4099518be5f20400a9497df02de54 Manager/series-652/run/03-idle/hvnotice.txt
+input: b3f2e9eec69362e9e379ae24dda1173fca51fbaefa8141f8b15cebd89615c32a Manager/series-652/run/04-trap/hvnotice.txt
+input: 981826e634858c3528dbf7a39ca5e0cdd319ca09774b44e6cc6d9c8435d7fbfc Manager/series-652/run/04-trap/hvorder.txt
+-- round 1
+ROW mem_read_vs_execute: equal
+ROW dbg_guest_hwbp_works: equal, but not everything was covered or alike
+  note: DR0 to DR3, and a #DB outside of the phases, were not looked at: this program does not print them
+ROW dbg_rf_visibility: equal, but not everything was covered or alike
+  note: the frame of an interrupt is not covered: this program does not look at it
+ROW mem_hook_latency: differs
+  trap shows something else than without the hypervisor: slower: ['execute: site slower than ran by tsc', 'write: ran slower than data by tsc', 'write: site slower than data by tsc'], against []
+  note: where a clock stood still is taken from the samples of 0 alone: this program does not print the bursts
+  note: trap: read: site is the longer one than data in 78% of the pairs by count, with 1.72 times the median: less than 2 times, so it is not called slower
+  note: without: the clock `count` stood still in 8 of 20 bursts, 36 samples of a group are left, and it needs 38
+  note: plain: the clock `count` stood still in 10 of 20 bursts, 30 samples of a group are left, and it needs 38
+  note: idle: the clock `count` stood still in 12 of 20 bursts, 24 samples of a group are left, and it needs 38
+  whose: both: the exits are the hypervisor's, their length is the bench's too
+  sure: likely, from 1 boot for each arm
+  settles: a second boot for each arm; for the length a real PC
+  without: {'slower': [], 'clocks': ['tsc'], 'results wrong': 0}
+  plain: {'slower': [], 'clocks': ['tsc'], 'results wrong': 0}
+  idle: {'slower': [], 'clocks': ['tsc'], 'results wrong': 0}
+  trap: {'slower': ['execute: site slower than ran by count', 'execute: site slower than ran by tsc', 'write: ran slower than data by count', 'write: ran slower than data by tsc', 'write: site slower than data by count', 'write: site slower than data by tsc'], 'clocks': ['tsc', 'count'], 'results wrong': 0}
+bursts in `without`: the clock `count` stood still in 8 of 20 bursts, 36 samples of a group are left, and it needs 38
+medians in `without` (tsc, count), to compare inside this boot only: {'execute site': [129.0, 245.5], 'execute ran': [129.0, 252.0], 'read site': [86.0, 258.0], 'read ran': [107.5, 207.0], 'read data': [129.0, 242.5], 'write site': [86.0, 220.5], 'write ran': [86.0, 206.0], 'write data': [86.0, 217.0]}
+bursts in `plain`: the clock `count` stood still in 10 of 20 bursts, 30 samples of a group are left, and it needs 38
+medians in `plain` (tsc, count), to compare inside this boot only: {'execute site': [129.0, 225.0], 'execute ran': [129.0, 234.5], 'read site': [86.0, 181.0], 'read ran': [86.0, 225.0], 'read data': [86.0, 208.5], 'write site': [86.0, 184.5], 'write ran': [86.0, 234.0], 'write data': [86.0, 205.0]}
+bursts in `idle`: the clock `count` stood still in 12 of 20 bursts, 24 samples of a group are left, and it needs 38
+medians in `idle` (tsc, count), to compare inside this boot only: {'execute site': [129.0, 192.0], 'execute ran': [129.0, 235.0], 'read site': [86.0, 188.5], 'read ran': [86.0, 174.0], 'read data': [86.0, 174.0], 'write site': [86.0, 174.0], 'write ran': [86.0, 191.5], 'write data': [86.0, 179.5]}
+bursts in `trap`: the clock `count` stood still in 0 of 20 bursts, 60 samples of a group are left, and it needs 38
+medians in `trap` (tsc, count), to compare inside this boot only: {'execute site': [3085099.5, 3947959.0], 'execute ran': [129.0, 220.0], 'read site': [86.0, 236.0], 'read ran': [86.0, 181.0], 'read data': [86.0, 137.0], 'write site': [162282.0, 140725.5], 'write ran': [159358.0, 138555.0], 'write data': [86.0, 156.5]}
+HVNOTICE ROWS each one is decided in each round
+exit code: 0
