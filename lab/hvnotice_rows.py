@@ -23,6 +23,7 @@ ARMS = ('without', 'plain', 'idle', 'trap')
 STEPS = ('bytes', 'none', 'beside', 'same', 'four', 'times')  # the orders of a run, by the word behind `done=`
 PLACES = {'none': (), 'beside': ('ran', 'store', 'load'), 'same': ('ran', 'site', 'store'), 'four': ('ran', 'site', 'store', 'load')}
 FLAGS = ('pushf-ran', 'pushf-site', 'fault-ran', 'fault-site')
+RF = 0x10000
 KINDS = tuple((op, page) for op in ('execute', 'read', 'write') for page in ('site', 'ran', 'data') if (op, page) != ('execute', 'data'))
 CLOCKS = ('tsc', 'count')
 # An access is called slower if its median is TWICE the other one or more, and it is the longer one in SHARE of all pairs. With 60 samples in
@@ -97,7 +98,8 @@ def read_traps(text):
 
 def at_work(run, looks):
     """Were the traps at work in each order? A register is free for one trap in `beside` and `same`, and for none in `four`; `site` was
-    ordered first, so it gets the free one. In `same` the program's own breakpoint is at the same place and comes first.
+    ordered first, so it gets the free one. In `same` the program's own breakpoint is at the same place and comes first, and the trap counts
+    the call as `silent`. In `four` both have to wait, and `waits` is all that says so.
     @return {order: why not, or None}"""
     if len(looks) != len(STEPS) + 1:
         return dict.fromkeys(STEPS, f'{len(looks)} answers to `traps`, not {len(STEPS) + 1}')
@@ -114,8 +116,8 @@ def at_work(run, looks):
         calls, faults = run['done'][step]['calls'], run['done'][step]['faults']
         if paused:
             found[step] = f'the traps are paused: {paused}'
-        elif step in ('same', 'four'):
-            found[step] = None if more['site']['visits'] >= calls and (step == 'same' or more['fault']['waits']) else f'the page was not visited as often as called: {more}'
+        elif step == 'four':
+            found[step] = None if more['site']['visits'] >= calls and more['site']['waits'] and more['fault']['waits'] else f'the traps did not wait in the page: {more}'
         elif passed['site'] != calls or step == 'none' and passed['fault'] != faults:
             found[step] = f'{calls} calls and {faults} faults, and the traps have seen {passed}'
         else:
@@ -171,6 +173,18 @@ def unfit(run, row):
     return None
 
 
+def notes(run, row):
+    """@return what the run without the hypervisor shows otherwise than the manual pages in hvnotice.c say: then `equal` is equal to that"""
+    if not row.startswith('dbg_'):
+        return []
+    lines = [(phase, *line) for phase in PLACES for line in run['seen'][phase]]
+    if row == 'dbg_rf_visibility':
+        odd = {at for _, at, _, _, _, flags in lines if at in FLAGS and bool(flags & RF) != at.startswith('fault')}
+        return [f'without the hypervisor RF is not as in the manual at {sorted(odd)}'] if odd else []
+    odd = {f'{phase} {at}' for phase, at, _, dr6, *_ in lines if at in PLACES['four'] and dr6 & 0xf != 1 << PLACES['four'].index(at)}
+    return [f'without the hypervisor DR6 is not as in the manual at {sorted(odd)}'] if odd else []
+
+
 def blame(arms, row):
     """@param arms the arms that show something else. @return whose it is, how sure, and what would settle it"""
     if 'plain' in arms:
@@ -185,7 +199,7 @@ def blame(arms, row):
 
 def judge(texts, orders):
     """@param texts {arm: what hvnotice.exe said}. @param orders what hvorder.py said in the arm `trap`.
-    @return {row: {'verdict', 'why': [...], 'shown': {arm: ...}, and with `differs` what blame() says}}"""
+    @return {row: {'verdict', 'why': [...], 'shown': {arm: ...}, 'notes': [...], and with `differs` what blame() says}}"""
     runs, why = {}, []
     for arm in ARMS:
         try:
@@ -216,7 +230,8 @@ def judge(texts, orders):
                     reasons.append(f'{arm}: two groups that differ in nothing do differ: {kinds}')
         others = [arm for arm in ARMS[1:] if seen and seen[arm] != seen['without']]
         verdict = 'not decided' if reasons else 'differs' if others else 'equal'
-        found[row] = {'verdict': verdict, 'why': reasons or [f'{arm} shows something else than without the hypervisor' for arm in others], 'shown': seen}
+        found[row] = {'verdict': verdict, 'why': reasons or [f'{arm} shows something else than without the hypervisor' for arm in others], 'shown': seen,
+                      'notes': notes(runs['without'], row) if not why else []}
         if verdict == 'differs':
             found[row] |= blame(others, row)
     return found
@@ -232,7 +247,7 @@ def report(texts, orders, out=print):
     found = judge(texts, orders)
     for row, one in found.items():
         out(f'ROW {row}: {one["verdict"]}')
-        for text in one['why']:
+        for text in one['why'] + one['notes']:
             out(f'  {text}')
         for name in ('whose', 'sure', 'settles'):
             if name in one:

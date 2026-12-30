@@ -57,6 +57,7 @@ def answers(change=lambda step, site, fault: None):
         site['interrupted'] += 2
         fault['hits'] += PASSES if step == 'none' else 0
         fault['waits'] += step in ('beside', 'same', 'four')
+        site['waits'] += step == 'four'
         change(step, site, fault)
         tell()
     return '\n'.join(lines) + '\n'
@@ -114,6 +115,15 @@ class Verdicts(unittest.TestCase):
         self.differs('dbg_rf_visibility', 'phase=none at=pushf-site n=5 dr6=0 dr7=0 flags=202', 'phase=none at=pushf-site n=5 dr6=0 dr7=0 flags=10202')
         self.differs('dbg_rf_visibility', 'phase=none at=fault-site n=5 dr6=0 dr7=0 flags=10202', 'phase=none at=fault-site n=5 dr6=0 dr7=0 flags=202')
 
+    def test_a_bench_that_is_not_as_the_manual_says_is_noted(self):
+        texts = {arm: text.replace('dr6=ffff0ff8', 'dr6=ffff0ff0').replace('at=pushf-ran n=5 dr6=0 dr7=0 flags=202', 'at=pushf-ran n=5 dr6=0 dr7=0 flags=10202')
+                 for arm, text in good().items()}
+        found = rows.judge(texts, answers())
+        for row in ('dbg_guest_hwbp_works', 'dbg_rf_visibility'):
+            self.assertEqual(found[row]['verdict'], 'equal')
+            self.assertEqual(len(found[row]['notes']), 1)
+        self.assertFalse(any(one['notes'] for one in rows.judge(good(), answers()).values()))
+
     def test_whose_it_is_follows_from_the_first_arm_that_shows_it(self):
         change = ('mem_read_vs_execute', 'ran_wrong=0', 'ran_wrong=1', 1)
         self.assertIn('without an order', self.differs(*change, arms=('trap',))['sure'])
@@ -170,14 +180,18 @@ class NotDecided(unittest.TestCase):
         def no_wait(step, site, fault):
             fault['waits'] = 0
 
+        def a_register_in_four(step, site, fault):
+            site['waits'] = 0
+
         def not_visited(step, site, fault):
-            site['visits'] = 0 if step == 'same' else site['visits']
+            site['visits'] = 0 if step == 'four' else site['visits']
 
         def no_fault(step, site, fault):
             fault['hits'] = 0
         breaks = ('dbg_guest_hwbp_works', 'dbg_rf_visibility')
         for change, names in ((fewer('bytes'), ('mem_read_vs_execute',)), (fewer('times'), ('mem_hook_latency',)), (fewer('none'), breaks), (fewer('beside'), breaks),
-                              (paused, ('mem_hook_latency',)), (no_wait, breaks), (not_visited, breaks), (no_fault, breaks)):
+                              (fewer('same'), breaks), (paused, ('mem_hook_latency',)), (no_wait, breaks), (a_register_in_four, breaks), (not_visited, breaks),
+                              (no_fault, breaks)):
             self.none_decided(good(), answers(change), names)
 
     def test_answers_that_are_missing(self):
