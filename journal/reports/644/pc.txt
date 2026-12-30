@@ -1,0 +1,571 @@
+== 00-first
+session version=10 window=0 processors=4 hz=4300060568
+state session=1 orders=2 damaged=0 listened=120 looks=168 busy=0 shape=3 forged=0 old=0
+state here shape=0 forged=0 late=0 seen=0 old_key=0
+processor 0 id=0 state=guest exits=3668 out=1.725ms out_exit=7c held=0.154ms held_exit=7c
+processor 1 id=1 state=foreign exits=0 out=none held=none
+processor 2 id=2 state=foreign exits=0 out=none held=none
+processor 3 id=3 state=foreign exits=0 out=none held=none
+log gaps=0 missing=0
+== 01-look
+session version=10 window=0 processors=4 hz=4300060568
+state session=1 orders=2 damaged=0 listened=246589 looks=60045 busy=31 shape=3 forged=0 old=0
+state here shape=0 forged=0 late=0 seen=0 old_key=0
+processor 0 id=0 state=guest exits=287124 out=2.674ms out_exit=60 held=0.285ms held_exit=60
+processor 1 id=1 state=guest exits=1209 out=2.444ms out_exit=7c held=0.187ms held_exit=7c
+processor 2 id=2 state=guest exits=1139 out=1.218ms out_exit=7c held=0.163ms held_exit=7c
+processor 3 id=3 state=guest exits=1138 out=1.832ms out_exit=7c held=0.184ms held_exit=7c
+process 0x2163ba000 first=0x7ffde006a18e last=0x7ffddd7442d9 times=5
+process 0x21ef82000 first=0x7ffde00ad254 last=0x7ffde003fab3 times=1295
+process 0x107bb8000 first=0x7ffde00ad694 last=0x7ffdbdb04419 times=587
+process 0x21d63a000 first=0x7ffdd1cabe4b last=0x7ffdde0ce4f5 times=10
+process 0x100413000 first=0x7ffde0014428 last=0x7ffde0014428 times=1
+process 0x146439000 first=0x7ffde0042699 last=0x7ffde0042699 times=1
+process 0x14fcf9000 first=0x7ffde004279b last=0x7ffde00426f3 times=2
+process 0x104af3000 first=0x7ffde00422ea last=0x7ffdbdaea5a3 times=509
+process 0x2224ba000 first=0x7ffde0042360 last=0x7ffde004268f times=11
+process 0x10878c000 first=0x7ffddfc1b1a5 last=0x7ffddea95762 times=3
+process 0x10d6d9000 first=0x7ffde00426c6 last=0x7ffde00426cf times=8
+process 0x11c7f2000 first=0x7ffde00426b7 last=0x7ffde00426b7 times=1
+process 0x13677e000 first=0x7ffde00479f9 last=0x7ffde00426b7 times=3
+process 0x22858d000 first=0x7ffdd7e17a1f last=0x7ffdd8f1b045 times=3
+process 0x201514000 first=0x7ffde003f71f last=0x7ffddd74316b times=58
+process 0x2019fe000 first=0x7ffddfc0e46b last=0x7ffddfc0e46b times=1
+process 0x21434c000 first=0x7ffde006d990 last=0x7ffde006d990 times=1
+process 0x1151000 first=0x7ffde0029b74 last=0x7ffde0029b74 times=1
+process 0x2068c4000 first=0x7ffde003faa0 last=0x7ffde003faa0 times=1
+process 0x3f5f000 first=0x7ffde004279b last=0x7ffde004ba5b times=2
+process 0x129eb6000 first=0x7ffde0077424 last=0x7ffde003fab3 times=11
+process 0x21d920000 first=0x7ffde003518c last=0x7ffdcde11dc9 times=668
+process 0x14aab1000 first=0x7ffde00426b7 last=0x7ffdcd4a0684 times=922
+process 0x21d50a000 first=0x7ffdcb4d9687 last=0x7ffde001231b times=2
+process 0x20ab41000 first=0x7ffdde2059a2 last=0x7ffde003fab3 times=53
+process 0x20ec3d000 first=0x7ffdd6b23312 last=0x7ffdd6b23312 times=1
+process 0x20d6fe000 first=0x7ffde00422ea last=0x7ffde00422ea times=1
+process 0x21fbe0000 first=0x7ffde0027efc last=0x7ffde00426b7 times=2
+process 0x206421000 first=0x7ffde00426c6 last=0x7ffde00426c6 times=2
+process 0x20873d000 first=0x7ffde0051387 last=0x7ffde0051387 times=1
+process 0x14fe3c000 first=0x7ffde00426b7 last=0x7ffde00426b7 times=3
+process 0x217aaa000 first=0x7ffdbe93fc3b last=0x7ffdbe93fc3b times=1
+process 0x210796000 first=0x7ffddf82e785 last=0x7ffddf82e785 times=1
+process 0x21ed0b000 first=0x7ffde005adbc last=0x7ffde005adbc times=1
+process 0x142f2d000 first=0x7ffde0042714 last=0x7ffde00426c3 times=3
+process 0x20c769000 first=0x7ffde002d7b1 last=0x7ff7d9983e37 times=7
+process 0x21d944000 first=0x7ffde003c738 last=0x7ffdcb4e1b49 times=3
+process 0x210723000 first=0x7ffde00426c6 last=0x7ffde00426b7 times=4
+process 0x14852a000 first=0x7ffde00426cf last=0x7ffde00426cf times=1
+process 0x1461a4000 first=0x7ffde00426c6 last=0x7ffde00426c3 times=2
+process 0x10fa6c000 first=0x7ff7969d4926 last=0x7ffde001fd5a times=4
+process 0x14b681000 first=0x7ffde00426c6 last=0x7ffde00426c6 times=2
+process 0x14fc31000 first=0x7ffde00426c6 last=0x7ffde00426c6 times=1
+process 0x1491bc000 first=0x7ffde00426f0 last=0x7ffde00426f0 times=1
+process 0x14d90d000 first=0x7ffde00422f3 last=0x7ffde00426c6 times=2
+process 0x14b684000 first=0x7ffde00426c6 last=0x7ffde004268f times=8
+process 0x229da4000 first=0x7ffde00426b7 last=0x7ffdbe9a99eb times=1248
+process 0x1557c7000 first=0x7ffde00426cf last=0x7ffddebb0ec0 times=3
+process 0x14aacb000 first=0x7ffde00426c6 last=0x7ffde00426c6 times=1
+process 0x147209000 first=0x7ffde00426c6 last=0x7ffde00426c6 times=2
+process 0x14aa79000 first=0x7ffde004279b last=0x7ffde00426c6 times=2
+process 0x14befd000 first=0x7ffdbe88f16f last=0x7ffd5f8c2541 times=714
+process 0x12d79c000 first=0x7ffde0042714 last=0x7ffddd740e45 times=218
+process 0x150c11000 first=0x7ffde00426c6 last=0x7ffde00422f6 times=6
+process 0x13e791000 first=0x7ffde00426d5 last=0x7ffde00426c6 times=3
+process 0x20bb34000 first=0x7ffde00426c6 last=0x7ffde0042736 times=3
+process 0x214135000 first=0x7ffde00426c6 last=0x7ffde00426c6 times=5
+process 0x10ff2c000 first=0x7ffde0074f6d last=0x7ffde0074f6d times=1
+process 0x13ba96000 first=0x7ffde00426c6 last=0x7ffde00427c0 times=5
+process 0x1877000 first=0x7ffde0035f48 last=0x7ffde0042465 times=5
+process 0x13c9f5000 first=0x7ffde004279b last=0x7ffde004268f times=4
+process 0x209a12000 first=0x7ffde00ae173 last=0x7ffde0012368 times=110
+process 0x140349000 first=0x7ffde0022de3 last=0x7ffdbe6e76c8 times=796
+process 0x143b31000 first=0x7ffde0029601 last=0x7ffde0029601 times=1
+processes replaced=130
+log gaps=0 missing=0
+== 02-watch
+session version=10 window=0 processors=4 hz=4300060568
+found hvcalls.exe process=0x13f1be000 base=0x7ff601640000
+watch id=1
+track id=1
+track: from now on each processor leaves the program at its interrupts, to look for what devices have written. The program can notice that in its own timing
+arm site=0 id=1
+record site=0 id=1 cpu=3 tsc=800396266417 at=4.462896 rip=0x7ff601641000 cr3=0x13f1be000 cpl=3 rflags=0x246 lost=0
+  rax=7ff601641000 rcx=2 rdx=65b rbx=fa0 rsp=fc255ffc38 rbp=7d0 rsi=0 rdi=2 r8=7ff601665f83 r9=7ffee000 r10=546c6148 r11=fffffffffd1070c3 r12=2b43b r13=7d0 r14=2710 r15=2bf20
+  stack 7ff601641246 f9e b44 7d0
+record site=0 id=1 cpu=3 tsc=808999116307 at=6.463531 rip=0x7ff601641000 cr3=0x13f1be000 cpl=3 rflags=0x246 lost=0
+  rax=7ff601641000 rcx=3 rdx=1f6d rbx=1770 rsp=fc255ffc38 rbp=7d0 rsi=0 rdi=3 r8=7ff601665f83 r9=7ffee000 r10=546c6148 r11=fffffffffd1070c3 r12=2b43b r13=7d0 r14=2710 r15=2bf20
+  stack 7ff601641246 176e b44 7d0
+record site=0 id=1 cpu=3 tsc=817603919622 at=8.464619 rip=0x7ff601641000 cr3=0x13f1be000 cpl=3 rflags=0x202 lost=0
+  rax=7ff601641000 rcx=4 rdx=232c rbx=1f41 rsp=fc255ffc38 rbp=7d0 rsi=0 rdi=4 r8=7ff601665f83 r9=7ffee000 r10=546c6148 r11=fffffffffd1070c3 r12=2b43b r13=7d0 r14=2710 r15=2bf20
+  stack 7ff601641246 1f3f b44 7d0
+record site=0 id=1 cpu=2 tsc=826201463603 at=10.464020 rip=0x7ff601641000 cr3=0x13f1be000 cpl=3 rflags=0x202 lost=0
+  rax=7ff601641000 rcx=5 rdx=c02 rbx=2711 rsp=fc255ffc38 rbp=7d0 rsi=0 rdi=5 r8=7ff601665f83 r9=7ffee000 r10=546c6148 r11=fffffffffd1070c3 r12=2b43b r13=7d0 r14=2710 r15=2bf20
+  stack 7ff601641246 270f b44 7d0
+record site=0 id=1 cpu=1 tsc=834803364362 at=12.464434 rip=0x7ff601641000 cr3=0x13f1be000 cpl=3 rflags=0x202 lost=0
+  rax=7ff601641000 rcx=6 rdx=1c66 rbx=2ee1 rsp=fc255ffc38 rbp=7d0 rsi=2711 rdi=6 r8=7ff601665f83 r9=7ffee000 r10=546c6148 r11=fffffffffd1070c3 r12=2b43b r13=7d0 r14=2710 r15=2bf20
+  stack 7ff601641246 2edf 6 7ff601665f83
+record site=0 id=1 cpu=2 tsc=843399227000 at=14.463444 rip=0x7ff601641000 cr3=0x13f1be000 cpl=3 rflags=0x246 lost=0
+  rax=7ff601641000 rcx=7 rdx=1d02 rbx=36b0 rsp=fc255ffc38 rbp=7d0 rsi=2711 rdi=7 r8=7ff601665f83 r9=7ffee000 r10=546c6148 r11=fffffffffd1070c3 r12=2b43b r13=7d0 r14=2710 r15=2bf20
+  stack 7ff601641246 36ae 6 7ff601665f83
+record site=0 id=1 cpu=3 tsc=851997956661 at=16.463120 rip=0x7ff601641000 cr3=0x13f1be000 cpl=3 rflags=0x246 lost=0
+  rax=7ff601641000 rcx=8 rdx=1098 rbx=3e80 rsp=fc255ffc38 rbp=7d0 rsi=2711 rdi=8 r8=7ff601665f83 r9=7ffee000 r10=546c6148 r11=fffffffffd1070c3 r12=2b43b r13=7d0 r14=2710 r15=2bf20
+  stack 7ff601641246 3e7e 6 7ff601665f83
+record site=0 id=1 cpu=1 tsc=860596230770 at=18.462691 rip=0x7ff601641000 cr3=0x13f1be000 cpl=3 rflags=0x246 lost=0
+  rax=7ff601641000 rcx=9 rdx=a rbx=4650 rsp=fc255ffc38 rbp=7d0 rsi=2711 rdi=9 r8=7ff601665f83 r9=7ffee000 r10=546c6148 r11=fffffffffd1070c3 r12=2b43b r13=7d0 r14=2710 r15=2bf20
+  stack 7ff601641246 464e 6 7ff601665f83
+record site=0 id=1 cpu=1 tsc=869203535202 at=20.464361 rip=0x7ff601641000 cr3=0x13f1be000 cpl=3 rflags=0x202 lost=0
+  rax=7ff601641000 rcx=a rdx=1a68 rbx=4e21 rsp=fc255ffc38 rbp=7d0 rsi=2711 rdi=a r8=7ff601665f83 r9=7ffee000 r10=546c6148 r11=fffffffffd1070c3 r12=2b43b r13=7d0 r14=2710 r15=2bf20
+  stack 7ff601641246 4e1f 6 7ff601665f83
+record site=0 id=1 cpu=3 tsc=877803292726 at=22.464276 rip=0x7ff601641000 cr3=0x13f1be000 cpl=3 rflags=0x202 lost=0
+  rax=7ff601641000 rcx=b rdx=1754 rbx=55f1 rsp=fc255ffc38 rbp=7d0 rsi=4e21 rdi=b r8=7ff601665f83 r9=7ffee000 r10=546c6148 r11=fffffffffd1070c3 r12=2b43b r13=7d0 r14=2710 r15=2bf20
+  stack 7ff601641246 55ef b 7ff601665f83
+records end lost=0
+watching on id=1 process=0x13f1be000 second=0x0 pages=6 in=280 out=279 outside=0 stray=0 early=0
+  processor 0 inside=0 in=53 user=0 delivery=0 outside=0 out=53 same=0 stray=0 early=0
+  processor 1 inside=0 in=63 user=1 delivery=0 outside=0 out=63 same=0 stray=0 early=0
+  processor 2 inside=0 in=72 user=0 delivery=0 outside=0 out=72 same=0 stray=0 early=0
+  processor 3 inside=1 in=92 user=0 delivery=0 outside=0 out=91 same=0 stray=0 early=0
+tracking on id=1 keeps=first pages=87 open=0 records=21 copies=21 full=0 full_first=0 skipped=0 first=21 again=0 kernel=282 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=303 spent=71.759ms compared=25696 hashed=3133 device=0 gap=16.624ms gap_hashed=2106.067ms comparing=58.451ms left=0 gone=0
+compared so far: longest time between two looks at a page 16.624ms with a copy, 2106.067ms without one. What a device has written and replaced within that time can have run unseen
+run 1 first address=0x7ff601641272 frame=0x155526000 rip=0x7ff601641272 process=0x13f1be000 bits=64 cpu=1 tsc=792325323841 at=2.585959 opens=0 copy=1 new sha256=abaf2f83cf9e709e7c5e34eca69c419da03be2d35b8b52383f03d4fc650c0a2c
+run 2 first address=0x7ffdded661f0 frame=0x206fe3000 rip=0x7ffdded661f0 process=0x13f1be000 bits=64 cpu=1 tsc=792332798101 at=2.587697 opens=0 copy=2 new sha256=46f171929762f924a98313bf8323228bac8ad59b76c16e2bb797aba9025f658b
+run 3 first address=0x7ffde0050160 frame=0xef94000 rip=0x7ffde0050160 process=0x13f1be000 bits=64 cpu=1 tsc=792333164461 at=2.587782 opens=0 copy=3 new sha256=c89cc49c02468364dc465e1a710e31d1a4404612d2eee3d8fe51556c58650ac8
+run 4 first address=0x7ff601647714 frame=0x21df2e000 rip=0x7ff601647714 process=0x13f1be000 bits=64 cpu=2 tsc=826201788382 at=10.464096 opens=0 copy=4 new sha256=965d578cdc97f58d77421ea4652f9b8dea19efe1de8afc63b79b64e228dffbfb
+run 5 first address=0x7ff601645de8 frame=0x10b143000 rip=0x7ff601645de8 process=0x13f1be000 bits=64 cpu=2 tsc=826202109334 at=10.464170 opens=0 copy=5 new sha256=04650d3a0f92681f8c5dc418294f5f9786960106a28ef86ee0b3e0b05e0d5448
+run 6 first address=0x7ff601646140 frame=0x118444000 rip=0x7ff601646140 process=0x13f1be000 bits=64 cpu=2 tsc=826202450754 at=10.464250 opens=0 copy=6 new sha256=d4bf0fef1fb357cc5bd8a7b8f368ed19707eba0363b964d5cb441be477e8c9a2
+run 7 first address=0x7ff6016585e0 frame=0x15162b000 rip=0x7ff6016585e0 process=0x13f1be000 bits=64 cpu=2 tsc=826202851299 at=10.464343 opens=0 copy=7 new sha256=2ca789793c8a39b1a603846a8d0cef6f1d40acff07356395d37fea09af5704e8
+run 8 first address=0x7ff601649a30 frame=0x12e428000 rip=0x7ff601649a30 process=0x13f1be000 bits=64 cpu=2 tsc=826203181840 at=10.464420 opens=0 copy=8 new sha256=042266bf8191f29fa0bd0223ab588572f9080df97cf2141bf703e1bd0f95aa68
+run 9 first address=0x7ff601644458 frame=0x12e440000 rip=0x7ff601644458 process=0x13f1be000 bits=64 cpu=2 tsc=826203618849 at=10.464521 opens=0 copy=9 new sha256=d59ad21c1b40956d528c3f59a1915b778d0de58cf2df0d6258098b84b56be397
+run 10 first address=0x7ffde003faa0 frame=0xee49000 rip=0x7ffde003faa0 process=0x13f1be000 bits=64 cpu=2 tsc=826203832000 at=10.464571 opens=0 copy=10 new sha256=60b06ecac156615aa01898d48af3065a0369fa7480c309731bc822a770cff52e
+run 11 first address=0x7ff60164dd70 frame=0x14f135000 rip=0x7ff60164dd70 process=0x13f1be000 bits=64 cpu=2 tsc=826204055944 at=10.464623 opens=0 copy=11 new sha256=d81c459160069208bc29eb3d550202656941a6df02ade178fac5dae9b4aa4732
+run 12 first address=0x7ff60164a3b8 frame=0x128230000 rip=0x7ff60164a3b8 process=0x13f1be000 bits=64 cpu=2 tsc=826204377025 at=10.464698 opens=0 copy=12 new sha256=54f1518a2350ebb40f7d16f81dfb97fe98acdb38b89d3d3ea6f79ce8fd91088e
+run 13 first address=0x7ff6016513e4 frame=0x21092d000 rip=0x7ff6016513e4 process=0x13f1be000 bits=64 cpu=2 tsc=826204760843 at=10.464787 opens=0 copy=13 new sha256=26bd9cac283cabda94dfcded4e1f71720883cbdc320d6b08f5a3d607e248da4e
+run 14 first address=0x7ff60164c140 frame=0x21b936000 rip=0x7ff60164c140 process=0x13f1be000 bits=64 cpu=2 tsc=826205072937 at=10.464860 opens=0 copy=14 new sha256=b9ac0f96f5d248656102866c85a984c3cee2ffd6bdfcd300fda5c563f50ba39e
+run 15 first address=0x7ff601654bb0 frame=0x13bf45000 rip=0x7ff601654bb0 process=0x13f1be000 bits=64 cpu=2 tsc=826205527705 at=10.464965 opens=0 copy=15 new sha256=61895ebc5fd981505a3a561e83621b44ca7ced52d6fc98518757b4f84b037690
+run 16 first address=0x7ff60164b9ac frame=0x148e46000 rip=0x7ff60164b9ac process=0x13f1be000 bits=64 cpu=2 tsc=826205857429 at=10.465042 opens=0 copy=16 new sha256=ea1759a29aff457168b121fe94e687643b4f6599500ac1739fd288f88ec3107b
+run 17 first address=0x7ff601650124 frame=0x14ae29000 rip=0x7ff601650124 process=0x13f1be000 bits=64 cpu=2 tsc=826206178940 at=10.465117 opens=0 copy=17 new sha256=a8a91a557e7df2b511163611876b3cc1d48ebfe62502d42a4cc7a51a245b29ac
+run 18 first address=0x7ff601657f30 frame=0x218b38000 rip=0x7ff601657f30 process=0x13f1be000 bits=64 cpu=2 tsc=826206571143 at=10.465208 opens=0 copy=18 new sha256=4d3c66584fafcb17fa60d2fd633f97dca817f37d60a03266aece8dbe2c81c550
+run 19 first address=0x7ffdded75750 frame=0x206eb0000 rip=0x7ffdded75750 process=0x13f1be000 bits=64 cpu=2 tsc=826206903189 at=10.465285 opens=0 copy=19 new sha256=de2c9fd2e3982b06d53c4c4499eac5476fa9ad9bf9f173f1fb1d6e711ddd7eb2
+run 20 first address=0x7ffddd7252b0 frame=0x206e56000 rip=0x7ffddd7252b0 process=0x13f1be000 bits=64 cpu=2 tsc=826207152202 at=10.465343 opens=0 copy=20 new sha256=6336f67efc4ad18378c94456654cc850ff09a82bd20bfa1d3943ffd94e8a93b1
+run 21 first address=0x7ffde00ad100 frame=0x400d000 rip=0x7ffde00ad100 process=0x13f1be000 bits=64 cpu=2 tsc=826207553048 at=10.465436 opens=0 copy=21 new sha256=c7f7faf6f2e0b4518ce8634a3f84ea7ce18959fb676d1d32ea8c2f4cd10bd49a
+caught records=21
+untrack id=1
+unwatch id=1
+log gaps=0 missing=0
+== 03-end
+session version=10 window=0 processors=4 hz=4300060568
+state session=1 orders=2 damaged=0 listened=320605 looks=81267 busy=31 shape=3 forged=0 old=0
+state here shape=0 forged=0 late=0 seen=0 old_key=0
+processor 0 id=0 state=guest exits=361536 out=8.171ms out_exit=60 held=3.769ms held_exit=60
+processor 1 id=1 state=guest exits=3599 out=3.624ms out_exit=61 held=0.096ms held_exit=60
+processor 2 id=2 state=guest exits=2848 out=3.614ms out_exit=61 held=0.124ms held_exit=60
+processor 3 id=3 state=guest exits=4390 out=3.619ms out_exit=61 held=0.090ms held_exit=60
+log gaps=0 missing=0
+== 04-times
+session version=10 window=0 processors=4 hz=4300060568
+state session=1 orders=2 damaged=0 listened=320947 looks=81376 busy=31 shape=3 forged=0 old=0
+state here shape=0 forged=0 late=0 seen=0 old_key=0
+time n=1 silence=1 at=1.031 ms=14.123 tries=1 listened=321195 looks=81456
+time n=2 silence=1 at=2.062 ms=14.872 tries=1 listened=321347 looks=81528
+time n=3 silence=1 at=3.094 ms=15.044 tries=1 listened=321535 looks=81604
+time n=4 silence=1 at=4.125 ms=13.640 tries=1 listened=321721 looks=81680
+time n=5 silence=1 at=5.156 ms=11.983 tries=1 listened=321935 looks=81761
+time n=6 silence=1 at=6.187 ms=12.025 tries=1 listened=322091 looks=81832
+time n=7 silence=1 at=7.218 ms=13.039 tries=1 listened=322339 looks=81916
+time n=8 silence=1 at=8.250 ms=12.869 tries=1 listened=322553 looks=81993
+time n=9 silence=1 at=9.280 ms=11.816 tries=1 listened=322743 looks=82066
+time n=10 silence=1 at=10.311 ms=13.802 tries=1 listened=322891 looks=82135
+time n=11 silence=1 at=11.343 ms=12.295 tries=1 listened=323085 looks=82211
+time n=12 silence=1 at=12.374 ms=14.001 tries=1 listened=323271 looks=82284
+time n=13 silence=1 at=13.405 ms=13.671 tries=1 listened=323417 looks=82353
+time n=14 silence=1 at=14.437 ms=15.356 tries=1 listened=323617 looks=82428
+time n=15 silence=1 at=15.468 ms=14.491 tries=1 listened=323767 looks=82499
+time n=16 silence=1 at=16.499 ms=10.303 tries=1 listened=323925 looks=82574
+time n=17 silence=1 at=17.530 ms=15.060 tries=1 listened=324069 looks=82642
+time n=18 silence=1 at=18.561 ms=13.545 tries=1 listened=324225 looks=82710
+time n=19 silence=1 at=19.592 ms=13.960 tries=1 listened=324373 looks=82778
+time n=20 silence=1 at=20.623 ms=10.331 tries=1 listened=324547 looks=82849
+time n=21 silence=1 at=21.654 ms=13.677 tries=1 listened=324691 looks=82917
+time n=22 silence=1 at=22.686 ms=11.913 tries=1 listened=324843 looks=82999
+time n=23 silence=1 at=23.717 ms=12.238 tries=1 listened=325001 looks=83078
+time n=24 silence=1 at=24.748 ms=14.392 tries=1 listened=325149 looks=83147
+time n=25 silence=1 at=25.779 ms=13.840 tries=1 listened=325299 looks=83218
+time n=26 silence=1 at=26.810 ms=13.550 tries=1 listened=325445 looks=83286
+time n=27 silence=1 at=27.842 ms=14.658 tries=1 listened=325591 looks=83355
+time n=28 silence=1 at=28.873 ms=13.229 tries=1 listened=325737 looks=83425
+time n=29 silence=1 at=29.904 ms=14.358 tries=1 listened=325921 looks=83493
+time n=30 silence=1 at=30.935 ms=13.822 tries=1 listened=326161 looks=83565
+time n=31 silence=1 at=31.966 ms=14.151 tries=1 listened=326337 looks=83635
+time n=32 silence=1 at=32.997 ms=12.754 tries=1 listened=326523 looks=83707
+time n=33 silence=1 at=34.028 ms=13.151 tries=1 listened=326693 looks=83776
+time n=34 silence=1 at=35.060 ms=13.388 tries=1 listened=326845 looks=83844
+time n=35 silence=1 at=36.091 ms=13.058 tries=1 listened=326997 looks=83916
+time n=36 silence=1 at=37.122 ms=13.686 tries=1 listened=327157 looks=83985
+time n=37 silence=1 at=38.153 ms=12.326 tries=1 listened=327371 looks=84059
+time n=38 silence=1 at=39.184 ms=14.307 tries=1 listened=327517 looks=84127
+time n=39 silence=1 at=40.216 ms=15.266 tries=1 listened=327827 looks=84217
+time n=40 silence=1 at=41.247 ms=13.059 tries=1 listened=327969 looks=84286
+time n=41 silence=1 at=42.278 ms=12.247 tries=1 listened=328117 looks=84354
+time n=42 silence=1 at=43.309 ms=12.975 tries=1 listened=328259 looks=84422
+time n=43 silence=1 at=44.340 ms=15.115 tries=1 listened=328413 looks=84491
+time n=44 silence=1 at=45.372 ms=12.211 tries=1 listened=328559 looks=84559
+time n=45 silence=1 at=46.402 ms=13.060 tries=1 listened=328709 looks=84628
+time n=46 silence=1 at=47.434 ms=11.882 tries=1 listened=328863 looks=84698
+time n=47 silence=1 at=48.449 ms=0.609 tries=1 listened=329021 looks=84765
+time n=48 silence=1 at=49.480 ms=15.075 tries=1 listened=329167 looks=84833
+time n=49 silence=1 at=50.511 ms=14.912 tries=1 listened=329323 looks=84902
+time n=50 silence=1 at=51.543 ms=15.858 tries=1 listened=329613 looks=84992
+time n=51 silence=1 at=52.574 ms=13.273 tries=1 listened=330071 looks=85092
+time n=52 silence=1 at=53.605 ms=15.977 tries=1 listened=330223 looks=85160
+time n=53 silence=1 at=54.636 ms=10.782 tries=1 listened=330369 looks=85229
+time n=54 silence=1 at=55.667 ms=12.785 tries=1 listened=330511 looks=85297
+time n=55 silence=1 at=56.699 ms=14.903 tries=1 listened=330703 looks=85372
+time n=56 silence=1 at=57.730 ms=12.704 tries=1 listened=330899 looks=85445
+time n=57 silence=1 at=58.762 ms=13.377 tries=1 listened=331045 looks=85513
+time n=58 silence=1 at=59.792 ms=12.592 tries=1 listened=331189 looks=85581
+time n=59 silence=1 at=60.823 ms=14.295 tries=1 listened=331341 looks=85650
+time n=60 silence=1 at=61.855 ms=14.380 tries=1 listened=331485 looks=85718
+time n=61 silence=1 at=62.886 ms=14.017 tries=1 listened=331639 looks=85788
+time n=62 silence=1 at=63.917 ms=13.574 tries=1 listened=331803 looks=85859
+time n=63 silence=1 at=64.948 ms=15.606 tries=1 listened=331951 looks=85928
+time n=64 silence=1 at=65.979 ms=12.722 tries=1 listened=332107 looks=85997
+time n=65 silence=1 at=67.010 ms=15.699 tries=1 listened=332253 looks=86065
+time n=66 silence=1 at=68.042 ms=13.173 tries=1 listened=332401 looks=86134
+time n=67 silence=1 at=69.073 ms=13.209 tries=1 listened=332567 looks=86208
+time n=68 silence=1 at=70.104 ms=14.490 tries=1 listened=332711 looks=86276
+time n=69 silence=1 at=71.135 ms=13.409 tries=1 listened=332855 looks=86345
+time n=70 silence=1 at=72.166 ms=11.610 tries=1 listened=333009 looks=86423
+time n=71 silence=1 at=73.197 ms=14.037 tries=1 listened=333163 looks=86492
+time n=72 silence=1 at=74.229 ms=14.679 tries=1 listened=333309 looks=86561
+time n=73 silence=1 at=75.260 ms=14.333 tries=1 listened=333453 looks=86629
+time n=74 silence=1 at=76.291 ms=13.342 tries=1 listened=333605 looks=86698
+time n=75 silence=1 at=77.322 ms=15.047 tries=1 listened=333753 looks=86768
+time n=76 silence=1 at=78.338 ms=0.990 tries=1 listened=333899 looks=86835
+time n=77 silence=1 at=79.369 ms=13.827 tries=1 listened=334041 looks=86903
+time n=78 silence=1 at=80.400 ms=13.193 tries=1 listened=334189 looks=86971
+time n=79 silence=1 at=81.431 ms=11.740 tries=1 listened=334335 looks=87039
+time n=80 silence=1 at=82.462 ms=12.725 tries=1 listened=334485 looks=87107
+time n=81 silence=1 at=83.493 ms=10.513 tries=1 listened=334627 looks=87175
+time n=82 silence=1 at=84.509 ms=1.324 tries=1 listened=334779 looks=87243
+time n=83 silence=1 at=85.540 ms=12.696 tries=1 listened=334925 looks=87311
+time n=84 silence=1 at=86.571 ms=11.226 tries=1 listened=335073 looks=87379
+time n=85 silence=1 at=87.603 ms=14.204 tries=1 listened=335225 looks=87448
+time n=86 silence=1 at=88.633 ms=12.568 tries=1 listened=335371 looks=87516
+time n=87 silence=1 at=89.664 ms=12.602 tries=1 listened=335517 looks=87584
+time n=88 silence=1 at=90.696 ms=13.472 tries=1 listened=335659 looks=87652
+time n=89 silence=1 at=91.727 ms=14.042 tries=1 listened=335801 looks=87720
+time n=90 silence=1 at=92.758 ms=11.655 tries=1 listened=335957 looks=87789
+time n=91 silence=1 at=93.789 ms=14.147 tries=1 listened=336103 looks=87857
+time n=92 silence=1 at=94.820 ms=12.866 tries=1 listened=336249 looks=87926
+time n=93 silence=1 at=95.852 ms=13.668 tries=1 listened=336395 looks=87994
+time n=94 silence=1 at=96.883 ms=15.044 tries=1 listened=336539 looks=88063
+time n=95 silence=1 at=97.914 ms=14.423 tries=1 listened=336743 looks=88136
+time n=96 silence=1 at=98.945 ms=12.838 tries=1 listened=336897 looks=88207
+time n=97 silence=1 at=99.976 ms=11.485 tries=1 listened=337049 looks=88276
+time n=98 silence=1 at=101.007 ms=11.450 tries=1 listened=337191 looks=88344
+time n=99 silence=1 at=102.039 ms=13.536 tries=1 listened=337333 looks=88414
+time n=100 silence=1 at=103.070 ms=13.859 tries=1 listened=337479 looks=88482
+time n=101 silence=1 at=104.101 ms=12.421 tries=1 listened=337621 looks=88550
+time n=102 silence=1 at=105.132 ms=12.599 tries=1 listened=337763 looks=88618
+time n=103 silence=1 at=106.163 ms=12.732 tries=1 listened=337909 looks=88689
+time n=104 silence=1 at=107.195 ms=14.111 tries=1 listened=338051 looks=88758
+time n=105 silence=1 at=108.226 ms=15.039 tries=1 listened=338205 looks=88826
+time n=106 silence=1 at=109.257 ms=14.761 tries=1 listened=338505 looks=88916
+time n=107 silence=1 at=110.288 ms=12.463 tries=1 listened=338657 looks=88984
+time n=108 silence=1 at=111.319 ms=12.252 tries=1 listened=338811 looks=89052
+time n=109 silence=1 at=112.351 ms=12.345 tries=1 listened=338961 looks=89121
+time n=110 silence=1 at=113.382 ms=12.625 tries=1 listened=339135 looks=89193
+time n=111 silence=1 at=114.413 ms=11.905 tries=1 listened=339285 looks=89263
+time n=112 silence=1 at=115.444 ms=11.561 tries=1 listened=339451 looks=89334
+time n=113 silence=1 at=116.476 ms=14.167 tries=1 listened=339605 looks=89403
+time n=114 silence=1 at=117.506 ms=12.721 tries=1 listened=339749 looks=89471
+time n=115 silence=1 at=118.538 ms=13.122 tries=1 listened=339895 looks=89539
+time n=116 silence=1 at=119.569 ms=13.847 tries=1 listened=340049 looks=89608
+time n=117 silence=1 at=120.584 ms=1.181 tries=1 listened=340235 looks=89687
+time n=118 silence=1 at=121.615 ms=15.678 tries=1 listened=340383 looks=89755
+time n=119 silence=1 at=122.646 ms=13.651 tries=1 listened=340533 looks=89824
+time n=120 silence=1 at=123.678 ms=13.611 tries=1 listened=340691 looks=89905
+time n=121 silence=1 at=124.709 ms=12.826 tries=1 listened=340849 looks=89975
+time n=122 silence=1 at=125.740 ms=13.675 tries=1 listened=340997 looks=90043
+time n=123 silence=1 at=126.771 ms=12.961 tries=1 listened=341145 looks=90112
+time n=124 silence=1 at=127.803 ms=12.005 tries=1 listened=341293 looks=90180
+time n=125 silence=1 at=128.833 ms=10.891 tries=1 listened=341439 looks=90248
+time n=126 silence=1 at=129.865 ms=14.972 tries=1 listened=341583 looks=90316
+time n=127 silence=1 at=130.890 ms=7.636 tries=1 listened=341729 looks=90385
+time n=128 silence=1 at=131.911 ms=1.787 tries=1 listened=341875 looks=90454
+time n=129 silence=1 at=132.943 ms=14.076 tries=1 listened=342029 looks=90523
+time n=130 silence=1 at=133.973 ms=12.588 tries=1 listened=342177 looks=90593
+time n=131 silence=1 at=135.005 ms=12.694 tries=1 listened=342325 looks=90664
+time n=132 silence=1 at=136.036 ms=13.231 tries=1 listened=342469 looks=90732
+time n=133 silence=1 at=137.068 ms=14.666 tries=1 listened=342613 looks=90801
+time n=134 silence=1 at=138.099 ms=12.296 tries=1 listened=342761 looks=90869
+time n=135 silence=1 at=139.130 ms=13.886 tries=1 listened=342913 looks=90938
+time n=136 silence=1 at=140.161 ms=12.796 tries=1 listened=343063 looks=91007
+time n=137 silence=1 at=141.192 ms=14.916 tries=1 listened=343217 looks=91075
+time n=138 silence=1 at=142.223 ms=15.250 tries=1 listened=343363 looks=91144
+time n=139 silence=1 at=143.254 ms=12.634 tries=1 listened=343513 looks=91215
+time n=140 silence=1 at=144.285 ms=13.337 tries=1 listened=343657 looks=91283
+time n=141 silence=1 at=145.316 ms=13.188 tries=1 listened=343805 looks=91352
+time n=142 silence=1 at=146.348 ms=12.808 tries=1 listened=343955 looks=91422
+time n=143 silence=1 at=147.379 ms=9.392 tries=1 listened=344099 looks=91490
+time n=144 silence=1 at=148.410 ms=12.688 tries=1 listened=344327 looks=91571
+time n=145 silence=1 at=149.426 ms=1.267 tries=1 listened=344471 looks=91639
+time n=146 silence=1 at=150.457 ms=12.184 tries=1 listened=344617 looks=91707
+time n=147 silence=1 at=151.477 ms=2.251 tries=1 listened=344767 looks=91780
+time n=148 silence=1 at=152.503 ms=8.242 tries=1 listened=344913 looks=91848
+time n=149 silence=1 at=153.535 ms=15.287 tries=1 listened=345057 looks=91916
+time n=150 silence=1 at=154.566 ms=12.408 tries=1 listened=345209 looks=91984
+time n=151 silence=1 at=155.597 ms=13.678 tries=1 listened=345363 looks=92053
+time n=152 silence=1 at=156.628 ms=13.565 tries=1 listened=345517 looks=92122
+time n=153 silence=1 at=157.659 ms=14.016 tries=1 listened=345661 looks=92190
+time n=154 silence=1 at=158.690 ms=13.262 tries=1 listened=345829 looks=92261
+time n=155 silence=1 at=159.722 ms=10.107 tries=1 listened=345973 looks=92329
+time n=156 silence=1 at=160.753 ms=12.070 tries=1 listened=346119 looks=92397
+time n=157 silence=1 at=161.784 ms=13.445 tries=1 listened=346265 looks=92466
+time n=158 silence=1 at=162.815 ms=12.826 tries=1 listened=346413 looks=92534
+time n=159 silence=1 at=163.847 ms=14.625 tries=1 listened=346575 looks=92602
+time n=160 silence=1 at=164.878 ms=14.260 tries=1 listened=346741 looks=92671
+time n=161 silence=1 at=165.894 ms=0.536 tries=1 listened=346907 looks=92739
+time n=162 silence=1 at=166.924 ms=13.594 tries=1 listened=347089 looks=92808
+time n=163 silence=1 at=167.956 ms=12.331 tries=1 listened=347253 looks=92878
+time n=164 silence=1 at=168.987 ms=14.508 tries=1 listened=347397 looks=92946
+time n=165 silence=1 at=170.018 ms=14.779 tries=1 listened=347553 looks=93015
+time n=166 silence=1 at=171.049 ms=13.108 tries=1 listened=347711 looks=93083
+time n=167 silence=1 at=172.080 ms=11.532 tries=1 listened=347855 looks=93151
+time n=168 silence=1 at=173.111 ms=11.925 tries=1 listened=348003 looks=93220
+time n=169 silence=1 at=174.143 ms=13.129 tries=1 listened=348147 looks=93288
+time n=170 silence=1 at=175.174 ms=13.194 tries=1 listened=348293 looks=93356
+time n=171 silence=1 at=176.205 ms=12.435 tries=1 listened=348437 looks=93424
+time n=172 silence=1 at=177.237 ms=14.948 tries=1 listened=348581 looks=93492
+time n=173 silence=1 at=178.267 ms=11.802 tries=1 listened=348739 looks=93572
+time n=174 silence=1 at=179.282 ms=0.920 tries=1 listened=348881 looks=93639
+time n=175 silence=1 at=180.314 ms=14.361 tries=1 listened=349025 looks=93707
+time n=176 silence=1 at=181.345 ms=15.706 tries=1 listened=349169 looks=93775
+time n=177 silence=1 at=182.376 ms=15.343 tries=1 listened=349325 looks=93844
+time n=178 silence=1 at=183.407 ms=12.659 tries=1 listened=349469 looks=93912
+time n=179 silence=1 at=184.439 ms=14.172 tries=1 listened=349613 looks=93980
+time n=180 silence=1 at=185.469 ms=13.762 tries=1 listened=349767 looks=94049
+time n=181 silence=1 at=186.502 ms=15.954 tries=1 listened=349911 looks=94117
+time n=182 silence=1 at=187.532 ms=12.160 tries=1 listened=350057 looks=94189
+time n=183 silence=1 at=188.563 ms=11.272 tries=1 listened=350207 looks=94257
+time n=184 silence=1 at=189.594 ms=15.384 tries=1 listened=350349 looks=94325
+time n=185 silence=1 at=190.625 ms=14.271 tries=1 listened=350529 looks=94395
+time n=186 silence=1 at=191.657 ms=15.149 tries=1 listened=350673 looks=94463
+time n=187 silence=1 at=192.688 ms=13.873 tries=1 listened=350815 looks=94531
+time n=188 silence=1 at=193.719 ms=14.442 tries=1 listened=350959 looks=94599
+time n=189 silence=1 at=194.750 ms=12.860 tries=1 listened=351103 looks=94668
+time n=190 silence=1 at=195.781 ms=14.195 tries=1 listened=351249 looks=94736
+time n=191 silence=1 at=196.812 ms=13.373 tries=1 listened=351393 looks=94804
+time n=192 silence=1 at=197.843 ms=12.723 tries=1 listened=351551 looks=94873
+time n=193 silence=1 at=198.875 ms=13.138 tries=1 listened=351691 looks=94941
+time n=194 silence=1 at=199.906 ms=14.570 tries=1 listened=351835 looks=95009
+time n=195 silence=1 at=200.937 ms=13.503 tries=1 listened=351993 looks=95081
+time n=196 silence=1 at=201.968 ms=15.239 tries=1 listened=352135 looks=95149
+time n=197 silence=1 at=202.999 ms=13.356 tries=1 listened=352279 looks=95217
+time n=198 silence=1 at=204.031 ms=13.450 tries=1 listened=352421 looks=95285
+time n=199 silence=1 at=205.062 ms=13.347 tries=1 listened=352565 looks=95353
+time n=200 silence=1 at=206.093 ms=11.607 tries=1 listened=352719 looks=95422
+state session=1 orders=203 damaged=0 listened=352721 looks=95424 busy=31 shape=3 forged=0 old=0
+state here shape=0 forged=0 late=0 seen=0 old_key=0
+time n=1 silence=0 at=0.015 ms=13.175 tries=1 listened=352723 looks=95426
+time n=2 silence=0 at=0.031 ms=13.438 tries=1 listened=352725 looks=95428
+time n=3 silence=0 at=0.047 ms=13.089 tries=1 listened=352727 looks=95430
+time n=4 silence=0 at=0.063 ms=13.833 tries=1 listened=352729 looks=95432
+time n=5 silence=0 at=0.079 ms=13.776 tries=1 listened=352731 looks=95434
+time n=6 silence=0 at=0.094 ms=12.998 tries=1 listened=352733 looks=95436
+time n=7 silence=0 at=0.109 ms=12.875 tries=1 listened=352735 looks=95438
+time n=8 silence=0 at=0.125 ms=13.855 tries=1 listened=352737 looks=95440
+time n=9 silence=0 at=0.140 ms=12.854 tries=1 listened=352739 looks=95442
+time n=10 silence=0 at=0.156 ms=13.397 tries=1 listened=352741 looks=95444
+time n=11 silence=0 at=0.172 ms=14.334 tries=1 listened=352743 looks=95446
+time n=12 silence=0 at=0.187 ms=12.481 tries=1 listened=352745 looks=95448
+time n=13 silence=0 at=0.203 ms=13.487 tries=1 listened=352747 looks=95450
+time n=14 silence=0 at=0.219 ms=13.613 tries=1 listened=352749 looks=95452
+time n=15 silence=0 at=0.234 ms=13.528 tries=1 listened=352751 looks=95454
+time n=16 silence=0 at=0.250 ms=13.327 tries=1 listened=352753 looks=95456
+time n=17 silence=0 at=0.266 ms=14.227 tries=1 listened=352755 looks=95458
+time n=18 silence=0 at=0.281 ms=12.923 tries=1 listened=352757 looks=95460
+time n=19 silence=0 at=0.296 ms=13.241 tries=1 listened=352759 looks=95462
+time n=20 silence=0 at=0.313 ms=13.927 tries=1 listened=352761 looks=95464
+time n=21 silence=0 at=0.329 ms=13.938 tries=1 listened=352763 looks=95466
+time n=22 silence=0 at=0.344 ms=12.655 tries=1 listened=352765 looks=95468
+time n=23 silence=0 at=0.359 ms=13.279 tries=1 listened=352767 looks=95470
+time n=24 silence=0 at=0.375 ms=13.285 tries=1 listened=352769 looks=95472
+time n=25 silence=0 at=0.391 ms=13.880 tries=1 listened=352771 looks=95474
+time n=26 silence=0 at=0.406 ms=12.569 tries=1 listened=352773 looks=95476
+time n=27 silence=0 at=0.421 ms=13.241 tries=1 listened=352775 looks=95478
+time n=28 silence=0 at=0.438 ms=13.997 tries=1 listened=352777 looks=95480
+time n=29 silence=0 at=0.453 ms=12.615 tries=1 listened=352789 looks=95492
+time n=30 silence=0 at=0.469 ms=13.658 tries=1 listened=352791 looks=95494
+time n=31 silence=0 at=0.484 ms=13.039 tries=1 listened=352793 looks=95496
+time n=32 silence=0 at=0.500 ms=13.516 tries=1 listened=352795 looks=95498
+time n=33 silence=0 at=0.516 ms=14.182 tries=1 listened=352797 looks=95500
+time n=34 silence=0 at=0.531 ms=12.493 tries=1 listened=352799 looks=95502
+time n=35 silence=0 at=0.547 ms=13.396 tries=1 listened=352801 looks=95504
+time n=36 silence=0 at=0.562 ms=13.218 tries=1 listened=352803 looks=95506
+time n=37 silence=0 at=0.578 ms=13.502 tries=1 listened=352805 looks=95508
+time n=38 silence=0 at=0.594 ms=13.353 tries=1 listened=352807 looks=95510
+time n=39 silence=0 at=0.609 ms=13.344 tries=1 listened=352809 looks=95512
+time n=40 silence=0 at=0.625 ms=13.393 tries=1 listened=352811 looks=95514
+time n=41 silence=0 at=0.640 ms=13.203 tries=1 listened=352813 looks=95516
+time n=42 silence=0 at=0.656 ms=13.548 tries=1 listened=352815 looks=95518
+time n=43 silence=0 at=0.672 ms=13.207 tries=1 listened=352817 looks=95520
+time n=44 silence=0 at=0.687 ms=13.778 tries=1 listened=352819 looks=95522
+time n=45 silence=0 at=0.703 ms=13.439 tries=1 listened=352821 looks=95524
+time n=46 silence=0 at=0.718 ms=13.471 tries=1 listened=352823 looks=95526
+time n=47 silence=0 at=0.734 ms=13.570 tries=1 listened=352825 looks=95528
+time n=48 silence=0 at=0.750 ms=13.352 tries=1 listened=352827 looks=95530
+time n=49 silence=0 at=0.765 ms=13.642 tries=1 listened=352829 looks=95532
+time n=50 silence=0 at=0.781 ms=13.482 tries=1 listened=352831 looks=95534
+time n=51 silence=0 at=0.797 ms=13.173 tries=1 listened=352833 looks=95536
+time n=52 silence=0 at=0.812 ms=13.270 tries=1 listened=352835 looks=95538
+time n=53 silence=0 at=0.828 ms=13.341 tries=1 listened=352837 looks=95540
+time n=54 silence=0 at=0.844 ms=13.471 tries=1 listened=352839 looks=95542
+time n=55 silence=0 at=0.859 ms=13.018 tries=1 listened=352841 looks=95544
+time n=56 silence=0 at=0.876 ms=14.297 tries=1 listened=352843 looks=95546
+time n=57 silence=0 at=0.890 ms=12.555 tries=1 listened=352845 looks=95548
+time n=58 silence=0 at=0.906 ms=13.027 tries=1 listened=352847 looks=95550
+time n=59 silence=0 at=0.922 ms=13.815 tries=1 listened=352849 looks=95552
+time n=60 silence=0 at=0.938 ms=13.514 tries=1 listened=352851 looks=95554
+time n=61 silence=0 at=0.953 ms=13.498 tries=1 listened=352853 looks=95556
+time n=62 silence=0 at=0.969 ms=13.298 tries=1 listened=352855 looks=95558
+time n=63 silence=0 at=0.984 ms=13.627 tries=1 listened=352857 looks=95560
+time n=64 silence=0 at=1.000 ms=13.380 tries=1 listened=352859 looks=95562
+time n=65 silence=0 at=1.015 ms=12.548 tries=1 listened=352861 looks=95564
+time n=66 silence=0 at=1.031 ms=13.090 tries=1 listened=352863 looks=95566
+time n=67 silence=0 at=1.047 ms=13.350 tries=1 listened=352865 looks=95568
+time n=68 silence=0 at=1.062 ms=13.494 tries=1 listened=352867 looks=95570
+time n=69 silence=0 at=1.079 ms=13.916 tries=1 listened=352869 looks=95572
+time n=70 silence=0 at=1.093 ms=12.608 tries=1 listened=352871 looks=95574
+time n=71 silence=0 at=1.109 ms=13.324 tries=1 listened=352873 looks=95576
+time n=72 silence=0 at=1.125 ms=13.310 tries=1 listened=352875 looks=95578
+time n=73 silence=0 at=1.141 ms=13.827 tries=1 listened=352877 looks=95580
+time n=74 silence=0 at=1.156 ms=13.421 tries=1 listened=352879 looks=95582
+time n=75 silence=0 at=1.171 ms=12.710 tries=1 listened=352881 looks=95584
+time n=76 silence=0 at=1.187 ms=13.497 tries=1 listened=352883 looks=95586
+time n=77 silence=0 at=1.203 ms=13.891 tries=1 listened=352885 looks=95588
+time n=78 silence=0 at=1.219 ms=12.131 tries=1 listened=352887 looks=95590
+time n=79 silence=0 at=1.234 ms=12.847 tries=1 listened=352889 looks=95592
+time n=80 silence=0 at=1.250 ms=12.404 tries=1 listened=352891 looks=95594
+time n=81 silence=0 at=1.266 ms=13.237 tries=1 listened=352893 looks=95596
+time n=82 silence=0 at=1.281 ms=13.317 tries=1 listened=352895 looks=95598
+time n=83 silence=0 at=1.297 ms=13.183 tries=1 listened=352897 looks=95600
+time n=84 silence=0 at=1.312 ms=13.414 tries=1 listened=352899 looks=95602
+time n=85 silence=0 at=1.328 ms=14.243 tries=1 listened=352901 looks=95604
+time n=86 silence=0 at=1.344 ms=12.953 tries=1 listened=352903 looks=95606
+time n=87 silence=0 at=1.359 ms=12.567 tries=1 listened=352905 looks=95608
+time n=88 silence=0 at=1.375 ms=13.106 tries=1 listened=352907 looks=95610
+time n=89 silence=0 at=1.392 ms=14.549 tries=1 listened=352909 looks=95612
+time n=90 silence=0 at=1.406 ms=11.659 tries=1 listened=352911 looks=95614
+time n=91 silence=0 at=1.422 ms=13.788 tries=1 listened=352913 looks=95616
+time n=92 silence=0 at=1.438 ms=13.352 tries=1 listened=352915 looks=95618
+time n=93 silence=0 at=1.453 ms=12.187 tries=1 listened=352927 looks=95630
+time n=94 silence=0 at=1.469 ms=13.570 tries=1 listened=352929 looks=95632
+time n=95 silence=0 at=1.484 ms=13.411 tries=1 listened=352931 looks=95634
+time n=96 silence=0 at=1.500 ms=13.108 tries=1 listened=352933 looks=95636
+time n=97 silence=0 at=1.515 ms=13.575 tries=1 listened=352935 looks=95638
+time n=98 silence=0 at=1.531 ms=12.835 tries=1 listened=352937 looks=95640
+time n=99 silence=0 at=1.547 ms=13.841 tries=1 listened=352939 looks=95642
+time n=100 silence=0 at=1.563 ms=13.384 tries=1 listened=352941 looks=95644
+time n=101 silence=0 at=1.578 ms=13.239 tries=1 listened=352943 looks=95646
+time n=102 silence=0 at=1.594 ms=13.531 tries=1 listened=352945 looks=95648
+time n=103 silence=0 at=1.609 ms=13.088 tries=1 listened=352947 looks=95650
+time n=104 silence=0 at=1.625 ms=13.724 tries=1 listened=352949 looks=95652
+time n=105 silence=0 at=1.640 ms=12.873 tries=1 listened=352951 looks=95654
+time n=106 silence=0 at=1.656 ms=13.293 tries=1 listened=352953 looks=95656
+time n=107 silence=0 at=1.672 ms=13.212 tries=1 listened=352955 looks=95658
+time n=108 silence=0 at=1.687 ms=13.436 tries=1 listened=352959 looks=95662
+time n=109 silence=0 at=1.703 ms=13.365 tries=1 listened=352961 looks=95664
+time n=110 silence=0 at=1.719 ms=13.174 tries=1 listened=352963 looks=95666
+time n=111 silence=0 at=1.734 ms=13.325 tries=1 listened=352965 looks=95668
+time n=112 silence=0 at=1.750 ms=12.874 tries=1 listened=352967 looks=95670
+time n=113 silence=0 at=1.765 ms=13.258 tries=1 listened=352969 looks=95672
+time n=114 silence=0 at=1.781 ms=13.604 tries=1 listened=352971 looks=95674
+time n=115 silence=0 at=1.797 ms=12.711 tries=1 listened=352973 looks=95676
+time n=116 silence=0 at=1.812 ms=13.456 tries=1 listened=352975 looks=95678
+time n=117 silence=0 at=1.829 ms=14.114 tries=1 listened=352977 looks=95680
+time n=118 silence=0 at=1.844 ms=12.234 tries=1 listened=352979 looks=95682
+time n=119 silence=0 at=1.859 ms=13.364 tries=1 listened=352981 looks=95684
+time n=120 silence=0 at=1.875 ms=13.217 tries=1 listened=352983 looks=95686
+time n=121 silence=0 at=1.890 ms=13.374 tries=1 listened=352985 looks=95688
+time n=122 silence=0 at=1.906 ms=13.501 tries=1 listened=352987 looks=95690
+time n=123 silence=0 at=1.922 ms=13.648 tries=1 listened=352989 looks=95692
+time n=124 silence=0 at=1.937 ms=13.093 tries=1 listened=352991 looks=95694
+time n=125 silence=0 at=1.953 ms=13.780 tries=1 listened=352993 looks=95696
+time n=126 silence=0 at=1.968 ms=12.883 tries=1 listened=352995 looks=95698
+time n=127 silence=0 at=1.984 ms=13.668 tries=1 listened=352997 looks=95700
+time n=128 silence=0 at=2.000 ms=13.168 tries=1 listened=352999 looks=95702
+time n=129 silence=0 at=2.015 ms=13.445 tries=1 listened=353001 looks=95704
+time n=130 silence=0 at=2.031 ms=13.226 tries=1 listened=353003 looks=95706
+time n=131 silence=0 at=2.047 ms=13.533 tries=1 listened=353005 looks=95708
+time n=132 silence=0 at=2.062 ms=13.407 tries=1 listened=353007 looks=95710
+time n=133 silence=0 at=2.078 ms=13.220 tries=1 listened=353009 looks=95712
+time n=134 silence=0 at=2.094 ms=13.311 tries=1 listened=353011 looks=95714
+time n=135 silence=0 at=2.109 ms=13.041 tries=1 listened=353013 looks=95716
+time n=136 silence=0 at=2.125 ms=12.328 tries=1 listened=353015 looks=95718
+time n=137 silence=0 at=2.141 ms=13.482 tries=1 listened=353017 looks=95720
+time n=138 silence=0 at=2.156 ms=13.737 tries=1 listened=353019 looks=95722
+time n=139 silence=0 at=2.171 ms=13.053 tries=1 listened=353021 looks=95724
+time n=140 silence=0 at=2.187 ms=13.905 tries=1 listened=353023 looks=95726
+time n=141 silence=0 at=2.203 ms=12.386 tries=1 listened=353025 looks=95728
+time n=142 silence=0 at=2.219 ms=14.037 tries=1 listened=353027 looks=95730
+time n=143 silence=0 at=2.234 ms=13.102 tries=1 listened=353029 looks=95732
+time n=144 silence=0 at=2.250 ms=13.756 tries=1 listened=353031 looks=95734
+time n=145 silence=0 at=2.265 ms=12.795 tries=1 listened=353033 looks=95736
+time n=146 silence=0 at=2.281 ms=12.177 tries=1 listened=353035 looks=95738
+time n=147 silence=0 at=2.296 ms=13.305 tries=1 listened=353037 looks=95740
+time n=148 silence=0 at=2.312 ms=13.870 tries=1 listened=353039 looks=95742
+time n=149 silence=0 at=2.329 ms=13.905 tries=1 listened=353041 looks=95744
+time n=150 silence=0 at=2.344 ms=12.826 tries=1 listened=353043 looks=95746
+time n=151 silence=0 at=2.359 ms=13.262 tries=1 listened=353045 looks=95748
+time n=152 silence=0 at=2.375 ms=13.047 tries=1 listened=353047 looks=95750
+time n=153 silence=0 at=2.391 ms=14.402 tries=1 listened=353049 looks=95752
+time n=154 silence=0 at=2.406 ms=12.021 tries=1 listened=353051 looks=95754
+time n=155 silence=0 at=2.421 ms=13.449 tries=1 listened=353053 looks=95756
+time n=156 silence=0 at=2.437 ms=13.410 tries=1 listened=353055 looks=95757
+time n=157 silence=0 at=2.453 ms=13.658 tries=1 listened=353057 looks=95759
+time n=158 silence=0 at=2.469 ms=13.486 tries=1 listened=353069 looks=95771
+time n=159 silence=0 at=2.484 ms=13.294 tries=1 listened=353071 looks=95773
+time n=160 silence=0 at=2.500 ms=12.970 tries=1 listened=353073 looks=95775
+time n=161 silence=0 at=2.515 ms=12.886 tries=1 listened=353075 looks=95777
+time n=162 silence=0 at=2.531 ms=13.377 tries=1 listened=353077 looks=95779
+time n=163 silence=0 at=2.547 ms=13.155 tries=1 listened=353079 looks=95781
+time n=164 silence=0 at=2.562 ms=12.696 tries=1 listened=353081 looks=95783
+time n=165 silence=0 at=2.578 ms=13.274 tries=1 listened=353083 looks=95785
+time n=166 silence=0 at=2.594 ms=13.958 tries=1 listened=353085 looks=95787
+time n=167 silence=0 at=2.609 ms=13.248 tries=1 listened=353087 looks=95789
+time n=168 silence=0 at=2.625 ms=13.411 tries=1 listened=353089 looks=95791
+time n=169 silence=0 at=2.640 ms=13.495 tries=1 listened=353091 looks=95793
+time n=170 silence=0 at=2.656 ms=13.113 tries=1 listened=353093 looks=95795
+time n=171 silence=0 at=2.672 ms=13.561 tries=1 listened=353095 looks=95797
+time n=172 silence=0 at=2.687 ms=13.358 tries=1 listened=353097 looks=95799
+time n=173 silence=0 at=2.703 ms=13.588 tries=1 listened=353099 looks=95801
+time n=174 silence=0 at=2.719 ms=13.476 tries=1 listened=353101 looks=95803
+time n=175 silence=0 at=2.734 ms=13.119 tries=1 listened=353103 looks=95805
+time n=176 silence=0 at=2.750 ms=13.506 tries=1 listened=353105 looks=95807
+time n=177 silence=0 at=2.765 ms=13.428 tries=1 listened=353107 looks=95809
+time n=178 silence=0 at=2.781 ms=13.019 tries=1 listened=353109 looks=95811
+time n=179 silence=0 at=2.797 ms=13.576 tries=1 listened=353111 looks=95813
+time n=180 silence=0 at=2.812 ms=13.552 tries=1 listened=353113 looks=95815
+time n=181 silence=0 at=2.828 ms=13.143 tries=1 listened=353115 looks=95817
+time n=182 silence=0 at=2.843 ms=13.086 tries=1 listened=353117 looks=95819
+time n=183 silence=0 at=2.859 ms=13.136 tries=1 listened=353119 looks=95821
+time n=184 silence=0 at=2.875 ms=14.073 tries=1 listened=353121 looks=95823
+time n=185 silence=0 at=2.890 ms=12.752 tries=1 listened=353123 looks=95825
+time n=186 silence=0 at=2.906 ms=13.521 tries=1 listened=353125 looks=95827
+time n=187 silence=0 at=2.921 ms=13.531 tries=1 listened=353127 looks=95829
+time n=188 silence=0 at=2.937 ms=13.214 tries=1 listened=353129 looks=95831
+time n=189 silence=0 at=2.953 ms=13.792 tries=1 listened=353131 looks=95833
+time n=190 silence=0 at=2.968 ms=12.888 tries=1 listened=353133 looks=95835
+time n=191 silence=0 at=2.984 ms=13.286 tries=1 listened=353135 looks=95837
+time n=192 silence=0 at=3.000 ms=13.073 tries=1 listened=353137 looks=95839
+time n=193 silence=0 at=3.015 ms=13.383 tries=1 listened=353139 looks=95841
+time n=194 silence=0 at=3.031 ms=13.198 tries=1 listened=353141 looks=95843
+time n=195 silence=0 at=3.047 ms=13.550 tries=1 listened=353143 looks=95845
+time n=196 silence=0 at=3.062 ms=13.310 tries=1 listened=353145 looks=95847
+time n=197 silence=0 at=3.078 ms=13.484 tries=1 listened=353147 looks=95849
+time n=198 silence=0 at=3.094 ms=13.981 tries=1 listened=353149 looks=95851
+time n=199 silence=0 at=3.109 ms=12.999 tries=1 listened=353151 looks=95853
+time n=200 silence=0 at=3.124 ms=13.151 tries=1 listened=353153 looks=95855
+state session=1 orders=404 damaged=0 listened=353155 looks=95857 busy=31 shape=3 forged=0 old=0
+state here shape=0 forged=0 late=0 seen=0 old_key=0
+log gaps=0 missing=0
