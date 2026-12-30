@@ -8,6 +8,12 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[644 · Windows with orders above the image that reads its port less often: one count not as expected, and an order takes 13 ms](trials/644.md) — `perf/listen-fewer-looks` at `8ccfef43`.** Nothing declared, and `good=False` by its runner. One session on four processors. The hypervisor had dropped three packets early in the first session; 11 of 29 older starts without this change had such drops too. All orders were answered. Above an idle Windows one took about 13 ms, the time to the next interrupt of processor 0.
+
+**[643 · The image for analysts that reads its port less often: about half of what it adds to one row is gone](trials/643.md) — `perf/listen-fewer-looks` at `8ccfef43`.** Nothing declared. Sixteen boots, fifteen that count, five for each of three arms. `ipi_wake_pingpong` took 72.07 µs, against 98.16 above the image for analysts of `main` and 49.85 above the plain one. Observed on VMware nested SVM, where the port is emulated. What one read of it costs there was not measured, and nothing is said about a real machine.
+
+**[642 · The first boots of the images that read the port for orders less often](trials/642.md) — `perf/listen-fewer-looks` at `8ccfef43`.** Nothing declared. Twenty boots without an operating system, all as the posted text had expected, and each negative with its own stop. One boot had a slow timer, and why is not known.
+
 **[641 · The declared series of the link that judges orders in its own memory: as declared](trials/641.md) — `fix/link-order-copy` at `303e271d`.** Declared, and as declared. Twelve boots without an operating system, five of them negatives with their own stops. Orders in packets worked as before. The repair itself needs a device that writes at the right moment, and only the host tests have one.
 
 **[640 · The first boots of the images that judge orders in their own memory](trials/640.md) — `fix/link-order-copy` at `7a3ce38e`.** Nothing declared. The same twelve boots, all as the posted text had expected.
