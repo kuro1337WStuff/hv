@@ -43,6 +43,9 @@ _Static_assert(HvCfgPackets == 0x8000, "nor is that of an image with orders by p
 #if HV_IP_LINK
 _Static_assert(HvCfgLink == 0x2000 && HvCfgLinkShared == 0x4000, "nor are those of the closed device");
 #endif
+#if HV_TRAP_PARTS
+_Static_assert(HvCfgTrapParts == 0x10000, "nor is that of the parts of a page trap");
+#endif
 #ifndef EXPECT_FIX
 #define EXPECT_FIX 0 /* no fixture guest and no fault */
 #endif
@@ -96,6 +99,9 @@ int main(void)
 #endif
 #if !HV_DBG_BOOT
     HV_LOG_BOOT( a body that is off never reaches the compiler );
+#endif
+#if !HV_TRAP_PARTS
+    HV_LOG_PARTS( a body that is off never reaches the compiler );
 #endif
 
     /* The marker name of a resumable outcome exists only with HV_DBG_CPU. */

@@ -353,6 +353,7 @@ static void ip_serial_order(IpCpu *c, const IpSerialOrder *o)
         }
         ip_serial_put(next, more ? which : 0, 8);
         ip_map_done(0);
+        HV_LOG_PARTS( if (!first) ip_parts_tell(); ); /* once for an answer in several pieces */
         break;
     }
     case IpSerialCalls:

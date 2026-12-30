@@ -18,7 +18,7 @@
  *
  * Nothing that the guest does ends in a stop here. Its lines:
  *
- *   HV:IP:TRAP:ARM, :DISARM, :AGAIN, :PAUSED
+ *   HV:IP:TRAP:ARM, :DISARM, :AGAIN, :PAUSED, and with HV_TRAP_PARTS :PARTS (ip_parts_tell())
  *
  * The first 32, then each whose number N is a power of two. The end of all traps with the tracking has no line of
  * its own: TRAPS in that of HV:IP:TRACK:OFF is how many sites were armed.
@@ -179,6 +179,7 @@ static int ip_trap_fault(IpCpu *c, const IpTrackFault *f, BOOLEAN *flush, const 
     if (silent) ip_trap_unseen(c, silent - 1);
     own->hot = ip_trap_many(&t->traps, own, 0, flags & IP_FLAG_RF ? 0 : f->rip, __rdtsc(), ip_hv->clock.hz);
     if (own->hot) *pause = "TRAP HOT";
+    HV_LOG_PARTS( ip_parts_is(&c->parts, own->code[0] ? IpPartsIn : IpPartsOut); );
     return 1;
 }
 /** Pause the page that IpTrapCpu.hot names, as its traps cost too much; if it names none, those that this processor
@@ -193,6 +194,7 @@ static void ip_trap_hot(IpCpu *c, const char *why)
     uint64_t frames[IpTrapCode] = {c->trap.code[0], c->trap.code[1]};
     const long hot = c->trap.hot;
     unsigned n = 0;
+    HV_LOG_PARTS( ip_parts_none(&c->parts); );
 #if HV_CALLS
     if (hot == IpTrapOfCalls) { ip_calls_hot(c); return; }
 #endif
@@ -264,6 +266,7 @@ static void ip_trap_enter(IpCpu *c)
     } else {
         if (root == own->table[0] && !ip_trap_old(&t->traps, own)) return;
         ip_trap_build(&hv->map, &hv->view, t, own);
+        HV_LOG_PARTS( ip_part(c, IpPartStore); );
         ip_vmcb_put64(c->vmcb, 0x0b0, own->table[0]);
     }
     ip_flush(c);
@@ -317,6 +320,36 @@ static const char *ip_trap_order(IpCpu *c, IpTrapOrder what, uint64_t first, uns
                            frame, "ORDER");
     return why;
 }
+#if HV_TRAP_PARTS
+/** The parts of all processors' exits since the start, for the order `traps`. No lock is held. Ten lines: nine times
+ *
+ *   HV:IP:TRAP:PARTS=<number of the order>:<IN|HIT|OUT>:<SUM|LEAST|MOST>:EXITS=:GAPS=:<part>=...
+ *
+ * and HV:IP:TRAP:STORED=<number of the order>:ENTRIES=, how many entries ip_trap_build() has stored. They come for each
+ * of the first 32 orders, and then for those whose number is a power of two. */
+static void ip_parts_tell(void)
+{
+    static const char *const what[] = {":SUM", ":LEAST", ":MOST"};
+    IpHv *hv = ip_hv;
+    const uint32_t n = ++hv->parts_asked;
+    uint64_t stored = 0;
+    if (!ip_gets_line(n)) return;
+    for (unsigned kind = 0; kind < IpPartsKinds; ++kind) {
+        IpPartsRow row;
+        __stosb((unsigned char *)&row, 0, sizeof row);
+        for (uint32_t i = 0; i < hv->cpus; ++i) ip_parts_add(&row, &ip_cpu_at(hv, i)->parts.row[kind]);
+        for (unsigned w = 0; w < 3; ++w) {
+            ip_field("HV:IP:TRAP:PARTS=", n); ip_out(":"); ip_out(ip_parts_kind((IpPartsKind)kind)); ip_out(what[w]);
+            ip_field(":EXITS=", row.exits); ip_field(":GAPS=", row.gaps);
+            for (unsigned part = 0; part < IpParts; ++part)
+                ip_field(ip_parts_field((IpPart)part), w == 0 ? row.sum[part] : w == 1 ? row.least[part] : row.most[part]);
+            ip_out("\r\n");
+        }
+    }
+    for (uint32_t i = 0; i < hv->cpus; ++i) stored += ip_cpu_at(hv, i)->trap.stored;
+    ip_field("HV:IP:TRAP:STORED=", n); ip_field(":ENTRIES=", stored); ip_out("\r\n");
+}
+#endif
 /** One armed site for whoever asks, with the counts of all processors. With the lock held: a processor may be
  * counting, so a number can be one behind.
  * @param which from 0 on; it becomes that of the site.

@@ -346,6 +346,58 @@ static int check_late(int page1g, int two)
     return 0;
 }
 
+/* A, the root of a page trap, beside a second root. Its tables stay from one build to the next, so behind each step in W,
+ * in O or of a side it has to be what W and the state of its page say, and nothing from before. */
+static IpTrapCpu own;
+static int agrees_a(unsigned runs)
+{
+    if (ip_trap_old(&t.traps, &own)) ip_trap_build(&map, &view, &t, &own);
+    for (unsigned i = 0; i < Frames + 3; ++i) {
+        const uint64_t gpa = i < Frames ? at[i] : i == Frames ? top[0] : i == Frames + 1 ? BESIDE : top[1];
+        if (!gpa) continue;
+        const Walk w = walk(root[0], gpa), a = walk(own.table[0], gpa);
+        unsigned want = w.rights & 3;
+        if (i == runs) {
+            const unsigned state = ip_track_find(&t, gpa, 0)->state;
+            /* It runs here whatever its side is, and also if it has a site: that is what A is for. */
+            if (!asks[i] && (state == IpTrackRun || state == IpTrackOpen || state == IpTrackBlind)) want |= 4;
+        }
+        CHECK(a.shift == w.shift && a.frame == w.frame && a.rights == want);
+    }
+    return 0;
+}
+static int check_a(int page1g, int two)
+{
+    unsigned runs = 0;
+    OK(build(page1g, two));
+    OK(begin());
+    memset(&own, 0, sizeof own);
+    ip_trap_take(&map, &t, &own);
+    for (unsigned i = 0; i < Frames; ++i) OK(put(i, IpTrackRun));
+    own.code[0] = at[0];
+    ++own.moves;
+    OK(agrees_a(0));
+    seed = 0x51f15e5du;
+    for (unsigned n = 0; n < 3000; ++n) {
+        const unsigned i = draw(2) ? runs : draw(Frames), what = draw(6), on = draw(2);
+        if (what == 0) OK(turn(i, draw(3)));
+        else if (what == 1) {
+            OK(change(on ? 7 : 1));
+            ++t.traps.epoch; /* as ip_map_give() does behind any work on O */
+        } else if (what == 2) OK(ask(i, on));
+        else if (what == 3) OK(site(i, on));
+        else if (what == 4) OK(put(i, draw(4)));
+        else {
+            own.code[0] = at[runs = i];
+            ++own.moves;
+        }
+        OK(agrees_a(runs));
+    }
+    OK(change(7));
+    OK(agree());
+    return 0;
+}
+
 /* The tables of all roots are counted before one is taken: with one too few nothing changes.
  * @param have tables that an earlier tracking has left. Each of them is for one root only. */
 static int check_room(int page1g, unsigned have)
@@ -381,7 +433,7 @@ static int check_room(int page1g, unsigned have)
 int main(void)
 {
     for (int page1g = 0; page1g < 2; ++page1g) {
-        if (check_steps(page1g, 0) || check_steps(page1g, 1) || check_apart(page1g)) return 1;
+        if (check_steps(page1g, 0) || check_steps(page1g, 1) || check_apart(page1g) || check_a(page1g, 0) || check_a(page1g, 1)) return 1;
         for (unsigned have = 0; have <= 4; ++have) if (check_room(page1g, have)) return 1;
         if (check_late(page1g, 0) || check_late(page1g, 1)) return 1;
     }

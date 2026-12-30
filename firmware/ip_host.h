@@ -62,6 +62,9 @@
  *                an order has armed a site of a page trap, taken one down, or set those of a paused page
  *                again; or the hypervisor has paused a page, and WHY says for what: a processor came to its
  *                pages with sites too often, a hit made no progress, or frame 0 ran: ip_trapping.h
+ *   HV:IP:TRAP:PARTS=, HV:IP:TRAP:STORED=
+ *                only with HV_TRAP_PARTS: the ticks of each part of a trap's exits, nine lines for the order
+ *                `traps`, and one with the entries stored for them: ip_trap_parts.h
  *   HV:IP:SESSION:ON, HV:IP:SESSION:OFF=<why>
  *                the PC has begun a session by the serial port (ip_order.h), and it is over. The
  *                number is that of the knock; the first 32, then each power of two. OFF alone:
@@ -149,6 +152,9 @@ static int ip_gets_line(uint32_t n);
 #include "ip_order.h"
 #include "ip_outside.h"
 #endif
+#if HV_TRAP_PARTS
+#include "ip_trap_parts.h"
+#endif
 #if HV_IP_PACKETS
 #include "ip_random.h"
 #if HV_IP_PACKETS == 1
@@ -234,6 +240,9 @@ typedef struct {
 #if HV_CALLS
     IpCallCpu calls;
 #endif
+#if HV_TRAP_PARTS
+    IpPartsCpu parts;
+#endif
 #endif
 #endif
     char line[IpLineMost]; /**< goes to the log as a whole, so that no two lines mix */
@@ -304,6 +313,9 @@ typedef struct {
     volatile long track_lines;     /**< of ip_track_line(), with those that were not printed */
 #if HV_TRAPS
     volatile long trap_lines;      /**< of ip_trap_line(), with those that were not printed */
+#if HV_TRAP_PARTS
+    uint32_t parts_asked;          /**< orders that ip_parts_tell() was called for; processor 0 only */
+#endif
 #if HV_CALLS
     volatile long calls_lines;     /**< of ip_calls_hot(), the same */
 #endif
@@ -746,6 +758,10 @@ static void ip_tell(IpCpu *c, const char *name, uint64_t value)
 
 /** Does number `n` of its kind, from 1 on, get a line? The first 32 do, then each power of two. */
 static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); }
+#if HV_TRAP_PARTS
+/** This part of the exit ends here: ip_trap_parts.h. */
+static void ip_part(IpCpu *c, IpPart part) { ip_parts_end(&c->parts, part, IP_CLOCK_TSC()); }
+#endif
 
 #if HV_SITES
 #include "ip_breakpoint.h"
@@ -818,6 +834,7 @@ static int ip_start_other(IpCpu *c)
 #if HV_ORDERS
     c->outside.exited = 0;
 #endif
+    HV_LOG_PARTS( ip_parts_start(&c->parts); );
     if (s->state != IpSmpStarting) {
         ip_field("HV:IP:STRAY:CPU=", c->index); ip_field(":STATE=", (uint64_t)s->state); ip_out("\r\n");
         ip_halt(c);
@@ -1671,6 +1688,7 @@ int IpExit(IpStart *start)
 #if HV_ORDERS
     c->outside.exited = c->dark = __rdtsc();
 #endif
+    HV_LOG_PARTS( ip_parts_exit(&c->parts, c->outside.exited); );
     if (hv->cpus > 1) {
 #if !HV_ORDERS /* not in an if: that changes the order in which cl lays out the constants of other images */
         c->dark = __rdtsc();
@@ -1706,16 +1724,20 @@ int IpExit(IpStart *start)
         ip_field(":INFO1=", ip_vmcb64(v, 0x078)); ip_field(":RCX=", c->bank.rcx);
         ip_field(":RIP=", ip_vmcb64(v, 0x578)); ip_field(":CR3=", ip_vmcb64(v, 0x550)); ip_out("\r\n");
     }
+    HV_LOG_PARTS( ip_part(c, IpPartExit); );
     /* The exit was an INIT, or one was taken in that output: it came before the instruction that
      * made the exit. */
     const char *why = c->sx ? 0 : ip_exit_one(c, nmis);
     if (why) ip_stop(why);
+    HV_LOG_PARTS( ip_part(c, IpPartDone); );
 #if HV_TRACKS
     ip_track_look(c);
 #endif
+    HV_LOG_PARTS( ip_part(c, IpPartLook); );
 #if HV_ORDERS
     if (!c->index) ip_serial_look(c);
 #endif
+    HV_LOG_PARTS( ip_part(c, IpPartOrder); );
 #if HV_UNIT_PORT
     /* As for ip_serial_look(): not behind an INIT, not in the middle of a line, not at a hit. */
     if (!c->index && !c->sx && !c->used && code != 0x41) {

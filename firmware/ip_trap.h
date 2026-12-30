@@ -160,6 +160,9 @@ typedef struct {
 #if HV_IP_TRAP == 2
     uint32_t late;               /**< trap-late: what the entry before this one should have loaded */
 #endif
+#if HV_TRAP_PARTS
+    uint64_t stored;             /**< entries of A that ip_trap_build() has stored since the start */
+#endif
     uint64_t hit;                /**< bit n: site n is one of the hit that is resumed */
     uint64_t asked;              /**< the frame of a fetch whose address was not found, and is made again: ip_trap_asked() */
     uint64_t asked_at;           /**< and RIP then. Another fetch is not that one */

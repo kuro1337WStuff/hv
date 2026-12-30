@@ -14,6 +14,9 @@
 #define HV_TRAPS 1
 #define HV_CALLS 1
 #endif
+#ifndef HV_LOG_PARTS /* the same: the parts of a page trap are off */
+#define HV_LOG_PARTS(...)
+#endif
 #include "../../firmware/ip_calls.h"
 #include "../../firmware/ip_clock.h"
 #include "../../firmware/ip_copy.h"

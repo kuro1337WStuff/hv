@@ -11,7 +11,8 @@
  * runs for the first time (ip_track_leaf()), and keeps them until the tracking ends.
  *
  * All roots have one ASID, so a processor flushes when it loads another one (pp. 1013-1014), and when A has been
- * built again under the same address: ip_trap_gate().
+ * built again under the same address: ip_trap_gate(). It does so however few entries were stored: one that takes a right
+ * away or leads elsewhere is enough (p. 1014).
  *
  * Page numbers are physical pages of AMD APM vol. 2, 24593 Rev. 3.46.
  *
@@ -46,7 +47,11 @@ static inline unsigned ip_trap_own(const uint64_t code[IpTrapCode], unsigned n, 
 }
 /** Build A for the pages in c->code. The processor is outside the guest, and W cannot change meanwhile. A page
  * that the tracking does not let run has no right here either: its fetch is a fault, and the tracking's. Nor has
- * one with IpTrackAsk. */
+ * one with IpTrackAsk.
+ * An entry is stored only if it is another one than A's table has now, as in ip_view_sync(): for a page that was the last
+ * one too that is none, and beneath another hypervisor each store can be dear. It is compared with the table and not with
+ * what is remembered of it, so it does not matter who has had the table before. All 64 bits count, also A and D, which the
+ * processor can have set (p. 1036). */
 static inline void ip_trap_build(const IpMap *map, const IpView *view, IpTrack *t, IpTrapCpu *c)
 {
     const uint64_t *code = c->code;
@@ -69,7 +74,11 @@ static inline void ip_trap_build(const IpMap *map, const IpView *view, IpTrack *
                     if (shift > 12) entry = c->table[ip_trap_own(code, m, level + 1)] | IP_MAP_TABLE;
                     else if (p && ip_track_may(p->state, IpTrackFetch) && !(p->flags & IpTrackAsk)) entry = w[i] & ~STOCK_NPT_NX;
                 }
+                if (a[i] == entry) continue;
                 a[i] = entry;
+#if HV_TRAP_PARTS
+                ++c->stored;
+#endif
             }
             from = w[code[n] >> shift & 511] & STOCK_NPT_FRAME;
         }

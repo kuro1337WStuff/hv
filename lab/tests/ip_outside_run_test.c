@@ -8,6 +8,8 @@
  * ip_enter() loads, that it stops with one that is none of now, and that the store of the calls lies apart. With
  * /DHV_IP_TRAP=1 /DHV_CALLS=1 only that, as in an image without orders, which has no copies in front of the store. With
  * /DHV_IP_VIEW=1 it is the image that has the second root and no tracking, where other code brings a change of the map there.
+ * With /DHV_TRAP_PARTS=1 a processor makes the three exits of a page trap, and something in each part of them takes a time
+ * of its own: it has to show in that part and in no other (ip_trap_parts.h).
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_outside_run_test.c */
 #include <intrin.h>
@@ -59,9 +61,11 @@ static uint64_t made_tsc(void)
     return ++made_clock;
 }
 static uint64_t debug_control; /* the guest's DebugCtl, 1D9h (p. 1219); 277h is the PAT with its reset value (p. 1230) */
+static uint64_t control_reads; /* ticks that reading it takes */
 static uint64_t save_area;     /* what VM_HSAVE_PA, C001_0117h, was last given */
 static uint64_t made_msr(uint32_t msr)
 {
+    if (msr == 0x1d9) made_clock += control_reads;
     return msr == 0xc0010114u ? 2 : msr == 0xc0000080u ? 0x1d01 : msr == 0x1d9 ? debug_control
          : msr == 0x277 ? UINT64_C(0x0007040600070406) : 0;
 }
@@ -81,13 +85,29 @@ static unsigned drops;
 #define __halt() longjmp(stopped, 1)
 #define __ud2() longjmp(stopped, 1)
 #define _disable() ((void)0)
-#define __readdr(n) made_dr()
-#define __writedr(n, value) ((void)(value))
+static uint64_t debug_register[4], dr_reads, dr_writes; /* what they hold, and ticks that an access takes */
+#define __readdr(n) (made_clock += dr_reads, made_dr(), debug_register[(n) & 3])
+#define __writedr(n, value) ((void)(made_clock += dr_writes, debug_register[(n) & 3] = (value)))
 #define __svm_stgi() ((void)0)
 #define __lidt(from) ((void)(from))
 #define IP_LOG_IN(port) ((uint8_t)0x60)
 #define IP_LOG_OUT(port, value) ((void)(value))
 #include "../../firmware/hv_config.h"
+#if HV_TRAP_PARTS
+/* A step that reads no clock and touches no register takes its time here. */
+#include "../../firmware/hv_sha256.h"
+#include "../../firmware/ip_trap_map.h"
+#include "../../firmware/ip_order.h"
+static uint64_t judges, stores, lists, loads, gates, looks, orders;
+static long too_hot; /* the page that has to be paused */
+#define ip_trap_many(...) (made_clock += judges, too_hot | ip_trap_many(__VA_ARGS__))
+#define ip_trap_build(...) (made_clock += stores, ip_trap_build(__VA_ARGS__))
+#define ip_trap_list(...) (made_clock += lists, ip_trap_list(__VA_ARGS__))
+#define ip_track_load(...) (made_clock += loads, ip_track_load(__VA_ARGS__))
+#define ip_trap_gate(...) (made_clock += gates, ip_trap_gate(__VA_ARGS__))
+#define ip_track_rested(...) (made_clock += looks, ip_track_rested(__VA_ARGS__))
+#define ip_serial_due(...) (made_clock += orders, ip_serial_due(__VA_ARGS__))
+#endif
 #include "../../firmware/ip_host.h"
 
 static uint64_t gdt_of(uint32_t cpu) { return (uint64_t)ip_cpu_at(ip_hv, cpu)->gdt; }
@@ -100,7 +120,7 @@ static uint64_t made_dr(void)
 void ip_window(void)
 {
     made_clock += Window;
-    if (rounds && !--rounds) ip_hv->board.closed = 0;
+    if (rounds && !--rounds) ip_hv->board.closed = ip_hv->board.lock = 0;
 }
 uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d) { return 0; }
 void ip_end_gate(void) {}
@@ -159,18 +179,19 @@ static void machine(uint32_t cpus)
     }
 }
 
-/** The guest of this processor has run, and exits. #VMEXIT clears EVENTINJ (AMD APM vol. 3, 24594 Rev. 3.39, physical
- * p. 1835). @return as IpExit(). */
-static int leaves(uint32_t cpu, uint64_t code)
+/** The guest of this processor has run, and exits at `rip`. #VMEXIT clears EVENTINJ (AMD APM vol. 3, 24594 Rev. 3.39,
+ * physical p. 1835). @return as IpExit(). */
+static int leaves_at(uint32_t cpu, uint64_t code, uint64_t rip)
 {
     IpCpu *c = ip_cpu_at(ip_hv, this_cpu = cpu);
     made_clock += Guest;
     ip_vmcb_put64(c->vmcb, 0x070, code);
     ip_vmcb_put64(c->vmcb, 0x0a8, 0);
-    ip_vmcb_put64(c->vmcb, 0x578, 0x1000);
-    ip_vmcb_put64(c->vmcb, 0x0c8, 0x1002); /* nRIP */
+    ip_vmcb_put64(c->vmcb, 0x578, rip);
+    ip_vmcb_put64(c->vmcb, 0x0c8, rip + 2); /* nRIP */
     return IpExit(&c->start);
 }
+static int leaves(uint32_t cpu, uint64_t code) { return leaves_at(cpu, code, 0x1000); }
 #if HV_ORDERS
 /** Take a stretch, as an answer does. Was it so long, and of this exit? */
 static int is(volatile int64_t *longest, uint64_t ticks, uint64_t code)
@@ -375,18 +396,18 @@ static int writes_msr(IpCpu *c, uint32_t msr, uint64_t value)
 /** The size of the page at `at` below this root, as the power of 2. */
 static unsigned leaf_at(uint64_t root, uint64_t at) { return stock_npt_lookup(&ip_hv->map.pool, root, at, 52).shift; }
 
-/** The guest moves TSeg, which has a memory type of its own, while a process is watched. Its smallest size is 128 KiB
- * (p. 797), so there no page of 2 MiB is left, in neither root. With a second processor, that one has to flush too. */
-static int check_types(uint32_t cpus)
+enum { Top = 0x12345000, First = 0x16000000 };
+/** A machine with a whole map, where the process of Top is watched. TSeg is at First, and off. */
+static int mapped(uint32_t cpus)
 {
-    enum { Block = 0x40000000, BlockBytes = 0x200000, Top = 0x12345000, First = 0x16000000, Next = 0x18000000, Dropped = 0x400000 };
-    const uint64_t top[2] = {Top, 0}, mask = UINT64_C(0xfffffe0000); /* 128 KiB, p. 796 */
+    enum { Block = 0x40000000, BlockBytes = 0x200000 };
+    const uint64_t top[2] = {Top, 0};
     const IpMapHidden hidden = {Block, BlockBytes, Block + BlockBytes};
     BOOLEAN flush = FALSE;
     IpMapCpu types;
     machine(cpus);
     IpHv *hv = ip_hv;
-    IpCpu *c = ip_cpu_at(hv, this_cpu = 0);
+    this_cpu = 0;
     typed = 1;
     smm[0] = First;
     smm[1] = 0;
@@ -397,6 +418,18 @@ static int check_types(uint32_t cpus)
     CHECK(!ip_map_build(&hv->map, &types, &hidden, 1, pool));
     CHECK(!ip_view_begin(&hv->map, &types, &hv->view, top, &flush));
     ip_view_sync(&hv->map, &hv->view);
+    return 0;
+}
+
+/** The guest moves TSeg, which has a memory type of its own, while a process is watched. Its smallest size is 128 KiB
+ * (p. 797), so there no page of 2 MiB is left, in neither root. With a second processor, that one has to flush too. */
+static int check_types(uint32_t cpus)
+{
+    enum { Next = 0x18000000, Dropped = 0x400000 };
+    const uint64_t mask = UINT64_C(0xfffffe0000); /* 128 KiB, p. 796 */
+    if (mapped(cpus)) return 1;
+    IpHv *hv = ip_hv;
+    IpCpu *c = ip_cpu_at(hv, 0);
     const uint64_t o = hv->map.root, w = hv->view.table[0];
     ip_vmcb_put64(c->vmcb, 0x0b0, o);
 
@@ -441,6 +474,197 @@ static int check_types(uint32_t cpus)
 }
 #endif
 
+#if HV_TRAP_PARTS
+enum { Site = 0x400010, SiteFrame = 0x7000000, Elsewhere = 0x500000, OtherFrame = 0x7400000 };
+/** A fetch at CPL 3 that the nested tables do not allow: P, US and ID in EXITINFO1 (p. 1038). */
+static int fetches(IpCpu *c, uint64_t rip, uint64_t frame)
+{
+    ip_vmcb_put64(c->vmcb, 0x078, UINT64_C(0x100000015));
+    ip_vmcb_put64(c->vmcb, 0x080, frame);
+    return leaves_at(c->index, 0x400, rip);
+}
+/** The site hits: its bit is in DR6 (p. 857). */
+static int hits(IpCpu *c)
+{
+    ip_vmcb_put64(c->vmcb, 0x568, UINT64_C(0xffff0ff0) | c->debug.held);
+    return leaves_at(c->index, 0x41, Site);
+}
+/** Processor `cpu` is in the watched process, in front of a page with one site. That page and another one run there. */
+static int trapped(uint32_t cpus, uint32_t cpu)
+{
+    const uint64_t frames[] = {SiteFrame, OtherFrame};
+    BOOLEAN flush = FALSE;
+    unsigned which;
+    if (mapped(cpus)) return 1;
+    IpHv *hv = ip_hv;
+    IpTrack *t = hv->track;
+    IpCpu *c = ip_cpu_at(hv, cpu);
+    memset(debug_register, 0, sizeof debug_register);
+    ip_vmcb_put64(c->vmcb, 0x0b0, hv->map.root);
+    CHECK(!leaves(cpu, 0x76)); /* it has seen the watch */
+    ip_track_begin(t, IpTrackKeepFirst, hv->clock.hz, made_clock);
+    ip_track_deny(&hv->map, &hv->view, t, &flush);
+    t->rest = made_clock + (UINT64_C(1) << 40); /* no look at pages in turn */
+    CHECK(!ip_trap_arm(&t->traps, &hv->sites, Site, 3, 0, &which));
+    t->traps.page[which / IpTrapEach].frame = SiteFrame;
+    ip_trap_take(&hv->map, t, &c->trap);
+    for (unsigned i = 0; i < 2; ++i) {
+        ip_track_find(t, frames[i], 1)->state = IpTrackRun;
+        CHECK(!ip_track_put(&hv->map, &hv->view, t, frames[i], IpTrackRun, &flush));
+    }
+    ip_vmcb_put64(c->vmcb, 0x550, Top);
+    c->vmcb[0x4cb] = 3;
+    ip_view_set(c->vmcb, &hv->map, &hv->view, &c->view, 1);
+    c->view.root = ip_vmcb64(c->vmcb, 0x0b0);
+    c->track.was = t->number;
+    c->track.takes = t->takes;
+    CHECK(!leaves(cpu, 0x76)); /* and the list */
+    return 0;
+}
+/** Is this what the row has, for one exit more than `was`? A part that is not named is short: only the clock was read. */
+typedef struct { unsigned part; uint64_t ticks; } Took;
+static int took(const IpPartsRow *now, const IpPartsRow *was, const Took *want, unsigned wants)
+{
+    uint64_t all = 0;
+    if (now->exits != was->exits + 1) return 0;
+    for (unsigned i = 0; i < IpPartWhole; ++i) {
+        const uint64_t ticks = now->sum[i] - was->sum[i];
+        uint64_t due = 0;
+        for (unsigned n = 0; n < wants; ++n) if (want[n].part == i) due += want[n].ticks;
+        all += ticks;
+        if (ticks < due || ticks >= due + Spare) {
+            printf("%s%llu ticks, and %llu were due\n", ip_parts_field((IpPart)i) + 1, (unsigned long long)ticks, (unsigned long long)due);
+            return 0;
+        }
+    }
+    return now->sum[IpPartWhole] - was->sum[IpPartWhole] == all;
+}
+#define TOOK(row, was, ...) \
+    took(row, was, (const Took[]){__VA_ARGS__}, sizeof((const Took[]){__VA_ARGS__}) / sizeof(Took))
+
+static int check_parts(uint32_t cpus, uint32_t cpu)
+{
+    enum { Judge = 3000, Read = 5000, Write = 7000, Control = 110000, Store = 230000, List = 41000, Load = 53000, Gate = 67000,
+           Look = 83000, Order = 97000 };
+    static const IpPartsRow none = {0};
+    IpPartsRow was;
+    if (trapped(cpus, cpu)) return 1;
+    IpHv *hv = ip_hv;
+    IpCpu *c = ip_cpu_at(hv, cpu);
+    const IpPartsRow *in = &c->parts.row[IpPartsIn], *hit = &c->parts.row[IpPartsHit], *out = &c->parts.row[IpPartsOut];
+    CHECK(!in->exits && !hit->exits && !out->exits);
+    judges = Judge; dr_reads = Read; dr_writes = Write; control_reads = Control;
+    stores = Store; lists = List; loads = Load; gates = Gate; looks = Look; orders = Order;
+    const uint64_t asks = cpu ? 0 : Order; /* processor 0 alone answers the PC */
+
+    /* The way in stores the tables, and reads, writes and reads the registers. A processor that waits for the lock does
+     * so in front of all that; with a second one there are windows in which it is given back. */
+    if (cpus > 1) {
+        hv->board.lock = 1 + !cpu;
+        rounds = Rounds;
+    }
+    const uint64_t begun = made_clock + Guest + 1;
+    CHECK(!fetches(c, Site, SiteFrame) && !rounds && c->trap.code[0] == SiteFrame && c->debug.held);
+    CHECK(TOOK(in, &none, {IpPartTake, cpus > 1 ? Rounds * Window : 0}, {IpPartJudge, Judge}, {IpPartLook, Look},
+               {IpPartOrder, asks}, {IpPartStore, Store}, {IpPartRead, 4 * Read}, {IpPartSites, List},
+               {IpPartWrite, 4 * Write}, {IpPartCheck, Control + 4 * Read}, {IpPartLast, Gate}));
+    CHECK(!in->gaps && !hit->exits && !out->exits);
+    const uint64_t stored = c->trap.stored; /* one page: one table on each level, with one entry at least that leads to it */
+    CHECK(stored >= IpViewTables && stored <= IpViewTables * 512);
+
+    /* The hit stores nothing and loads nothing. The gate is closed for a while. */
+    if (cpus > 1) {
+        hv->board.closed = 1;
+        rounds = Rounds;
+    }
+    const uint64_t left = made_clock;
+    CHECK(!hits(c) && !rounds && c->debug.resume);
+    CHECK(TOOK(hit, &none, {IpPartControl, Control}, {IpPartDone, Judge}, {IpPartLook, Look},
+               {IpPartEnter, cpus > 1 ? Rounds * Window : 0}, {IpPartCheck, Control + 4 * Read}, {IpPartLast, Gate}));
+    CHECK(hit->gaps == 1 && hit->sum[IpPartOutside] == Guest + 1 && left + Guest + 1 + hit->sum[IpPartWhole] == made_clock);
+
+    /* The way out loads W again and gives the registers back. */
+    CHECK(!fetches(c, Elsewhere, OtherFrame) && !c->trap.code[0] && !c->debug.held);
+    CHECK(TOOK(out, &none, {IpPartJudge, Judge}, {IpPartLook, Look}, {IpPartOrder, asks}, {IpPartRoot, Load},
+               {IpPartRead, 4 * Read}, {IpPartSites, List}, {IpPartWrite, 4 * Write}, {IpPartLast, Gate}));
+    CHECK(out->gaps == 1 && out->sum[IpPartOutside] == Guest + 1);
+    /* Nothing is missing between the first reading and the last. */
+    CHECK(in->sum[IpPartWhole] + hit->sum[IpPartOutside] + hit->sum[IpPartWhole] + out->sum[IpPartOutside] +
+          out->sum[IpPartWhole] == made_clock - begun);
+
+    /* The line HV:IP:EXITS= comes in front of the handler. Nothing else takes a time here. */
+    was = *in;
+    c->exits = 4095;
+    judges = dr_reads = dr_writes = control_reads = stores = lists = loads = gates = looks = orders = 0;
+    CHECK(!fetches(c, Site, SiteFrame) && in->exits == was.exits + 1);
+    CHECK(c->trap.stored == stored); /* the same page again: every entry is there */
+    if (cpus > 1) CHECK(in->sum[IpPartExit] - was.sum[IpPartExit] >= Window);
+    CHECK(in->sum[IpPartTake] - was.sum[IpPartTake] < Spare);
+
+    /* Another exit between the way in and the hit is in no row, nor is the time around it. */
+    CHECK(!leaves_at(cpu, 0x76, Site));
+    was = *hit;
+    CHECK(!hits(c) && hit->exits == was.exits + 1 && hit->gaps == was.gaps);
+
+    /* The way out finds that the page has to be paused: with that work it is no longer the way of a trap. */
+    was = *out;
+    too_hot = hv->track->traps.page[c->trap.page - 1].id;
+    CHECK(!fetches(c, Elsewhere, OtherFrame));
+    too_hot = 0;
+    CHECK(hv->track->traps.page[c->trap.page - 1].hot && out->exits == was.exits);
+    typed = 0;
+    return 0;
+}
+
+/** The order `traps` prints one line for each kind and each of sum, least and most, for all processors together. */
+static int check_told(void)
+{
+    static const char *const names[] = {"EXIT", "TAKE", "JUDGE", "CONTROL", "DONE", "LOOK", "ORDER", "ENTER", "STORE", "ROOT",
+                                        "READ", "SITES", "WRITE", "CHECK", "LAST", "WHOLE", "OUTSIDE"};
+    IpSerialOrder o = {.kind = IpSerialTraps, .number = 1};
+    char want[IpLineMost];
+    machine(2);
+    IpCpu *c = ip_cpu_at(ip_hv, this_cpu = 0);
+    for (uint32_t cpu = 0; cpu < 2; ++cpu) for (unsigned kind = 0; kind < IpPartsKinds; ++kind) {
+        IpPartsRow *row = &ip_cpu_at(ip_hv, cpu)->parts.row[kind];
+        row->exits = 1 + kind;
+        row->gaps = kind;
+        for (unsigned i = 0; i < IpParts; ++i) {
+            row->sum[i] = 1000 * (1 + kind) + i;
+            row->least[i] = 100 + 10 * i + cpu;
+            row->most[i] = 5000 + 10 * i + cpu;
+        }
+    }
+    for (uint32_t cpu = 0; cpu < 2; ++cpu) ip_cpu_at(ip_hv, cpu)->trap.stored = 2048 + cpu;
+    memset(&ip_log, 0, sizeof ip_log);
+    ip_serial_order(c, &o);
+    unsigned lines = 0;
+    for (const char *at = ip_log.ring; (at = strstr(at, "HV:IP:TRAP:PARTS=")) != 0; ++at) ++lines;
+    CHECK(lines == 9 && !c->used);
+    CHECK(strstr(ip_log.ring, "HV:IP:TRAP:STORED=0000000000000001:ENTRIES=0000000000001001\r\n"));
+    for (unsigned w = 0; w < 3; ++w) { /* HIT: it is the first with a time outside */
+        int n = snprintf(want, sizeof want, "HV:IP:TRAP:PARTS=%016X:HIT:%s:EXITS=%016X:GAPS=%016X", 1,
+                         w == 0 ? "SUM" : w == 1 ? "LEAST" : "MOST", 4, 2);
+        for (unsigned i = 0; i < IpParts; ++i)
+            n += snprintf(want + n, sizeof want - n, ":%s=%016X", names[i], w == 0 ? 2 * (2000 + i) : w == 1 ? 100 + 10 * i : 5001 + 10 * i);
+        snprintf(want + n, sizeof want - n, "\r\n");
+        CHECK(strstr(ip_log.ring, want));
+    }
+    /* The rest of an answer that comes in pieces has none. Nor has an order behind the first 32, but for powers of two. */
+    memset(&ip_log, 0, sizeof ip_log);
+    o.word[0] = 1;
+    ip_serial_order(c, &o);
+    CHECK(!strstr(ip_log.ring, "PARTS") && ip_hv->parts_asked == 1);
+    o.word[0] = 0;
+    for (unsigned n = 2; n <= 64; ++n) {
+        memset(&ip_log, 0, sizeof ip_log);
+        ip_serial_order(c, &o);
+        CHECK((strstr(ip_log.ring, "HV:IP:TRAP:PARTS=") != 0) == (n <= 32 || n == 64));
+    }
+    return 0;
+}
+#endif
+
 /** The first processor starts. The pages with the loader's code, which the operating system will own, are in the
  * hypervisor's tables no more, nor in the TLB: a change of a table alone does not say which entry is used (p. 624).
  * VMRUN saves the host's state in this processor's own page (p. 1072). */
@@ -474,6 +698,9 @@ int main(void)
     }
 #if HV_ORDERS
     if (check(1) || check(2)) return 1;
+#endif
+#if HV_TRAP_PARTS
+    if (check_parts(1, 0) || check_parts(2, 0) || check_parts(2, 1) || check_told()) return 1;
 #endif
     if (check_exits() || check_bridge()) return 1;
 #if HV_VIEWS

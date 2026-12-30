@@ -552,6 +552,7 @@ static int ip_enter(IpCpu *c)
     /* `inside` is set: whoever changes the watch waits for this processor from here on. */
     if (ip_view_enter(c->vmcb, &hv->map, &hv->view, &c->view)) ip_flush(c);
 #endif
+    HV_LOG_PARTS( ip_part(c, IpPartEnter); );
 #if HV_TRAPS
     ip_trap_enter(c); /* behind whatever has loaded a root, and before the registers of its page */
 #if HV_CALLS
@@ -560,6 +561,7 @@ static int ip_enter(IpCpu *c)
     if (!c->trap.code[0] && ip_track_load(c->vmcb, &hv->map, &hv->view, hv->track, c->view.in, c->calls.library)) ip_flush(c);
 #endif
 #endif
+    HV_LOG_PARTS( ip_part(c, IpPartRoot); );
 #if HV_SITES
     IpListen listens = IpListenNo;
 #if HV_TRACKS
@@ -593,6 +595,7 @@ static int ip_enter(IpCpu *c)
 #if HV_ORDERS
     ip_dark_end(c);
     ip_outside_end(&c->outside, __rdtsc(), ip_vmcb64(c->vmcb, 0x070));
+    HV_LOG_PARTS( ip_parts_enter(&c->parts, IP_CLOCK_TSC()); );
 #else
     if (several) ip_dark_end(c);
 #endif

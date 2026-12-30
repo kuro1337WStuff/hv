@@ -821,6 +821,7 @@ HOST_CASES = (
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_BREAKPOINT=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc3 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_BREAKPOINT=5 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc7 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_ORDERS=1 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc8 /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_ORDERS=1 /DHV_TRAP_PARTS=1 /DEXPECT_MASK=0x11000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc8 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_ORDERS=4 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xcb /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_ORDERS=5 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x9c /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_ORDERS=6 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x7b /DEXPECT_RESET=0'),
@@ -872,6 +873,7 @@ HOST_CASES = (
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_NET=4 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x95 /DEXPECT_RESET=0'),
     ('ip_outside_run', '/DHV_IP_TRAP=1 /DHV_CALLS=1'),  # a second root in an image without orders and without copies
     ('ip_outside_run', '/DHV_IP_VIEW=1'),  # and in one without tracking
+    ('ip_outside_run', '/DHV_TRAP_PARTS=1'),  # and the parts of a page trap
     ('ip_trapping', '/DHV_CALLS=1'),  # and this the exits of the call view
 )
 # Defines hv_config.h must refuse to compile, with the start of its #error text.
@@ -984,6 +986,8 @@ INVALID_CASES = (
     ('/DHV_INPLACE=1 /DHV_IP_BREAKPOINT=1 /DHV_WIRE=0', 'hv_config.h: HV_IP_BREAKPOINT needs HV_WIRE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_BREAKPOINT=1 /DHV_IP_COST=1', 'hv_config.h: HV_IP_COST is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_ORDERS=8', 'hv_config.h: HV_IP_ORDERS is 0 to 7'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_ORDERS=1 /DHV_TRAP_PARTS=2', 'hv_config.h: HV_TRAP_PARTS is 0 or 1'),
+    ('/DHV_INPLACE=1 /DHV_IP_TRAP=1 /DHV_TRAP_PARTS=1', 'hv_config.h: HV_TRAP_PARTS needs HV_IP_ORDERS'),
     ('/DHV_WIRE=0 /DHV_IP_ORDERS=1', 'hv_config.h: HV_IP_ORDERS is built with HV_INPLACE = 1 and no other variant'),
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_ORDERS=1 /DHV_IP_DELIVERY=1', 'hv_config.h: HV_IP_ORDERS is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_ORDERS=1', 'hv_config.h: HV_IP_ORDERS is built with HV_WIRE = 0'),
@@ -1680,6 +1684,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(bits.pop('Link'), '13')       # the same
         self.assertEqual(bits.pop('LinkShared'), '14') # the same
         self.assertEqual(bits.pop('Packets'), '15')    # the same
+        self.assertEqual(bits.pop('TrapParts'), '16')  # the same
         self.assertEqual([name.lower() for name, bit in sorted(bits.items(), key=lambda item: int(item[1]))],
                          list(COMPONENTS))
         script = (ROOT / 'firmware' / 'build.cmd').read_text(encoding='ascii')
