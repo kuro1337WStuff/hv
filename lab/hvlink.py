@@ -315,6 +315,11 @@ class Session:
         needs no session. Its answer makes the key the good one. An answer under the good key shows that the
         candidates from before this order are not of that machine, and they are dropped.
 
+        That machine takes no order before Ready, and the one of _key() can be lost: Windows may drop it while it
+        still asks for the hardware address. So Ready goes out again in front of each repeat, and nobody has to wait
+        for the next Key. A second one changes nothing there. Not in front of the first try: as long as nothing is
+        lost it is not needed, and a machine with another key would count it as forged.
+
         Bye, and Hello behind a session that was kept, only take down what is there. They go out also if
         their counter cannot be stored; bye() tells that at its end."""
         ends = kind == self.orders.BYE or kind == self.orders.HELLO and self.kept
@@ -322,14 +327,16 @@ class Session:
         self.parts, self.whole, before = {}, None, self.state.new
         order, probe = struct.pack(f'<{1 + len(words)}Q', kind, *words), struct.pack('<Q', self.orders.STATE)
         now = time.monotonic()
-        end, again = now + seconds, now
+        end, again, repeat = now + seconds, now, False
         while now <= end and self.whole is None and not self.anew:
             if now >= again:
                 if self.state.key:
                     self.link.send(seal(self.state.key, ORDER, number, order))
                 for key in self.state.new:
+                    if repeat:
+                        self.link.send(seal(key, READY, 0))
                     self.link.send(seal(key, ORDER, number, probe))
-                again = now + REPEAT
+                again, repeat = now + REPEAT, True
             if not self._hear():
                 time.sleep(PAUSE)
             now = time.monotonic()
