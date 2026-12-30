@@ -24,8 +24,10 @@ static int is(const char *got, const char *name) { return got && !strcmp(got, na
 
 /* ---- what ip_loader.c has in front of the headers ---- */
 static char said[65536];
+static const volatile long *silent; /* a lock that nobody may have while a line goes out */
 static void ip_out(const char *text)
 {
+    CHECK(!silent || !*silent);
     if (strlen(said) + strlen(text) >= sizeof said) { printf("FAIL: the lines have no end\n"); exit(1); }
     strcat_s(said, sizeof said, text);
 }
@@ -79,7 +81,11 @@ static const uint8_t *acpi_at(void *ctx, uint64_t pa, uint32_t len)
     return pa == RsdpAt ? rsdp_table : pa == XsdtAt ? xsdt_table : pa == IvrsAt ? ivrs : 0;
 }
 
+#if HV_UNIT_PORT
+static int ip_gets_line(uint32_t n) { return n <= 32 || !(n & (n - 1)); } /* as in ip_host.h */
+#endif
 static uint64_t tsc(void);
+static uint64_t waited(void); /* tsc(), and somebody else may give the log back meanwhile */
 static uint64_t unit_read(uint32_t at);
 static void unit_write(uint32_t at, uint64_t value);
 static uint64_t unit_load(uint64_t at)
@@ -89,7 +95,7 @@ static uint64_t unit_load(uint64_t at)
 }
 static unsigned cache_writes;
 #define __wbinvd() (++cache_writes)
-#define IP_CLOCK_TSC() tsc()
+#define IP_CLOCK_TSC() waited()
 #define IP_IOMMU_READ(u, at) ((void)(u), unit_read(at))
 #define IP_IOMMU_WRITE(u, at, value) ((void)(u), unit_write(at, value))
 #define UNIT_LOAD(at) unit_load(at)
@@ -106,6 +112,24 @@ static const uint64_t *unit_page(uint64_t at)
 #define UNIT_BUFFERS ((IpIommuBuffers *)mine.demand.buffers)
 #define UNIT_BUFFERS_AT mine.demand.buffers
 #include "ip_iommu_model.h"
+static uint64_t given_at; /* the other processor gives the log back then; 0: never */
+static uint64_t waited(void)
+{
+    const uint64_t now = tsc();
+#if HV_UNIT_PORT
+    if (given_at && now >= given_at) mine.lock = 0, given_at = 0;
+#endif
+    return now;
+}
+/** Say and count what the log has, as processor 0. */
+static void events(void)
+{
+#if HV_UNIT_PORT
+    ip_unit_events(&mine, &clock, 1);
+#else
+    ip_unit_events(&mine);
+#endif
+}
 
 /* ---- the machine ---- */
 static StockMtrr types;
@@ -366,7 +390,7 @@ static void the_start(void)
         CHECK(!unit.writes && !mine.own.on && is(said, "HV:IP:IOMMU:OFF\r\n"));
         CHECK(reaches(mine.mark) == mine.mark && reaches(closed_at) == closed_at);
         said[0] = 0;
-        ip_unit_events(&mine); /* and its log is not touched */
+        events(); /* and its log is not touched */
         CHECK(!said[0] && !unit.broken && !unit.writes);
 #else
         CHECK(strstr(said, "HV:IP:IOMMU:ON=1:CONTROL=1405\r\n") && !strstr(said, "FAILED"));
@@ -404,28 +428,134 @@ static void the_log(void)
     said[0] = 0;
     fault(closed_at); fault(closed_at + 0xff8); fault(closed_at - 8); fault(closed_at + 0x1000);
     unit_event(UINT64_C(1) << 60 | 0x0218, closed_at); /* of the same address, but no page fault */
-    ip_unit_events(&mine);
+    events();
     CHECK(mine.faults == 2 && mine.others == 3 && said_times("HV:IP:IOMMU:EVENT=") == 5 && !unit.broken);
     CHECK(strstr(said, ":DEVICE=218:FIRST=2000000100000218:AT=7E123000\r\n") && !strstr(said, "LOG="));
 
     said[0] = 0; /* a device that does not stop: the calls have an end */
     for (uint32_t i = 0; i < 40; ++i) fault(closed_at);
-    ip_unit_events(&mine);
+    events();
     CHECK(said_times("HV:IP:IOMMU:EVENT=") == IpUnitCalls && mine.faults == 2 + IpUnitCalls);
-    ip_unit_events(&mine); ip_unit_events(&mine);
+    events(); events();
     CHECK(mine.faults == 42);
 
     said[0] = 0; /* a log that is off and stays so: no record, and still an end */
     for (uint32_t i = 0; i < 256; ++i) fault(closed_at);
     CHECK(unit.status & 1);
-    for (uint32_t i = 0; i < 16; ++i) ip_unit_events(&mine);
-    CHECK(mine.faults == 42 + 255 && !strstr(said, "LOG=") && unit.status & 8); /* emptied, then started again */
+    for (uint32_t i = 0; i < 16; ++i) events();
+    CHECK(mine.faults == 42 + 255 && unit.status & 8); /* emptied, then started again */
+#if HV_UNIT_PORT
+    CHECK(said_times("LOG=") == 1 && strstr(said, "HV:IP:IOMMU:LOG=WAS FULL OR OFF:LOST=1\r\n"));
+#else
+    CHECK(!strstr(said, "LOG="));
+#endif
     said[0] = 0;
     unit.keeps = 2;
     unit.status |= 1;
-    ip_unit_events(&mine);
+    events();
     CHECK(said_times("HV:IP:IOMMU:LOG=IOMMU LOG STILL RUNS") == IpUnitCalls && mine.faults == 42 + 255);
 }
+#if HV_UNIT_PORT
+enum { Ms = Second / 1000, Others = 0x0218 };
+#define PORT 0x0300u
+static void fault_of(uint32_t device, uint64_t at) { unit_event(UINT64_C(2) << 60 | UINT64_C(2) << 32 | device, at); }
+static const char *look(void) { return ip_unit_look(&mine, &clock, 1); }
+/** The unit is on, nothing was said yet, and the time of the first look has come. */
+static void looks(void)
+{
+    silent = 0;
+    CHECK(!built(0) && !ip_unit_start(&mine, &clock));
+    mine.demand.port = PORT;
+    silent = &mine.lock;
+    said[0] = 0;
+}
+/** Processor 0 looks while the guest runs. */
+static void the_look(void)
+{
+    looks();
+    uint32_t reads = unit.reads;
+    CHECK(!look() && unit.reads > reads && !mine.lock && !said[0]);
+    reads = unit.reads;
+    const uint64_t first = unit.now;
+    while (unit.now < first + 9 * Ms) CHECK(!look() && unit.reads == reads); /* at most every 10 ms */
+    unit.now = first + 11 * Ms;
+    CHECK(!look() && unit.reads > reads);
+
+    /* Another device is no reason to stop. The first 32 of its records get a line, then each power of two. */
+    looks();
+    for (uint32_t i = 0; i < 100; ++i) fault_of(Others, i % 2 ? closed_at : 0x5000);
+    for (uint32_t i = 0; i < 8; ++i) { CHECK(!look() && !mine.lock); unit.now += 11 * Ms; }
+    CHECK(mine.faults == 50 && mine.others == 50 && !mine.port_faults && said_times("HV:IP:IOMMU:EVENT=") == 33);
+    /* The port is one, whatever it wanted, and its record always gets a line. */
+    fault_of(PORT, 0x6000);
+    CHECK(is(look(), "LINK PORT DMA") && !mine.lock && mine.port_faults == 1 && mine.faults == 50 && mine.others == 50);
+    CHECK(strstr(said, "HV:IP:IOMMU:EVENT=PAGE FAULT:DEVICE=300:FIRST=2000000200000300:AT=6000\r\n"));
+    looks();
+    fault_of(PORT, closed_at);
+    CHECK(is(look(), "LINK PORT DMA") && mine.port_faults == 1 && !mine.faults);
+    looks(); /* the record may have been taken by someone else, a question of the fixture */
+    fault_of(PORT, 0x6000);
+    events();
+    CHECK(mine.port_faults == 1 && !mine.others && said_times("DEVICE=300") == 1 && is(look(), "LINK PORT DMA") &&
+          said_times("DEVICE=300") == 1);
+    looks(); /* a record without a device is not the port's, also where the port has no map */
+    mine.demand.port = IP_IOMMU_NO_PORT;
+    unit_event(UINT64_C(5) << 60, 0x7000);
+    CHECK(!look() && !mine.port_faults && mine.others == 1);
+
+    /* A log that stays off is asked once, says it once, and then rests for a second. */
+    looks();
+    unit.keeps = 2;
+    unit.status |= 1;
+    uint64_t before = unit.now;
+    CHECK(!look() && said_times("LOG=IOMMU LOG STILL RUNS") == 1 && unit.now - before < 40 * Ms && !mine.lock);
+    reads = unit.reads;
+    before = unit.now;
+    unit.now = before + 990 * Ms;
+    CHECK(!look() && unit.reads == reads);
+    unit.now = before + 1010 * Ms;
+    CHECK(!look() && unit.reads > reads && said_times("LOG=IOMMU LOG STILL RUNS") == 2);
+    for (uint32_t i = 0; i < 98; ++i) { unit.now += 1100 * Ms; CHECK(!look()); }
+    CHECK(mine.names == 100 && said_times("LOG=IOMMU LOG STILL RUNS") == 33);
+    /* So does one that was full and runs again. */
+    looks();
+    for (uint32_t i = 0; i < 256; ++i) fault_of(Others, 0x5000);
+    for (uint32_t i = 0; i < 100 && !mine.own.lost; ++i) { CHECK(!look()); if (!mine.own.lost) unit.now += 11 * Ms; }
+    CHECK(mine.own.lost == 1 && mine.others == 255 && mine.names == 1 && unit.status & 8);
+    CHECK(said_times("LOG=") == 1 && strstr(said, "HV:IP:IOMMU:LOG=WAS FULL OR OFF:LOST=1\r\n"));
+    fault_of(PORT, 0x6000);
+    before = unit.now;
+    unit.now = before + 990 * Ms; CHECK(!look() && !mine.port_faults);
+    unit.now = before + 1010 * Ms; CHECK(is(look(), "LINK PORT DMA"));
+
+    /* The log has one reader. A look does not wait, and the next exit looks again. */
+    looks();
+    silent = 0;
+    fault_of(PORT, 0x6000);
+    mine.lock = 3;
+    reads = unit.reads;
+    before = unit.now;
+    CHECK(!look() && unit.reads == reads && mine.lock == 3 && !mine.look && unit.now - before < Ms);
+    /* A stop waits, but not for ever. */
+    events();
+    CHECK(unit.reads == reads && mine.lock == 3 && unit.now - before > 990 * Ms && unit.now - before < 1100 * Ms &&
+          is(said, "HV:IP:IOMMU:LOG=HELD\r\n"));
+    given_at = unit.now + 300 * Ms;
+    said[0] = 0;
+    events();
+    CHECK(!mine.lock && !given_at && mine.port_faults == 1 && said_times("DEVICE=300") == 1 && !strstr(said, "HELD"));
+    /* Its own look was ended by a fault. */
+    mine.lock = 1;
+    fault_of(PORT, 0x6000);
+    said[0] = 0;
+    reads = unit.reads;
+    before = unit.now;
+    events();
+    CHECK(unit.reads == reads && mine.lock == 1 && unit.now - before < Ms && is(said, "HV:IP:IOMMU:LOG=HELD HERE\r\n"));
+    mine.lock = 0;
+    CHECK(!unit.broken);
+}
+#endif
 #endif
 
 int main(void)
@@ -445,6 +575,9 @@ int main(void)
     the_start();
 #if HV_IP_IOMMU != 2
     the_log();
+#if HV_UNIT_PORT
+    the_look();
+#endif
 #endif
     if (failures) { printf("ip_iommu_take_test: %d FAILED\n", failures); return 1; }
     printf("ip_iommu_take_test: ok\n");

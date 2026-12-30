@@ -116,6 +116,13 @@
 #if HV_IP_IOMMU
 static void ip_out(const char *text);
 static void ip_field(const char *name, uint64_t value);
+#if HV_UNIT_PORT
+static int ip_gets_line(uint32_t n);
+/** Say and count what the unit's log has. @param c this processor. */
+#define IP_UNIT_EVENTS(c) ip_unit_events(&ip_hv->unit, &ip_hv->clock, (long)(c)->index + 1)
+#else
+#define IP_UNIT_EVENTS(c) ip_unit_events(&ip_hv->unit)
+#endif
 #include "ip_iommu_host.h"
 #endif
 #if HV_VIEWS
@@ -557,7 +564,7 @@ static void ip_stop_lines(const char *name)
         ip_out("\r\n");
     }
 #if HV_IP_IOMMU
-    if (c) ip_unit_events(&ip_hv->unit); /* it often says why */
+    if (c) IP_UNIT_EVENTS(c); /* it often says why */
 #endif
     ip_out("HV:STOCK:STOP:"); ip_out(name); ip_out("\r\n");
 }
@@ -976,9 +983,9 @@ static uint64_t ip_answer(const IpCpu *c, uint64_t what)
     case IpAskMark: return hv->unit.mark;
     case IpAskMarkKept: return ip_unit_kept(&hv->unit);
     case IpAskShut: return hv->unit.demand.closed[0].start;
-    case IpAskShutFaults: ip_unit_events(&ip_hv->unit); return hv->unit.faults;
+    case IpAskShutFaults: IP_UNIT_EVENTS(c); return hv->unit.faults;
     case IpAskUnit: return hv->unit.demand.registers;
-    case IpAskUnitOthers: ip_unit_events(&ip_hv->unit); return hv->unit.others;
+    case IpAskUnitOthers: IP_UNIT_EVENTS(c); return hv->unit.others;
 #endif
     default: return 0;
     }
@@ -1671,6 +1678,13 @@ int IpExit(IpStart *start)
 #endif
 #if HV_ORDERS
     if (!c->index) ip_serial_look(c);
+#endif
+#if HV_UNIT_PORT
+    /* As for ip_serial_look(): not behind an INIT, not in the middle of a line, not at a hit. */
+    if (!c->index && !c->sx && !c->used && code != 0x41) {
+        const char *dma = ip_unit_look(&ip_hv->unit, &ip_hv->clock, 1);
+        if (dma) ip_stop(dma);
+    }
 #endif
     return ip_enter(c);
 }
