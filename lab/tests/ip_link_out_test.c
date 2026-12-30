@@ -3,6 +3,7 @@
  * The device wants an order to the hypervisor with a good HMAC. So it puts one where the packet's fields and body stand,
  * behind access n for every n, once or again behind each later access. What goes out has to have the HMAC and the
  * headers of the packet that the hypervisor meant. Each byte of it is written into the ring once, and none is read back.
+ * And the device's order has to stand in the ring when it should have been put there: without that a run shows nothing.
  * The packets are the one with the key, text of the log, an answer, and the last piece of a longer one, whose bytes the
  * guest has chosen; with a body of 8, 16, 24 and 32 bytes, for an order has one of these lengths.
  *
@@ -64,10 +65,13 @@ static const char *ip_net_stop(IpNet *n) { (void)n; return 0; }
 enum { Fields = IpUdpText + IpHmacBytes }; /* where they begin in a frame */
 static uint8_t wish[IpLinkOrderMost - IpHmacBytes]; /* its order, without the HMAC */
 static uint32_t turn, stays, body;
+static uint32_t since, stood; /* the first access behind which its order stood in the ring, 0: none; behind how many it did */
 static void writes(void)
 {
     if (watch.accesses == turn || (stays && watch.accesses > turn))
         memcpy(ring_ + RingPage + Fields, wish, IpLinkHead - IpHmacBytes + body);
+    if (memcmp(ring_ + RingPage + Fields, wish, IpLinkHead - IpHmacBytes + body)) return;
+    if (!stood++) since = watch.accesses;
 }
 
 /* ---- the hypervisor ---- */
@@ -91,7 +95,7 @@ static void sends(From from, void (*device)(void))
     port.link.ready = from != Key;
     ip_link_answer(&port.link, from == Piece ? 64 + body : body);
     port.link.next = from == Piece;
-    got_bytes = 0;
+    got_bytes = since = stood = 0;
     if (device) ring_watch(device);
     if (from == Key) CHECK(!ip_link_port_key(&port, &clock, &left));
     else if (from == Log) CHECK(ip_link_port_log(&port, line, sizeof line, body, 1) == 1);
@@ -124,6 +128,7 @@ static const char *wrong(void)
     if (memcmp(got, still, Fields)) return "the HMAC or a header is not that of the packet that was meant";
     for (uint32_t i = RingPage; i < RingBytes; ++i) if (watch.read[i]) return "the send ring was read";
     if (watch.accesses != got_bytes) return "the frame was not written into the ring exactly once";
+    if (since != turn || (stays && stood != watch.accesses - turn + 1)) return "the device did not write its order there";
     return 0;
 }
 
