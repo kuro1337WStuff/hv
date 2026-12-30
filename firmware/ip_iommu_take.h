@@ -87,7 +87,7 @@ static const char *unit_said(IpIommuAnswer a)
 
 #if HV_UNIT_PORT
 enum { UnitMemory = 8 /**< lines about memory blocks */ };
-/** IpIvrsSee of unit_ask(): one line for each of them. @param ctx a count of the blocks. */
+/** IpIvrsSee of unit_ask(): a line for each of the first UnitMemory blocks. @param ctx counts all of them. */
 static void unit_memory(void *ctx, const IpIvrsItem *i)
 {
     uint32_t *blocks = ctx;

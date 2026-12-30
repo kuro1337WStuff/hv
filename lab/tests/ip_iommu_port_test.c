@@ -3,7 +3,8 @@
  *   The unit translates, with nothing left of what it has read before, when the driver touches the chip for the first time
  *   and when the key is made. If it does not start, nobody touches the chip and there is no key.
  *   While the guest runs, a blocked access of the port stops the machine by name at an exit, and one of another device is a
- *   line and no stop. Processor 0 also looks for orders behind its exits (ip_serial.h): each of the two looks keeps its time.
+ *   line and no stop. Processor 0 also looks for orders behind its exits (ip_serial.h): each of the two looks keeps its time,
+ *   and in an open session both do their work behind the same exit.
  * And each negative (HV_IP_IOMMU in hv_config.h) ends as it is declared, here at least:
  *   4 the PC is found; 9 rings-shut and 11 port-common: LINK NO PC, with a record of the port and without one;
  *   6 the fixture: ip_iommu_shots.h finds two records, and the link goes on; 10 rings-open: likewise, but another device
@@ -552,6 +553,30 @@ static void the_link(void)
     CHECK(!said("HV:IP:IOMMU:SHOT=") && !said("HV:IP:IOMMU:EVENT="));
     goes_on(__LINE__);
 }
+/** Is a session open, and has the PC all text of the log? */
+static int in_session(void) { return ip_hv->line.session.open && ip_hv->line.session.on; }
+static int log_is_out(void) { return (uint32_t)ip_hv->packets.link.log == ip_log.written; }
+/** The PC has begun a session. The look at the port for orders and the look at the unit's log both do their work behind one
+ * exit: the order has its answer, and the record its line, which the PC gets at the next exit. A record of the port stops
+ * the machine in a session too. */
+static void the_session(void)
+{
+    machine();
+    pc.there = 1;
+    CHECK(!starts() && pc.knows);
+    pc_sends(IpLinkOrder, 1, IpSerialHello, 1);
+    CHECK(!leaves() && in_session() && pc.answers == 1);
+    CHECK(!leaves() && log_is_out());
+
+    faults(Other, IpIommuDomainAll, 0x5000);
+    pc_sends(IpLinkOrder, 2, IpSerialState, 1);
+    CHECK(!leaves() && in_session() && pc.answers == 2);
+    CHECK(said("HV:IP:IOMMU:EVENT=PAGE FAULT:DEVICE=0000000000000018") && ip_hv->unit.others == 1 && !log_is_out());
+    CHECK(!leaves() && in_session() && log_is_out());
+
+    faults(Port, IpIommuDomainPort, 0x6000);
+    CHECK(leaves() && in_session() && said("HV:IP:STOP=LINK PORT DMA\r\n") && !pc.wrong && !unit.broken);
+}
 #else
 static uint64_t target_at(void) { return rings_at() + LastPage + 0x1000; }
 static uint64_t asks(IpAsk what) { return ip_answer(ip_cpu_at(ip_hv, 0), what); }
@@ -641,6 +666,9 @@ int main(void)
     the_looks();
 #endif
     the_link();
+#if HV_IP_IOMMU == 4
+    the_session();
+#endif
     if (failures) { printf("ip_iommu_port_test: %d FAILED\n", failures); return 1; }
     printf("ip_iommu_port_test: ok\n");
     return 0;
