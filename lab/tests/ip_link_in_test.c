@@ -136,10 +136,12 @@ static void pair(const char *name, const uint8_t *here, const uint8_t *then)
     accesses = 1;
     for (turn = 1; turn <= accesses && !wrong; ++turn)
         if ((wrong = run(here, swaps)) == 0 && since != turn) wrong = "the device did not change the frame there";
+    if (!wrong && turn <= watch.accesses) wrong = "the device did not have its turn behind each access";
     if (wrong) printf("%s, all of it changed behind access %u: %s\n", name, turn - 1, wrong);
     for (turn = 1; turn <= 3 && !wrong; ++turn) {
         wrong = run(here, follows);
-        if (!wrong && !since != (turn > 1)) wrong = "the device did not change each byte behind its only read";
+        /* Never all of them behind the first read: no two frames here differ only in the byte that is read first. */
+        if (!wrong && (turn > 1 ? since > 0 : since < 2)) wrong = "the device did not change each byte behind its only read";
         if (wrong) printf("%s, each byte changed behind read %u: %s\n", name, turn, wrong);
     }
     CHECK(!wrong);

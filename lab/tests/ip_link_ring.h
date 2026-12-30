@@ -23,6 +23,7 @@ static struct {
     void (*device)(void);       /**< its turn, behind each access */
     uint32_t accesses, at;      /**< so far; the place of the last one */
     uint32_t read[RingBytes];   /**< how often each byte was read */
+    uint32_t wrote[RingBytes];  /**< and written */
     uint8_t first[RingBytes];   /**< what its first read has found */
     int on, stepping;
 } watch;
@@ -41,7 +42,8 @@ static LONG CALLBACK ring_seen(EXCEPTION_POINTERS *e)
         ring_right(PAGE_READWRITE);
         watch.at = (uint32_t)at;
         ++watch.accesses;
-        if (!r->ExceptionInformation[0] && !watch.read[at]++) watch.first[at] = ring_[at];
+        if (r->ExceptionInformation[0]) ++watch.wrote[at];
+        else if (!watch.read[at]++) watch.first[at] = ring_[at];
         watch.stepping = 1;
         e->ContextRecord->EFlags |= 0x100;
         return EXCEPTION_CONTINUE_EXECUTION;
