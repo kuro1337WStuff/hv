@@ -456,7 +456,8 @@ class NotDecided(unittest.TestCase):
 
     def test_a_run_that_is_not_whole(self):
         for old, new in (('hvnotice-v1 result=DONE\n', ''), ('hvnotice-v1 result=DONE', 'hvnotice-v1 result=BAD'), ('done=same ', 'gone=same '),
-                         ('bytes who=other', 'bites who=other'), ('time op=read page=data group=1 clock=count', 'tame'), (f'n={ROUNDS} values=', f'n={ROUNDS} values=1,')):
+                         ('bytes who=other', 'bites who=other'), ('time op=read page=data group=1 clock=count', 'tame'), (f'n={ROUNDS} values=', f'n={ROUNDS} values=1,'),
+                         (f'n={ROUNDS} values=', f'n={ROUNDS - 1} values=')):  # the bursts fit these samples, so the number alone tells
             self.none_decided(good() | {'idle': good()['idle'].replace(old, new)})
 
     def test_other_orders_in_one_arm(self):
