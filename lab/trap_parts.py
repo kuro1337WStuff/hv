@@ -20,6 +20,7 @@ PARTS = (*PIECES, 'WHOLE', 'OUTSIDE')
 WORDS = ('SUM', 'LEAST', 'MOST')
 HEAD = 'HV:IP:TRAP:PARTS='
 LINE = re.compile(HEAD + r'([0-9A-F]{16}):(IN|HIT|OUT):(SUM|LEAST|MOST):EXITS=([0-9A-F]{16}):GAPS=([0-9A-F]{16})((?::[A-Z]+=[0-9A-F]{16})+)')
+STORED = 'HV:IP:TRAP:STORED='
 TIME = re.compile(r'(?m)^time phase=(\w+) op=(\w+) page=(\w+) n=(\d+) values=([\d,]+)$')
 DONE = re.compile(r'(?m)^done=(\w+) phase=(\w+) n=(\d+) wrong=(\d+) ms=')
 
@@ -51,6 +52,23 @@ def read_parts(serial):
             require(sum(row[x] for x in PIECES) == row['WHOLE'], f'order {number}: the parts of {name} do not add up to the whole')
     require(sorted(orders) == list(range(1, len(orders) + 1)), f'the orders are {sorted(orders)}')
     return orders
+
+
+def read_stored(serial):
+    """@return {number of the order: the entries that the hypervisor has stored in the tables of its traps since the start}. Empty for an
+    image of trial 657, which did not count them"""
+    stored = {}
+    for line in serial.splitlines():
+        if STORED not in line:
+            continue
+        m = re.fullmatch(STORED + r'([0-9A-F]{16}):ENTRIES=([0-9A-F]{16})', line.strip())
+        require(m, f'a line of the stored entries is not whole: {line.strip()[:80]}')
+        number, entries = (int(x, 16) for x in m.groups())
+        require(number not in stored, f'order {number}: the stored entries are there twice')
+        stored[number] = entries
+    require(sorted(stored) == list(range(1, len(stored) + 1)), f'the orders with stored entries are {sorted(stored)}')
+    require(list(stored.values()) == sorted(stored.values()), 'the count of stored entries went back')
+    return stored
 
 
 def read_program(text):

@@ -321,16 +321,18 @@ static const char *ip_trap_order(IpCpu *c, IpTrapOrder what, uint64_t first, uns
     return why;
 }
 #if HV_TRAP_PARTS
-/** The parts of all processors' exits since the start, for the order `traps`. No lock is held. Nine lines
+/** The parts of all processors' exits since the start, for the order `traps`. No lock is held. Ten lines: nine times
  *
  *   HV:IP:TRAP:PARTS=<number of the order>:<IN|HIT|OUT>:<SUM|LEAST|MOST>:EXITS=:GAPS=:<part>=...
  *
- * for each of the first 32 orders, and then for those whose number is a power of two. */
+ * and HV:IP:TRAP:STORED=<number of the order>:ENTRIES=, how many entries ip_trap_build() has stored. They come for each
+ * of the first 32 orders, and then for those whose number is a power of two. */
 static void ip_parts_tell(void)
 {
     static const char *const what[] = {":SUM", ":LEAST", ":MOST"};
     IpHv *hv = ip_hv;
     const uint32_t n = ++hv->parts_asked;
+    uint64_t stored = 0;
     if (!ip_gets_line(n)) return;
     for (unsigned kind = 0; kind < IpPartsKinds; ++kind) {
         IpPartsRow row;
@@ -344,6 +346,8 @@ static void ip_parts_tell(void)
             ip_out("\r\n");
         }
     }
+    for (uint32_t i = 0; i < hv->cpus; ++i) stored += ip_cpu_at(hv, i)->trap.stored;
+    ip_field("HV:IP:TRAP:STORED=", n); ip_field(":ENTRIES=", stored); ip_out("\r\n");
 }
 #endif
 /** One armed site for whoever asks, with the counts of all processors. With the lock held: a processor may be

@@ -569,6 +569,7 @@ static int check_parts(uint32_t cpus, uint32_t cpu)
                {IpPartOrder, asks}, {IpPartStore, Store}, {IpPartRead, 4 * Read}, {IpPartSites, List},
                {IpPartWrite, 4 * Write}, {IpPartCheck, Control + 4 * Read}, {IpPartLast, Gate}));
     CHECK(!in->gaps && !hit->exits && !out->exits);
+    CHECK(c->trap.stored == IpViewTables * 512); /* one page: one table on each level */
 
     /* The hit stores nothing and loads nothing. The gate is closed for a while. */
     if (cpus > 1) {
@@ -595,6 +596,7 @@ static int check_parts(uint32_t cpus, uint32_t cpu)
     c->exits = 4095;
     judges = dr_reads = dr_writes = control_reads = stores = lists = loads = gates = looks = orders = 0;
     CHECK(!fetches(c, Site, SiteFrame) && in->exits == was.exits + 1);
+    CHECK(c->trap.stored == 2 * IpViewTables * 512);
     if (cpus > 1) CHECK(in->sum[IpPartExit] - was.sum[IpPartExit] >= Window);
     CHECK(in->sum[IpPartTake] - was.sum[IpPartTake] < Spare);
 
@@ -632,11 +634,13 @@ static int check_told(void)
             row->most[i] = 5000 + 10 * i + cpu;
         }
     }
+    for (uint32_t cpu = 0; cpu < 2; ++cpu) ip_cpu_at(ip_hv, cpu)->trap.stored = 2048 + cpu;
     memset(&ip_log, 0, sizeof ip_log);
     ip_serial_order(c, &o);
     unsigned lines = 0;
     for (const char *at = ip_log.ring; (at = strstr(at, "HV:IP:TRAP:PARTS=")) != 0; ++at) ++lines;
     CHECK(lines == 9 && !c->used);
+    CHECK(strstr(ip_log.ring, "HV:IP:TRAP:STORED=0000000000000001:ENTRIES=0000000000001001\r\n"));
     for (unsigned w = 0; w < 3; ++w) { /* HIT: it is the first with a time outside */
         int n = snprintf(want, sizeof want, "HV:IP:TRAP:PARTS=%016X:HIT:%s:EXITS=%016X:GAPS=%016X", 1,
                          w == 0 ? "SUM" : w == 1 ? "LEAST" : "MOST", 4, 2);

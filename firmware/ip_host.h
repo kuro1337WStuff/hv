@@ -62,9 +62,9 @@
  *                an order has armed a site of a page trap, taken one down, or set those of a paused page
  *                again; or the hypervisor has paused a page, and WHY says for what: a processor came to its
  *                pages with sites too often, a hit made no progress, or frame 0 ran: ip_trapping.h
- *   HV:IP:TRAP:PARTS=
+ *   HV:IP:TRAP:PARTS=, HV:IP:TRAP:STORED=
  *                only with HV_TRAP_PARTS: the ticks of each part of a trap's exits, nine lines for the order
- *                `traps`: ip_trap_parts.h
+ *                `traps`, and one with the entries stored for them: ip_trap_parts.h
  *   HV:IP:SESSION:ON, HV:IP:SESSION:OFF=<why>
  *                the PC has begun a session by the serial port (ip_order.h), and it is over. The
  *                number is that of the knock; the first 32, then each power of two. OFF alone:

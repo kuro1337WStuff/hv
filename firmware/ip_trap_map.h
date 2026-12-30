@@ -70,6 +70,9 @@ static inline void ip_trap_build(const IpMap *map, const IpView *view, IpTrack *
                     else if (p && ip_track_may(p->state, IpTrackFetch) && !(p->flags & IpTrackAsk)) entry = w[i] & ~STOCK_NPT_NX;
                 }
                 a[i] = entry;
+#if HV_TRAP_PARTS
+                ++c->stored;
+#endif
             }
             from = w[code[n] >> shift & 511] & STOCK_NPT_FRAME;
         }

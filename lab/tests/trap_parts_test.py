@@ -110,6 +110,14 @@ class TrapPartsTest(unittest.TestCase):
         self.assertEqual(len(parts.own_cost([[100, 100], [104, 104]], [[105, 105], [103, 103]])), 1)
         self.assertIn('more than a tenth', '\n'.join(parts.own_cost([[100, 100]], [[120, 120]])))
 
+    def test_the_stored_entries(self):
+        line = lambda number, entries: f'{parts.STORED}{number:016X}:ENTRIES={entries:016X}\n'
+        self.assertEqual(parts.read_stored('HV:CFG:V=1\n' + line(1, 0) + lines(2, CALLS) + line(2, 2048 * CALLS)), {1: 0, 2: 2048 * CALLS})
+        self.assertEqual(parts.read_stored(lines(1, 0)), {})
+        for text, want in ((line(1, 5)[:-3], 'is not whole'), (line(1, 5) * 2, 'there twice'), (line(2, 5), 'the orders with'), (line(1, 5) + line(2, 4), 'went back')):
+            with self.assertRaisesRegex(ValueError, want):
+                parts.read_stored(text)
+
     def test_exits_of_one_processor(self):
         text = 'processor 2 id=2 state=guest exits=5 out=none\nprocessor 3 id=3 state=guest exits=70 out=none\nprocessor 3 id=3 state=guest exits=90 out=none\n'
         self.assertEqual(parts.exits_of(text, 3), [70, 90])

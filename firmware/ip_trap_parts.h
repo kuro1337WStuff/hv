@@ -15,6 +15,10 @@
  * out, if no other exit came in between: there the guest runs one function at most. In front of a way in it runs
  * whatever it likes, so that is not counted.
  *
+ * IpTrapCpu.stored counts the entries that ip_trap_build() stores in IpPartStore. Other work on the machine makes a
+ * time longer, and not this number for one visit. A further visit does add to it, and an interrupt can cause one: it
+ * goes before an instruction breakpoint (24593 Rev. 3.46, Table 8-9, physical p. 729), and its handler is in another page.
+ *
  * What it does not say:
  *  - what a flush costs. The hypervisor only asks for one, in TLB_CONTROL, and VMRUN does it (24593 Rev. 3.46,
  *    physical pp. 1013-1014). It is in IpPartOutside, with the walks for the translations that are gone;
