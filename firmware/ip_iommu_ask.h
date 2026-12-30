@@ -43,9 +43,11 @@ static inline int ip_iommu_covers(const IpIvrsItem *i, uint32_t port)
  * first and last DeviceID are the port's (pp. 308, 309), with ExclusionRange = 0. The port's map holds its rings and
  * nothing else, so the start is refused.
  *
- * Every other block that covers the port does not refuse: type 20h, a range of several devices, or ExclusionRange = 1. The
- * loader prints it, and THE PORT DOES NOT GET THAT MEMORY. This departs from the manual: "System software is required to
- * honor the ACPI settings" (p. 288), and it "is expected to use the information in the IVMD blocks" (p. 308). Why:
+ * Every other block that covers the port does not refuse: type 20h, a range of several devices, or ExclusionRange = 1.
+ * THE PORT DOES NOT GET THAT MEMORY. The loader prints the first eight blocks of the table, whatever they cover, and how
+ * many more there are, so a block that covers the port can be one of those that are only counted. This departs from the
+ * manual: "System software is required to honor the ACPI settings" (p. 288), and it "is expected to use the information in
+ * the IVMD blocks" (p. 308). Why:
  *  - going on opens nothing. To give the block to the port would open memory, which is what its map is there to prevent;
  *  - the loader has taken the port from the firmware by then, so nobody should need the block for it any more;
  *  - "IR, IW, and Unity are ignored when ExclusionRange = 1b" (p. 309): that flag alone does not say that a device has to
