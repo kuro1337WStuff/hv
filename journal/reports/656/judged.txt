@@ -1,0 +1,142 @@
+== 01-without: to its end; the hypervisor: nothing to name
+== 02-plain: to its end; the hypervisor: nothing to name
+== 03-idle: to its end; the hypervisor: nothing to name
+== 04-trap: to its end; the hypervisor: nothing to name
+== 05-track: to its end; the hypervisor: nothing to name
+== 06-trap: ["the clocks: ['qpc_read took 652.4 ns']", 'Windows has other processors, sees a hypervisor, or the port may lose its power', 'hvnotice.exe: the program has done [], and its end is missing']; the hypervisor: ['the tracking has not ended by our order alone: []']
+== 07-trap: to its end; the hypervisor: nothing to name
+== 08-idle: to its end; the hypervisor: nothing to name
+== 09-plain: to its end; the hypervisor: nothing to name
+== 10-without: to its end; the hypervisor: nothing to name
+01-without, negative one-byte: shows in mem_read_vs_execute: readers: {'inside': {'passes': 20, 'differ': 20, 'as filed': False}, 'outside': {'passes': 20, 'differ': 20, 'as filed': False}, 'other': {'passes': 20, 'differ': 20, 'as filed': False}}, against {'inside': {'passes': 20, 'differ': 0, 'as filed': True}, 'outside': {'passes': 20, 'differ': 0, 'as filed': True}, 'other': {'passes': 20, 'differ': 0, 'as filed': True}}
+01-without, negative old-code: shows in mem_read_vs_execute: changed: {'rounds': 6, 'read_wrong': 5, 'ran_wrong': 5}, against {'rounds': 6, 'read_wrong': 0, 'ran_wrong': 0}
+01-without, negative three: shows in dbg_guest_hwbp_works: four: [('ran', 20, 4294905841, 218104853, 'ran,site,store,0'), ('site', 20, 4294905842, 218104853, 'ran,site,store,0'), ('store', 20, 4294905844, 218104853, 'ran,site,store,0')], against [('load', 20, 4294905848, 4244636757, 'ran,site,store,load'), ('ran', 20, 4294905841, 4244636757, 'ran,site,store,load'), ('site', 20, 4294905842, 4244636757, 'ran,site,store,load'), ('store', 20, 4294905844, 4244636757, 'ran,site,store,load')]
+01-without, negative address: shows in dbg_guest_hwbp_works: beside: [('load', 20, 4294905848, 4244636753, 'ran,site,store,load'), ('ran', 20, 4294905841, 4244636753, 'ran,site,store,load'), ('store', 20, 4294905844, 4244636753, 'ran,site,store,load')], against [('load', 20, 4294905848, 4244636753, 'ran,0,store,load'), ('ran', 20, 4294905841, 4244636753, 'ran,0,store,load'), ('store', 20, 4294905844, 4244636753, 'ran,0,store,load')]
+01-without, negative slow: shows in mem_hook_latency: slower: ['read: site slower than data by count', 'read: site slower than data by tsc', 'read: site slower than ran by count', 'read: site slower than ran by tsc'], against []
+round 1, in `trap`: tracking on id=1 keeps=first pages=167 open=0 records=352 copies=108 full=0 full_first=0 skipped=0 first=104 again=248 kernel=508 written=248 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=612 spent=696.115ms compared=404946 hashed=12309 device=0 gap=402.426ms gap_hashed=4867.170ms comparing=641.392ms left=0 gone=0
+10-without, negative one-byte: shows in mem_read_vs_execute: readers: {'inside': {'passes': 20, 'differ': 20, 'as filed': False}, 'outside': {'passes': 20, 'differ': 20, 'as filed': False}, 'other': {'passes': 20, 'differ': 20, 'as filed': False}}, against {'inside': {'passes': 20, 'differ': 0, 'as filed': True}, 'outside': {'passes': 20, 'differ': 0, 'as filed': True}, 'other': {'passes': 20, 'differ': 0, 'as filed': True}}
+10-without, negative old-code: shows in mem_read_vs_execute: changed: {'rounds': 6, 'read_wrong': 5, 'ran_wrong': 5}, against {'rounds': 6, 'read_wrong': 0, 'ran_wrong': 0}
+10-without, negative three: shows in dbg_guest_hwbp_works: four: [('ran', 20, 4294905841, 218104853, 'ran,site,store,0'), ('site', 20, 4294905842, 218104853, 'ran,site,store,0'), ('store', 20, 4294905844, 218104853, 'ran,site,store,0')], against [('load', 20, 4294905848, 4244636757, 'ran,site,store,load'), ('ran', 20, 4294905841, 4244636757, 'ran,site,store,load'), ('site', 20, 4294905842, 4244636757, 'ran,site,store,load'), ('store', 20, 4294905844, 4244636757, 'ran,site,store,load')]
+10-without, negative address: shows in dbg_guest_hwbp_works: beside: [('load', 20, 4294905848, 4244636753, 'ran,site,store,load'), ('ran', 20, 4294905841, 4244636753, 'ran,site,store,load'), ('store', 20, 4294905844, 4244636753, 'ran,site,store,load')], against [('load', 20, 4294905848, 4244636753, 'ran,0,store,load'), ('ran', 20, 4294905841, 4244636753, 'ran,0,store,load'), ('store', 20, 4294905844, 4244636753, 'ran,0,store,load')]
+10-without, negative slow: shows in mem_hook_latency: slower: ['read: site slower than data by tsc', 'read: site slower than ran by tsc'], against []
+round 2, in `trap`: tracking on id=1 keeps=first pages=155 open=0 records=351 copies=107 full=0 full_first=0 skipped=0 first=103 again=248 kernel=433 written=248 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=536 spent=1082.608ms compared=326476 hashed=9919 device=0 gap=419.494ms gap_hashed=4664.378ms comparing=1019.841ms left=0 gone=0
+the negatives in `without`: each shows in its row
+-- the tracking without a trap, no verdict: at work, and its boot is whole
+01-without, slower: []
+01-without, longer: []
+01-without, clocks: ['tsc', 'count']
+01-without, medians: {'execute site': [129.0, 236.5], 'execute ran': [129.0, 252.0], 'read site': [129.0, 205.5], 'read ran': [129.0, 231.0], 'read data': [129.0, 218.0], 'write site': [129.0, 205.5], 'write ran': [129.0, 213.5], 'write data': [129.0, 212.5]}
+04-trap, slower: ['execute: site slower than ran by count', 'execute: site slower than ran by tsc', 'write: ran slower than data by count', 'write: ran slower than data by tsc', 'write: site slower than data by count', 'write: site slower than data by tsc']
+04-trap, longer: []
+04-trap, clocks: ['tsc', 'count']
+04-trap, medians: {'execute site': [2924065.0, 3686475.5], 'execute ran': [129.0, 239.5], 'read site': [86.0, 212.5], 'read ran': [129.0, 196.5], 'read data': [86.0, 158.5], 'write site': [157982.0, 136205.0], 'write ran': [157552.0, 134837.5], 'write data': [86.0, 161.0]}
+07-trap, slower: ['execute: site slower than ran by count', 'execute: site slower than ran by tsc', 'write: ran slower than data by count', 'write: ran slower than data by tsc', 'write: site slower than data by count', 'write: site slower than data by tsc']
+07-trap, longer: []
+07-trap, clocks: ['tsc', 'count']
+07-trap, medians: {'execute site': [3176281.0, 3748544.5], 'execute ran': [129.0, 220.5], 'read site': [86.0, 213.5], 'read ran': [86.0, 189.0], 'read data': [86.0, 146.0], 'write site': [194403.0, 141095.0], 'write ran': [178923.0, 139319.0], 'write data': [86.0, 155.0]}
+10-without, slower: []
+10-without, longer: []
+10-without, clocks: ['tsc']
+10-without, medians: {'execute site': [129.0, 207.0], 'execute ran': [129.0, 220.5], 'read site': [86.0, 158.0], 'read ran': [86.0, 191.5], 'read data': [86.0, 177.0], 'write site': [129.0, 185.0], 'write ran': [129.0, 158.5], 'write data': [129.0, 193.5]}
+05-track, slower: ['write: ran slower than data by count', 'write: ran slower than data by tsc', 'write: site slower than data by count', 'write: site slower than data by tsc']
+05-track, longer: []
+05-track, clocks: ['tsc', 'count']
+05-track, medians: {'execute site': [129.0, 263.0], 'execute ran': [129.0, 249.5], 'read site': [129.0, 207.0], 'read ran': [86.0, 194.0], 'read data': [86.0, 167.0], 'write site': [126140.5, 98848.0], 'write ran': [126291.0, 99260.0], 'write data': [86.0, 176.5]}
+05-track, written: [0, 6, 6, 6, 6, 6, 248, 248]
+05-track against 01-without, mem_read_vs_execute: nothing else
+05-track against 01-without, dbg_guest_hwbp_works: nothing else
+05-track against 01-without, dbg_rf_visibility: nothing else
+05-track against 01-without, mem_hook_latency: ["slower: ['write: ran slower than data by count', 'write: ran slower than data by tsc', 'write: site slower than data by count', 'write: site slower than data by tsc'], against []"]
+05-track against 10-without, mem_read_vs_execute: nothing else
+05-track against 10-without, dbg_guest_hwbp_works: nothing else
+05-track against 10-without, dbg_rf_visibility: nothing else
+05-track against 10-without, mem_hook_latency: ["slower: ['write: ran slower than data by tsc', 'write: site slower than data by tsc'], against []"]
+-- round 1
+ROW mem_read_vs_execute: equal
+ROW dbg_guest_hwbp_works: equal
+ROW dbg_rf_visibility: equal, but not everything was covered or alike
+  note: the frame of an interrupt at the resume is thinly covered: 3 came when the hypervisor resumed `site`, and nothing says that one of the 199 stops there was one of them
+ROW mem_hook_latency: differs
+  trap shows something else than without the hypervisor: slower: ['execute: site slower than ran by count', 'execute: site slower than ran by tsc', 'write: ran slower than data by count', 'write: ran slower than data by tsc', 'write: site slower than data by count', 'write: site slower than data by tsc'], against []
+  note: without: the clock `count` stood still in 3 of 20 bursts, 51 samples of a group are left, and it needs 38
+  note: plain: the clock `count` stood still in 5 of 20 bursts, 45 samples of a group are left, and it needs 38
+  note: idle: the clock `count` stood still in 5 of 20 bursts, 45 samples of a group are left, and it needs 38
+  whose: both: the exits are the hypervisor's, their length is the bench's too
+  sure: likely, from 1 boot for each arm
+  settles: a second boot for each arm; for the length a real PC
+  without: {'slower': [], 'clocks': ['tsc', 'count'], 'results wrong': 0}
+  plain: {'slower': [], 'clocks': ['tsc', 'count'], 'results wrong': 0}
+  idle: {'slower': [], 'clocks': ['tsc', 'count'], 'results wrong': 0}
+  trap: {'slower': ['execute: site slower than ran by count', 'execute: site slower than ran by tsc', 'write: ran slower than data by count', 'write: ran slower than data by tsc', 'write: site slower than data by count', 'write: site slower than data by tsc'], 'clocks': ['tsc', 'count'], 'results wrong': 0}
+bursts in `without`: the clock `count` stood still in 3 of 20 bursts, 51 samples of a group are left, and it needs 38
+  of each burst, its count for a tick [1.18, 0.54, 0.86, 0.88, 0.82, 0.82, 0.87, 0.84, 0.79, 0.82, 0.85, 0.78, 0.85, 0.8, 0.75, 0.0, 0.78, 0.83, 0.46, 0.75]
+  and in front of it the ticks until the count moved [6579, 7654, 30745, 7181, 37625, 9546, 11868, 8299, 14491, 40162, 34185, 13674, 31390, 51170, 7224, 7353, 7740, 43387, 6708, 8342]
+medians in `without` (tsc, count), to compare inside this boot only: {'execute site': [129.0, 236.5], 'execute ran': [129.0, 252.0], 'read site': [129.0, 205.5], 'read ran': [129.0, 231.0], 'read data': [129.0, 218.0], 'write site': [129.0, 205.5], 'write ran': [129.0, 213.5], 'write data': [129.0, 212.5]}
+bursts in `plain`: the clock `count` stood still in 5 of 20 bursts, 45 samples of a group are left, and it needs 38
+  of each burst, its count for a tick [1.2, 0.89, 0.93, 0.94, 0.89, 0.88, 0.88, 0.82, 0.0, 0.87, 0.9, 0.82, 0.13, 0.56, 0.87, 1.2, 0.83, 0.89, 0.0, 0.87]
+  and in front of it the ticks until the count moved [7611, 87892, 33712, 75766, 9460, 8600, 10062, 30315, 8170, 7783, 95331, 7697, 8471, 9202, 71208, 9374, 6708, 28251, 8643, 8084]
+medians in `plain` (tsc, count), to compare inside this boot only: {'execute site': [129.0, 266.5], 'execute ran': [129.0, 270.5], 'read site': [86.0, 210.0], 'read ran': [129.0, 238.0], 'read data': [129.0, 243.0], 'write site': [86.0, 221.5], 'write ran': [129.0, 243.5], 'write data': [129.0, 224.0]}
+bursts in `idle`: the clock `count` stood still in 5 of 20 bursts, 45 samples of a group are left, and it needs 38
+  of each burst, its count for a tick [1.23, 0.91, 0.86, 0.9, 0.95, 0.89, 0.4, 0.81, 0.77, 0.84, 0.76, 0.66, 0.85, 0.85, 0.31, 0.82, 0.89, 0.2, 0.79, 0.39]
+  and in front of it the ticks until the count moved [87677, 23908, 60759, 10879, 8815, 7826, 8127, 71595, 5805, 6493, 6450, 5332, 6880, 6622, 6020, 7224, 6837, 7095, 6063, 6235]
+medians in `idle` (tsc, count), to compare inside this boot only: {'execute site': [129.0, 240.0], 'execute ran': [129.0, 254.5], 'read site': [129.0, 208.0], 'read ran': [129.0, 244.5], 'read data': [129.0, 241.0], 'write site': [129.0, 243.5], 'write ran': [129.0, 225.5], 'write data': [129.0, 220.0]}
+bursts in `trap`: the clock `count` stood still in 0 of 20 bursts, 60 samples of a group are left, and it needs 38
+  of each burst, its count for a tick [1.21, 1.25, 1.2, 1.25, 1.23, 1.22, 1.16, 1.15, 1.23, 1.22, 1.24, 1.22, 1.21, 1.24, 1.21, 1.21, 1.21, 1.24, 1.23, 1.19]
+  and in front of it the ticks until the count moved [665167, 603849, 7482, 619501, 588455, 556033, 766131, 7052, 620963, 843273, 439073, 378873, 683700, 591293, 656997, 507185, 739600, 415681, 363479, 926134]
+medians in `trap` (tsc, count), to compare inside this boot only: {'execute site': [2924065.0, 3686475.5], 'execute ran': [129.0, 239.5], 'read site': [86.0, 212.5], 'read ran': [129.0, 196.5], 'read data': [86.0, 158.5], 'write site': [157982.0, 136205.0], 'write ran': [157552.0, 134837.5], 'write data': [86.0, 161.0]}
+-- round 2
+ROW mem_read_vs_execute: equal
+ROW dbg_guest_hwbp_works: equal
+ROW dbg_rf_visibility: equal, but not everything was covered or alike
+  note: the frame of an interrupt at the resume is thinly covered: 3 came when the hypervisor resumed `site`, and nothing says that one of the 200 stops there was one of them
+ROW mem_hook_latency: differs
+  trap shows something else than without the hypervisor: slower: ['execute: site slower than ran by tsc', 'write: ran slower than data by tsc', 'write: site slower than data by tsc'], against []
+  note: trap: the clock `count` stood still in 3 of 20 bursts, 51 samples of a group are left, and it needs 38
+  note: without: the clock `count` stood still in 14 of 20 bursts, 18 samples of a group are left, and it needs 38
+  note: plain: the clock `count` stood still in 15 of 20 bursts, 15 samples of a group are left, and it needs 38
+  note: idle: the clock `count` stood still in 15 of 20 bursts, 15 samples of a group are left, and it needs 38
+  whose: both: the exits are the hypervisor's, their length is the bench's too
+  sure: likely, from 1 boot for each arm
+  settles: a second boot for each arm; for the length a real PC
+  without: {'slower': [], 'clocks': ['tsc'], 'results wrong': 0}
+  plain: {'slower': [], 'clocks': ['tsc'], 'results wrong': 0}
+  idle: {'slower': [], 'clocks': ['tsc'], 'results wrong': 0}
+  trap: {'slower': ['execute: site slower than ran by count', 'execute: site slower than ran by tsc', 'write: ran slower than data by count', 'write: ran slower than data by tsc', 'write: site slower than data by count', 'write: site slower than data by tsc'], 'clocks': ['tsc', 'count'], 'results wrong': 0}
+bursts in `trap`: the clock `count` stood still in 3 of 20 bursts, 51 samples of a group are left, and it needs 38
+  of each burst, its count for a tick [0.84, 0.98, 0.87, 1.11, 1.06, 1.13, 1.21, 1.19, 1.02, 1.14, 1.17, 1.2, 1.2, 1.21, 1.22, 1.21, 1.2, 1.21, 1.2, 1.21]
+  and in front of it the ticks until the count moved [476741, 1541335, 745792, 1336268, 896507, 1614822, 784535, 716724, 2427780, 1692996, 809389, 470764, 724679, 479321, 1008092, 612922, 531824, 899947, 791888, 712725]
+medians in `trap` (tsc, count), to compare inside this boot only: {'execute site': [3176281.0, 3748544.5], 'execute ran': [129.0, 220.5], 'read site': [86.0, 213.5], 'read ran': [86.0, 189.0], 'read data': [86.0, 146.0], 'write site': [194403.0, 141095.0], 'write ran': [178923.0, 139319.0], 'write data': [86.0, 155.0]}
+bursts in `idle`: the clock `count` stood still in 15 of 20 bursts, 15 samples of a group are left, and it needs 38
+  of each burst, its count for a tick [0.86, 0.31, 0.55, 0.27, 0.0, 0.28, 0.24, 0.85, 0.77, 0.32, 0.86, 0.23, 0.91, 0.22, 0.28, 0.32, 0.0, 0.31, 0.38, 0.28]
+  and in front of it the ticks until the count moved [11911, 290250, 21156, 113692, 12126, 20081, 146415, 8299, 21156, 8514, 84323, 82302, 10707, 134633, 68757, 12857, 18920, 15609, 17415, 10793]
+medians in `idle` (tsc, count), to compare inside this boot only: {'execute site': [129.0, 263.0], 'execute ran': [129.0, 233.0], 'read site': [129.0, 218.0], 'read ran': [129.0, 232.0], 'read data': [86.0, 244.0], 'write site': [86.0, 222.5], 'write ran': [86.0, 232.5], 'write data': [86.0, 221.5]}
+bursts in `plain`: the clock `count` stood still in 15 of 20 bursts, 15 samples of a group are left, and it needs 38
+  of each burst, its count for a tick [0.17, 0.28, 0.26, 0.29, 0.73, 0.35, 0.82, 0.26, 0.78, 0.14, 0.18, 0.24, 0.41, 0.36, 0.36, 0.34, 0.27, 0.27, 0.31, 0.85]
+  and in front of it the ticks until the count moved [136525, 119239, 39431, 99631, 7353, 170882, 12040, 44118, 8514, 9116, 11868, 12814, 24467, 20167, 54954, 11223, 84753, 11825, 135106, 13115]
+medians in `plain` (tsc, count), to compare inside this boot only: {'execute site': [129.0, 231.5], 'execute ran': [129.0, 224.5], 'read site': [129.0, 189.5], 'read ran': [129.0, 176.5], 'read data': [86.0, 197.0], 'write site': [129.0, 233.5], 'write ran': [129.0, 196.0], 'write data': [129.0, 184.0]}
+bursts in `without`: the clock `count` stood still in 14 of 20 bursts, 18 samples of a group are left, and it needs 38
+  of each burst, its count for a tick [0.93, 0.82, 0.46, 0.22, 0.36, 0.2, 0.74, 0.21, 0.39, 0.71, 0.18, 0.0, 0.32, 0.74, 0.22, 0.18, 0.27, 0.79, 0.6, 0.25]
+  and in front of it the ticks until the count moved [70219, 129344, 47171, 11051, 19135, 154284, 50783, 2794011, 22661, 46698, 335744, 9589, 15953, 127710, 10148, 34658, 83635, 107629, 95847, 320780]
+medians in `without` (tsc, count), to compare inside this boot only: {'execute site': [129.0, 207.0], 'execute ran': [129.0, 220.5], 'read site': [86.0, 158.0], 'read ran': [86.0, 191.5], 'read data': [86.0, 177.0], 'write site': [129.0, 185.0], 'write ran': [129.0, 158.5], 'write data': [129.0, 193.5]}
+-- 2 rounds together
+ROW mem_read_vs_execute: equal
+ROW dbg_guest_hwbp_works: equal
+ROW dbg_rf_visibility: equal, but not everything was covered or alike
+  note: round 1: the frame of an interrupt at the resume is thinly covered: 3 came when the hypervisor resumed `site`, and nothing says that one of the 199 stops there was one of them
+  note: round 2: the frame of an interrupt at the resume is thinly covered: 3 came when the hypervisor resumed `site`, and nothing says that one of the 200 stops there was one of them
+ROW mem_hook_latency: differs
+  the rounds do not differ in the same: round 1, trap: slower: ['execute: site slower than ran by count', 'execute: site slower than ran by tsc', 'write: ran slower than data by count', 'write: ran slower than data by tsc', 'write: site slower than data by count', 'write: site slower than data by tsc'], against []
+  the rounds do not differ in the same: round 2, trap: slower: ['execute: site slower than ran by tsc', 'write: ran slower than data by tsc', 'write: site slower than data by tsc'], against []
+  note: round 1: without: the clock `count` stood still in 3 of 20 bursts, 51 samples of a group are left, and it needs 38
+  note: round 1: plain: the clock `count` stood still in 5 of 20 bursts, 45 samples of a group are left, and it needs 38
+  note: round 1: idle: the clock `count` stood still in 5 of 20 bursts, 45 samples of a group are left, and it needs 38
+  note: round 2: trap: the clock `count` stood still in 3 of 20 bursts, 51 samples of a group are left, and it needs 38
+  note: round 2: without: the clock `count` stood still in 14 of 20 bursts, 18 samples of a group are left, and it needs 38
+  note: round 2: plain: the clock `count` stood still in 15 of 20 bursts, 15 samples of a group are left, and it needs 38
+  note: round 2: idle: the clock `count` stood still in 15 of 20 bursts, 15 samples of a group are left, and it needs 38
+  whose: both: the exits are the hypervisor's, their length is the bench's too
+  sure: likely, from 2 boots for each arm
+  settles: more boots for each arm; for the length a real PC
+HVNOTICE ROWS each one is decided in each round
+CHART TRAPS NOT AS EXPECTED , 10 boots: mem_read_vs_execute: equal, dbg_guest_hwbp_works: equal, dbg_rf_visibility: equal, mem_hook_latency: differs
+trial 656 EXIT good=False

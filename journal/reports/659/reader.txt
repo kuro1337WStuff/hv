@@ -1,0 +1,386 @@
+START 01-one-1: shape=0 (the hub: 0), 1 Key, the first Answer 76 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: nothing
+    Windows let its first datagram out 0.94 ms behind the answer to ARP: Ready
+       -6281.878 ms  table        Unreachable, the card
+         -21.585 ms  hub          Key to this PC
+         -21.183 ms  adapter      Key to this PC
+          -9.404 ms  program in   Key
+          -0.585 ms  hub          ARP! to this PC
+          -0.585 ms  hub          ARP? to all
+           0.000 ms  program out  Ready
+           0.064 ms  adapter      ARP? to all
+           0.148 ms  adapter      ARP! to this PC
+           0.370 ms  table        Incomplete, the card
+           0.415 ms  hub          Ready to the card
+           1.086 ms  adapter      Ready to the card
+           4.415 ms  hub          Log to this PC
+           4.415 ms  hub          Log to this PC
+           4.415 ms  hub          Log to this PC
+           4.982 ms  adapter      Log to this PC
+           5.012 ms  adapter      Log to this PC
+           5.024 ms  adapter      Log to this PC
+           5.518 ms  table        Reachable, the card
+           7.957 ms  adapter      Log to this PC
+           9.852 ms  adapter      Log to this PC
+          12.616 ms  adapter      Log to this PC
+          14.582 ms  adapter      Log to this PC
+          15.696 ms  adapter      Log to this PC
+          21.415 ms  hub          Log to this PC
+          21.415 ms  hub          Log to this PC
+          21.415 ms  hub          Log to this PC
+          21.415 ms  hub          Log to this PC
+          21.415 ms  hub          Log to this PC
+          40.415 ms  hub          Log to this PC
+          40.543 ms  adapter      Log to this PC
+          42.415 ms  hub          Log to this PC
+          42.806 ms  adapter      Log to this PC
+          44.415 ms  hub          Order to the card
+          45.242 ms  program out  Order
+          45.286 ms  adapter      Order to the card
+          45.353 ms  program in   Log
+          45.385 ms  program in   Log
+          45.403 ms  program in   Log
+          45.416 ms  program in   Log
+          45.429 ms  program in   Log
+          45.441 ms  program in   Log
+          45.453 ms  program in   Log
+          45.465 ms  program in   Log
+          45.476 ms  program in   Log
+          45.655 ms  program in   Log
+          54.415 ms  hub          Answer to this PC
+          55.162 ms  adapter      Answer to this PC
+          64.182 ms  program in   Answer
+START 02-two-1: shape=1 (the hub: 1), 1 Key, the first Answer 265 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: Ready 1, last seen: program (ARP: the answer came 0.0 ms behind the question, the next packet came 2.0 ms behind this one)
+    Windows let its first datagram out 3.41 ms behind the answer to ARP: Order
+       -5024.658 ms  table        Unreachable, the card
+          -8.010 ms  hub          Key to this PC
+          -7.913 ms  adapter      Key to this PC
+          -2.215 ms  program in   Key
+          -0.010 ms  hub          ARP! to this PC
+          -0.010 ms  hub          ARP? to all
+           0.000 ms  program out  Ready
+           0.050 ms  adapter      ARP? to all
+           0.080 ms  adapter      ARP! to this PC
+           1.810 ms  table        Incomplete, the card
+           2.024 ms  program out  Order
+           2.990 ms  hub          Order to the card
+           3.491 ms  adapter      Order to the card
+           7.083 ms  table        Reachable, the card
+         253.990 ms  hub          Order to the card
+         253.990 ms  hub          Ready to the card
+         254.423 ms  program out  Ready
+         254.459 ms  adapter      Ready to the card
+         254.537 ms  program out  Order
+         254.545 ms  adapter      Order to the card
+         256.990 ms  hub          Answer to this PC
+         257.966 ms  adapter      Answer to this PC
+         261.520 ms  program in   Answer
+START 03-four-1: shape=1 (the hub: 1), 1 Key, the first Answer 266 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: Ready 1, last seen: program (ARP: the answer came 0.1 ms behind the question, the next packet came 1.7 ms behind this one)
+    Windows let its first datagram out 2.83 ms behind the answer to ARP: Order
+       -4942.632 ms  table        Unreachable, the card
+          -7.615 ms  hub          Key to this PC
+          -6.904 ms  adapter      Key to this PC
+          -2.444 ms  program in   Key
+          -0.615 ms  hub          ARP! to this PC
+          -0.615 ms  hub          ARP? to all
+           0.000 ms  program out  Ready
+           0.050 ms  adapter      ARP? to all
+           0.113 ms  adapter      ARP! to this PC
+           1.700 ms  program out  Order
+           2.385 ms  hub          Order to the card
+           2.946 ms  adapter      Order to the card
+           5.159 ms  table        Reachable, the card
+         253.385 ms  hub          Order to the card
+         253.385 ms  hub          Ready to the card
+         253.762 ms  program out  Ready
+         253.799 ms  adapter      Ready to the card
+         253.886 ms  program out  Order
+         253.892 ms  adapter      Order to the card
+         258.385 ms  hub          Answer to this PC
+         258.489 ms  adapter      Answer to this PC
+         260.069 ms  program in   Answer
+START 04-one-2: shape=1 (the hub: 1), 1 Key, the first Answer 262 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: Ready 1, last seen: program (ARP: the answer came 0.0 ms behind the question, the next packet came 1.6 ms behind this one)
+    Windows let its first datagram out 7.75 ms behind the answer to ARP: Order
+       -4845.647 ms  table        Unreachable, the card
+          -4.862 ms  hub          Key to this PC
+          -4.657 ms  adapter      Key to this PC
+          -2.214 ms  program in   Key
+          -0.862 ms  hub          ARP? to all
+           0.000 ms  program out  Ready
+           0.051 ms  adapter      ARP? to all
+           0.079 ms  adapter      ARP! to this PC
+           0.138 ms  hub          ARP! to this PC
+           1.585 ms  program out  Order
+           3.787 ms  table        Incomplete, the card
+           7.138 ms  hub          Order to the card
+           7.833 ms  adapter      Order to the card
+           9.289 ms  table        Reachable, the card
+         253.138 ms  hub          Order to the card
+         253.138 ms  hub          Ready to the card
+         253.578 ms  program out  Ready
+         253.633 ms  adapter      Ready to the card
+         253.720 ms  program out  Order
+         253.728 ms  adapter      Order to the card
+         257.138 ms  hub          Answer to this PC
+         257.206 ms  adapter      Answer to this PC
+         257.840 ms  program in   Answer
+START 05-two-2: shape=0 (the hub: 0), 1 Key, the first Answer 8 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: nothing
+    Windows let its first datagram out 0.80 ms behind the answer to ARP: Ready
+       -4886.811 ms  table        Unreachable, the card
+          -4.211 ms  hub          Key to this PC
+          -3.287 ms  adapter      Key to this PC
+          -2.626 ms  program in   Key
+          -0.211 ms  hub          ARP! to this PC
+          -0.211 ms  hub          ARP? to all
+           0.000 ms  program out  Ready
+           0.039 ms  adapter      ARP? to all
+           0.068 ms  adapter      ARP! to this PC
+           0.789 ms  hub          Order to the card
+           0.789 ms  hub          Ready to the card
+           0.864 ms  adapter      Ready to the card
+           1.712 ms  program out  Order
+           1.736 ms  adapter      Order to the card
+           3.789 ms  hub          Answer to this PC
+           4.414 ms  table        Reachable, the card
+           4.421 ms  adapter      Answer to this PC
+           6.431 ms  program in   Answer
+START 06-four-2: shape=0 (the hub: 0), 1 Key, the first Answer 22 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: nothing
+    Windows let its first datagram out 0.40 ms behind the answer to ARP: Ready
+       -5210.564 ms  table        Unreachable, the card
+         -18.193 ms  hub          Key to this PC
+         -17.458 ms  adapter      Key to this PC
+          -6.834 ms  program in   Key
+          -0.193 ms  hub          ARP! to this PC
+          -0.193 ms  hub          ARP? to all
+          -0.193 ms  hub          Ready to the card
+           0.000 ms  program out  Ready
+           0.052 ms  adapter      ARP? to all
+           0.096 ms  adapter      ARP! to this PC
+           0.499 ms  adapter      Ready to the card
+           0.807 ms  hub          Order to the card
+           1.635 ms  table        Reachable, the card
+           1.705 ms  program out  Order
+           1.730 ms  adapter      Order to the card
+           3.807 ms  hub          Answer to this PC
+           4.270 ms  adapter      Answer to this PC
+          12.805 ms  program in   Answer
+START 07-one-3: shape=1 (the hub: 1), 1 Key, the first Answer 262 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: Ready 1, last seen: program (ARP: the answer came 0.0 ms behind the question, the next packet came 1.8 ms behind this one)
+    Windows let its first datagram out 11.40 ms behind the answer to ARP: Order
+       -5039.662 ms  table        Unreachable, the card
+          -7.106 ms  hub          Key to this PC
+          -6.249 ms  adapter      Key to this PC
+          -2.157 ms  program in   Key
+          -0.106 ms  hub          ARP! to this PC
+          -0.106 ms  hub          ARP? to all
+           0.000 ms  program out  Ready
+           0.050 ms  adapter      ARP? to all
+           0.085 ms  adapter      ARP! to this PC
+           1.440 ms  table        Incomplete, the card
+           1.770 ms  program out  Order
+          10.894 ms  hub          Order to the card
+          11.482 ms  adapter      Order to the card
+          12.582 ms  table        Reachable, the card
+         251.894 ms  hub          Order to the card
+         251.894 ms  hub          Ready to the card
+         252.091 ms  program out  Ready
+         252.137 ms  adapter      Ready to the card
+         252.227 ms  program out  Order
+         252.234 ms  adapter      Order to the card
+         254.894 ms  hub          Answer to this PC
+         255.749 ms  adapter      Answer to this PC
+         265.570 ms  program in   Answer
+START 08-two-3: shape=1 (the hub: 1), 1 Key, the first Answer 264 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: Ready 1, last seen: program (ARP: the answer came 0.1 ms behind the question, the next packet came 2.1 ms behind this one)
+    Windows let its first datagram out 2.12 ms behind the answer to ARP: Order
+       -4783.162 ms  table        Unreachable, the card
+          -8.861 ms  hub          Key to this PC
+          -8.183 ms  adapter      Key to this PC
+          -2.499 ms  program in   Key
+          -0.861 ms  hub          ARP! to this PC
+          -0.861 ms  hub          ARP? to all
+           0.000 ms  program out  Ready
+           0.057 ms  adapter      ARP? to all
+           0.119 ms  adapter      ARP! to this PC
+           1.561 ms  table        Incomplete, the card
+           2.122 ms  program out  Order
+           2.139 ms  hub          Order to the card
+           2.240 ms  adapter      Order to the card
+           7.102 ms  table        Reachable, the card
+         252.139 ms  hub          Order to the card
+         252.139 ms  hub          Ready to the card
+         252.339 ms  program out  Ready
+         252.394 ms  adapter      Ready to the card
+         252.496 ms  program out  Order
+         252.503 ms  adapter      Order to the card
+         255.139 ms  hub          Answer to this PC
+         255.853 ms  adapter      Answer to this PC
+         256.989 ms  program in   Answer
+START 09-four-3: shape=0 (the hub: 0), 1 Key, the first Answer 7 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: nothing
+    Windows let its first datagram out 0.04 ms behind the answer to ARP: Ready
+       -4850.729 ms  table        Unreachable, the card
+          -3.599 ms  hub          Key to this PC
+          -2.713 ms  adapter      Key to this PC
+          -1.887 ms  program in   Key
+          -0.599 ms  hub          ARP! to this PC
+          -0.599 ms  hub          ARP? to all
+          -0.599 ms  hub          Ready to the card
+           0.000 ms  program out  Ready
+           0.037 ms  adapter      ARP? to all
+           0.063 ms  adapter      ARP! to this PC
+           0.104 ms  adapter      Ready to the card
+           1.401 ms  hub          Order to the card
+           1.734 ms  program out  Order
+           1.754 ms  adapter      Order to the card
+           3.401 ms  hub          Answer to this PC
+           3.881 ms  adapter      Answer to this PC
+           5.216 ms  table        Reachable, the card
+           9.096 ms  program in   Answer
+START 10-one-4: shape=0 (the hub: 0), 1 Key, the first Answer 19 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: nothing
+    Windows let its first datagram out 0.26 ms behind the answer to ARP: Ready
+       -4891.255 ms  table        Unreachable, the card
+         -15.265 ms  hub          Key to this PC
+         -14.732 ms  adapter      Key to this PC
+          -2.357 ms  program in   Key
+          -0.265 ms  hub          ARP! to this PC
+          -0.265 ms  hub          ARP? to all
+          -0.265 ms  hub          Ready to the card
+           0.000 ms  program out  Ready
+           0.056 ms  adapter      ARP? to all
+           0.085 ms  adapter      ARP! to this PC
+           0.349 ms  adapter      Ready to the card
+           1.735 ms  hub          Order to the card
+           1.813 ms  program out  Order
+           1.842 ms  adapter      Order to the card
+           1.956 ms  table        Reachable, the card
+           3.735 ms  hub          Answer to this PC
+           4.157 ms  adapter      Answer to this PC
+           6.604 ms  program in   Answer
+START 11-two-4: shape=1 (the hub: 1), 1 Key, the first Answer 262 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: Ready 1, last seen: program (ARP: the answer came 0.0 ms behind the question, the next packet came 1.8 ms behind this one)
+    Windows let its first datagram out 5.13 ms behind the answer to ARP: Order
+       -4842.608 ms  table        Unreachable, the card
+          -4.945 ms  hub          Key to this PC
+          -4.846 ms  adapter      Key to this PC
+          -2.094 ms  program in   Key
+           0.000 ms  program out  Ready
+           0.047 ms  adapter      ARP? to all
+           0.055 ms  hub          ARP! to this PC
+           0.055 ms  hub          ARP? to all
+           0.071 ms  adapter      ARP! to this PC
+           1.802 ms  program out  Order
+           3.027 ms  table        Incomplete, the card
+           5.055 ms  hub          Order to the card
+           5.201 ms  adapter      Order to the card
+           8.630 ms  table        Reachable, the card
+         253.055 ms  hub          Ready to the card
+         253.857 ms  program out  Ready
+         253.925 ms  adapter      Ready to the card
+         254.031 ms  program out  Order
+         254.043 ms  adapter      Order to the card
+         254.055 ms  hub          Order to the card
+         257.055 ms  hub          Answer to this PC
+         257.369 ms  adapter      Answer to this PC
+         263.493 ms  program in   Answer
+START 12-four-4: shape=0 (the hub: 0), 1 Key, the first Answer 9 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: nothing
+    Windows let its first datagram out 0.21 ms behind the answer to ARP: Ready
+       -5057.364 ms  table        Unreachable, the card
+          -5.576 ms  hub          Key to this PC
+          -5.343 ms  adapter      Key to this PC
+          -2.255 ms  program in   Key
+          -0.576 ms  hub          ARP! to this PC
+          -0.576 ms  hub          ARP? to all
+          -0.576 ms  hub          Ready to the card
+           0.000 ms  program out  Ready
+           0.038 ms  adapter      ARP? to all
+           0.075 ms  adapter      ARP! to this PC
+           0.281 ms  adapter      Ready to the card
+           0.827 ms  table        Reachable, the card
+           1.424 ms  hub          Order to the card
+           1.590 ms  program out  Order
+           1.610 ms  adapter      Order to the card
+           3.424 ms  hub          Answer to this PC
+           4.036 ms  adapter      Answer to this PC
+           6.109 ms  program in   Answer
+START 13-one-5: shape=0 (the hub: 0), 1 Key, the first Answer 11 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: nothing
+    Windows let its first datagram out 1.50 ms behind the answer to ARP: Ready
+       -4998.609 ms  table        Unreachable, the card
+          -6.169 ms  hub          Key to this PC
+          -5.266 ms  adapter      Key to this PC
+          -2.349 ms  program in   Key
+          -0.169 ms  hub          ARP! to this PC
+          -0.169 ms  hub          ARP? to all
+           0.000 ms  program out  Ready
+           0.045 ms  adapter      ARP? to all
+           0.072 ms  adapter      ARP! to this PC
+           0.831 ms  hub          Order to the card
+           0.831 ms  hub          Ready to the card
+           1.572 ms  adapter      Ready to the card
+           1.704 ms  program out  Order
+           1.730 ms  adapter      Order to the card
+           4.437 ms  table        Reachable, the card
+           4.831 ms  hub          Answer to this PC
+           4.925 ms  adapter      Answer to this PC
+          11.479 ms  program in   Answer
+START 14-two-5: shape=1 (the hub: 1), 1 Key, the first Answer 266 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: Ready 1, last seen: program (ARP: the answer came 0.0 ms behind the question, the next packet came 1.8 ms behind this one)
+    Windows let its first datagram out 3.30 ms behind the answer to ARP: Order
+       -4771.267 ms  table        Unreachable, the card
+          -9.959 ms  hub          Key to this PC
+          -9.305 ms  adapter      Key to this PC
+          -2.714 ms  program in   Key
+           0.000 ms  program out  Ready
+           0.041 ms  hub          ARP! to this PC
+           0.041 ms  hub          ARP? to all
+           0.045 ms  adapter      ARP? to all
+           0.071 ms  adapter      ARP! to this PC
+           1.767 ms  program out  Order
+           3.041 ms  hub          Order to the card
+           3.374 ms  adapter      Order to the card
+           4.400 ms  table        Reachable, the card
+         252.041 ms  hub          Ready to the card
+         252.840 ms  program out  Ready
+         252.897 ms  adapter      Ready to the card
+         253.040 ms  program out  Order
+         253.041 ms  hub          Order to the card
+         253.080 ms  adapter      Order to the card
+         256.041 ms  hub          Answer to this PC
+         256.375 ms  adapter      Answer to this PC
+         259.814 ms  program in   Answer
+START 15-four-5: shape=1 (the hub: 1), 1 Key, the first Answer 270 ms behind the first Key, Windows' entry before: Unreachable, the card
+    lost: Ready 1, last seen: program (ARP: the answer came 0.0 ms behind the question, the next packet came 1.9 ms behind this one)
+    Windows let its first datagram out 2.22 ms behind the answer to ARP: Order
+       -4974.762 ms  table        Unreachable, the card
+         -12.540 ms  hub          Key to this PC
+         -12.458 ms  adapter      Key to this PC
+          -2.433 ms  program in   Key
+          -0.540 ms  hub          ARP! to this PC
+          -0.540 ms  hub          ARP? to all
+           0.000 ms  program out  Ready
+           0.046 ms  adapter      ARP? to all
+           0.092 ms  adapter      ARP! to this PC
+           1.460 ms  hub          Order to the card
+           1.905 ms  program out  Order
+           2.308 ms  adapter      Order to the card
+           3.471 ms  table        Reachable, the card
+         253.460 ms  hub          Order to the card
+         253.460 ms  hub          Ready to the card
+         253.931 ms  program out  Ready
+         253.980 ms  adapter      Ready to the card
+         254.082 ms  program out  Order
+         254.092 ms  adapter      Order to the card
+         257.460 ms  hub          Answer to this PC
+         257.858 ms  adapter      Answer to this PC
+         260.720 ms  program in   Answer
+SUM 8 of 15 starts with dropped packets, shape [1, 1, 1, 1, 1, 1, 1, 1]; starts with a lost packet, by kind and last place: {'Ready at program': 8}
+TIMES from the first Key to the first Answer, ms: Ready lost in Windows [262, 262, 262, 264, 265, 266, 266, 270]; not lost [7, 8, 9, 11, 19, 22, 76]
+READ 0 differences
