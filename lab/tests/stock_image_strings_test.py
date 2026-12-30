@@ -852,6 +852,7 @@ HOST_CASES = (
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_IOMMU=5 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x98 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_IOMMU=6 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x7e /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_IOMMU=7 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x7f /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_IOMMU=4 /DHV_IP_PACKETS=1 /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_LINK=1 /DEXPECT_MASK=0xb000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x6c /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_ASK_CPU=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x79 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_ASK_CPU=2 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0x7a /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_IP_NET=1 /DEXPECT_MASK=0 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc0 /DEXPECT_RESET=0'),
@@ -1037,7 +1038,16 @@ INVALID_CASES = (
     ('/DHV_INPLACE=1 /DHV_IP_IOMMU=1 /DHV_IP_COPY=1', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_IOMMU=1 /DHV_IP_TRAP=1', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_IOMMU=1 /DHV_IP_CALLS=1', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1'),
-    ('/DHV_INPLACE=1 /DHV_IP_IOMMU=1 /DHV_IP_HIDE_CLASS=0x0403', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_IOMMU=4 /DHV_IP_ORDERS=1', 'hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1'),
+    # with a device of its own: the closed port that takes orders, and nothing less
+    ('/DHV_INPLACE=1 /DHV_IP_IOMMU=1 /DHV_IP_HIDE_CLASS=0x0403', 'hv_config.h: HV_IP_IOMMU with a device of its own'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_IOMMU=4 /DHV_IP_PACKETS=2', 'hv_config.h: HV_IP_IOMMU with a device of its own'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_IOMMU=4 /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_LINK=1',
+     'hv_config.h: HV_IP_IOMMU with a device of its own'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_IOMMU=4 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_PORT_OPEN=1',
+     'hv_config.h: HV_IP_IOMMU with a device of its own'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_IOMMU=5 /DHV_IP_PACKETS=1 /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_LINK=1',
+     'hv_config.h: HV_IP_IOMMU with a device of its own'),
     ('/DHV_INPLACE=1 /DHV_IP_NET=5', 'hv_config.h: HV_IP_NET is 0 to 4'),
     ('/DHV_IP_NET=1', 'hv_config.h: HV_IP_NET is built with HV_INPLACE = 1 and no other variant'),
     ('/DHV_INPLACE=1 /DHV_IP_NET=1 /DHV_IP_LOOK=1', 'hv_config.h: HV_IP_NET is built with HV_INPLACE = 1'),
@@ -1721,6 +1731,7 @@ class Rules(unittest.TestCase):
             '(0xc7 + HV_IP_ORDERS)': range(1, 5),     # 5 has a line of its own
             '(0x80 + HV_IP_PACKETS)': range(1, 6),    # 6 has a line of its own
             '(0x86 + HV_IP_LINK)': range(1, 3),       # with HV_IP_PACKETS = 1; from 3 on not built with it
+            '(0x6b + HV_IP_LINK)': range(1, 2),       # HV_UNIT_PORT
             '(0xcb + HV_IP_VIEW)': range(1, 5),       # 5 has a line of its own
             '(0xb8 + HV_IP_TRACK)': range(1, 5),      # 5 has a line of its own
             '(0xb5 + HV_IP_COPY)': upto('HV_IP_COPY'),

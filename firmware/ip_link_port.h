@@ -12,7 +12,8 @@
  * too, and the hypervisor would sign an order to itself. What a device can still do there: spoil a frame, and read it,
  * so it finds the key at the start, as does whoever is on the cable. The answer to ARP is written into the ring at once,
  * for nothing of it is signed or read back. `goes` lies in the hypervisor's block: no chip is given its address, but
- * only the maps of an IOMMU forbid a device to go there, and no image has them and a port.
+ * only the maps of an IOMMU forbid a device to go there. An image with HV_UNIT_PORT has them. In every other image with a
+ * port nothing forbids it.
  * Host test with a device that writes between any two accesses: lab/tests/ip_link_out_test.c.
  *
  * The exchange runs before the guest does, on a stack of the hypervisor's own and with GIF = 0. That holds an
@@ -30,9 +31,10 @@
  *    longest packet of the PC makes a frame of IpUdpText + IpLinkOrderMost bytes, 122. A longer one is copied as well,
  *    for its checksum covers all of it, and is dropped without an HMAC;
  *  - the nested tables: no processor of the guest reaches the copy, the key or the rings;
- *  - nobody yet: that no device writes to the copy. It lies in the hypervisor's block as the rings do, at an address
- *    that no chip is given, but only the maps of an IOMMU forbid it: the port's, which has nothing but the rings,
- *    and that of all other devices, which has nothing of the block (ip_iommu_map.h). No image has them and a port.
+ *  - the maps of the IOMMU, in an image with HV_UNIT_PORT only: that no device writes to the copy. The port's map has
+ *    nothing but the rings, and that of all other devices has nothing of the block (ip_iommu_map.h). In every other image
+ *    with a port nobody sees to it: the copy lies in the hypervisor's block as the rings do, at an address that no chip
+ *    is given, and that is all.
  * Host test with a device that changes the frame between any two reads: lab/tests/ip_link_in_test.c.
  *
  * Host test with a chip and a PC of its own: lab/tests/ip_link_port_test.c. */

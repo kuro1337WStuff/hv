@@ -924,6 +924,8 @@ build\tools\packenv\Scripts\python.exe -B lab\make_cd.py hvmedium build\IPLINK-1
 
 With the word `packets` behind `link` the loader is `build\IPLINKN-<ID>.EFI`, and the hypervisor takes its orders over that port. Then `hvlink.txt` with the addresses of both ends has to be in the root of the folder (`hvmedium\hvlink.txt`) before the medium is made: it is copied with the other files, and without it the loader refuses with `LINK NO ADDRESSES`.
 
+With the word `iommu` behind `packets` the loader is `build\IPLINKI-<ID>.EFI`. The hypervisor then also takes the PC's IOMMU for itself, as `inplace own-iommu` does, and gives its own network port a map with the memory of its packets and nothing else. If that port asks for any other memory while Windows runs, the machine stops with `LINK PORT DMA`. The loader refuses with `IVRS MEMORY OF PORT` if the firmware wants memory for this port alone, and names every other such range in a line `HV:IP:IOMMU:MEMORY:`.
+
 It prints the SHA-256 of the ISO and never writes over one that is there. What is on the CD, and why the loader is in one of its file systems only, is at the top of `make_cd.py`.
 
 ### Windows program that uses the debug facilities (`userprobe.exe`)

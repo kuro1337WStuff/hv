@@ -575,6 +575,10 @@ rem build\hv-inplace-port-10d38086-link-packets.iso, with build\hvlink.txt on it
 rem Only this ID is built with packets: there is no driver for another chip.
 rem fixture hide-0200 link packets is its fixture: the guest of link and then that
 rem of packets-card, build\hv-inplace-fixture-hide-0200-link-packets.iso.
+rem The word iommu behind port-<ID> link packets is that image with the machine's
+rem IOMMU for itself, as own-iommu has it (HV_IP_IOMMU=4): the port reaches its
+rem rings and nothing else. build\IPLINKI-10d38086.EFI and
+rem build\hv-inplace-port-10d38086-link-packets-iommu.iso.
 rem An image with one of these words starts the boot manager of its own medium
 rem under the name hvbootmg.efi, refuses if anything else here can start a
 rem system, and does not return from a refusal (ip_shut_start.h). For the bench:
@@ -947,7 +951,8 @@ echo(%PORT_ID%|findstr /r /x "[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-
 if /i "%~2"=="fixture" (echo port-%PORT_ID% is for a real machine and has no fixture & exit /b 1)
 if /i not "%~3"=="link" (echo port-%PORT_ID% needs the word link behind it & exit /b 1)
 if not "%~4"=="" if /i not "%~4"=="packets" (echo port-%PORT_ID% link takes no other word than packets: %4 & exit /b 1)
-if not "%~5"=="" (echo Unexpected inplace firmware build argument: %5 & exit /b 1)
+if not "%~5"=="" if /i not "%~5"=="iommu" (echo Unexpected inplace firmware build argument: %5 & exit /b 1)
+if not "%~6"=="" (echo Unexpected inplace firmware build argument: %6 & exit /b 1)
 set "IP_LINK=1"
 set "HIDE_OPEN=0"
 set "IP_FAULT=0"
@@ -959,6 +964,10 @@ if "%~4"=="" exit /b 0
 set "EFI=IPLINKN-%PORT_ID%"
 set "ISO=%ISO%-packets"
 set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_PACKETS=1"
+if "%~5"=="" goto :inplace_cable
+set "EFI=IPLINKI-%PORT_ID%"
+set "ISO=%ISO%-iommu"
+set "CASE_FLAGS=%CASE_FLAGS% /DHV_IP_IOMMU=4"
 goto :inplace_cable
 rem The addresses of the cable, which hvlink.txt on the medium names.
 :inplace_cable

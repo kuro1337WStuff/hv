@@ -882,12 +882,12 @@ int IpHostStart(IpStart *start)
         __invlpg((void *)(hv->bridge + at));
     }
     ip_own_registers(c);
-#if HV_IP_PACKETS
-    ip_packets_start();
-#endif
-#if HV_IP_IOMMU
+#if HV_IP_IOMMU /* in front of the port: its key never lies in the rings while a device could read them there */
     const char *unit_why = ip_unit_start(&hv->unit, &hv->clock);
     if (unit_why) ip_stop(unit_why);
+#endif
+#if HV_IP_PACKETS
+    ip_packets_start();
 #endif
     /* #GP: a write of MTRRcap (p. 688), and the GHCB register in host mode (p. 1087). */
     uint64_t ghcb;
