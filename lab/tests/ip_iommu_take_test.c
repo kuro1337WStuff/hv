@@ -4,12 +4,20 @@
  * it is walked as the unit and the hypervisor would. Not shown: that ip_loader.c calls the steps in this order.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_iommu_take_test.c, run without arguments. With /DHV_INPLACE=1 and
- * /DHV_IP_IOMMU=2 or 3 the two negatives, for which the page of the hypervisor has to be open. With /DHV_UNIT_PORT=1 what
- * an image with a network port of its own has. */
+ * /DHV_IP_IOMMU=2 or 3 the two negatives, for which the page of the hypervisor has to be open. With /DHV_IP_IOMMU=6 and
+ * /DHV_UNIT_PORT=1 what an image with a network port of its own has. */
 #define HV_NPT_HOST_TYPES
 #ifndef HV_IP_IOMMU
 #define HV_INPLACE 1
 #define HV_IP_IOMMU 1
+#endif
+#ifndef HV_UNIT_PORT
+#define HV_UNIT_PORT 0
+#endif
+#if HV_UNIT_PORT /* IpPciHide.shut, without the rest of such an image: hv_config.h would want all of its switches */
+#include "../../firmware/hv_config.h"
+#undef HV_IP_LINK
+#define HV_IP_LINK 1
 #endif
 #include <intrin.h>
 #include <stdint.h>
@@ -45,6 +53,7 @@ static unsigned said_times(const char *text)
 }
 
 #define UNIT_AT UINT64_C(0xfec10000)
+#define PORT 0x0300u /* a DeviceID that the recorded table lists, without an alias */
 typedef struct { uint32_t where, type, low, high; } Function;
 static Function placed[3];
 static uint32_t function_count, config_reads;
@@ -157,11 +166,13 @@ static void sums(uint8_t *p, uint32_t bytes, uint32_t place)
     for (uint32_t i = 0; i < bytes; ++i) sum = (uint8_t)(sum + p[i]);
     p[place] = (uint8_t)(0 - sum);
 }
+static uint32_t asked_port; /* where the port was found */
 static void bench(void)
 {
     reset();
     said[0] = 0;
     config_reads = cache_writes = 0;
+    asked_port = PORT;
     hole = -1;
     memset(&unit_found, 0, sizeof unit_found);
     memset(placed, 0, sizeof placed);
@@ -192,7 +203,11 @@ static const char *ask_all(uint64_t hwcr, uint32_t svm_edx, uint64_t pat)
     StockMemoryView v = view_of();
     v.pat = pat;
     memset(&wants, 0, sizeof wants);
+#if HV_UNIT_PORT
+    return unit_ask(hwcr, svm_edx, &v, RsdpAt, 0, asked_port, &wants);
+#else
     return unit_ask(hwcr, svm_edx, &v, RsdpAt, 0, &wants);
+#endif
 }
 static const char *ask(void) { return ask_all(0, 0x80, UINT64_C(0x0007040600070406)); }
 
@@ -210,12 +225,28 @@ static void no(int line, const char *name)
     bench();
 }
 #define NO(name) no(__LINE__, name)
+#if HV_UNIT_PORT
+/** Append a memory block to the table IVRS (pp. 308, 309). */
+static void memory_block(uint8_t type, uint8_t flags, uint32_t first, uint32_t last, uint64_t at, uint64_t bytes)
+{
+    const uint32_t len = stock_smp_le32(ivrs + 4);
+    uint8_t *b = ivrs + len;
+    memset(b, 0, 32);
+    b[0] = type;
+    b[1] = flags;
+    put16(b + 2, 32); put16(b + 4, first); put16(b + 6, last);
+    put64(b + 16, at); put64(b + 24, bytes);
+    put16(ivrs + 4, len + 32);
+    sums(ivrs, len + 32, 9);
+}
+#endif
 static void questions(void)
 {
     bench();
     CHECK(!ask() && !unit.writes && !unit.broken);
     CHECK(strstr(said, "HV:IP:IOMMU:UNITS=1:AT=1000:BASE=FEC10000:CONTROL=400:EFR=4000000000C4:MISC=142800:IVRS=OK\r\n"));
-    CHECK(wants.registers == UNIT_AT && wants.port == IP_IOMMU_NO_PORT && wants.misc == 0x142800 && wants.features == 0x4000000000c4);
+    CHECK(wants.registers == UNIT_AT && wants.port == (HV_UNIT_PORT ? PORT : IP_IOMMU_NO_PORT) && wants.misc == 0x142800 &&
+          wants.features == 0x4000000000c4);
 
     bench(); CHECK(is(ask_all(1u << 20, 0x80, 6), "CF8 FAULTS") && !config_reads);
     bench(); CHECK(is(ask_all(0, ~0x80u, 6), "ADMIT NO DECODE ASSISTS"));
@@ -242,18 +273,18 @@ static void questions(void)
 #if HV_UNIT_PORT
     /* A line for each memory block of the table, up to a limit, and then how many there are more. */
     CHECK(!ask() && !strstr(said, ":MEMORY:")); bench();
-    for (uint32_t n = 0; n < 10; ++n) {
-        uint8_t *b = ivrs + stock_smp_le32(ivrs + 4);
-        memset(b, 0, 32);
-        b[0] = n ? 0x22 : 0x20; b[1] = n ? 8 : 7;
-        put16(b + 2, 32); put16(b + 4, n); put16(b + 6, 0xfff);
-        put64(b + 16, 0x7f000000 + n * 0x1000); put64(b + 24, 1);
-        put16(ivrs + 4, stock_smp_le32(ivrs + 4) + 32);
-        sums(ivrs, stock_smp_le32(ivrs + 4), 9);
-    }
+    for (uint32_t n = 0; n < 10; ++n)
+        memory_block(n ? 0x22 : 0x20, n ? 8 : 7, n == 6 ? PORT + 1 : n, 0xfff, 0x7f000000 + n * 0x1000, 1);
     CHECK(!ask() && said_times("HV:IP:IOMMU:MEMORY:TYPE=") == 8 && strstr(said, "HV:IP:IOMMU:MEMORY:CUT=2\r\n"));
-    CHECK(strstr(said, "HV:IP:IOMMU:MEMORY:TYPE=20:PA=7F000000:BYTES=1:FLAGS=7:FIRST=0:LAST=FFFF:PORT=0\r\n"));
-    CHECK(strstr(said, "HV:IP:IOMMU:MEMORY:TYPE=22:PA=7F007000:BYTES=1:FLAGS=8:FIRST=7:LAST=FFF:PORT=0\r\n")); bench();
+    CHECK(strstr(said, "HV:IP:IOMMU:MEMORY:TYPE=20:PA=7F000000:BYTES=1:FLAGS=7:FIRST=0:LAST=FFFF:PORT=1\r\n"));
+    CHECK(strstr(said, "HV:IP:IOMMU:MEMORY:TYPE=22:PA=7F006000:BYTES=1:FLAGS=8:FIRST=301:LAST=FFF:PORT=0\r\n"));
+    CHECK(strstr(said, "HV:IP:IOMMU:MEMORY:TYPE=22:PA=7F007000:BYTES=1:FLAGS=8:FIRST=7:LAST=FFF:PORT=1\r\n")); bench();
+    /* The table is asked about the port where it was found, not about one that was written down. */
+    memory_block(0x21, 7, PORT, 0, 0x7f000000, 0x1000); NO("IVRS MEMORY OF PORT");
+    memory_block(0x21, 7, PORT, 0, 0x7f000000, 0x1000); asked_port = 0x0400; CHECK(!ask() && wants.port == 0x0400); bench();
+    asked_port = 0x0100; NO("IVRS ALIAS OF PORT");
+    asked_port = 0x0088; NO("IVRS PORT IS ALIAS");
+    asked_port = 0x2300; NO("IVRS PORT NOT LISTED");
 #endif
     ++ivrs[60]; NO("ACPI TABLE");
     unit.control = 0x401; NO("IOMMU IS ON");
@@ -269,6 +300,42 @@ static uint64_t closed_at;
 #define UNIT_PAGE UINT64_C(0xe0010000) /* the configuration space of 00:02.0 */
 static IpPciHide hide;
 static uint32_t tables, nested;
+#if HV_UNIT_PORT
+enum { RingsBytes = 0x11000, Tracking = 0x123, Cuts = 40, Bridge = 0x00a8 };
+static uint8_t bridge_functions;
+/** What is closed around the port: all that a demand has room for. */
+static const struct { uint64_t base, bytes; } port_range[IpShutRanges] = {
+    {0xfd5c0000, 0x20000}, {0xfd4c0000, 0x40000}, {0xfd5fc000, 0x4000}, {0x2000000000, 0x200000}, {0x2040001000, 0x1000},
+    {0xfd200000, 0x1000}, {0xfd3ff000, 0x1000}, {0xfd300000, 0x2000}};
+static void the_port(void)
+{
+    IpShut *s = &hide.shut;
+    s->places = 2;
+    s->place[0].at = PORT;
+    s->place[0].functions = 0xff;
+    s->place[1].at = Bridge;
+    s->place[1].functions = bridge_functions;
+    s->ranges = IpShutRanges;
+    for (uint32_t i = 0; i < IpShutRanges; ++i) { s->range[i].base = port_range[i].base; s->range[i].bytes = port_range[i].bytes; }
+}
+#endif
+static const char *room(uint64_t fixed, uint32_t *t, uint32_t *n)
+{
+#if HV_UNIT_PORT
+    return unit_room(&memory, fixed, &wants, &hide.shut, Cuts, RingsBytes, Tracking, t, n);
+#else
+    return unit_room(&memory, fixed, &wants, t, n);
+#endif
+}
+static uint64_t rings_at;
+static const char *build(const IpMapHidden hidden[2], uint32_t t, uint64_t shut)
+{
+#if HV_UNIT_PORT
+    return unit_build(&mine, &wants, hidden, block_at + Fixed, t, shut, &hide, rings_at, RingsBytes);
+#else
+    return unit_build(&mine, &wants, hidden, block_at + Fixed, t, shut);
+#endif
+}
 /** All of the loader's steps, with the block at this place of the region. @return as they. */
 static const char *built(uint64_t offset)
 {
@@ -276,9 +343,16 @@ static const char *built(uint64_t offset)
     memset(&mine, 0, sizeof mine);
     memset(&map, 0, sizeof map);
     const char *why = ask();
-    if (!why) why = unit_room(&memory, Fixed, &wants, &tables, &nested);
+    memset(&hide, 0, sizeof hide);
+    hide.unit = 0x10000u | unit_found.at >> 8;
+    hide.memory = 0xe0000000;
+#if HV_UNIT_PORT
+    the_port();
+#endif
+    if (!why) why = room(Fixed, &tables, &nested);
     if (why) return why;
     block_at = REGION + offset;
+    rings_at = block_at + 0x100000;
     block_bytes = Fixed + UNIT_PART(tables) + ((uint64_t)nested << 12);
     if (offset + 2 * block_bytes + 0x1000 > RegionBytes) return "THE TEST HAS NO ROOM";
     memset((void *)block_at, 0, (size_t)(2 * block_bytes + 0x1000));
@@ -288,10 +362,7 @@ static const char *built(uint64_t offset)
     const IpMapHidden hidden[2] = {{block_at, block_bytes, block_at + block_bytes}, {Low, 0x1000, block_at + 2 * block_bytes}};
     const StockNptPool pool = {(UINT64 *)nested_at, nested_at, nested, 0};
     why = ip_map_build(&map, &memory, hidden, 2, pool);
-    if (!why) why = unit_build(&mine, &wants, hidden, part, tables, closed_at);
-    memset(&hide, 0, sizeof hide);
-    hide.unit = 0x10000u | unit_found.at >> 8;
-    hide.memory = 0xe0000000;
+    if (!why) why = build(hidden, tables, closed_at);
     if (!why) why = unit_close(&map, ones, &mine.demand, &hide);
     return why;
 }
@@ -328,10 +399,14 @@ static void the_block(void)
     CHECK(!built(0));
     memset(&mine, 0, sizeof mine);
     const IpMapHidden hidden[2] = {{block_at, block_bytes, block_at + block_bytes}, {Low, 0x1000, block_at + 2 * block_bytes}};
-    CHECK(is(unit_build(&mine, &wants, hidden, block_at + Fixed, 3, closed_at), "IOMMU PAGES OUT") &&
-          strstr(said, "HV:IP:IOMMU:REFUSED=IOMMU PAGES OUT:TABLES=3\r\n"));
+    CHECK(is(build(hidden, 3, closed_at), "IOMMU PAGES OUT") && strstr(said, "HV:IP:IOMMU:REFUSED=IOMMU PAGES OUT:TABLES=3\r\n"));
     memset(&mine, 0, sizeof mine);
-    CHECK(is(unit_build(&mine, &wants, hidden, block_at + Fixed, tables, block_at + 0x1000), "IOMMU RANGE")); /* not ordinary memory */
+    CHECK(is(build(hidden, tables, block_at + 0x1000), "IOMMU RANGE")); /* not ordinary memory */
+#if HV_UNIT_PORT
+    memset(&mine, 0, sizeof mine);
+    rings_at = block_at - RingsBytes; /* memory of the guest's */
+    CHECK(is(build(hidden, tables, closed_at), "IOMMU RINGS OUTSIDE"));
+#endif
 }
 
 /** The answer of unit_room() has to be enough for a block that is as long as the answer makes it. Over 2 MiB of lengths,
@@ -343,10 +418,20 @@ static void the_room(void)
     CHECK(!ask());
     for (uint64_t bytes = Fixed; bytes < Fixed + 0x200000; bytes += 0x1000) {
         uint32_t t = 0, n = 0, need_t = 0, need_n = 0, first = 0;
-        const char *why = unit_room(&memory, bytes, &wants, &t, &n);
+        const char *why = room(bytes, &t, &n);
+#if HV_UNIT_PORT
+        /* Hidden with the block are the pages of the tracking too, and none of them is one of the map's. */
+        const uint64_t all = bytes + 0x1000 + ((uint64_t)Tracking << 12);
+        CHECK(!why && !ip_map_pages(&memory, all + UNIT_PART(t), 2, IpMapLaterPlaces + 2 + Cuts, &need_n) &&
+              !ip_map_pages(&memory, all + UNIT_PART(0), 2, IpMapLaterPlaces + 2 + Cuts, &first) &&
+              !ip_iommu_pages(wants.misc, bytes + 0x2000 + ((uint64_t)n << 12), 2, 12, RingsBytes, &need_t));
+        need_n += Tracking;
+        first += Tracking;
+#else
         CHECK(!why && !ip_map_pages(&memory, bytes + 0x1000 + UNIT_PART(t), 2, IpMapLaterPlaces + 2, &need_n) &&
               !ip_map_pages(&memory, bytes + 0x1000 + UNIT_PART(0), 2, IpMapLaterPlaces + 2, &first) &&
               !ip_iommu_pages(wants.misc, bytes + 0x2000 + ((uint64_t)n << 12), 2, 1, 0, &need_t));
+#endif
         if (n < need_n || t < need_t) {
             printf("FAIL: room for %llX: %u and %u tables, needed %u and %u\n", (unsigned long long)bytes, t, n, need_t, need_n);
             ++failures;
@@ -359,6 +444,7 @@ static void the_room(void)
 
 /* ---- behind the entry ---- */
 static const uint32_t devices_asked[] = {0x0010, 0x0039, 0x0218, 0x1300, 0xffff};
+static char built_said[sizeof said]; /* what the steps in front of the start have said */
 /** Where a write of every device to this address comes out; 1 for a fault, 2 where they differ. */
 static uint64_t reaches(uint64_t at)
 {
@@ -371,12 +457,47 @@ static uint64_t reaches(uint64_t at)
     }
     return to;
 }
+#if HV_UNIT_PORT
+/** Behind the start: the port reaches its rings where they are and nothing else, and no other device reaches the rings or
+ * what is closed around the port. */
+static void the_fence(void)
+{
+    char line[160];
+    uint32_t wrong = 0;
+    for (uint64_t at = REGION; at < REGION + RegionBytes; at += 0x1000) {
+        const UnitGo g = go(PORT, at + 0xabc);
+        wrong += at >= rings_at && at < rings_at + RingsBytes ? g.how != UnitPasses || g.to != at + 0xabc : g.how != UnitFaults;
+    }
+    CHECK(!wrong);
+    static const uint64_t others[] = {0, 0x5000, Low, 0x7e123000, UNIT_AT, 0xfee00000, 0xe0300000, 0xfd5c0000, UINT64_C(0xfffffff000)};
+    for (uint32_t i = 0; i < sizeof others / sizeof *others; ++i) CHECK(go(PORT, others[i]).how == UnitFaults);
+    CHECK(reaches(rings_at) == rings_at + block_bytes && reaches(rings_at + RingsBytes - 1) == rings_at + block_bytes + RingsBytes - 1);
+    for (uint32_t i = 0; i < IpShutRanges; ++i) {
+        const uint64_t at = port_range[i].base, end = at + port_range[i].bytes;
+        CHECK(reaches(at) == 1 && reaches(end - 1) == 1 && reaches(at - 1) == at - 1 && reaches(end) == end);
+    }
+    const uint64_t port = 0xe0000000 + ((uint64_t)PORT << 12), bridge = 0xe0000000 + ((uint64_t)Bridge << 12);
+    for (uint32_t f = 0; f < 8; ++f) { /* all functions of the port; of the bridge those that the guest does not find */
+        CHECK(reaches(port + (f << 12)) == 1);
+        CHECK(reaches(bridge + (f << 12)) == (bridge_functions >> f & 1 ? 1 : bridge + (f << 12)));
+    }
+    CHECK(reaches(port - 1) == port - 1 && reaches(port + 0x8000) == port + 0x8000);
+    CHECK(reaches(UNIT_PAGE) == 1 && reaches(UNIT_PAGE - 1) == UNIT_PAGE - 1 && reaches(UNIT_PAGE + 0x1000) == UNIT_PAGE + 0x1000);
+    sprintf_s(line, sizeof line, "HV:IP:IOMMU:PORT=300:RINGS=%llX:BYTES=11000:ROOT=%llX:CLOSED=C\r\n",
+              (unsigned long long)rings_at, (unsigned long long)mine.seen.port_root);
+    CHECK(strstr(built_said, line) && mine.seen.port_root && mine.seen.port_root != mine.seen.root);
+}
+#endif
 static void the_start(void)
 {
     static const uint64_t offsets[] = {0, 0x2000000 - Fixed - 0x201000, 0x1f00000};
     for (uint32_t i = 0; i < sizeof offsets / sizeof *offsets; ++i) {
+#if HV_UNIT_PORT
+        bridge_functions = i ? 0xff : 0x02; /* a device of its own, or one function of several */
+#endif
         CHECK(!built(offsets[i]));
         CHECK(reaches(mine.mark) == mine.mark && !ip_unit_kept(&mine)); /* the unit is off, and the page is not written */
+        strcpy_s(built_said, sizeof built_said, said);
         said[0] = 0;
         CHECK(!ip_unit_start(&mine, &clock) && !unit.broken && ip_unit_kept(&mine));
         for (uint32_t n = 0; n < 0x1000; n += 0xff8) {
@@ -399,6 +520,9 @@ static void the_start(void)
         CHECK(reaches(closed_at - 1) == closed_at - 1 && reaches(closed_at + 0x1000) == closed_at + 0x1000);
         CHECK(reaches(UNIT_AT + 0x18) == 1 && reaches(Low + 8) == block_at + 2 * block_bytes + 8);
         CHECK(reaches(block_at) == block_at + block_bytes && reaches(mine.demand.devices) == mine.demand.devices + block_bytes);
+#if HV_UNIT_PORT
+        the_fence();
+#endif
 #if HV_IP_IOMMU == 3
         CHECK(strstr(said, "HV:IP:IOMMU:OPEN=") && mine.own.number == 2); /* the unit has forgotten the old entry */
         CHECK(reaches(mine.mark) == mine.mark && reaches(mine.mark + 0xfff) == mine.mark + 0xfff);
@@ -457,15 +581,13 @@ static void the_log(void)
 }
 #if HV_UNIT_PORT
 enum { Ms = Second / 1000, Others = 0x0218 };
-#define PORT 0x0300u
 static void fault_of(uint32_t device, uint64_t at) { unit_event(UINT64_C(2) << 60 | UINT64_C(2) << 32 | device, at); }
 static const char *look(void) { return ip_unit_look(&mine, &clock, 1); }
 /** The unit is on, nothing was said yet, and the time of the first look has come. */
 static void looks(void)
 {
     silent = 0;
-    CHECK(!built(0) && !ip_unit_start(&mine, &clock));
-    mine.demand.port = PORT;
+    CHECK(!built(0) && !ip_unit_start(&mine, &clock) && mine.demand.port == PORT);
     silent = &mine.lock;
     said[0] = 0;
 }
@@ -569,6 +691,9 @@ int main(void)
     ip_map_cpu_set(&memory, 0x2ff, 0x806);
     ip_map_cpu_set(&memory, 0x200, 0xc0000000); /* 3 to 4 GiB is UC */
     ip_map_cpu_set(&memory, 0x201, 0xffc0000800);
+#if HV_UNIT_PORT
+    bridge_functions = 0xff;
+#endif
     questions();
     the_block();
     the_room();

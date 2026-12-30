@@ -342,6 +342,8 @@ _Static_assert(offsetof(IpHv, block) % 0x1000 == 0, "pages are whole");
 #define IP_HV_BYTES ((sizeof(IpHv) + 0xfff) & ~(size_t)0xfff)
 #if HV_IP_PACKETS
 #define IP_NET_BYTES ((sizeof(IpNetRings) + 0xfff) & ~(size_t)0xfff)
+/** The last part of the stores. */
+#define IP_NET_RINGS(hv) ((IpNetRings *)((uint8_t *)(hv)->track + IP_TRACK_BYTES - IP_NET_BYTES))
 #else
 #define IP_NET_BYTES ((size_t)0)
 #endif
@@ -851,7 +853,7 @@ static void ip_packets_start(void)
     why = ip_random_fill(p->link.key, IpHmacKey / 8);
 #endif
     if (!why) {
-        IpNetRings *rings = (IpNetRings *)((uint8_t *)hv->track + IP_TRACK_BYTES - IP_NET_BYTES);
+        IpNetRings *rings = IP_NET_RINGS(hv);
 #if HV_IP_PACKETS == 1
         why = ip_net_start(&p->net, hv->chip.config, hv->chip.registers, rings, &hv->clock);
 #else
