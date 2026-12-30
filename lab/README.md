@@ -914,6 +914,16 @@ The port has to be one that carries bytes both ways: a serial cable, `tcp:host:p
 
 `lab\guest\build_hvlayers.cmd` builds `build\hvlayers.exe` for a test of `track` in Windows. It unpacks two layers of code again and again, runs them and wipes them. With `--read device` it also reads two more layers in turn from a file into a page that has run, without the file cache, so that the disk is meant to write that page itself; with `--read copy` it reads them through the cache, for a comparison. `hvlayers.exe --seed N --write PREFIX` writes the same four layers into files on any PC, and the files of `save` have to be equal to them byte for byte.
 
+`lab\guest\build_hvnotice.cmd` builds `build\hvnotice.exe`, which asks what a program in Windows can notice while `trap` is on its page. It gives no order to the hypervisor and knows of none. On its standard input it is told to read its own code from three readers and compare it with its file, to set hardware breakpoints and keep what each reports, and to time single accesses to a page with a trap and to pages without one. `lab\guest\hvnotice.c` has the orders and the lines. The script builds two negatives as well: `hvnotice-one-byte.exe` changes one byte of its code, and `hvnotice-three.exe` sets three breakpoints where it says four.
+
+`lab\hvnotice_rows.py` turns its lines from four boots into a verdict for each row of the detection chart: `equal`, `differs` or `not decided`, and for a difference whose it is, as far as the boots can tell.
+
+```
+python -B lab\hvnotice_rows.py without=a.txt plain=b.txt idle=c.txt trap=d.txt --orders hvorder.txt
+```
+
+The boots are one without the hypervisor, one with `hv-inplace.iso`, one with `hv-inplace-serial.iso` and no order, and one with traps at the places `site` and `fault` that the program prints, `site` first. `hvorder.txt` is the output of `hvorder.py` in the last one, with an answer to `traps` before the first order to the program and one after each. The orders are the same in every boot: `bytes N`, `breaks none N`, `breaks beside N`, `breaks same N`, `breaks four N`, `times N`, `end`. Times are compared inside one boot only.
+
 ### The start medium of an image with its own network port (`make_cd.py`)
 
 `firmware\build.cmd inplace port-<ID> link` builds `build\IPLINK-<ID>.EFI`, the loader for a PC on which one network port belongs to the hypervisor. Windows' start files are on a medium of ours then, and nowhere on the PC's disks. `lab\make_cd.py` makes that medium, one ISO file, from the files that `bcdboot` has written and the loader:
