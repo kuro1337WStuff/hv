@@ -893,19 +893,36 @@ class BothEndsTest(Made):
         self.assertEqual((cable.keys, cable.sent, hv.shape, hv.forged, hv.old), (1, 'OROROO', 0, 2, 0))
         self.assertEqual((session.state.key, hv.guest.done), (NEXT, [(h.STATE,), (h.HELLO,)]))
 
-    def test_ready_under_another_key(self):
-        """A Key of somebody else in a good session: what goes out under it is forged for the hypervisor. That is Ready
-        once and one order, as long as nothing is lost, and the good key and its counter stay."""
+    def test_first_ready_is_lost_behind_a_foreign_key(self):
+        """Two new keys, somebody else's first, and the Ready under the hypervisor's own is lost. Each of the two gets
+        its second Ready, so the session opens with the next try here too."""
         hv = self.hypervisor()
-        cable = Start(hv, self.clock)
+        cable, before = Start(hv, self.clock, lose=[('R', 2)]), self.clock.now
+        cable.come.append(packet(WRONG, l.KEY, 0, WRONG))
         session = self.session(cable, key=None)
         session.begin(20)
-        cable.sent = ''
-        cable.come.append(packet(WRONG, l.KEY, 0, WRONG))
-        session._hear()
-        session.ask(h.ARM, 1, 2, 3)
-        self.assertEqual((cable.sent, hv.shape, hv.forged, hv.old), ('ROO', 0, 2, 0))
-        self.assertEqual((session.state.key, session.state.new, hv.guest.done[-1]), (KEY, [], (h.ARM, 1, 2, 3)))
+        took = self.clock.now - before
+        self.assertEqual((cable.keys, cable.sent, hv.shape, hv.forged, hv.old), (1, 'RORROROO', 0, 4, 0))
+        self.assertLess(took, l.REPEAT + 0.1)
+        self.assertEqual((session.state.key, hv.guest.done), (KEY, [(h.STATE,), (h.HELLO,)]))
+
+    def test_ready_under_another_key(self):
+        """A Key of somebody else in a good session: what goes out under it is forged for the hypervisor. That is Ready
+        and one order at first, and both again with each repeat. The good key and its counter stay."""
+        for lost in (0, 1, 3):  # tries of the good order, which goes out in front of the one under the other key
+            with self.subTest(lost=lost):
+                self.place = os.path.join(self.folder, f'lost {lost}')
+                hv = self.hypervisor()
+                cable = Start(hv, self.clock)
+                session = self.session(cable, key=None)
+                session.begin(20)
+                cable.sent, cable.lose = '', [('O', 1 + 2 * i) for i in range(lost)]
+                cable.come.append(packet(WRONG, l.KEY, 0, WRONG))
+                session._hear()
+                session.ask(h.ARM, 1, 2, 3)
+                self.assertEqual((cable.sent, hv.shape, hv.forged, hv.old), ('ROO' + 'ORO' * lost, 0, 2 + 2 * lost, 0))
+                self.assertEqual((session.state.key, session.state.new), (KEY, []))
+                self.assertEqual(hv.guest.done, [(h.STATE,), (h.HELLO,), (h.ARM, 1, 2, 3)])
 
     def test_analyst(self):
         """hvorder.py as it is, on this link: its commands, its main(), --state, --log, --raw and --replay."""
