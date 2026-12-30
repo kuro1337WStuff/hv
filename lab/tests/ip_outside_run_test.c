@@ -569,7 +569,8 @@ static int check_parts(uint32_t cpus, uint32_t cpu)
                {IpPartOrder, asks}, {IpPartStore, Store}, {IpPartRead, 4 * Read}, {IpPartSites, List},
                {IpPartWrite, 4 * Write}, {IpPartCheck, Control + 4 * Read}, {IpPartLast, Gate}));
     CHECK(!in->gaps && !hit->exits && !out->exits);
-    CHECK(c->trap.stored == IpViewTables * 512); /* one page: one table on each level */
+    const uint64_t stored = c->trap.stored; /* one page: one table on each level, with one entry at least that leads to it */
+    CHECK(stored >= IpViewTables && stored <= IpViewTables * 512);
 
     /* The hit stores nothing and loads nothing. The gate is closed for a while. */
     if (cpus > 1) {
@@ -596,7 +597,7 @@ static int check_parts(uint32_t cpus, uint32_t cpu)
     c->exits = 4095;
     judges = dr_reads = dr_writes = control_reads = stores = lists = loads = gates = looks = orders = 0;
     CHECK(!fetches(c, Site, SiteFrame) && in->exits == was.exits + 1);
-    CHECK(c->trap.stored == 2 * IpViewTables * 512);
+    CHECK(c->trap.stored == stored); /* the same page again: every entry is there */
     if (cpus > 1) CHECK(in->sum[IpPartExit] - was.sum[IpPartExit] >= Window);
     CHECK(in->sum[IpPartTake] - was.sum[IpPartTake] < Spare);
 

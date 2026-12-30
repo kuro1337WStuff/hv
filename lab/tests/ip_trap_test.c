@@ -583,6 +583,95 @@ static int as_built(void)
     }
     return 0;
 }
+/* Every entry of A's tables on the way to code[0], all 64 bits: W's with NX, but for the way itself. */
+static int exact(void)
+{
+    uint64_t from = view.table[0];
+    for (unsigned level = 0; level < 4; ++level) {
+        const unsigned shift = 39 - 9 * level, way = cpu.code[0] >> shift & 511;
+        const uint64_t *w = &tables[(from - Block) / 8], *a = &tables[(cpu.table[level] - Block) / 8];
+        for (unsigned i = 0; i < 512; ++i) {
+            if (i != way) CHECK(a[i] == (w[i] ? w[i] | 1ull << 63 : 0));
+            else if (level < 3) CHECK(a[i] == (cpu.table[level + 1] | 0x27)); /* P, R/W, U/S, A */
+            else CHECK(a[i] == (w[i] & ~(1ull << 63)));
+        }
+        from = w[way] & 0x000ffffffffff000ull;
+    }
+    return 0;
+}
+/* windows.h is not included: its BOOLEAN is not the firmware's. */
+__declspec(dllimport) int __stdcall VirtualProtect(void *address, size_t bytes, unsigned long protect, unsigned long *was);
+enum { ReadOnly = 2, ReadWrite = 4, AllTables = 0x7f };
+/* Build A while some of its tables cannot be written: bit n for table[n].
+ * @return 1: there was a store into one of them, be it of the value that was there. */
+static int stores(unsigned shut)
+{
+    volatile int stored = 0;
+    unsigned long was;
+    for (unsigned i = 0; i < 7; ++i)
+        if ((shut >> i & 1) && !VirtualProtect(&tables[(cpu.table[i] - Block) / 8], 0x1000, ReadOnly, &was)) return 2;
+    __try {
+        ip_trap_build(&map, &view, &t, &cpu);
+    } __except (1) {
+        stored = 1;
+    }
+    for (unsigned i = 0; i < 7; ++i)
+        if ((shut >> i & 1) && !VirtualProtect(&tables[(cpu.table[i] - Block) / 8], 0x1000, ReadWrite, &was)) return 2;
+    return stored;
+}
+/* Only what is another entry is stored, and all of that. Behind check_roots(): the pages have their tables. */
+static int check_stores(void)
+{
+    static const uint64_t at[] = {TOP + 0x1000, TOP + 0x2000, TOP ^ 0x8000000000};
+    for (unsigned i = 0; i < 3; ++i) CHECK(!put(at[i], IpTrackRun));
+    cpu.code[0] = at[0];
+    cpu.code[1] = 0;
+    ++cpu.moves;
+    ip_trap_build(&map, &view, &t, &cpu);
+    OK(exact());
+
+    /* The program was in other pages and comes again: A is old by its count, and nothing is stored. */
+    ip_trap_leave(&cpu);
+    cpu.code[0] = at[0];
+    CHECK(ip_trap_old(&t.traps, &cpu) && !stores(AllTables) && !ip_trap_old(&t.traps, &cpu));
+    OK(exact());
+    /* A page of the same 2 MiB: the three tables above stay as they are, and the last one does not. */
+    cpu.code[0] = at[1];
+    ++cpu.moves;
+    CHECK(!stores(AllTables & ~(1u << 3)));
+    OK(exact());
+    OK(as_built());
+    cpu.code[0] = at[0];
+    ++cpu.moves;
+    CHECK(stores(1u << 3) == 1);
+    ip_trap_build(&map, &view, &t, &cpu);
+    OK(exact());
+
+    /* Whatever a table has, also if one bit alone is another one: a right, a place, a memory type, A or D. In the entry on
+     * the way, in one beside it, and in one that is not there. */
+    for (unsigned level = 0; level < 4; ++level) for (unsigned bit = 0; bit < 64; ++bit) for (unsigned beside = 0; beside < 3; ++beside) {
+        uint64_t *a = &tables[(cpu.table[level] - Block) / 8];
+        a[((at[0] >> (39 - 9 * level) & 511) + beside * 255) & 511] ^= 1ull << bit;
+        ++cpu.moves;
+        ip_trap_build(&map, &view, &t, &cpu);
+        OK(exact());
+    }
+    /* Tables that others have had, as ip_track_take() gives them. */
+    for (unsigned i = 0; i < 7; ++i) memset(&tables[(cpu.table[i] - Block) / 8], 0xcc, 0x1000);
+    cpu.code[1] = at[2];
+    ++cpu.moves;
+    ip_trap_build(&map, &view, &t, &cpu);
+    OK(as_built());
+
+    /* One right changes in W: the state of the page itself, which A had let run. */
+    cpu.code[1] = 0;
+    ++cpu.moves;
+    ip_trap_build(&map, &view, &t, &cpu);
+    CHECK(walk(cpu.table[0], at[0]).rights == 5 && !put(at[0], IpTrackWritten) && ip_trap_old(&t.traps, &cpu));
+    ip_trap_build(&map, &view, &t, &cpu);
+    CHECK(walk(cpu.table[0], at[0]).rights == 3);
+    return 0;
+}
 static int check_roots(void)
 {
     /* in the 2 MiB of the watched frame, in the next ones, in another GiB and in other 512 GiB */
@@ -667,7 +756,8 @@ static int check_gate(void)
 
 int main(void)
 {
-    if (check_arm() || check_frames() || check_visits() || check_hits() || check_silent() || check_many() || check_roots() || check_gate())
+    if (check_arm() || check_frames() || check_visits() || check_hits() || check_silent() || check_many() || check_roots() || check_stores() ||
+        check_gate())
         return 1;
     puts("ip_trap: all checks passed");
     return 0;

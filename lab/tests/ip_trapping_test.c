@@ -383,6 +383,43 @@ static int check_visit(void)
     return 0;
 }
 
+/** The entry of a processor whose A is old. It flushes, whatever was stored, and without that it does not enter. */
+static int flushes(IpCpu *c)
+{
+    c->vmcb[0x05c] = 0;
+    memset(steps, 0, sizeof steps);
+    ip_trap_enter(c);
+    CHECK(!strcmp(steps, "f") && c->vmcb[0x05c] == 3 && root_of(c) == c->trap.table[0]);
+    c->vmcb[0x05c] = 0;
+    CHECK(is(ip_trap_gate(c->vmcb, &c->trap), "TRAP STALE"));
+    c->vmcb[0x05c] = 3;
+    return 0;
+}
+/** A gets only the entries that differ. That saves no flush, and each processor has its own A to look after. */
+static int check_same(void)
+{
+    /* The same page again: A is what it was, and W was loaded in between under the same ASID (p. 1014). */
+    OK(visiting());
+    ip_trap_leave(&one.trap);
+    CHECK(!enter(&one, 1) && root_of(&one) == board.view.table[0]);
+    CHECK(fetch(&one, frame_of(0), LINEAR) && one.trap.code[0] == frame_of(0));
+    OK(flushes(&one));
+    CHECK(!enter(&one, 1) && runs_in(one.trap.table[0], frame_of(0)) && !wrong);
+
+    /* Both are in the page, each in its own A. One of them writes it from the next page: it runs nowhere until the
+     * tracking has seen it, also not in the A of the other one, which still has the entry from before. W loses no right,
+     * as a page with a site has none to run there, so nobody asks for a flush for all: that of each entry is the only one. */
+    CHECK(fetch(&two, frame_of(0), LINEAR) && !enter(&two, 1) && root_of(&two) == two.trap.table[0]);
+    CHECK(one.trap.table[0] != two.trap.table[0] && runs_in(two.trap.table[0], frame_of(0)));
+    CHECK(writes(&one, frame_of(0), LINEAR + 0x1000) && !strcmp(steps, "tcgf"));
+    CHECK(runs_in(two.trap.table[0], frame_of(0)) && two.trap.code[0] == frame_of(0));
+    OK(flushes(&two));
+    CHECK(!runs_in(two.trap.table[0], frame_of(0)) && !enter(&two, 1));
+    OK(flushes(&one));
+    CHECK(!runs_in(one.trap.table[0], frame_of(0)) && !enter(&one, 1) && !wrong);
+    return 0;
+}
+
 /** The instruction reaches from page 1 into the page with the site, and by now the address of page 1 leads to a frame
  * that has never run: the processor has used an older translation. */
 static int check_older(void)
@@ -1042,7 +1079,7 @@ static int check_refused(void)
 
 int main(void)
 {
-    if (check_visit() || check_older() || check_moved() || check_absent() || check_address() || check_twice() ||
+    if (check_visit() || check_same() || check_older() || check_moved() || check_absent() || check_address() || check_twice() ||
         check_asked() || check_zero() || check_hot() || check_orders() || check_note() || check_silent() || check_calls()) return 1;
 #if HV_CALLS
     if (check_ways() || check_edges() || check_reach() || check_others() || check_trapped() || check_sides() || check_dear() ||

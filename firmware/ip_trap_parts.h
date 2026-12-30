@@ -45,7 +45,7 @@ typedef enum {
     IpPartLook,    /**< ip_track_look(): some tracked pages are compared, if it is their turn */
     IpPartOrder,   /**< processor 0: ip_serial_look() */
     IpPartEnter,   /**< the gate of the map, and the root of the watch */
-    IpPartStore,   /**< in: ip_trap_build(), the entries of A are stored */
+    IpPartStore,   /**< in: ip_trap_build(), the entries of A are compared, and those that differ are stored */
     IpPartRoot,    /**< in and out: N_CR3 is loaded and a flush asked for */
     IpPartRead,    /**< in and out: DR0-DR3 and their masks are read */
     IpPartSites,   /**< in and out: which register gets which site */
