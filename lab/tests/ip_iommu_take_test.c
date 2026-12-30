@@ -540,6 +540,15 @@ static void the_start(void)
     CHECK(!built(0));
     unit.stuck = 0; said[0] = 0;
     CHECK(is(ip_unit_start(&mine, &clock), "IOMMU REGISTER") && strstr(said, "FAILED=IOMMU REGISTER:AT=0:ON=1"));
+#if HV_UNIT_PORT
+    /* A device asks for memory in the moment the unit goes on. The port must not, for the loader has switched it off. */
+    CHECK(!built(0));
+    unit.storm = 1; said[0] = 0;
+    CHECK(!ip_unit_start(&mine, &clock) && !mine.port_faults && mine.others == 1 && said_times("HV:IP:IOMMU:EVENT=") == 1);
+    CHECK(!built(0));
+    unit.storm = 1; unit.storm_of = UINT64_C(2) << 60 | (uint64_t)IpIommuDomainPort << 32 | PORT; said[0] = 0;
+    CHECK(is(ip_unit_start(&mine, &clock), "LINK PORT DMA") && mine.port_faults == 1 && !mine.others && said_times("DEVICE=300") == 1);
+#endif
 #endif
 }
 

@@ -3,7 +3,7 @@
  *   The unit translates, with nothing left of what it has read before, when the driver touches the chip for the first time
  *   and when the key is made. If it does not start, nobody touches the chip and there is no key.
  *   While the guest runs, a blocked access of the port stops the machine by name at an exit, and one of another device is a
- *   line and no stop.
+ *   line and no stop. Processor 0 also looks for orders behind its exits (ip_serial.h): each of the two looks keeps its time.
  * And each negative (HV_IP_IOMMU in hv_config.h) ends as it is declared, here at least:
  *   4 the PC is found; 9 rings-shut and 11 port-common: LINK NO PC, with a record of the port and without one;
  *   6 the fixture: ip_iommu_shots.h finds two records, and the link goes on; 10 rings-open: likewise, but another device
@@ -52,6 +52,7 @@ static int failures;
 static jmp_buf stopped;
 static uint64_t gdt_of(void);
 static void made_gdtr(void *to) { const uint64_t at = gdt_of(); memcpy((uint8_t *)to + 2, &at, 8); }
+static uint64_t made_dr[8];
 static uint64_t tsc(void), made_tsc(void);
 static uint64_t made_msr(uint32_t msr)
 {
@@ -71,8 +72,8 @@ static uint64_t made_msr(uint32_t msr)
 #define __halt() longjmp(stopped, 1)
 #define __ud2() longjmp(stopped, 1)
 #define _disable() ((void)0)
-#define __readdr(n) UINT64_C(0)
-#define __writedr(n, value) ((void)(value))
+#define __readdr(n) made_dr[n]
+#define __writedr(n, value) ((void)(made_dr[n] = (value)))
 #define __svm_stgi() longjmp(stopped, 1) /* only the end of a stop does this here, in front of its minute */
 #define __svm_clgi() ((void)0)
 #define __lidt(from) ((void)(from))
@@ -152,6 +153,7 @@ static struct {
     int tells;     /* behind a blocked access it says that it is done, and goes on; else it hangs until a reset */
     int jams;      /* a blocked request stays open: 1 until the reset, 2 for good */
     unsigned wild; /* with the frame of this number, from 1 on, it also reads where it was never sent */
+    unsigned domain; /* the records of its faults have this DomainID, and not that of its map; 0: they have that one */
 } chip;
 static int stuck, jammed;
 static unsigned frames; /* that it was told to send */
@@ -169,7 +171,8 @@ static uint8_t *dma(uint64_t at, int write)
         return (uint8_t *)g.to;
     }
     const uint64_t *entry = unit_page((unit.table & UINT64_C(0x000ffffffffff000)) + Port * 32 / 4096 * 4096) + Port * 32 % 4096 / 8;
-    unit_event(UINT64_C(2) << 60 | (uint64_t)write << 53 | (entry[1] & 0xffff) << 32 | Port, at); /* pp. 153, 154 */
+    const uint64_t domain = chip.domain ? chip.domain : entry[1] & 0xffff;
+    unit_event(UINT64_C(2) << 60 | (uint64_t)write << 53 | domain << 32 | Port, at); /* pp. 153, 154 */
     jammed = chip.jams;
     return 0;
 }
@@ -346,6 +349,7 @@ static void machine(void)
     memset(registers, 0, sizeof registers);
     memset(config, 0, sizeof config);
     memset(&chip, 0, sizeof chip);
+    memset(made_dr, 0, sizeof made_dr);
     memset(&pc, 0, sizeof pc);
     config[0] = 0x10d38086;
     config[4] = BAR;
@@ -438,12 +442,12 @@ static void the_start(void)
     CHECK(starts() && said("HV:IP:STOP=IOMMU NOT RUNNING\r\n") && !touches && !keys && !pc.heard);
 }
 
-/** The guest runs and exits, INVD (AMD APM vol. 2, 24593 Rev. 3.46, p. 1262). @return 1: the machine has stopped. */
-static int leaves(void)
+/** The guest runs so many ticks and exits with this code. @return 1: the machine has stopped. */
+static int leaves_with(uint64_t ticks, uint64_t code)
 {
     IpCpu *c = ip_cpu_at(ip_hv, 0);
-    unit.now += 20000000; /* 20 ms: longer than two looks lie apart */
-    ip_vmcb_put64(c->vmcb, 0x070, 0x76);
+    unit.now += ticks;
+    ip_vmcb_put64(c->vmcb, 0x070, code);
     ip_vmcb_put64(c->vmcb, 0x0a8, 0);
     ip_vmcb_put64(c->vmcb, 0x578, 0x1000);
     ip_vmcb_put64(c->vmcb, 0x0c8, 0x1002); /* nRIP */
@@ -451,11 +455,19 @@ static int leaves(void)
     (void)IpExit(&c->start);
     return 0;
 }
+/** With INVD (AMD APM vol. 2, 24593 Rev. 3.46, p. 1262), behind 20 ms: longer than two looks lie apart. */
+static int leaves(void) { return leaves_with(20000000, 0x76); }
 #if HV_IP_IOMMU != 11 /* where no port has a map of its own, none is told apart from the other devices */
 /** The record of a page that is not present (48882 Rev. 3.11 p. 153). */
 static void faults(uint32_t device, uint64_t domain, uint64_t at) { unit_event(UINT64_C(2) << 60 | domain << 32 | device, at); }
 static void the_guest(void)
 {
+    machine(); /* the port asks for memory in the moment the unit goes on, though the loader has switched it off */
+    unit.storm = 1;
+    unit.storm_of = UINT64_C(2) << 60 | (uint64_t)IpIommuDomainPort << 32 | Port;
+    pc.there = pc.orders = 1;
+    CHECK(starts() && said("HV:IP:STOP=LINK PORT DMA\r\n") && !touches && !keys && !pc.heard);
+
     machine();
     CHECK(!ip_unit_start(&ip_hv->unit, &ip_hv->clock));
     CHECK(!leaves());
@@ -464,12 +476,46 @@ static void the_guest(void)
     CHECK(!leaves());
 
     /* Not in the middle of a line that the loader or the guest sends in pieces, but at the next exit. */
+    IpCpu *c = ip_cpu_at(ip_hv, 0);
+    unsigned site = 0;
+    CHECK(!ip_debug_arm(&ip_hv->sites, 0x8000, 0, 0x4000, &site)); /* for the hit below: the next entry loads it */
     faults(Port, IpIommuDomainPort, 0x6000);
-    ip_cpu_at(ip_hv, 0)->used = 1;
+    c->used = 1;
     CHECK(!leaves());
-    ip_cpu_at(ip_hv, 0)->used = 0;
+    c->used = 0;
+    c->sx = 1; /* nor behind an INIT. By hand: with one processor none is taken */
+    CHECK(!leaves());
+    c->sx = 0;
+    c->index = 1; /* nor on another processor */
+    CHECK(!leaves());
+    c->index = 0;
+    /* Nor at the hit of a hidden breakpoint, here one whose address another process has reached. */
+    CHECK(c->debug.slot[site]);
+    ip_vmcb_put64(c->vmcb, 0x568, IP_DR6_NONE | (UINT64_C(1) << c->debug.slot[site] >> 1));
+    ip_vmcb_put64(c->vmcb, 0x550, 0x9000);
+    CHECK(!leaves_with(20000000, 0x41) && c->debug.counts[site].foreign == 1);
     CHECK(leaves() && said("HV:IP:IOMMU:EVENT=PAGE FAULT:DEVICE=0000000000000300") && said("HV:IP:STOP=LINK PORT DMA\r\n"));
     CHECK(!unit.broken && !touches);
+}
+/** Exits 0.1 ms apart, and in front of each another device has asked for an address that it may not have. Neither look of
+ * processor 0 keeps the other from its time: the port for orders has one in 1 ms (IP_SERIAL_LOOK), the log one in 10 ms. */
+static void the_looks(void)
+{
+    enum { Ms = Second / 1000 };
+    machine();
+    CHECK(!ip_unit_start(&ip_hv->unit, &ip_hv->clock));
+    const uint64_t begin = unit.now, before = ip_hv->heard.looks;
+    unsigned stops = 0, lines = 0;
+    for (unsigned i = 0; i < 1000; ++i) {
+        faults(Other, IpIommuDomainAll, 0x5000);
+        stops += leaves_with(Ms / 10, 0x76);
+    }
+    const uint64_t ms = (unit.now - begin) / Ms, orders = ip_hv->heard.looks - before, records = ip_hv->unit.others;
+    CHECK(!stops && !unit.broken && ms >= 100 && ms < 200);
+    CHECK(orders <= ms + 1 && orders >= ms * 3 / 4);
+    CHECK(records <= (ms / 10 + 1) * IpUnitCalls && records >= ms / 10 * IpUnitCalls * 3 / 4);
+    for (const char *at = ip_log.ring; (at = strstr(at, "HV:IP:IOMMU:EVENT=")) != 0; ++at) ++lines;
+    CHECK(records >= 128 && records < 256 && lines == 32 + 2); /* the first 32, the 64th and the 128th */
 }
 #endif
 
@@ -567,6 +613,11 @@ static void the_link(void)
     a_pc(); chip.jams = 2;
     CHECK(starts() && said("HV:IP:STOP=NET MASTER\r\n") && frames == 2 && !(config[1] & 4) && !ip_hv->packets.link.ready);
 
+    /* A record with the DomainID of the other devices' map is not the one that the shot has to leave. */
+    a_pc(); chip.domain = IpIommuDomainAll;
+    CHECK(starts() && said("HV:IP:STOP=LINK PORT DMA\r\n") && !(config[1] & 4) && !ip_hv->packets.link.ready);
+    CHECK(shot_said("READ", 0, 0, 0) && said("HV:IP:IOMMU:EVENT=PAGE FAULT:DEVICE=0000000000000300:FIRST=2000000100000300:AT="));
+
     /* The port reads somewhere else too, with the key or with the shot: that is no part of the test. */
     for (unsigned n = 1; n <= 2; ++n) {
         a_pc(); chip.wild = n;
@@ -587,6 +638,7 @@ int main(void)
     the_start();
 #if HV_IP_IOMMU != 11
     the_guest();
+    the_looks();
 #endif
     the_link();
     if (failures) { printf("ip_iommu_port_test: %d FAILED\n", failures); return 1; }

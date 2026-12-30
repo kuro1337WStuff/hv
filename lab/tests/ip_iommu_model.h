@@ -42,7 +42,8 @@ typedef struct {
     uint32_t gone;      /* from the moment it is switched on every register reads as ones */
     uint32_t wakes;     /* ticks until the Run bits come */
     uint64_t waking, awake; /* those bits, and when */
-    uint32_t storm;     /* events in the moment it is switched on */
+    uint32_t storm;     /* events in the moment it is switched on, */
+    uint64_t storm_of;  /* and their first quadword; 0: a page fault of the device 0010h */
     uint64_t *stray;    /* a write of a device that it has passed while it was off, */
     uint64_t strays;    /* and what that puts there; it comes while the first commands run (pp. 49, 139) */
     uint64_t falls, fallen; /* ticks that EventLogRun stays behind an overflow, for records are still written; until when */
@@ -180,7 +181,7 @@ static void unit_write(uint32_t at, uint64_t value)
             unit.status |= 8 & ~unit.still;
         }
         if (!(value & 4) && unit.keeps < 2) unit.status &= ~UINT64_C(8);
-        for (uint32_t i = 0; value & 1 && !(was & 1) && i < unit.storm; ++i) unit_event(UINT64_C(2) << 60 | 0x10, i);
+        for (uint32_t i = 0; value & 1 && !(was & 1) && i < unit.storm; ++i) unit_event(unit.storm_of ? unit.storm_of : UINT64_C(2) << 60 | 0x10, i);
         if (unit.wakes) {
             unit.waking = unit.status & 0x18;
             unit.status &= ~UINT64_C(0x18);
