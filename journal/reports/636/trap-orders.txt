@@ -1,0 +1,135 @@
+16:39:19.991 session version=10 window=15 processors=4 hz=4300059660
+16:40:56.542 found hvcalls.exe process=0x236f57000 base=0x7ff6e2250000
+16:40:56.809 watch id=1
+16:40:56.905 track id=1
+16:40:56.905 track: from now on each processor leaves the program at its interrupts, to look for what devices have written. The program can notice that in its own timing
+16:40:57.027 trap site=64 id=1
+16:41:57.740 processor 0 id=0 state=guest exits=230472 out=14.313ms out_exit=60 held=14.313ms held_exit=60
+16:41:57.740 processor 1 id=1 state=guest exits=1719 out=2.311ms out_exit=7c held=0.739ms held_exit=400
+16:41:57.740 processor 2 id=2 state=guest exits=1802 out=1.126ms out_exit=7c held=0.774ms held_exit=400
+16:41:57.740 processor 3 id=3 state=guest exits=1697 out=1.738ms out_exit=7c held=0.705ms held_exit=400
+16:41:57.851 state session=1 orders=145 damaged=0 listened=210001 looks=228 busy=31 gone=0 bytes=5473 begun=148
+16:41:57.995 watching on id=1 process=0x236f57000 second=0x0 pages=6 in=74 out=74 outside=0 stray=0 early=0
+16:41:57.995   processor 0 inside=0 in=37 user=0 delivery=0 outside=0 out=37 same=0 stray=0 early=0
+16:41:57.995   processor 1 inside=0 in=19 user=0 delivery=0 outside=0 out=19 same=0 stray=0 early=0
+16:41:57.995   processor 2 inside=0 in=11 user=0 delivery=0 outside=0 out=11 same=0 stray=0 early=0
+16:41:57.995   processor 3 inside=0 in=7 user=0 delivery=0 outside=0 out=7 same=0 stray=0 early=0
+16:41:58.243 tracking on id=1 keeps=first pages=119 open=0 records=50 copies=50 full=0 full_first=0 skipped=0 first=50 again=0 kernel=440 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=490 spent=32.762ms compared=5215 hashed=289 device=0 gap=9998.980ms gap_hashed=53869.293ms comparing=11.003ms left=0 gone=0
+16:41:58.243 compared so far: longest time between two looks at a page 9998.980ms with a copy, 53869.293ms without one. What a device has written and replaced within that time can have run unseen
+16:41:58.442 trap site=64 id=1 address=0x7ffc1e3c6400 frame=0xf6ad000 cpl=3 hits=129 interrupted=0 records=1 of 1 visits=138 resumed=0 waits=0 silent=0
+16:41:58.442 traps on sites=1
+16:41:58.710 processor 0 id=0 state=guest exits=230672 out=0.794ms out_exit=60 held=0.794ms held_exit=60
+16:41:58.710 processor 1 id=1 state=guest exits=2089 out=0.910ms out_exit=400 held=0.910ms held_exit=400
+16:41:58.710 processor 2 id=2 state=guest exits=1823 out=0.712ms out_exit=400 held=0.712ms held_exit=400
+16:41:58.710 processor 3 id=3 state=guest exits=1710 out=0.679ms out_exit=400 held=0.679ms held_exit=400
+16:42:08.146 processor 0 id=0 state=guest exits=232371 out=0.717ms out_exit=400 held=0.717ms held_exit=400
+16:42:08.146 processor 1 id=1 state=guest exits=5886 out=2.738ms out_exit=400 held=1.111ms held_exit=400
+16:42:08.146 processor 2 id=2 state=guest exits=1994 out=0.882ms out_exit=400 held=0.882ms held_exit=400
+16:42:08.146 processor 3 id=3 state=guest exits=1736 out=0.663ms out_exit=400 held=0.663ms held_exit=400
+16:42:08.257 state session=1 orders=153 damaged=0 listened=211871 looks=228 busy=31 gone=0 bytes=5599 begun=156
+16:42:08.521 watching on id=1 process=0x236f57000 second=0x0 pages=6 in=426 out=426 outside=0 stray=0 early=0
+16:42:08.521   processor 0 inside=0 in=47 user=0 delivery=0 outside=0 out=47 same=0 stray=0 early=0
+16:42:08.521   processor 1 inside=0 in=338 user=0 delivery=0 outside=0 out=338 same=0 stray=0 early=0
+16:42:08.521   processor 2 inside=0 in=30 user=0 delivery=0 outside=0 out=30 same=0 stray=0 early=0
+16:42:08.521   processor 3 inside=0 in=11 user=0 delivery=0 outside=0 out=11 same=0 stray=0 early=0
+16:42:08.819 tracking on id=1 keeps=first pages=119 open=0 records=50 copies=50 full=0 full_first=0 skipped=0 first=50 again=0 kernel=442 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=492 spent=102.078ms compared=39639 hashed=1613 device=0 gap=9998.980ms gap_hashed=56410.944ms comparing=79.013ms left=0 gone=0
+16:42:08.819 compared so far: longest time between two looks at a page 9998.980ms with a copy, 56410.944ms without one. What a device has written and replaced within that time can have run unseen
+16:42:09.021 trap site=64 id=1 address=0x7ffc1e3c6400 frame=0xf6ad000 cpl=3 hits=1137 interrupted=3 records=1 of 1 visits=1234 resumed=0 waits=0 silent=0
+16:42:09.021 traps on sites=1
+16:42:09.271 processor 0 id=0 state=guest exits=232578 out=0.839ms out_exit=400 held=0.839ms held_exit=400
+16:42:09.271 processor 1 id=1 state=guest exits=6312 out=0.921ms out_exit=400 held=0.921ms held_exit=400
+16:42:09.271 processor 2 id=2 state=guest exits=2011 out=0.667ms out_exit=400 held=0.667ms held_exit=400
+16:42:09.271 processor 3 id=3 state=guest exits=1736 out=none held=none
+16:42:33.247 processor 0 id=0 state=guest exits=253188 out=1.225ms out_exit=60 held=1.225ms held_exit=60
+16:42:33.247 processor 1 id=1 state=guest exits=14512 out=2.236ms out_exit=400 held=1.224ms held_exit=400
+16:42:33.247 processor 2 id=2 state=guest exits=2997 out=0.768ms out_exit=400 held=0.768ms held_exit=400
+16:42:33.247 processor 3 id=3 state=guest exits=2676 out=1.018ms out_exit=400 held=1.018ms held_exit=400
+16:42:33.370 state session=1 orders=164 damaged=0 listened=232263 looks=228 busy=31 gone=0 bytes=5764 begun=167
+16:42:33.589 watching on id=1 process=0x236f57000 second=0x0 pages=6 in=1273 out=1273 outside=0 stray=0 early=0
+16:42:33.589   processor 0 inside=0 in=111 user=0 delivery=0 outside=0 out=111 same=0 stray=0 early=0
+16:42:33.589   processor 1 inside=0 in=953 user=0 delivery=0 outside=0 out=953 same=0 stray=0 early=0
+16:42:33.589   processor 2 inside=0 in=119 user=0 delivery=0 outside=0 out=119 same=0 stray=0 early=0
+16:42:33.589   processor 3 inside=0 in=90 user=0 delivery=0 outside=0 out=90 same=0 stray=0 early=0
+16:42:33.781 tracking on id=1 keeps=first pages=119 open=0 records=50 copies=50 full=0 full_first=0 skipped=0 first=50 again=0 kernel=452 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=502 spent=263.854ms compared=123411 hashed=4835 device=0 gap=9998.980ms gap_hashed=56410.944ms comparing=236.389ms left=0 gone=0
+16:42:33.781 compared so far: longest time between two looks at a page 9998.980ms with a copy, 56410.944ms without one. What a device has written and replaced within that time can have run unseen
+16:42:33.865 trap site=64 id=1 address=0x7ffc1e3c6400 frame=0xf6ad000 cpl=3 hits=3376 interrupted=19 records=1 of 1 visits=3885 resumed=0 waits=0 silent=0
+16:42:33.865 traps on sites=1
+16:42:33.998 processor 0 id=0 state=guest exits=254402 out=0.342ms out_exit=60 held=0.342ms held_exit=60
+16:42:33.998 processor 1 id=1 state=guest exits=14764 out=1.005ms out_exit=400 held=1.005ms held_exit=400
+16:42:33.998 processor 2 id=2 state=guest exits=3036 out=0.685ms out_exit=400 held=0.685ms held_exit=400
+16:42:33.998 processor 3 id=3 state=guest exits=2768 out=0.689ms out_exit=400 held=0.689ms held_exit=400
+16:43:51.945 processor 0 id=0 state=guest exits=340347 out=2.276ms out_exit=400 held=2.276ms held_exit=400
+16:43:51.946 processor 1 id=1 state=guest exits=26026 out=5.419ms out_exit=400 held=5.419ms held_exit=400
+16:43:51.946 processor 2 id=2 state=guest exits=15194 out=3.333ms out_exit=400 held=3.333ms held_exit=400
+16:43:51.946 processor 3 id=3 state=guest exits=10769 out=3.011ms out_exit=400 held=2.754ms held_exit=400
+16:43:52.067 state session=1 orders=186 damaged=0 listened=315047 looks=228 busy=59 gone=0 bytes=6072 begun=189
+16:43:52.165 watching on id=1 process=0x236f57000 second=0x0 pages=6 in=4378 out=4378 outside=0 stray=0 early=0
+16:43:52.165   processor 0 inside=0 in=624 user=0 delivery=0 outside=0 out=624 same=0 stray=0 early=0
+16:43:52.165   processor 1 inside=0 in=1909 user=0 delivery=0 outside=0 out=1909 same=0 stray=0 early=0
+16:43:52.165   processor 2 inside=0 in=1124 user=0 delivery=0 outside=0 out=1124 same=0 stray=0 early=0
+16:43:52.165   processor 3 inside=0 in=721 user=0 delivery=0 outside=0 out=721 same=0 stray=0 early=0
+16:43:52.411 tracking on id=1 keeps=first pages=137 open=0 records=55 copies=55 full=0 full_first=0 skipped=0 first=55 again=0 kernel=651 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=706 spent=1145.605ms compared=326320 hashed=12639 device=0 gap=9998.980ms gap_hashed=56410.944ms comparing=1087.204ms left=0 gone=0
+16:43:52.411 compared so far: longest time between two looks at a page 9998.980ms with a copy, 56410.944ms without one. What a device has written and replaced within that time can have run unseen
+16:43:52.679 trap site=64 id=1 address=0x7ffc1e3c6400 frame=0xf6ad000 cpl=3 hits=10547 interrupted=47 records=1 of 1 visits=12410 resumed=0 waits=0 silent=0
+16:43:52.679 traps on sites=1
+16:43:52.883 processor 0 id=0 state=guest exits=340545 out=1.285ms out_exit=60 held=1.285ms held_exit=60
+16:43:52.883 processor 1 id=1 state=guest exits=26026 out=none held=none
+16:43:52.883 processor 2 id=2 state=guest exits=15194 out=none held=none
+16:43:52.883 processor 3 id=3 state=guest exits=10769 out=none held=none
+16:43:56.100 processor 0 id=0 state=guest exits=343516 out=4.408ms out_exit=61 held=2.513ms held_exit=400
+16:43:56.100 processor 1 id=1 state=guest exits=27709 out=4.375ms out_exit=61 held=2.275ms held_exit=400
+16:43:56.100 processor 2 id=2 state=guest exits=19505 out=4.435ms out_exit=400 held=2.499ms held_exit=61
+16:43:56.100 processor 3 id=3 state=guest exits=15445 out=2.944ms out_exit=400 held=2.693ms held_exit=400
+16:43:56.255 state session=1 orders=193 damaged=0 listened=317867 looks=228 busy=59 gone=0 bytes=6185 begun=196
+16:43:56.444 watching on id=1 process=0x236f57000 second=0x0 pages=6 in=4563 out=4563 outside=0 stray=0 early=0
+16:43:56.444   processor 0 inside=0 in=649 user=0 delivery=0 outside=0 out=649 same=0 stray=0 early=0
+16:43:56.444   processor 1 inside=0 in=1969 user=0 delivery=0 outside=0 out=1969 same=0 stray=0 early=0
+16:43:56.444   processor 2 inside=0 in=1198 user=0 delivery=0 outside=0 out=1198 same=0 stray=0 early=0
+16:43:56.444   processor 3 inside=0 in=747 user=0 delivery=0 outside=0 out=747 same=0 stray=0 early=0
+16:43:56.661 tracking on id=1 keeps=first pages=149 open=0 records=92 copies=92 full=0 full_first=0 skipped=0 first=92 again=0 kernel=713 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=805 spent=1408.451ms compared=362308 hashed=13855 device=0 gap=9998.980ms gap_hashed=56410.944ms comparing=1260.808ms left=0 gone=0
+16:43:56.662 compared so far: longest time between two looks at a page 9998.980ms with a copy, 56410.944ms without one. What a device has written and replaced within that time can have run unseen
+16:43:56.815 trap site=64 id=1 address=0x7ffc1e3c6400 frame=none cpl=3 hits=13322 interrupted=67 records=1 of 1 visits=15572 resumed=0 waits=0 silent=0 paused
+16:43:56.815 traps on sites=1
+16:43:56.919 processor 0 id=0 state=guest exits=343786 out=0.733ms out_exit=60 held=0.733ms held_exit=60
+16:43:56.919 processor 1 id=1 state=guest exits=27709 out=none held=none
+16:43:56.919 processor 2 id=2 state=guest exits=19505 out=none held=none
+16:43:56.919 processor 3 id=3 state=guest exits=15445 out=none held=none
+16:43:57.194 processor 0 id=0 state=guest exits=343870 out=0.406ms out_exit=60 held=0.406ms held_exit=60
+16:43:57.194 processor 1 id=1 state=guest exits=27709 out=none held=none
+16:43:57.194 processor 2 id=2 state=guest exits=19507 out=0.381ms out_exit=400 held=0.381ms held_exit=400
+16:43:57.194 processor 3 id=3 state=guest exits=15447 out=0.214ms out_exit=400 held=0.214ms held_exit=400
+16:43:57.334 state session=1 orders=200 damaged=0 listened=318257 looks=228 busy=59 gone=0 bytes=6298 begun=203
+16:43:57.618 watching on id=1 process=0x236f57000 second=0x0 pages=6 in=4565 out=4565 outside=0 stray=0 early=0
+16:43:57.618   processor 0 inside=0 in=649 user=0 delivery=0 outside=0 out=649 same=0 stray=0 early=0
+16:43:57.618   processor 1 inside=0 in=1969 user=0 delivery=0 outside=0 out=1969 same=0 stray=0 early=0
+16:43:57.618   processor 2 inside=0 in=1199 user=0 delivery=0 outside=0 out=1199 same=0 stray=0 early=0
+16:43:57.618   processor 3 inside=0 in=748 user=0 delivery=0 outside=0 out=748 same=0 stray=0 early=0
+16:43:57.769 tracking on id=1 keeps=first pages=149 open=0 records=92 copies=92 full=0 full_first=0 skipped=0 first=92 again=0 kernel=713 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=805 spent=1409.031ms compared=362440 hashed=13859 device=0 gap=9998.980ms gap_hashed=56410.944ms comparing=1261.387ms left=0 gone=0
+16:43:57.769 compared so far: longest time between two looks at a page 9998.980ms with a copy, 56410.944ms without one. What a device has written and replaced within that time can have run unseen
+16:43:57.859 trap site=64 id=1 address=0x7ffc1e3c6400 frame=none cpl=3 hits=13322 interrupted=67 records=1 of 1 visits=15572 resumed=0 waits=0 silent=0 paused
+16:43:57.859 traps on sites=1
+16:43:58.026 processor 0 id=0 state=guest exits=344436 out=1.260ms out_exit=60 held=1.260ms held_exit=60
+16:43:58.026 processor 1 id=1 state=guest exits=27709 out=none held=none
+16:43:58.026 processor 2 id=2 state=guest exits=19507 out=none held=none
+16:43:58.026 processor 3 id=3 state=guest exits=15447 out=none held=none
+16:43:58.245 processor 0 id=0 state=guest exits=344746 out=1.092ms out_exit=60 held=1.092ms held_exit=60
+16:43:58.245 processor 1 id=1 state=guest exits=27709 out=none held=none
+16:43:58.245 processor 2 id=2 state=guest exits=19507 out=none held=none
+16:43:58.245 processor 3 id=3 state=guest exits=15449 out=0.627ms out_exit=400 held=0.627ms held_exit=400
+16:43:58.334 state session=1 orders=207 damaged=0 listened=319109 looks=228 busy=59 gone=0 bytes=6411 begun=210
+16:43:58.544 watching on id=1 process=0x236f57000 second=0x0 pages=6 in=4567 out=4567 outside=0 stray=0 early=0
+16:43:58.544   processor 0 inside=0 in=650 user=0 delivery=0 outside=0 out=650 same=0 stray=0 early=0
+16:43:58.544   processor 1 inside=0 in=1969 user=0 delivery=0 outside=0 out=1969 same=0 stray=0 early=0
+16:43:58.544   processor 2 inside=0 in=1199 user=0 delivery=0 outside=0 out=1199 same=0 stray=0 early=0
+16:43:58.544   processor 3 inside=0 in=749 user=0 delivery=0 outside=0 out=749 same=0 stray=0 early=0
+16:43:58.729 tracking on id=1 keeps=first pages=149 open=0 records=92 copies=92 full=0 full_first=0 skipped=0 first=92 again=0 kernel=713 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=805 spent=1410.562ms compared=362572 hashed=13863 device=0 gap=9998.980ms gap_hashed=56410.944ms comparing=1262.915ms left=0 gone=0
+16:43:58.729 compared so far: longest time between two looks at a page 9998.980ms with a copy, 56410.944ms without one. What a device has written and replaced within that time can have run unseen
+16:43:58.989 trap site=64 id=1 address=0x7ffc1e3c6400 frame=none cpl=3 hits=13322 interrupted=67 records=1 of 1 visits=15572 resumed=0 waits=0 silent=0 paused
+16:43:58.989 traps on sites=1
+16:43:59.107 processor 0 id=0 state=guest exits=345186 out=1.714ms out_exit=400 held=1.714ms held_exit=400
+16:43:59.107 processor 1 id=1 state=guest exits=27709 out=none held=none
+16:43:59.107 processor 2 id=2 state=guest exits=19507 out=none held=none
+16:43:59.107 processor 3 id=3 state=guest exits=15449 out=none held=none
+16:43:59.203 untrack id=1
+16:43:59.336 unwatch id=1
+16:45:10.585 hvorder: the line is gone: [WinError 109] The pipe has been ended.

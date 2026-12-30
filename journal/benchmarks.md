@@ -86,6 +86,7 @@ All rows so far: VMware Workstation nested bench, one boot per arm and one vCPU 
 
 ## Notes on rows
 
+- **636:** no row here. One boot for each of six arms with the in-place images of `d20ca1e9`, and the arm without the hypervisor failed, so there is no valid pair. The [record](trials/636.md) has the exits of the arms with the hypervisor, not by code.
 - **561:** the first row of the in-place form. Its image has no exit profile, so the row has no counts and there is no Figure 9. It is a cohort of five boots per arm on a held host, and its times are compared only within it, by the rule in the record: 16 rows slower, none faster, 16 unresolved.
 - **261:** against the five boots of `07d7dcf` in 249. Rows made of exits took about 40 % less time (`rdtsc_lfence` 2,718 against 4,639 ns per op); exits per operation did not change. The profile boot reached the benchmark at 115 s of guest uptime with 15.05 million exits already taken, so its whole-run total is not comparable with other rows; cause not established. Trial 260 is reserved and unused.
 - **262:** the images of 261 again, with the collection procedure of 240 to 249. Row times as in 261 (`rdtsc_lfence` 2,710 ns per op). The profile boot was normal, so this whole-run total is comparable with 249 (5,207,661); CPUID exits are higher because the calibrated CPUID rows run more operations per batch.

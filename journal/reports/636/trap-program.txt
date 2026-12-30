@@ -1,0 +1,16 @@
+16:40:33.106 hvcalls begin pid=6232 base=7ff6e2250000 bytes=33000
+16:40:33.107 place=one from=7ff6e2270000 library=ntdll function=RtlCrc64 address=7ffc1e3c6400
+16:40:33.107 place=two from=7ff6e2270030 library=ntdll function=RtlCrc64 address=7ffc1e3c6400
+16:40:33.107 place=scale from=7ff6e2270060 library=kernel32 function=MulDiv address=7ffc1c6d5780
+16:40:33.107 place=search from=7ff6e227008c library=ntdll function=bsearch address=7ffc1e35ee00
+16:40:33.107 place=net from=7ff6e2270110 library=ws2_32 function=htonl address=7ffc1ca82520
+16:40:33.107 place=wait from=7ff6e2270134 library=kernel32 function=Sleep address=7ffc1c6cb530
+16:40:33.108 place=fast from=7ff6e2270158 library=ntdll function=RtlCrc64 address=7ffc1e3c6400
+16:40:33.108 hvcalls ready
+16:40:48.455 spin=1
+16:40:56.631 spin=0
+16:43:51.007 round=1 passes=3500 one=3500 two=7000 scale=3500 search=3500 net=3500 wait=3500 came=7ffc1e35ee81:9000,7ffc1e35eeb4:2400 more=0 sum=6129a3ce69212f48
+16:43:55.961 round=2 passes=2000 one=2000 two=4000 scale=2000 search=2000 net=2000 wait=0 came=7ffc1e35ee81:5140,7ffc1e35eeb4:1372 more=0 sum=57a57747f63523f3
+16:43:56.972 round=3 passes=2000 one=2000 two=4000 scale=2000 search=2000 net=2000 wait=0 came=7ffc1e35ee81:5140,7ffc1e35eeb4:1372 more=0 sum=57a57747f63523f3
+16:43:58.062 round=4 passes=2000 one=2000 two=4000 scale=2000 search=2000 net=2000 wait=0 came=7ffc1e35ee81:5140,7ffc1e35eeb4:1372 more=0 sum=57a57747f63523f3
+16:43:59.388 hvcalls-v1 result=DONE calls=60500
