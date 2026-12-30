@@ -121,7 +121,7 @@ static inline const char *ip_udp_take(const IpUdpCable *c, const uint8_t *frame,
 }
 
 /** Put the headers before a text that already stands at frame + IpUdpText.
- * @param frame room for IpUdpText + count, and for IpUdpLeast.
+ * @param frame room for IpUdpText + count, and for IpUdpLeast. It is read back for the checksums.
  * @param count at most IpUdpMost.
  * @return the bytes to send; 0: the text is too long, and the frame is as before. */
 static inline uint32_t ip_udp_send(const IpUdpCable *c, const IpUdpPeer *to, uint8_t *frame, uint32_t count)

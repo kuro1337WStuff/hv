@@ -6,6 +6,15 @@
  *
  * One processor at a time. IpLinkPort holds the key, so it lies in the hidden block.
  *
+ * To the ring. A packet is made, signed and given its headers in IpLinkPort.goes, and the finished frame is copied into
+ * a free place. So HMAC and checksums are those of what this processor has written, and nothing is read back from the
+ * ring. If a packet were made there, a device could change it in front of its HMAC, the direction and the kind too, and
+ * the hypervisor would sign an order to itself. What a device can still do there: spoil a frame, and read it, so it
+ * finds the key at the start, as does whoever is on the cable. The answer to ARP is written into the ring at once,
+ * for nothing of it is signed or read back. `goes` lies in the hypervisor's block: no chip is given its address, but
+ * only the maps of an IOMMU forbid a device to go there, and no image has them and a port.
+ * Host test with a device that writes between any two accesses: lab/tests/ip_link_out_test.c.
+ *
  * The exchange runs before the guest does, on a stack of the hypervisor's own and with GIF = 0. That holds an
  * external SMI, an NMI and an INIT back for as long as it is 0 (p. 1015), and the PC may take a minute. So there
  * is a window in each round, IP_LINK_PORT_WINDOW(), and never inside a call of ip_link.h. Whoever defines it
@@ -39,6 +48,8 @@ typedef struct {
     IpLink link;
     uint8_t come[IpUdpFrame]; /**< the received frame, read once out of the ring: only this copy is judged and used */
     IpUdpCable cable;
+    uint8_t goes[IpUdpFrame]; /**< the frame that goes out next, until it is finished. The key stays in it until another
+                               *   frame is made, as it does in `link` */
     IpNet net;
     uint8_t repeats; /**< the answer that goes out was asked for again. Anybody on the cable can send an old order
                       *   once more, so its pieces keep no session alive */
@@ -70,6 +81,16 @@ static inline IpLinkTook ip_link_port_take(IpLinkPort *p, IpSerialOrder *order, 
     return took;
 }
 
+/** Put the headers before the packet that stands in `goes`, and the finished frame into the ring.
+ * @param place the last ip_net_room(), not NULL. It is written once and never read.
+ * @param count bytes of the packet. */
+static inline void ip_link_port_send(IpLinkPort *p, uint8_t *place, uint32_t count)
+{
+    const uint32_t bytes = ip_udp_send(&p->cable, &p->link.peer, p->goes, count);
+    ip_udp_copy(place, p->goes, bytes);
+    ip_net_send(&p->net, bytes);
+}
+
 /** Send pieces of the kept answer, as long as there are free places.
  * @param answer the bytes that ip_link_answer() was told about.
  * @param most   packets at most.
@@ -78,7 +99,7 @@ static inline uint32_t ip_link_port_answer(IpLinkPort *p, const uint8_t *answer,
 {
     uint32_t sent = 0;
     for (uint8_t *out; sent < most && ip_link_waits(&p->link) && (out = ip_net_room(&p->net)) != 0; ++sent)
-        ip_net_send(&p->net, ip_udp_send(&p->cable, &p->link.peer, out, ip_link_piece(&p->link, answer, out + IpUdpText)));
+        ip_link_port_send(p, out, ip_link_piece(&p->link, answer, p->goes + IpUdpText));
     return sent;
 }
 /** Send text of the log, as long as there are free places. The parameters, and the lock that the caller holds,
@@ -88,8 +109,8 @@ static inline uint32_t ip_link_port_log(IpLinkPort *p, const char *ring, uint32_
 {
     uint32_t sent = 0, count;
     for (uint8_t *out; sent < most && (out = ip_net_room(&p->net)) != 0; ++sent) {
-        if ((count = ip_link_log(&p->link, ring, size, written, out + IpUdpText)) == 0) break;
-        ip_net_send(&p->net, ip_udp_send(&p->cable, &p->link.peer, out, count));
+        if ((count = ip_link_log(&p->link, ring, size, written, p->goes + IpUdpText)) == 0) break;
+        ip_link_port_send(p, out, count);
     }
     return sent;
 }
@@ -108,8 +129,8 @@ static inline void ip_link_port_drain(IpLinkPort *p, const char *ring, uint32_t 
 }
 
 /** Give the PC the key and wait until it says that it has it. The key goes out in the clear, once for each
- * IP_LINK_KEY_EACH. One frame at most holds it, and it is wiped as soon as the chip has fetched it; until then
- * no other is made.
+ * IP_LINK_KEY_EACH. One place of the ring at most holds it, and it is wiped as soon as the chip has fetched it; until
+ * then no other is filled.
  * @param left receives what ip_net_stop() has said, NULL if it was not called. Another name than NULL: the chip may
  *             still read the frame, before it is wiped or behind it, and use its rings. The key is worth nothing
  *             then, as no order counts any more, but the memory stays the chip's until the machine is reset.
@@ -124,7 +145,7 @@ static inline const char *ip_link_port_key(IpLinkPort *p, const IpClock *clock, 
     for (uint32_t i = 0; i < IpLinkKeyTries; ++i) {
         const uint64_t end = ip_clock_deadline(clock, IP_LINK_KEY_EACH);
         if (!held && !p->link.ready && (held = ip_net_room(&p->net)) != 0)
-            ip_net_send(&p->net, ip_udp_send(&p->cable, &p->link.peer, held, ip_link_key(&p->link, held + IpUdpText)));
+            ip_link_port_send(p, held, ip_link_key(&p->link, p->goes + IpUdpText));
         do {
             IpSerialOrder order;
             const char *why;

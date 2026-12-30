@@ -102,6 +102,13 @@ typedef enum {
 } IpLinkTook;
 
 /** Fill in the head of a packet whose body already stands at text + IpLinkHead.
+ *
+ * Direction and kind are under the HMAC, so what is signed here never counts as an order. That holds only if nobody
+ * changes `text` during the call. The bodies alone would not be orders either, although the guest chooses bytes of an
+ * answer: an order is one piece, and bytes 1 to 7 of its body are 0. A later piece has another number, an answer in
+ * one piece has its length in bytes 2 and 3, text of the log has no 0, and the key goes out with the counter 0.
+ * @param text in memory that no device writes: ip_link_port.h has it made in IpLinkPort.goes and never in the send
+ *             ring. The same holds for ip_link_key(), ip_link_piece() and ip_link_log().
  * @return the bytes of the packet. */
 static inline uint32_t ip_link_seal(IpLink *l, uint8_t *text, IpLinkKind kind, uint64_t number, uint32_t piece, uint32_t pieces,
                                     uint32_t body)
@@ -117,9 +124,9 @@ static inline uint32_t ip_link_seal(IpLink *l, uint8_t *text, IpLinkKind kind, u
     return IpLinkHead + body;
 }
 
-/** The packet with the key. The key stands in `text`, in the clear. The caller wipes it, and each copy that
- * the driver has made, but only when the chip has fetched the frame: behind the call that hands it to the
- * send ring the chip has still to read it.
+/** The packet with the key. The key stands in `text`, in the clear. The caller wipes each copy of it outside the
+ * hidden block, but only when the chip has fetched the frame: behind the call that hands it to the send ring the
+ * chip has still to read it.
  * @param text room for IpLinkHead + IpHmacKey bytes.
  * @return the bytes of the packet; 0: the PC has the key already, and nothing is written. */
 static inline uint32_t ip_link_key(IpLink *l, uint8_t *text)
