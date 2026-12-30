@@ -779,6 +779,12 @@ class Times(unittest.TestCase):
         for n, verdict in ((14, 'equal'), (15, 'differs')):  # 6 of 60 there
             self.assertEqual(verdicts(good() | {'without': self.often(6), 'trap': self.often(n)})['mem_hook_latency'], verdict)
 
+    def test_both_groups_count_for_what_is_often_long(self):
+        for first, second in ((7, 11), (11, 7)):  # 18 of 120 together, which is OFTEN; the group with 7 of 60 alone does not say it
+            text = timed(self.often(first, groups=(0,)), 'read', 'site', [1000] * second + [100] * (ROUNDS - second), groups=(1,))
+            one = rows.judge(good() | {'trap': text}, answers())['mem_hook_latency']
+            self.assertEqual((one['verdict'], one['arms']), ('differs', ['trap']))
+
     def test_two_groups_of_which_one_is_often_long(self):
         for group in (0, 1):
             one = rows.judge(good() | {'idle': self.often(12, groups=(group,))}, answers())['mem_hook_latency']
