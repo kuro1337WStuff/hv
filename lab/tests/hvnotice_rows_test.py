@@ -184,6 +184,14 @@ class StillClocks(unittest.TestCase):
         self.assertEqual((len(rows.still(run, 'count')), rows.usable(run)), (20, ['tsc']))
         self.assertEqual(rows.medians(run)['read data'][1], None)
 
+    def test_a_count_that_never_moved_in_one_arm_leaves_the_other_clock(self):
+        never = tuple(range(ROUNDS // BURST))
+        for arm in rows.ARMS:
+            one = self.latency(**{arm: program(EXITS if arm == 'trap' else (), seed=5, dead=never)})
+            self.assertEqual((one['verdict'], one['arms']), ('differs', ['trap']))
+            one = self.latency(**{'trap': program(seed=9)} | {arm: program(seed=5, dead=never)})
+            self.assertEqual(one['verdict'], 'not decided')
+
     def test_a_tsc_that_stands_still_is_named(self):
         lines = [' '.join(x if not x.startswith('ticks=') else 'ticks=' + ','.join(['0'] * 20) for x in line.split(' ')) for line in program(seed=9).splitlines()]
         one = self.latency(trap='\n'.join(lines))
