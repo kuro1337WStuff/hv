@@ -153,14 +153,11 @@ void ip_fixture_key(void)
 }
 uint64_t ip_fixture_key_at(uint64_t at, uint64_t bytes) { return sfp_find(&search, at, bytes); }
 
-/** Send `packet`, and hear the answer. Nothing is sent twice by itself: on this cable nothing is lost.
- * @param hurt a byte of the packet that gets a wrong bit, on a frame that is good; 0: none.
- * @param units to wait.
- * @return 0: there was none. */
-static int spoken(uint32_t hurt, uint64_t units)
+/** Send `packet`. Nothing is sent twice by itself: on this cable nothing is lost.
+ * @param hurt a byte of the packet that gets a wrong bit, on a frame that is good; 0: none. */
+static void give(uint32_t hurt)
 {
     uint8_t *text = (uint8_t *)packet + IpUdpText;
-    const uint64_t begin = ask(IpAskClock);
     __stosb((unsigned char *)&heard, 0, sizeof heard);
     sfp_asks(&pc, (const uint8_t *)packet);
     if (hurt) text[hurt] ^= 2;
@@ -168,18 +165,13 @@ static int spoken(uint32_t hurt, uint64_t units)
     for (uint32_t i = 0; 8 * i < bytes; i += 2) (void)ip_call(IpCallFrame, IpFrameWrite, i, packet[i], packet[i + 1]);
     if (hurt) text[hurt] ^= 2;
     if (!ip_call(IpCallFrame, IpFrameSend, bytes, 0, 0)) fail("ORDERS PACKET");
-    while (!heard.whole) {
-        const uint32_t came = frame_take();
-        if (came && sfp_take(&pc, (const uint8_t *)frame_in, came, &heard) == SfpWrong) fail("ORDERS PACKET");
-        if (ask(IpAskClock) - begin > units) return heard.whole;
-        if (!came) ticks(1);
-    }
-    return 1;
 }
-static void talk(uint32_t hurt)
+/** Take a frame, if one has come. @return 0: none. */
+static int moved(void)
 {
-    if (!spoken(hurt, ms(10000))) fail("ORDERS NO ANSWER");
-    if (sf_body(&heard) < 0) fail("ORDERS ANSWER");
+    const uint32_t came = frame_take();
+    if (came && sfp_take(&pc, (const uint8_t *)frame_in, came, &heard) == SfpWrong) fail("ORDERS PACKET");
+    return came != 0;
 }
 /** An answer to a packet has no number: `number` stays 0. */
 static void frame_order(unsigned kind, uint64_t a, uint64_t b, uint64_t c, int words)
@@ -189,29 +181,28 @@ static void frame_order(unsigned kind, uint64_t a, uint64_t b, uint64_t c, int w
     packet_bytes = sfp_order(&pc, (uint8_t *)packet, kind, word, (uint32_t)words);
 }
 #else
-/** Send frame_out, and hear the answer. Whatever the hypervisor cannot take yet waits for the next
- * interrupt.
- * @param hurt a byte of the line that gets a wrong bit; 0: none. */
-static void talk(uint32_t hurt)
+static uint32_t sent, hurts; /* bytes of the line; the one that gets a wrong bit */
+/** Begin to send frame_out. @param hurt a byte of the line that gets a wrong bit; 0: none. */
+static void give(uint32_t hurt)
 {
-    const uint64_t begin = ask(IpAskClock);
-    uint32_t sent = 0;
     __stosb((unsigned char *)&heard, 0, sizeof heard);
     frame_out.next = 0;
-    while (!heard.whole) {
-        uint64_t bytes = 0, n = 0;
-        while (n < 8 && ip_answer_waits(&frame_out) && sent - heard.taken < window) {
-            uint8_t byte = ip_answer_next(&frame_out);
-            if (hurt && sent == hurt) byte ^= 2;
-            bytes |= (uint64_t)byte << 8 * n++;
-            ++sent;
-        }
-        const uint64_t came = ip_call(IpCallPort, bytes, n, 0, 0);
-        for (unsigned i = 0; i < came >> 56; ++i) sf_hear(&heard, (uint8_t)(came >> 8 * i));
-        if (ask(IpAskClock) - begin > ms(10000)) fail("ORDERS NO ANSWER");
-        if (!n && !(came >> 56)) ticks(1);
+    sent = 0;
+    hurts = hurt;
+}
+/** One call of the port: what the window lets go of the order, and what has come. @return 0: neither. */
+static int moved(void)
+{
+    uint64_t bytes = 0, n = 0;
+    while (n < 8 && ip_answer_waits(&frame_out) && sent - heard.taken < window) {
+        uint8_t byte = ip_answer_next(&frame_out);
+        if (hurts && sent == hurts) byte ^= 2;
+        bytes |= (uint64_t)byte << 8 * n++;
+        ++sent;
     }
-    if (sf_body(&heard) < 0) fail("ORDERS ANSWER");
+    const uint64_t came = ip_call(IpCallPort, bytes, n, 0, 0);
+    for (unsigned i = 0; i < came >> 56; ++i) sf_hear(&heard, (uint8_t)(came >> 8 * i));
+    return n || came >> 56;
 }
 static void frame_order(unsigned kind, uint64_t a, uint64_t b, uint64_t c, int words)
 {
@@ -221,6 +212,25 @@ static void frame_order(unsigned kind, uint64_t a, uint64_t b, uint64_t c, int w
     ip_answer_close(&frame_out);
 }
 #endif
+/** Hear the answer to what give() has begun. Whatever cannot move yet waits for the next interrupt.
+ * @param units to wait.
+ * @return 0: there was none. */
+static int answered(uint64_t units)
+{
+    const uint64_t begin = ask(IpAskClock);
+    while (!heard.whole) {
+        const int more = moved();
+        if (ask(IpAskClock) - begin > units) return heard.whole;
+        if (!more) ticks(1);
+    }
+    return 1;
+}
+static void talk(uint32_t hurt)
+{
+    give(hurt);
+    if (!answered(ms(10000))) fail("ORDERS NO ANSWER");
+    if (sf_body(&heard) < 0) fail("ORDERS ANSWER");
+}
 /** An order that has to be carried out.
  * @param bytes of the answer; -1: any number. */
 static void order(IpSerialKind kind, uint64_t a, uint64_t b, uint64_t c, int bytes)
@@ -279,10 +289,12 @@ static void check_frames(void)
     dropped(before);
     /* Longer than any order: nobody answers. */
     frame_order(IpSerialArm, process, shared(SfProgramAt), 0, 4);
-    if (spoken(0, ms(500))) fail("ORDERS ANSWER");
+    give(0);
+    if (answered(ms(500))) fail("ORDERS ANSWER");
     /* One bit of the address is wrong, and the HMAC is that of the right one. */
     frame_order(IpSerialArm, process, shared(SfProgramAt), 0, 3);
-    if (spoken(IpLinkHead + 16, ms(500))) stop("FIXTURE LINK FORGED");
+    give(IpLinkHead + 16);
+    if (answered(ms(500))) stop("FIXTURE LINK FORGED");
     for (unsigned s = 0; s < IpDebugPlain; ++s) {
         order(IpSerialSite, s, 0, 0, (int)(8 * (5 + 6 * cpus)));
         if (sf_word(&heard, 1) || sf_word(&heard, 2)) stop("FIXTURE LINK FORGED");
@@ -295,7 +307,8 @@ static void check_frames(void)
     order(IpSerialDisarm, site, 0, 0, 16);
     __movsq((unsigned long long *)packet, (const unsigned long long *)old, IpNetWords);
     packet_bytes = bytes;
-    if (spoken(0, ms(500))) stop("FIXTURE LINK OLD");
+    give(0);
+    if (answered(ms(500))) stop("FIXTURE LINK OLD");
     refused(IpSerialDisarm, site, 0, 0, "SITE NOT ARMED", "FIXTURE LINK OLD");
     dropped(after);
     for (unsigned i = 0; i < 3; ++i) if (after[i] != before[i] + 1) fail("ORDERS ANSWER");
@@ -335,7 +348,7 @@ static void check_frames(void)
         if (sf_word(&heard, 1) || sf_word(&heard, 2)) fail("ORDERS SITE");
     }
     if (session_on() != 1 || sf_word(&heard, 2) != 4) fail("ORDERS ANSWER");
-    /* Looks without a session, bytes, and frames that have begun. */
+    /* Looks, bytes, and frames that have begun. */
     if (!sf_word(&heard, 4) || sf_word(&heard, 7) <= sf_word(&heard, 8) || !sf_word(&heard, 8)) fail("ORDERS ANSWER");
     /* The answer was lost, and the PC repeats the order: one site, not two. */
     order(IpSerialArm, process, shared(SfProgramAt), 0, 16);
@@ -349,6 +362,40 @@ static void check_frames(void)
     passed("FRAMES");
 }
 #endif
+
+/** A session in which nothing moves: few exits look at the port, and an order is heard in time all the same. */
+static void check_looks(void)
+{
+    uint64_t longest = 0;
+    order(IpSerialState, 0, 0, 0, SfStateBytes);
+    const uint64_t exits_before = sf_word(&heard, 3), looks_before = sf_word(&heard, 4);
+    ticks_for(ms(SfLooksMs));
+    order(IpSerialState, 0, 0, 0, SfStateBytes);
+    const uint64_t listened = sf_word(&heard, 3) - exits_before, looks = sf_word(&heard, 4) - looks_before;
+    const char *why = sf_looks(looks, listened);
+    unsigned tries = 0;
+    for (; !why && tries < SfLates; ++tries) {
+        ticks_for(ms(SfSilentMs));
+        frame_order(IpSerialState, 0, 0, 0, 0);
+        give(0);
+        while (moved()) {} /* all of it fits into the window, and no call of this guest makes the hypervisor look */
+        const uint64_t given = ask(IpAskClock);
+        /* The last look was before `given`. So an interrupt that begins 1 ms behind it exits when the next one is due. */
+        for (uint64_t from = given; !why && !heard.taken && !heard.whole; from = ask(IpAskClock)) {
+            ticks(1);
+            (void)moved();
+            if (from - given > ms(1) && !heard.taken && !heard.whole) why = "ORDERS TOO LATE";
+        }
+        const uint64_t late = ask(IpAskClock) - given;
+        if (late > longest) longest = late;
+        if (!why && !answered(ms(10000))) fail("ORDERS NO ANSWER");
+        if (!why && sf_body(&heard) != SfStateBytes) fail("ORDERS ANSWER");
+    }
+    field("IP:ORDERS:LOOKS=", looks); field(":EXITS=", listened); field(":LATE=", longest);
+    field(":TRIES=", tries); ip_say("\r\n");
+    if (why) stop(why);
+    passed("LOOKS");
+}
 
 /** The answer to IpSerialProcessors: words for a processor, behind its first three. */
 enum { Out = 3, OutCode, Held, HeldCode, Row };
@@ -883,6 +930,7 @@ void ip_fixture_serial(const IpFixtureSmp *with, void (*send)(uint32_t id, uint3
     const uint64_t listening = exits();
     check_frames();
     const uint64_t in_session = exits();
+    check_looks();
     check_processors(with);
     check_memory();
     check_copy();
