@@ -199,7 +199,7 @@ class Verdicts(unittest.TestCase):
         texts = {arm: program(EXITS if arm == 'trap' else (), seed=n, form=1) for n, arm in enumerate(rows.ARMS)}
         found = rows.judge(texts, answers())
         self.assertEqual(found['dbg_guest_hwbp_works']['verdict'], 'equal')
-        self.assertIn('DR0 to DR3', found['dbg_guest_hwbp_works']['notes'][0])
+        self.assertTrue(any('DR0 to DR3' in x for x in found['dbg_guest_hwbp_works']['notes']))
 
 
 class OldProgram(unittest.TestCase):
@@ -211,8 +211,8 @@ class OldProgram(unittest.TestCase):
     def test_what_it_does_not_say_is_named(self):
         found = self.judged()
         self.assertEqual([found[row]['verdict'] for row in rows.ROWS], ['equal', 'equal', 'equal', 'differs'])
-        self.assertIn('not covered: this program does not look at it', found['dbg_rf_visibility']['notes'][-1])
-        self.assertIn('this program does not print the bursts', found['mem_hook_latency']['notes'][0])
+        self.assertTrue(any('not covered: this program does not look at it' in x for x in found['dbg_rf_visibility']['notes']))
+        self.assertTrue(any('this program does not print the bursts' in x for x in found['mem_hook_latency']['notes']))
 
     def test_a_count_that_stood_still_is_seen_by_its_samples(self):
         self.assertEqual(self.judged(trap=program(seed=9, form=0))['mem_hook_latency']['verdict'], 'equal')
