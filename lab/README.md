@@ -914,6 +914,30 @@ The port has to be one that carries bytes both ways: a serial cable, `tcp:host:p
 
 `lab\guest\build_hvlayers.cmd` builds `build\hvlayers.exe` for a test of `track` in Windows. It unpacks two layers of code again and again, runs them and wipes them. With `--read device` it also reads two more layers in turn from a file into a page that has run, without the file cache, so that the disk is meant to write that page itself; with `--read copy` it reads them through the cache, for a comparison. `hvlayers.exe --seed N --write PREFIX` writes the same four layers into files on any PC, and the files of `save` have to be equal to them byte for byte.
 
+`lab\guest\build_hvnotice.cmd` builds `build\hvnotice.exe`, which asks what a program in Windows can notice while `trap` is on its page. It gives no order to the hypervisor and knows of none. On its standard input it is told to read its own code from three readers and compare it with its file, to set hardware breakpoints and keep what each reports, to time single accesses to a page with a trap and to pages without one, and to stop a thread at the trapped instruction and look at its flags. `lab\guest\hvnotice.c` has the orders and the lines. The script builds five negatives as well, and each has to show in its row: `hvnotice-one-byte.exe` changes one byte of its code, `hvnotice-old-code.exe` reads and runs code that did not get its change, `hvnotice-three.exe` sets three breakpoints where it says four, `hvnotice-address.exe` has an address in a debug register that it does not use, and `hvnotice-slow.exe` makes the reads of one page slow. Give each the same orders in the boot without the hypervisor, and then:
+
+```
+python -B lab\hvnotice_rows.py --negatives good.txt one-byte.txt old-code.txt three.txt address.txt slow.txt
+```
+
+`lab\hvnotice_rows.py` turns its lines from four boots into a verdict for each row of the detection chart: `equal`, `differs` or `not decided`, and for a difference whose it is, as far as the boots can tell.
+
+```
+python -B lab\hvnotice_rows.py without=a.txt plain=b.txt idle=c.txt trap=d.txt --orders hvorder.txt
+```
+
+The boots are one without the hypervisor, one with `hv-inplace.iso`, one with `hv-inplace-serial.iso` and no order, and one with traps at the places `site` and `fault` that the program prints, `site` first. `hvorder.txt` is the output of `hvorder.py` in the last one, with an answer to `traps` before the first order to the program and one after each. The orders are the same in every boot: `bytes N`, `breaks none N`, `breaks beside N`, `breaks same N`, `breaks four N`, `times N`, `frames N`, `end`, with 38 or more for `times`. Times are compared inside one boot only.
+
+For the times `equal` is a rule about medians and shares, and not about each access. An access is slower if its median is twice that of the same one on another page or more, and it is the longer one in 70 of 100 pairs. It is often long if it takes ten times its own median or more in 15 of 100 more of its samples than without the hypervisor. `equal` means that neither was found. So single slow accesses and smaller differences can be there. An access that is the longer one that often with less than twice the median is a note in its row. One that is slower on each of the pages alike is not seen. A row that is `equal` and has notes says so in its line, and the notes say what was not covered or not alike. Above all, an interrupt at the very resume of the trapped instruction is rare, and the program cannot tell that one of its stops was one.
+
+The program prints DR0 to DR3 at each report and each page fault. In the phase `none` it has no breakpoint, and there this look has not been shown to see an address at all: Windows gave 0 back for one that it had been told with DR7 = 0.
+
+The exit code is 0 only if each row is decided in each round; it is 3 if one is not, and the last line names it.
+
+Four such boots are a round. For more rounds give the five words again for each; the last rows are then what the rounds say together, with the notes of every round, and `not decided` if they do not say the same. A row is never `equal` in any form if a round has not decided it. A difference stands all the same, and the round that has not decided is named with its reason.
+
+One of the two clocks of `times` is a thread that counts on another processor, and in a virtual machine that processor can stand still for a while. The program takes three rounds of samples in a burst. If a quarter of the count's samples or more in a burst are 0 it takes the burst again, 60 times in one order at most, and prints how often. That can add 72 to 102 seconds to an order. The times by the other clock, the TSC, stay those of the first time. The reader leaves out the count of each burst in which it still stood, and says so. If too few samples of it are left and no difference is found, the row is `equal by the TSC alone`, never `equal`. That counts as decided, and the last line names it. Without the TSC the row is `not decided` unless the count shows a difference.
+
 ### The start medium of an image with its own network port (`make_cd.py`)
 
 `firmware\build.cmd inplace port-<ID> link` builds `build\IPLINK-<ID>.EFI`, the loader for a PC on which one network port belongs to the hypervisor. Windows' start files are on a medium of ours then, and nowhere on the PC's disks. `lab\make_cd.py` makes that medium, one ISO file, from the files that `bcdboot` has written and the loader:
