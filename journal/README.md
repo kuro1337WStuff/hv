@@ -8,6 +8,12 @@ Development host: Ryzen 9 9950X. Firmware runs use the `HV-SVM-L1` Hyper-V VM; h
 
 **Naming the image.** From [237](trials/237.md) on, a record names each image it runs by the SHA-256 of its ISO and gives the toolchain version from the image's build record. A boot is tied to a commit by building at that commit and comparing hashes.
 
+**[641 · The declared series of the link that judges orders in its own memory: as declared](trials/641.md) — `fix/link-order-copy` at `303e271d`.** Declared, and as declared. Twelve boots without an operating system, five of them negatives with their own stops. Orders in packets worked as before. The repair itself needs a device that writes at the right moment, and only the host tests have one.
+
+**[640 · The first boots of the images that judge orders in their own memory](trials/640.md) — `fix/link-order-copy` at `7a3ce38e`.** Nothing declared. The same twelve boots, all as the posted text had expected.
+
+**[639 · Windows above the image that judges orders in its own memory](trials/639.md) — `fix/link-order-copy` at `7a3ce38e`.** Nothing declared. One session on four processors, with orders over the closed port and no packet dropped on either side. One mark of our own course was wrong: the start script of the Windows PE had run.
+
 **[638 · The image for analysts with no order given, against the plain one: waking another processor takes twice as long](trials/638.md) — `main` at `d20ca1e9`.** Nothing declared. Fifteen boots, five for each of three arms, all with good clocks. By the rule fixed before, two of 32 rows are slower above the image for analysts than above the plain one: `ipi_wake_pingpong`, 98.27 against 49.63 µs, and `timer_wake_5ms`, by 1.9 %. The rest is unresolved. That the listening on the serial line is the cause is inferred.
 
 **[637 · What the analysis costs, six arms with good clocks: exits counted, two for each call](trials/637.md) — `main` at `d20ca1e9`.** Nothing declared. The six arms of 636 again, one boot each, and the clocks good in all. Above the plain image Windows caused no exit during the benchmark; the image for analysts had 852 a second, nearly all from listening to the serial line. Each call of the watched program into a named library cost two exits. The PC was not quiet in the first two boots, so counts only.
