@@ -1,0 +1,2 @@
+08:34:17.252 session version=10 window=15 processors=4 hz=4300057075
+08:36:39.730 hvorder: the line is gone: [WinError 109] The pipe has been ended.
