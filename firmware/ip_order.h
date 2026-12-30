@@ -35,8 +35,15 @@
  *
  * Listening. The hypervisor listens from the start: processor 0 exits at its interrupts (ip_listen.h)
  * and looks at the port. That costs at most two exits for each interrupt of processor 0, all the time,
- * with a session or without one. What it costs Windows in time has not been measured. While written pages are
- * tracked, every processor does the same as long as it is in the watched process (ip_track_listens()).
+ * with a session or without one. While written pages are tracked, every processor does the same as long as it is
+ * in the watched process (ip_track_listens()).
+ *
+ * Not every exit looks, for a look reads the port, and that costs time as well: ip_serial_due(). Looks are at
+ * least IP_SERIAL_LOOK apart, 1 ms. From the knock on every exit looks for as long as something waits to go out,
+ * and for IP_SERIAL_MOVES behind the last byte or packet that came or went: an exchange loses no time. So an order
+ * that comes into a silent line is taken at the first exit of processor 0 that is IP_SERIAL_LOOK or more behind the
+ * last look. How late that is depends on the guest's interrupts alone. Trial 638 has what it cost Windows when
+ * every exit of a session looked (observed on VMware nested SVM).
  *
  * A session. Hello within IP_SERIAL_KNOCK behind the knock begins it. It ends by Bye, or when for
  * IP_SERIAL_QUIET no good order has come and no byte of an answer has gone out: the PC is gone. A PC
@@ -63,8 +70,8 @@
  * that is heard is answered as ever. A session ends the silence, and so does a new start of the machine.
  *
  * Speed, calculated and not measured. Three bytes are four on the line, at 87 us each with 115,200
- * baud. The hypervisor looks once for each interrupt of the listening processor, at least, and never
- * waits for the port: without a FIFO one byte goes each way in a look, with one of 16 bytes 15 come
+ * baud. In an exchange the hypervisor looks once for each interrupt of the listening processor, at least, and
+ * never waits for the port: without a FIFO one byte goes each way in a look, with one of 16 bytes 15 come
  * and 16 go.
  *
  *                              bytes   the line   64 interrupts a second   1,000 a second
@@ -113,9 +120,8 @@ typedef enum {
     IpSerialBye,        /**< IpSerialKeep and IpSerialSilence: nothing */
     IpSerialState,      /**< -: 1 if a session is on; good orders in it; damaged frames since the
                          *   start; then IpHv.heard, since the start as well: exits that listening has
-                         *   cost; looks at the port without a session; looks left out for another
-                         *   processor's line; looks at a port that did not answer; bytes that have
-                         *   come; C0h among them */
+                         *   cost; looks at the port; looks left out for another processor's line;
+                         *   looks at a port that did not answer; bytes that have come; C0h among them */
     IpSerialProcessors, /**< -: for each: APIC ID; IpSmpState; exits; then the longest stretch outside the guest
                          *   and the longest one with GIF = 0 (ip_outside.h), each as ticks of the TSC and the
                          *   code of its exit, both 0 for none. They are since the last order of this kind,
@@ -453,6 +459,7 @@ typedef struct {
     uint8_t refuses;        /**< the refusal is what goes out */
     uint8_t owes;           /**< an acknowledgement */
     uint64_t rests;         /**< TSC: nothing is taken from the PC before it */
+    uint64_t moves;         /**< TSC: every exit looks before it, from the knock on */
 } IpSerialLine;
 
 /** Something was done for the PC. The machine runs at least as long as that has lasted before the next.
@@ -460,6 +467,19 @@ typedef struct {
 static inline void ip_serial_rest(IpSerialLine *l, uint64_t began, uint64_t now) { l->rests = now + (now - began); }
 /** Has the machine still to run before anything is taken from the PC? */
 static inline int ip_serial_rests(const IpSerialLine *l, uint64_t now) { return (int64_t)(now - l->rests) < 0; }
+/** Something has come or gone, so more of it is likely to follow at once.
+ * @param now   the TSC behind the work of that look.
+ * @param moves ticks of IP_SERIAL_MOVES. */
+static inline void ip_serial_moved(IpSerialLine *l, uint64_t now, uint64_t moves) { l->moves = now + moves; }
+/** Does this exit look at the port? The wait for Hello counts as a session: without a FIFO each of its bytes
+ * needs a look of its own.
+ * @param look  TSC: IP_SERIAL_LOOK behind the last look.
+ * @param waits something has to go out. */
+static inline int ip_serial_due(const IpSerialLine *l, uint64_t now, uint64_t look, int waits)
+{
+    if ((int64_t)(now - look) >= 0) return 1;
+    return l->session.open && (waits || (int64_t)(now - l->moves) < 0);
+}
 
 /** A byte has come.
  * @return 1: a frame has ended, and ip_serial_frame() has to follow. */

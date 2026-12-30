@@ -1,6 +1,7 @@
 /* Host test of the looks of firmware/ip_serial.h: a PC on a line without any delay sends one order behind the other,
  * those that close the gate of the nested map, and the machine still runs for half of the time. Meanwhile nothing
- * that the PC sends is lost, and answers and the end of a session do not wait for that pause.
+ * that the PC sends is lost, and answers and the end of a session do not wait for that pause. While nothing moves few
+ * exits look at the port, and an exchange has a look at each one.
  *
  * The line, the orders and the session are the real ones of ip_order.h. The port is that of the images whose guest is
  * the PC (IpCallPort), with 16 bytes each way. The rest of the machine is ip_serial_board.h.
@@ -17,6 +18,8 @@ static struct {
     uint8_t frame[2];                 /* of the answer: its kind and its number */
     unsigned bits;
     int in;
+    unsigned window;                  /* bytes ahead of the acknowledgement */
+    int deaf;                         /* it takes nothing from the port, and sends nothing */
 } pc;
 static void send(unsigned kind, uint64_t a, uint64_t b, uint64_t c)
 {
@@ -39,6 +42,7 @@ static void send(unsigned kind, uint64_t a, uint64_t b, uint64_t c)
 /** What it does between two exits: read all, and send as far ahead of the acknowledgement as the window lets it. */
 static void talk(void)
 {
+    if (pc.deaf) return;
     for (; board.port.out_next < board.port.out_count; ++board.port.out_next) {
         const uint8_t byte = board.port.out[board.port.out_next];
         if (byte >> 4 == 0xe) pc.taken += (byte - pc.taken) & 15;
@@ -47,7 +51,7 @@ static void talk(void)
         else for (unsigned i = 0; i < 6; ++i, ++pc.bits) if (pc.bits < 16) pc.frame[pc.bits / 8] |= (byte >> i & 1) << pc.bits % 8;
     }
     board.port.out_next = board.port.out_count = 0;
-    for (; pc.sent < pc.bytes && pc.sent - pc.taken < IpSerialWindow; ++pc.sent)
+    for (; pc.sent < pc.bytes && pc.sent - pc.taken < pc.window; ++pc.sent)
         if (board.port.in_count < sizeof board.port.in) board.port.in[board.port.in_count++] = pc.line[pc.sent];
         else ++pc.lost;
 }
@@ -56,8 +60,15 @@ static void step(void)
 {
     ticks += Step;
     talk();
-    ++one.exits;
-    ip_serial_look(&one);
+    leaves();
+}
+static void steps(unsigned n) { while (n--) step(); }
+/** @return how many of so many exits have looked. */
+static uint64_t looks_in(unsigned n)
+{
+    const uint64_t before = board.heard.looks;
+    steps(n);
+    return board.heard.looks - before;
 }
 static int answered(void)
 {
@@ -69,6 +80,16 @@ static void fresh(uint64_t closing)
 {
     board_new(closing);
     memset(&pc, 0, sizeof pc);
+    pc.window = IpSerialWindow;
+}
+/** A session in which nothing has moved for a while. */
+static int silent(uint64_t closing)
+{
+    fresh(closing);
+    send(IpSerialHello, 0, 0, 0);
+    CHECK(answered());
+    steps(Silent / Step);
+    return 0;
 }
 
 /** Orders without a break, each kind alone and then all in turn. */
@@ -108,14 +129,14 @@ static int check_rests(void)
     /* An order that closes nothing has next to none. */
     CHECK(!ip_serial_rests(&board.line, ticks) && stood == slow);
     /* So has the end of a session, and the line waits for the next knock behind it. A look that is left out for the
-     * pause is none that another processor's line has cost. */
-    const uint64_t looks = board.heard.looks;
+     * pause is none that another processor's line has cost, and none at the port. */
     send(IpSerialRegisters, 1, 0, 0);
     CHECK(answered());
     send(IpSerialBye, 0, 0, 0);
     CHECK(answered()); /* it ends in the look that sends the last byte */
     CHECK(lines == 2 && !board.line.session.open && stood == 3 * slow && ip_serial_rests(&board.line, ticks));
-    CHECK(board.line.rests - ticks <= slow + Step && board.heard.looks == looks);
+    CHECK(board.line.rests - ticks <= slow + Step);
+    const uint64_t looks = board.heard.looks;
     ticks += IP_SERIAL_LOOK;
     step();
     CHECK(!board.heard.busy && board.heard.looks == looks);
@@ -131,6 +152,121 @@ static int check_rests(void)
     ticks += IP_SERIAL_QUIET;
     step();
     CHECK(!board.line.session.open && stood == before + slow && ip_serial_rests(&board.line, ticks));
+    return 0;
+}
+
+/** An exchange has a look at each exit: it takes as many as the window, the port and the lines make. */
+static int check_exchange(void)
+{
+    static const struct { uint8_t kind; uint64_t word[3]; } asks[] = {{IpSerialState, {0}}, {IpSerialMemory, {0x1000, 0x2000, 0x1000}}};
+    if (silent(0)) return 1;
+    for (unsigned n = 0; n < 6; ++n) {
+        send(asks[n % 2].kind, asks[n % 2].word[0], asks[n % 2].word[1], asks[n % 2].word[2]);
+        uint64_t before = board.heard.bytes;
+        while (board.heard.bytes == before) step(); /* the first bytes wait for a look: check_silent() */
+        before = one.exits;
+        CHECK(answered());
+        const unsigned windows = (pc.bytes + IpSerialWindow - 1) / IpSerialWindow, places = sizeof board.port.out;
+        /* The last window and the first bytes of the answer share a look, and in the last exit the PC only reads. With
+         * several windows each has its acknowledgement, and the last one goes with the answer. */
+        CHECK(one.exits - before == windows - 1 + (1 + board.line.answer.line + places - 1) / places);
+        /* The PC thinks for a while, and its next order still finds a look at the next exit. */
+        CHECK(looks_in(Reply / Step) == Reply / Step);
+        send(IpSerialProcessors, 0, 0, 0);
+        before = board.heard.bytes;
+        step();
+        CHECK(board.heard.bytes == before + pc.bytes && answered());
+        steps(Silent / Step);
+    }
+    /* The PC reads nothing for a while: as soon as it does, the next exit fills the port again. */
+    send(IpSerialMemory, 0x1000, 0x2000, 0x1000);
+    while (!ip_serial_waits(&board.line) || !board.port.out_count) step();
+    pc.deaf = 1;
+    CHECK(looks_in(Silent / Step) == Silent / Step && board.port.out_count == sizeof board.port.out);
+    pc.deaf = 0;
+    step();
+    CHECK(board.port.out_count == sizeof board.port.out && answered());
+    /* Before Hello has told the window the PC sends byte by byte. The knock is the first, and each other one is taken at
+     * the exit behind it. */
+    fresh(0);
+    pc.window = 1;
+    send(IpSerialHello, 0, 0, 0);
+    while (!board.line.session.open) step();
+    const uint64_t knocked = one.exits;
+    while (!board.line.session.on) step();
+    CHECK(one.exits - knocked == pc.bytes - 1);
+    return 0;
+}
+
+/** In a session in which nothing moves one exit in 1 ms looks, and an order is taken at the first that may. */
+static int check_silent(void)
+{
+    enum { Many = 100 };
+    if (silent(0)) return 1;
+    const uint64_t looks = looks_in(Many * Look / Step);
+    CHECK(looks >= Many - 1 && looks <= Many + 1);
+    for (unsigned late = 0; late <= Look / Step; ++late) {
+        steps(Silent / Step + late);
+        send(IpSerialState, 0, 0, 0);
+        const uint64_t bytes = board.heard.bytes;
+        for (int due = 0; !due;) {
+            due = ticks + Step - looked >= Look;
+            step();
+            CHECK((board.heard.bytes != bytes) == due);
+        }
+        CHECK(answered());
+    }
+    /* An exit that does not look still meets the process that it has interrupted at CPL 3. */
+    steps(Silent / Step);
+    while (looked != ticks) step();
+    one.vmcb[0x4cb] = 3;
+    one.vmcb[0x551] = 0x50; /* CR3 */
+    CHECK(!looks_in(1) && board.met.seen[0].process == 0x5000 && board.met.seen[0].times == 1);
+    one.vmcb[0x4cb] = 0;
+    /* The end comes at the first look behind it. */
+    ticks += IP_SERIAL_QUIET - 2 * Silent;
+    const uint64_t end = board.line.session.end;
+    while (board.line.session.open) step();
+    CHECK(ticks - end < Look + Step);
+    /* Without a session it stays at one in 1 ms, right behind the last byte too. */
+    fresh(0);
+    CHECK(looks_in(Many * Look / Step) <= Many + 1);
+    send(IpSerialHello, 0, 0, 0);
+    CHECK(answered());
+    send(IpSerialBye, 0, 0, 0);
+    while (board.line.session.open) step();
+    CHECK(looks_in(10 * Look / Step) <= 11);
+    return 0;
+}
+
+/** A look that could not read the port puts the next one off by nothing. */
+static int check_kept_out(void)
+{
+    /* Another processor writes its line. */
+    for (unsigned n = 1; n <= Look / Step; ++n) {
+        if (silent(0)) return 1;
+        while (looked != ticks) step();
+        send(IpSerialState, 0, 0, 0);
+        const uint64_t bytes = board.heard.bytes;
+        board.log_lock = 2;
+        steps(Look / Step + n);
+        CHECK(board.heard.busy && board.heard.bytes == bytes);
+        board.log_lock = 0;
+        step();
+        CHECK(board.heard.bytes == bytes + pc.bytes);
+    }
+    /* The machine runs behind an order that has lasted longer than the line is near. */
+    for (unsigned n = 0; n < 10; ++n) {
+        if (silent(Silent + n * Step * 5)) return 1;
+        send(IpSerialRegisters, 1, 0, 0);
+        CHECK(answered());
+        send(IpSerialState, 0, 0, 0);
+        const uint64_t bytes = board.heard.bytes;
+        while (ip_serial_rests(&board.line, ticks + Step)) step();
+        CHECK(board.heard.bytes == bytes);
+        step();
+        CHECK(board.heard.bytes == bytes + pc.bytes);
+    }
     return 0;
 }
 
@@ -248,7 +384,9 @@ static int check_rows(void)
 
 int main(void)
 {
-    if (check_half() || check_rests() || check_traps() || check_calls() || check_registers() || check_rows()) return 1;
-    puts("ip_serial: whatever the PC orders, the machine runs for half of the time");
+    if (check_half() || check_rests() || check_exchange() || check_silent() || check_kept_out() || check_traps() || check_calls() ||
+        check_registers() || check_rows())
+        return 1;
+    puts("ip_serial: whatever the PC orders, the machine runs for half of the time, and a silent line has few looks");
     return 0;
 }
