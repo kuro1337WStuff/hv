@@ -295,6 +295,17 @@ static int fetch(IpCpu *c, uint64_t frame, uint64_t rip)
     memset(steps, 0, sizeof steps);
     return ip_track_exit(c, &why) && !why;
 }
+/** A write at CPL 3 that the nested tables do not allow. */
+static int writes(IpCpu *c, uint64_t frame, uint64_t rip)
+{
+    const char *why = "not touched";
+    put(c, 0x070, 0x400);
+    put(c, 0x078, UINT64_C(0x100000007));
+    put(c, 0x080, frame);
+    put(c, 0x578, rip);
+    memset(steps, 0, sizeof steps);
+    return ip_track_exit(c, &why) && !why;
+}
 static uint64_t answer[2];
 static const char *order(IpTrapOrder what, uint64_t first, uint64_t most)
 {
@@ -348,6 +359,19 @@ static int check_visit(void)
     CHECK(!enter(&one, 1) && root_of(&one) == one.trap.table[0] && !wrong);
     /* The process goes: O, and no site of the page. */
     CHECK(!enter(&one, 0) && root_of(&one) == board.map.root && !one.trap.code[0] && !wrong);
+
+    /* The page with the site is written. What is in it now has not run yet: its next fetch is the tracking's, with a
+     * record of the new content, and no visit. The one behind it is one. */
+    OK(visiting());
+    ip_trap_leave(&one.trap);
+    CHECK(!enter(&one, 1) && writes(&one, frame_of(0), LINEAR + 0x1000));
+    two.vmcb[0x05c] = 3;
+    CHECK(!enter(&one, 1) && !enter(&two, 1) && store.seen.records == 1 && one.trap.visits[0] == 1);
+    ram[Code][0] = 0x90;
+    CHECK(fetch(&one, frame_of(0), LINEAR) && store.seen.records == 2 && one.trap.visits[0] == 1 && !one.trap.code[0]);
+    two.vmcb[0x05c] = 3;
+    CHECK(!enter(&one, 1) && !enter(&two, 1));
+    CHECK(fetch(&one, frame_of(0), LINEAR) && one.trap.visits[0] == 2 && !enter(&one, 1) && !wrong);
 
     /* The kernel of the watched process reads another top table: the sites were for the first one. */
     OK(visiting());
@@ -777,17 +801,6 @@ static int again(void)
 {
     two.vmcb[0x05c] = 3;
     return !enter(&one, 1) && !enter(&two, 1);
-}
-/** A write at CPL 3 that the nested tables do not allow. */
-static int writes(IpCpu *c, uint64_t frame, uint64_t rip)
-{
-    const char *why = "not touched";
-    put(c, 0x070, 0x400);
-    put(c, 0x078, UINT64_C(0x100000007));
-    put(c, 0x080, frame);
-    put(c, 0x578, rip);
-    memset(steps, 0, sizeof steps);
-    return ip_track_exit(c, &why) && !why;
 }
 static const IpCallPlace *place(uint64_t function, uint64_t back)
 {

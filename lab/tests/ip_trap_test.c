@@ -9,6 +9,15 @@
 #include <string.h>
 #define HV_NPT_HOST_TYPES 1
 #define HV_TRAPS 1
+#include <intrin.h>
+static int64_t rival; /* not 0: another processor writes this just before the next exchange */
+static int64_t exchange(volatile int64_t *at, int64_t to, int64_t from)
+{
+    if (rival) *at = rival;
+    rival = 0;
+    return _InterlockedCompareExchange64(at, to, from);
+}
+#define _InterlockedCompareExchange64(at, to, from) exchange(at, to, from)
 #include "../../firmware/ip_trap_map.h"
 
 #define CHECK(x) do { if (!(x)) { printf("line %d: failed: %s\n", __LINE__, #x); return 1; } } while (0)
@@ -52,6 +61,15 @@ static int check_arm(void)
     traps.page[1].took = traps.page[1].sum = traps.page[1].cost = 1; /* what the old page has cost is not the new one's */
     CHECK(!arm(CODE + 0x10000, 0, 0) && which == 4 && traps.page[1].id == 69 && !traps.page[1].frame);
     CHECK(!traps.page[1].took && !traps.page[1].sum && !traps.page[1].cost);
+
+    /* Nor is its pause: the place of a page that was paused when its last site went takes a page that works. */
+    anew();
+    CHECK(!arm(CODE, 3, 1));
+    traps.page[0].frame = A;
+    CHECK(ip_trap_pause(&traps, &list, A) && traps.page[0].hot && !ip_trap_has(&traps, A));
+    CHECK(ip_trap_disarm(&traps, &list, 0, &frame) && !frame);
+    CHECK(!arm(CODE + 0x1000, 3, 1) && which == 0 && !traps.page[0].hot);
+    CHECK(ip_trap_wants(&traps, CODE + 0x1000, B) == &traps.page[0]);
 
     /* An ordinary site takes a register in each page, and an address belongs to one of the two only. */
     anew();
@@ -408,6 +426,14 @@ static int check_many(void)
     CHECK(calls(&loop[2], SECONDS(10), &id) && id == 14 && traps.way == Slow);
     quiet();
     CHECK(!calls(&loop[1], 3 * Fast, &id) && !calls(&loop[0], 3 * Slow, &id) && traps.way == 2 * Fast);
+    /* Two processors at the end of the same beat: the one that comes second judges nothing, and leaves the beat and the
+     * counts of the first one as they are. */
+    quiet();
+    traps.beat = (int64_t)now - Hz / IpTrapBeats;
+    traps.page[3].took = 5;
+    rival = (int64_t)now - 1;
+    CHECK(!ip_trap_many(&traps, &mover[0], 0, 0, now, Hz) && traps.beat == (int64_t)now - 1 && traps.page[3].took == 5);
+    rival = 0;
     /* The TSC jumps back, one second into a loop. By 5 s: the window begins anew. By 2 s: it goes on once the TSC is
      * where it was, and has 2 s left then. */
     static const struct { unsigned back, wanted; } jump[] = {{5, 3}, {2, 4}};
