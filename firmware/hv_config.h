@@ -814,6 +814,18 @@
 #if HV_CALLS && !HV_TRAPS
 #error hv_config.h: HV_CALLS needs HV_TRAPS, as both have one judge
 #endif
+/** The debug define of the page traps (`build.cmd inplace serial-parts`). 1: each exit of a trap reads the TSC between its
+ * parts, and the order `traps` prints the sums in the log (ip_trap_parts.h). For measurements: an image for work has 0, and
+ * then no code, no state and no string of it. It adds 10000h to MASK. */
+#ifndef HV_TRAP_PARTS
+#define HV_TRAP_PARTS 0
+#endif
+#if HV_TRAP_PARTS != 0 && HV_TRAP_PARTS != 1
+#error hv_config.h: HV_TRAP_PARTS is 0 or 1
+#endif
+#if HV_TRAP_PARTS && !HV_IP_ORDERS
+#error hv_config.h: HV_TRAP_PARTS needs HV_IP_ORDERS, whose order traps prints the parts
+#endif
 /** And the copy of a process (ip_copying.h). Each such image has HV_TRACKS. */
 #define HV_COPIES (HV_IP_COPY || HV_ORDERS)
 
@@ -1062,7 +1074,7 @@
 
 /** Bit of each component in the MASK and DEF fields of the `HV:CFG` line.
  * A new component takes the next free bit; a bit is never reused. The next free
- * bit is 16 (10000h). */
+ * bit is 17 (20000h). */
 enum {
     HvCfgNpt      = 1 << 0,
     HvCfgEvent    = 1 << 1,
@@ -1083,9 +1095,17 @@ enum {
     HvCfgLinkShared = 1 << 14, /* the same; HV_IP_LINK_SHARED */
 #endif
 #if HV_IP_PACKETS
-    HvCfgPackets    = 1 << 15  /* the same; HV_IP_PACKETS */
+    HvCfgPackets    = 1 << 15, /* the same; HV_IP_PACKETS */
+#endif
+#if HV_TRAP_PARTS
+    HvCfgTrapParts  = 1 << 16  /* the same; HV_TRAP_PARTS */
 #endif
 };
+#if HV_TRAP_PARTS
+#define HV_CFG_TRAP_PARTS HvCfgTrapParts
+#else
+#define HV_CFG_TRAP_PARTS 0
+#endif
 #if HV_IP_PACKETS
 #define HV_CFG_PACKETS HvCfgPackets
 #else
@@ -1102,7 +1122,7 @@ enum {
                      HV_DBG_COUNTERS * HvCfgCounters | HV_WITH_EXIT_PROFILE * HvCfgProfile | \
                      HV_FORCED_EXIT * HvCfgForcedExit | HV_GUEST_RESET * HvCfgGuestReset | \
                      HV_DISK_CACHE * HvCfgDiskCache | HV_TRIPLE_FAULT_RESET * HvCfgTripleFaultReset | \
-                     !HV_WIRE * HvCfgNoWire | HV_CFG_LINK | HV_CFG_PACKETS)
+                     !HV_WIRE * HvCfgNoWire | HV_CFG_LINK | HV_CFG_PACKETS | HV_CFG_TRAP_PARTS)
 /** What HV_BUILD_DEBUG alone selects, and the forced exit where it is on by
  * default. MASK ^ DEF includes the profile bit in bench, whether selected by
  * name or by `release +profile`. */
@@ -1317,5 +1337,10 @@ enum {
 #define HV_LOG_BOOT(...) { __VA_ARGS__ }
 #else
 #define HV_LOG_BOOT(...) ((void)0)
+#endif
+#if HV_TRAP_PARTS
+#define HV_LOG_PARTS(...) { __VA_ARGS__ }
+#else
+#define HV_LOG_PARTS(...) /* nothing, not even ((void)0): with that cl lays out the constants of one image in another order */
 #endif
 #endif

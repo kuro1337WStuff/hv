@@ -290,6 +290,7 @@ static int ip_track_exit(IpCpu *c, const char **why)
     *why = 0;
     if (!ip_map_take(c, 1)) return 1;
     const uint64_t begin = __rdtsc();
+    HV_LOG_PARTS( ip_part(c, IpPartTake); );
     if (!t->on || t->number != c->track.was) { /* over since: the rights are back, or are those of another one */
         ip_map_done(0);
         ip_flush(c);
@@ -315,6 +316,7 @@ static int ip_track_exit(IpCpu *c, const char **why)
 #else
     if (ip_trap_fault(c, &f, &flush, &pause)) {
 #endif
+        HV_LOG_PARTS( ip_part(c, IpPartJudge); );
         ip_track_give(c, begin, IpTrackOn, flush, 1);
         if (pause) ip_trap_hot(c, pause);
         *why = ip_resume(c);

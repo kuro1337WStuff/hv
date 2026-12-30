@@ -499,6 +499,8 @@ rem serial takes its orders by the serial port and none from the guest (HV_WIRE=
 rem HV_IP_ORDERS=1): lab\hvorder.py is the other end. It is alone on its medium,
 rem build\hv-inplace-serial.iso, and starts the system on the disk. It listens from
 rem the start: at most two exits for each interrupt of processor 0 (ip_order.h).
+rem serial-parts is the same image with HV_TRAP_PARTS=1, for measurements: the order
+rem traps also prints where the time of a page trap goes (ip_trap_parts.h).
 rem orders is its fixture on a medium of its own, which is the PC at the other end
 rem too: ip_fixture_serial.c. order-hidden, order-sum, order-outside, order-late
 rem and order-often are its negatives; order-outside needs two processors.
@@ -752,6 +754,14 @@ if defined PACKETS (
   set "ISO=hv-inplace-fixture-%~2"
   set "BOOT_MANAGER=build\IPFIXN%PACKETS%.EFI"
   set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_PACKETS=%PACKETS% %PACKETS_CLASS% /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
+  exit /b 0
+)
+if /i "%~2"=="serial-parts" (
+  set "IP_FAULT=0"
+  set "IP_TAG=OP"
+  set "EFI=IPLOADOP"
+  set "ISO=hv-inplace-%~2"
+  set "CASE_FLAGS=/DHV_INPLACE=1 /DHV_FAULT_IP=0 /DHV_WIRE=0 /DHV_IP_ORDERS=1 /DHV_TRAP_PARTS=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1"
   exit /b 0
 )
 if /i "%~2"=="serial" set "ORDERS=1"

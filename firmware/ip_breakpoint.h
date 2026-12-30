@@ -85,6 +85,7 @@ static const char *ip_breakpoint_enter(IpCpu *c)
             c->masks = (uint8_t)(r[2] >> 26 & 1); /* p. 874 */
         }
         ip_debug_registers(c, &real);
+        HV_LOG_PARTS( ip_part(c, IpPartRead); );
 #if HV_TRAPS
         IpDebugList list;
         ip_trap_list(&hv->track->traps, &c->trap, &hv->sites, &list);
@@ -92,7 +93,9 @@ static const char *ip_breakpoint_enter(IpCpu *c)
 #else
         (void)ip_debug_load(d, &hv->sites, ip_vmcb64(v, 0x560), &real);
 #endif
+        HV_LOG_PARTS( ip_part(c, IpPartSites); );
         ip_debug_put(c, &real);
+        HV_LOG_PARTS( ip_part(c, IpPartWrite); );
     }
     if (ip_debug_entry(v, d)) ip_hit_interrupted(c);
 #if HV_IP_BREAKPOINT == 3 /* dbg-b-intr: a waiting interrupt is taken with RF = 1 */
@@ -104,6 +107,7 @@ static const char *ip_breakpoint_enter(IpCpu *c)
      * may have done it since the last one. */
     c->debugctl = __readmsr(0x1d9);
     ip_debug_registers(c, &real);
+    HV_LOG_PARTS( ip_part(c, IpPartCheck); );
     return ip_debug_gate(v, d, &real);
 }
 
@@ -295,7 +299,9 @@ static const char *ip_exit_breakpoint(IpCpu *c)
 #endif
         return 0;
     }
+    HV_LOG_PARTS( ip_part(c, IpPartJudge); );
     if (__readmsr(0x1d9) != c->debugctl) __writemsr(0x1d9, c->debugctl);
+    HV_LOG_PARTS( ip_part(c, IpPartControl); );
     ip_debug_go_on(v, d, c->bank.rcx);
 #if HV_IP_BREAKPOINT == 2 /* dbg-hit-norf */
     ip_vmcb_put64(v, 0x570, ip_vmcb64(v, 0x570) & ~IP_FLAG_RF);
@@ -304,6 +310,7 @@ static const char *ip_exit_breakpoint(IpCpu *c)
     /* The sites behind IpDebugPlain are not in the list: their page is paused as a whole. */
     const unsigned all = whose.mine | whose.foreign, plain = (1u << IpDebugPlain) - 1;
     const int same = ip_debug_same(d, ip_vmcb64(v, 0x578), reg);
+    HV_LOG_PARTS( if (whose.mine & ~plain) ip_parts_is(&c->parts, IpPartsHit); );
     if (all & ~plain) ip_trap_behind(c, same);
     if (same && (all & plain)) ip_site_down(c, all & plain, IpDebugDownRepeated);
     else if (many & plain) ip_site_down(c, many & plain, IpDebugDownForeign);
