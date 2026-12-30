@@ -6,8 +6,12 @@
  * The walk and the model were both made from the manual by the same reader. A page that was misread there is
  * not found here.
  *
- * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_iommu_map_test.c, run without arguments. */
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_iommu_map_test.c, run without arguments. With /DHV_UNIT_PORT=1 as an
+ * image with a port has it: more ranges, and every fault of the port in the log. */
 #define HV_NPT_HOST_TYPES /* ip_map.h's chain uses the firmware's integer names */
+#ifndef HV_UNIT_PORT
+#define HV_UNIT_PORT 0
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -138,7 +142,7 @@ static void check_machine(const Machine *m)
         for (uint32_t i = 0; i <= m->closeds; ++i) {
             const uint64_t at = i < m->closeds ? m->closed[i].start : m->registers;
             const uint64_t bytes = i < m->closeds ? m->closed[i].bytes : ip_iommu_bytes(m->features);
-            CHECK(leads(id, at, ~UINT64_C(0)) && leads(id, at + bytes - 1, ~UINT64_C(0)) && leads(id, at + 0x2020, ~UINT64_C(0)));
+            CHECK(leads(id, at, ~UINT64_C(0)) && leads(id, at + bytes - 1, ~UINT64_C(0)) && leads(id, at + bytes / 2, ~UINT64_C(0)));
             if (at) CHECK(leads(id, at - 1, at - 1));
             if (at + bytes < reach) CHECK(leads(id, at + bytes, at + bytes));
         }
@@ -164,9 +168,10 @@ static void check_machine(const Machine *m)
     for (uint32_t id = 0; id < IpIommuDevices; ++id)
         wrong += !leads(id, demand.devices, id == m->port ? ~UINT64_C(0) : demand.hidden[0].shown + m->own);
     CHECK(!wrong);
-    /* SE, bit 97 (p. 69). The walk does not ask for it: without it nothing gets through, but the log fills. */
+    /* SE, bit 97 (p. 69). The walk does not ask for it: without it nothing gets through, but the log fills. In an image
+     * with a port that one has 0, for each of its faults has to be recorded. */
     uint32_t loud = 0;
-    for (uint32_t id = 0; id < IpIommuDevices; ++id) loud += !(devices[4 * id + 1] >> 33 & 1);
+    for (uint32_t id = 0; id < IpIommuDevices; ++id) loud += (devices[4 * id + 1] >> 33 & 1) != !(HV_UNIT_PORT && id == m->port);
     CHECK(!loud);
 }
 
@@ -203,6 +208,20 @@ static void check_machines(void)
     CHECK(!ip_iommu_build(&demand, &pool, devices) && pool.used <= pages && !ip_iommu_check(&demand, page, 0, &seen).why);
     CHECK(leads(1, 0x2fff, ~UINT64_C(0)) && leads(1, 0x3000, 0x3000) && leads(1, 0xf7681000, 0xf7681000));
     CHECK(leads(1, 0xf75fefff, 0xf75fefff) && leads(1, 0xf75ff000, ~UINT64_C(0)) && leads(1, 0xf7680fff, ~UINT64_C(0)));
+
+#if HV_UNIT_PORT
+    /* All that an image with a port closes: the page for the test, six ranges of the port and two of the bridge, and the
+     * configuration space of port, bridge and unit. Far apart, so that each one cuts leaves of its own. */
+    m = pc; m.name = "a port with all of its ranges";
+    m.closeds = IpIommuClosedMost;
+    CHECK(m.closeds == 12);
+    m.closed[0].start = 0x7e123000; m.closed[0].bytes = 0x1000;
+    for (uint32_t i = 1; i < 9; ++i) { m.closed[i].start = i * 5 * GiB + 0x3ff000; m.closed[i].bytes = (UINT64_C(0x1000) << i) + 0x1000; }
+    m.closed[9].start = 0xe0500000; m.closed[9].bytes = 0x8000;
+    m.closed[10].start = 0xe0010000; m.closed[10].bytes = 0x8000;
+    m.closed[11].start = 0xe0002000; m.closed[11].bytes = 0x1000;
+    check_machine(&m);
+#endif
 
     /* Sizes and places that nobody has chosen: the pages asked for are enough, and the walk agrees. */
     for (uint32_t n = 0; n < 60; ++n) {

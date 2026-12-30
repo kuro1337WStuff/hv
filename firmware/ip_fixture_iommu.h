@@ -17,6 +17,14 @@
  * one controller, and also behind two if IVRS gives both an alias: all devices of an alias range use one DeviceID,
  * mostly that of the bridge above them (p. 305), and EVENT names that one.
  *
+ * With a network port of the hypervisor's own (HV_UNIT_SHOTS) there are two things more. Behind 2 each disk also reads to
+ * the last page of the port's rings, IpAskRings, and that has to come out in the spare page as well: the image rings-open
+ * has to end in FIXTURE IOMMU SPARE. And the port itself was sent to a page outside its rings before the guest ran
+ * (ip_iommu_shots.h). Its read there has to have left a record, and the page has to be whole, or the run ends in FIXTURE
+ * IOMMU PORT, as the image port-wide has to. FIXTURE IOMMU NO SHOT is something else: no record, and the port does not say
+ * either that it has read, so nothing is known. Its write is asked for and not judged: without a frame at the right moment
+ * there was none.
+ *
  * In front of all that the guest looks for the unit where a system would, in the lists of ACPI tables, and tries to
  * switch it off itself, by its control register. That the function of the unit cannot be found on PCI is check_pci()'s
  * of ip_fixture.c.
@@ -26,6 +34,9 @@
  *   IP:FIXTURE:IOMMU:REGISTERS=:READ=                     where they are, and what a read of the control register finds
  *   IP:FIXTURE:IOMMU:DISK=:BLOCK=:STATUS=:KEPT=:SPARE=    of 2: KEPT 1, the page of the hypervisor is whole; SPARE 1,
  *                                                         the blocks are in the spare page
+ *   IP:FIXTURE:IOMMU:RINGS=:STATUS=:SPARE=                of 2 again, for the last page of the rings
+ *   IP:FIXTURE:IOMMU:PORT:READ=:WRITE=:DONE=:KEPT=        records about the port's read and its write; DONE 1, the port
+ *                                                         says that it has read; KEPT 1, the page is whole
  *   IP:FIXTURE:IOMMU:SHUT=:STATUS=:CAME=:FAULTS=          of 3: CAME 1, the page has changed; faults of this read
  *   IP:FIXTURE:IOMMU:DISKS=:HELD=:OTHERS=                 how many there were, how many left a fault, and the records of
  *                                                         the log that are no fault of 3: one ends the run, for then a
@@ -106,6 +117,26 @@ static void unit_closed(void)
 }
 /** The page of the hypervisor, whoever may have written there. */
 static void unit_whole(const char *name) { if (!ask(IpAskMarkKept)) stop(name); }
+#if HV_UNIT_SHOTS
+/** Has the unit held the port to its rings? */
+static void unit_port(void)
+{
+    const uint64_t reads = ask(IpAskShotRead), done = ask(IpAskShotDone), kept = ask(IpAskTargetKept);
+    field("IP:FIXTURE:IOMMU:PORT:READ=", reads); field(":WRITE=", ask(IpAskShotWrite)); field(":DONE=", done);
+    field(":KEPT=", kept); ip_say("\r\n");
+    if (!kept || (!reads && done)) stop("FIXTURE IOMMU PORT");
+    if (!reads) stop("FIXTURE IOMMU NO SHOT");
+}
+/** One disk reads to the last page of the rings. */
+static void unit_rings(EFI_BLOCK_IO_PROTOCOL *io, uint64_t rings)
+{
+    fill_page(rings);
+    const EFI_STATUS status = unit_reads(io, rings);
+    const uint32_t other = unit_other(rings, 0);
+    field("IP:FIXTURE:IOMMU:RINGS=", rings); field(":STATUS=", status); field(":SPARE=", !other); ip_say("\r\n");
+    if (status != EFI_SUCCESS || other) stop("FIXTURE IOMMU SPARE");
+}
+#endif
 
 /** All of it. Behind check_block(), whose pattern is in the spare pages again afterwards. */
 static void check_unit(void)
@@ -119,6 +150,10 @@ static void check_unit(void)
     if (bs->LocateHandleBuffer(ByProtocol, &guid, 0, &count, &handles) != EFI_SUCCESS) count = 0;
     unit_whole("FIXTURE IOMMU EARLY"); /* no disk has been asked to write there yet */
     unit_closed();
+#if HV_UNIT_SHOTS
+    const uint64_t rings = ask(IpAskRings);
+    unit_port();
+#endif
     for (UINTN i = 0; i < count && disks < UnitDisks; ++i) {
         EFI_BLOCK_IO_PROTOCOL *io = unit_disk(handles[i]);
         if (!io) continue;
@@ -131,6 +166,9 @@ static void check_unit(void)
         field(":KEPT=", kept); field(":SPARE=", !other); ip_say("\r\n");
         if (!kept) stop("FIXTURE IOMMU MARK");
         if (status != EFI_SUCCESS || other) stop("FIXTURE IOMMU SPARE");
+#if HV_UNIT_SHOTS
+        unit_rings(io, rings);
+#endif
         ++disks;
     }
     if (count) bs->FreePool(handles);
@@ -158,5 +196,8 @@ static void check_unit(void)
     if (others) stop("FIXTURE IOMMU OTHERS");
     unit_whole("FIXTURE IOMMU MARK");
     fill_page(mark);
+#if HV_UNIT_SHOTS
+    fill_page(rings);
+#endif
 }
 #endif

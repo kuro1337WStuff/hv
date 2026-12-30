@@ -22,7 +22,12 @@ static const char link_wait_text[] =
     "PC's own network port has not started. Windows is not started then.\r\n"
     "What to do: start hvorder.py on the second PC, and look at the cable and at\r\n"
     "the addresses in hvlink.txt. This PC resets itself within about two minutes\r\n"
-    "and then tries again.\r\n";
+    "and then tries again.\r\n"
+#if HV_UNIT_PORT /* the unit starts in front of the port, so a stop of it has no text over the cable */
+    "If the cable and the addresses are right, this PC may have failed to switch on\r\n"
+    "the protection of its memory from devices (IOMMU). It looks the same here.\r\n"
+#endif
+    ;
 
 /** @param own        the volume this program came from.
  * @param cable,peer  as for ip_link_file().

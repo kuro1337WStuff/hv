@@ -93,6 +93,14 @@ typedef enum {
     IpAskShutFaults, /**< and how often one has tried so far: the unit's log is read for the answer */
     IpAskUnit,       /**< where the unit's registers are */
     IpAskUnitOthers, /**< records of the unit's log that are no fault of IpAskShut; the log is read for this too */
+#if HV_UNIT_SHOTS    /* what the hypervisor has done with its own port before the guest: ip_iommu_shots.h */
+    IpAskUnitPlace,  /**< as IpAskHidden, which names the port here: the function of the unit */
+    IpAskRings,      /**< the last page of the rings of the hypervisor's network port, in the hidden block */
+    IpAskShotRead,   /**< records of the unit's log about the port reading the target page, */
+    IpAskShotWrite,  /**< and about it writing there */
+    IpAskShotDone,   /**< 1: the port has said that it is done with the read, blocked or not */
+    IpAskTargetKept, /**< 1: that page was behind both as the hypervisor has written it */
+#endif
     IpAskCount
 #else
     IpAskCount = IpAskBack + IpBackCount

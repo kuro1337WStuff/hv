@@ -945,7 +945,8 @@
  *   1  iommu      beneath a fixture that looks for the unit and has a disk controller try to reach the hypervisor
  *                 (ip_fixture_iommu.h)
  *   4  own-iommu  the same for the system on the disk. If the firmware has set x2APIC mode, it leaves that mode first, or
- *                 refuses (ip_x2_leave.h)
+ *                 refuses (ip_x2_leave.h). With HV_IP_PORT_ID, HV_IP_LINK = 1 and HV_IP_PACKETS = 1 it is the image for
+ *                 real use whose own network port reaches its rings and nothing else
  *   6  iommu-xapic  1, but it leaves x2APIC mode as 4 does
  * The negatives of 1 have to end in FIXTURE IOMMU MARK:
  *   2  unit-off   the unit is not switched on
@@ -954,21 +955,48 @@
  * that of 4 has to show the system an IOMMU:
  *   5  ivrs-left  the table IVRS stays
  * and that of 6 has to refuse with X2APIC MODE WITHOUT IVRS and set the others back:
- *   7  iommu-one-stays  one processor is left in x2APIC mode */
+ *   7  iommu-one-stays  one processor is left in x2APIC mode
+ * 6 with HV_IP_HIDE_CLASS = 0x0200, HV_IP_LINK = 2 and HV_IP_PACKETS = 1 is the fixture of the image for real use: the
+ * hypervisor sends its own port outside its rings once (ip_iommu_shots.h). Its negatives:
+ *   8  port-wide   the port's map has the target page too: FIXTURE IOMMU PORT, and the PC gets what stands there
+ *   9  rings-shut  the port's map has the target page and not the rings: LINK NO PC, with a record of the port
+ *  10  rings-open  behind the start the map of all other devices leads to the last page of the rings itself: FIXTURE
+ *                  IOMMU SPARE
+ * and that of the image for real use:
+ *  11  port-common  the port has no map of its own, so its rings are spare pages for it: LINK NO PC, without a record */
 #ifndef HV_IP_IOMMU
 #define HV_IP_IOMMU 0
 #endif
-#if HV_IP_IOMMU < 0 || HV_IP_IOMMU > 7
-#error hv_config.h: HV_IP_IOMMU is 0 to 7
+#if HV_IP_IOMMU < 0 || HV_IP_IOMMU > 11
+#error hv_config.h: HV_IP_IOMMU is 0 to 11
 #endif
 #if (HV_IP_IOMMU == 4 || HV_IP_IOMMU == 5) && HV_WIRE
 #error hv_config.h: HV_IP_IOMMU for the system on the disk is built with HV_WIRE = 0, that system sends no orders
 #endif
-#if HV_IP_IOMMU && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
+#if HV_IP_IOMMU && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || \
                     HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT || \
-                    HV_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || HV_IP_CALLS || HV_IP_COST || \
-                    HV_IP_NET || HV_IP_PACKETS || HV_IP_LINK || HV_IP_PORT_ID)
+                    HV_IP_ORDERS || HV_IP_VIEW || HV_IP_TRACK || HV_IP_COPY || HV_IP_TRAP || HV_IP_CALLS || HV_IP_COST || \
+                    HV_IP_NET)
 #error hv_config.h: HV_IP_IOMMU is built with HV_INPLACE = 1 and no other variant
+#endif
+/* A port that is only hidden, or closed and without orders, has no map of its own (HV_UNIT_PORT). */
+#if HV_IP_IOMMU && (HV_IP_IOMMU > 7 || HV_IP_HIDE_CLASS || HV_IP_PORT_ID || HV_IP_LINK || HV_IP_PACKETS) && \
+    !((HV_IP_IOMMU == 4 || HV_IP_IOMMU == 11) && HV_IP_PORT_ID && HV_IP_LINK == 1 && HV_IP_PACKETS == 1) && \
+    !((HV_IP_IOMMU == 6 || HV_IP_IOMMU == 8 || HV_IP_IOMMU == 9 || HV_IP_IOMMU == 10) && HV_IP_HIDE_CLASS == 0x0200 && \
+      HV_IP_LINK == 2 && HV_IP_PACKETS == 1)
+#error hv_config.h: HV_IP_IOMMU with a device of its own is 4 or 11 for HV_IP_PORT_ID, or 6, 8, 9 or 10 for the fixture of hide-0200, with link and packets
+#endif
+
+/** 1 in an image that has that unit and a network port of the hypervisor's own: the port gets a map of its own then, its
+ * rings and nothing else (ip_iommu_map.h). What only such an image needs stands under this, so the images with a unit and no
+ * port, and the look program, keep their bytes. A host test may set it by itself. */
+#ifndef HV_UNIT_PORT
+#define HV_UNIT_PORT (HV_IP_IOMMU && HV_IP_LINK && HV_IP_PACKETS == 1)
+#endif
+/** 1 in those of them that run beneath the fixture: a page more behind the rings, and two transfers of the port that the
+ * unit has to block (ip_iommu_shots.h). A host test may set it by itself. */
+#ifndef HV_UNIT_SHOTS
+#define HV_UNIT_SHOTS (HV_UNIT_PORT && HV_IP_LINK == 2)
 #endif
 
 /** The in-place loader that asks the processors a list of questions before the entry and as guests,
@@ -1128,7 +1156,8 @@ enum {
  * closed, 88h the same beneath its fixture (HV_IP_PACKETS 1 with HV_IP_LINK 1 and 2);
  * 8Dh the one with an IOMMU of its own beneath its fixture, 8Eh and 8Fh the negatives (HV_IP_IOMMU 1 to 3), 97h the one
  * for the system on the disk, 98h its negative (HV_IP_IOMMU 4 and 5), 7Eh 8Dh with the way out of x2APIC mode, 7Fh its
- * negative (HV_IP_IOMMU 6 and 7). */
+ * negative (HV_IP_IOMMU 6 and 7); 6Ch and 6Dh 87h and 88h with an IOMMU of their own, 68h to 6Bh the negatives
+ * (HV_UNIT_PORT with HV_IP_LINK 1 and 2, and with HV_IP_IOMMU 8 to 11). */
 #ifndef HV_CFG_OPT
 #define HV_CFG_OPT 0
 #endif
@@ -1178,6 +1207,10 @@ enum {
 #define HV_CFG_FIXTURE (0xf8 + HV_IP_PAGE_FAULT)
 #elif HV_IP_STARVE
 #define HV_CFG_FIXTURE 0xfe
+#elif HV_UNIT_PORT && HV_IP_IOMMU > 7
+#define HV_CFG_FIXTURE (0x60 + HV_IP_IOMMU)
+#elif HV_UNIT_PORT
+#define HV_CFG_FIXTURE (0x6b + HV_IP_LINK)
 #elif HV_IP_PACKETS && HV_IP_LINK
 #define HV_CFG_FIXTURE (0x86 + HV_IP_LINK)
 #elif HV_IP_PACKETS == 6

@@ -11,7 +11,9 @@
  *    /DHV_IP_LINK=1 /DHV_IP_LINK_SHARED=1 /DHV_BUILD_DEBUG=0 /DHV_CFG_OPT=1 /Ibuild\tools\edk2\MdePkg\Include
  *    /Ibuild\tools\edk2\MdePkg\Include\X64 lab\tests\ip_loader_test.c
  * With /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_PACKETS=1 in the place of the class and of SHARED it is the image that takes
- * orders as packets: two questions more, and a machine without a serial port is good enough. */
+ * orders as packets: two questions more, and a machine without a serial port is good enough. With /DHV_IP_IOMMU=4 behind
+ * that also the questions about the machine's IOMMU: they get the place of the device that was chosen, and the block gets
+ * the pages that unit_room() has counted. */
 #include <Uefi.h>
 #include <Guid/Acpi.h>
 #include <Pi/PiMultiPhase.h>
@@ -88,7 +90,10 @@ static void port_out(uint16_t port, uint8_t value)
 #include "../../firmware/stock_memory_type.h"
 
 /* ---- the steps ---- */
-#if HV_IP_PACKETS
+#if HV_UNIT_PORT
+typedef enum { Map, Processors, Volumes1, Addresses, Look1, Choose, Hide, Shut, Alone, UnitAsk, UnitHide, Lists, Modes, Room,
+               Card, Take, State, Steady, Steps } Step;
+#elif HV_IP_PACKETS
 typedef enum { Map, Processors, Volumes1, Addresses, Look1, Choose, Hide, Shut, Alone, Card, Take, State, Steady, Steps } Step;
 #else
 typedef enum { Map, Processors, Volumes1, Look1, Choose, Hide, Shut, Alone, Take, State, Steady, Steps } Step;
@@ -201,6 +206,55 @@ static const char *link_card_ask(const StockMtrr *mtrr, uint64_t config, uint64_
 }
 static int random_there = 1;
 #define ip_random_there() random_there
+#endif
+
+#if HV_UNIT_PORT
+/* in place of ip_iommu_take.h, ip_ivrs.h and ip_x2_leave.h; the last two of ip_ask.h too */
+#define HV_IP_IOMMU_TAKE_H
+#define HV_IP_IVRS_H
+#define HV_IP_X2_LEAVE_H
+#define IVRS_GOES 1
+#define ASK_MODES 1
+#define UNIT_PART(tables) (IpIommuDeviceBytes + IpIommuBufferBytes + 0x1000 + ((uint64_t)(tables) << 12))
+enum { UnitTables = 7, UnitNested = 4500 };
+static struct { uint32_t at; } unit_found;
+static uint64_t room_fixed; /* what unit_room() was told that the block has besides */
+static const char *unit_ask(uint64_t hwcr, uint32_t svm_edx, const StockMemoryView *view, uint64_t rsdp, FirmwareMap *map,
+                            uint32_t port, IpIommuDemand *d)
+{
+    CHECK(port == 0x208); /* of the device that was chosen */
+    unit_found.at = 0x1000;
+    d->port = port;
+    return step(UnitAsk);
+}
+static const char *ask_unit(const StockMemoryView *view, uint64_t rsdp, FirmwareMap *map, uint32_t at, IpPciHide *h)
+{
+    CHECK(at == 0x10 && h->memory);
+    return step(UnitHide);
+}
+static const char *unit_room(const IpMapCpu *memory, uint64_t fixed, const IpIommuDemand *d, const IpShut *shut, uint32_t cuts,
+                             uint64_t rings, uint32_t tracking, uint32_t *tables, uint32_t *nested)
+{
+    CHECK(d->port == 0x208 && shut->places == 1 && shut->place[0].at == 0x208 && cuts == 1);
+    CHECK(rings == IP_NET_BYTES && tracking == IP_TRACK_TABLES);
+    room_fixed = fixed;
+    *tables = UnitTables;
+    *nested = UnitNested;
+    return step(Room);
+}
+static const char *unit_build(IpUnit *u, const IpIommuDemand *d, const IpMapHidden hidden[2], uint64_t at, uint32_t tables,
+                              uint64_t shut, const IpPciHide *h, uint64_t rings, uint64_t rings_bytes) { return "NEVER"; }
+static const char *unit_close(IpMap *nested, uint8_t *ones, const IpIommuDemand *d, const IpPciHide *h) { return "NEVER"; }
+typedef struct { FirmwareMap *map; StockMemoryView view; } IvrsMemory;
+typedef struct { uint32_t named; } IpAcpiLists;
+static const char *ivrs_ask(IvrsMemory *m, uint64_t rsdp, IpAcpiLists *l) { CHECK(m->map); return step(Lists); }
+static const char *ivrs_back(IvrsMemory *m, const EFI_SYSTEM_TABLE *st) { return "NEVER"; }
+static const char *ivrs_out(IvrsMemory *m, EFI_BOOT_SERVICES *services, EFI_SYSTEM_TABLE *st) { return "NEVER"; }
+static const char ask_try[] = "NEVER";
+static const char *ask_leave(const StockMemoryView *view, uint64_t rsdp, FirmwareMap *map) { return step(Modes); }
+static const void *x2_cpu;
+static const char *x2_leave(EFI_BOOT_SERVICES *services, const IpMapCpu *m, const uint32_t *ids, uint32_t count) { return "NEVER"; }
+static const char *x2_back(EFI_BOOT_SERVICES *services) { return 0; }
 #endif
 
 /* the tables and the processor of this machine, which are not asked */
@@ -374,7 +428,12 @@ int main(void)
     CHECK(map_places[0] == IpMapLaterPlaces && map_places[1] == IpMapLaterPlaces + 1);
     CHECK(map_hidden[0] == rest + tracking + 0x1000);
     CHECK(map_hidden[1] == rest + tracking + 0x1000);
+#if HV_UNIT_PORT /* the last answer is unit_room()'s: it has the tables of the tracking in it, and nobody adds them again */
+    CHECK(room_fixed == rest);
+    CHECK(block_pages == (2 * (rest + UNIT_PART(UnitTables) + UnitNested * UINT64_C(0x1000)) + 0x1000) >> 12);
+#else
     CHECK(block_pages == (2 * (rest + tracking + SomePages * UINT64_C(0x1000)) + 0x1000) >> 12);
+#endif
 
     /* in front of the boot manager: no driver is started again, and one that has the device is the end */
     for (held_again = 1; held_again >= 0; --held_again) {

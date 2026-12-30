@@ -32,6 +32,36 @@ static inline IpIommuAnswer ip_iommu_idle(uint64_t control, uint64_t status)
     return ip_iommu_no(0, 0, 0);
 }
 
+#if HV_UNIT_PORT
+/** Does a memory block of the table IVRS (IVMD) apply to this device? Types 21h and 22h name a PCI segment, and the
+ * hypervisor's port is in segment 0 (p. 309, Table 112). @param i an item of the kind IpIvrsMemory. */
+static inline int ip_iommu_covers(const IpIvrsItem *i, uint32_t port)
+{
+    return port != IP_IOMMU_NO_PORT && !i->segment && port >= i->first && port <= i->last;
+}
+/** Does the firmware want memory for the port itself? That is a block for this one device, type 21h, or type 22h whose
+ * first and last DeviceID are the port's (pp. 308, 309), with ExclusionRange = 0. The port's map holds its rings and
+ * nothing else, so the start is refused.
+ *
+ * Every other block that covers the port does not refuse: type 20h, a range of several devices, or ExclusionRange = 1.
+ * THE PORT DOES NOT GET THAT MEMORY. The loader prints the first eight blocks of the table, whatever they cover, and how
+ * many more there are, so a block that covers the port can be one of those that are only counted. This departs from the
+ * manual: "System software is required to honor the ACPI settings" (p. 288), and it "is expected to use the information in
+ * the IVMD blocks" (p. 308). Why:
+ *  - going on opens nothing. To give the block to the port would open memory, which is what its map is there to prevent;
+ *  - the loader has taken the port from the firmware by then, so nobody should need the block for it any more;
+ *  - "IR, IW, and Unity are ignored when ExclusionRange = 1b" (p. 309): that flag alone does not say that a device has to
+ *    reach the range;
+ *  - if the port does use such memory, the unit refuses the access, and its log has it;
+ *  - to refuse whatever covers the port would refuse boards that exist. The owner of one, an ASUS GA403UI, has published
+ *    its table: two blocks of type 22h with flags 08h for the DeviceIDs 0000h to 0FFFh. That is every port on the buses
+ *    00h to 0Fh. */
+static inline int ip_iommu_port_needs(const IpIvrsItem *i, uint32_t port)
+{
+    return ip_iommu_covers(i, port) && i->type != 0x20 && i->first == i->last && !(i->flags & 8);
+}
+#endif
+
 typedef struct {
     const IpIommuDemand *d;
     const IpIommuShape *shape;
@@ -64,6 +94,12 @@ static inline void ip_iommu_read(void *ctx, const IpIvrsItem *i)
             r->answer = ip_iommu_no("IVRS OTHER FEATURES", "EFR", i->features);
         }
     } else if (i->kind == IpIvrsMemory && i->bytes) {
+#if HV_UNIT_PORT
+        if (ip_iommu_port_needs(i, d->port)) {
+            r->answer = ip_iommu_no("IVRS MEMORY OF PORT", "PA", i->base);
+            return;
+        }
+#endif
         /* IR 1 and IW 2: the map gives both, so a range with one of them would get more than the table allows
          * (pp. 288, 309). Neither is refused before; with ExclusionRange 3 both are ignored (p. 309). */
         if (!(i->flags & 8) && (i->flags & 6) != 6) {
@@ -89,7 +125,8 @@ static inline void ip_iommu_read(void *ctx, const IpIvrsItem *i)
  *         aligned to the size (p. 207); those of ip_iommu_idle(); "IOMMU WIDTH", "IOMMU RANGE": see
  *         ip_iommu_shape(); "IVRS OTHER WIDTH", "IVRS OTHER FEATURES": the table and the unit do not agree, or
  *         the table says that the unit has no such features at all; "IVRS MEMORY ONE RIGHT": devices may only
- *         read a range of it, or only write; "IVRS MEMORY IN HOLE": one has no way in the map. */
+ *         read a range of it, or only write; "IVRS MEMORY IN HOLE": one has no way in the map; with a port also
+ *         "IVRS MEMORY OF PORT": see ip_iommu_port_needs(). */
 static inline IpIommuAnswer ip_iommu_ask(const IpIommuAsked *asked, const IpIommuBlock *block, IpIommuDemand *d)
 {
     const IpIommuRegisters *r = asked->registers;

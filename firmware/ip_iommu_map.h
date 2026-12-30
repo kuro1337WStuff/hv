@@ -8,9 +8,11 @@
  * in the manual too (p. 82), but Linux leaves them out because of a defect of the hardware, so they are not
  * made here. Accessed and dirty bits stay 0: with HAD = 00b the unit never writes to a table (p. 73).
  *
- * Unity and exclusion ranges of the ACPI table IVRS (pp. 308, 309) need nothing of their own: every address
- * outside the ranges below leads to itself, for reading and writing. A table that asks for anything else, such
- * as a range that devices may only read, is refused before, by ip_iommu_ask() in ip_iommu_ask.h.
+ * Unity and exclusion ranges of the ACPI table IVRS (pp. 308, 309) need nothing of their own in the map for all
+ * devices: every address outside the ranges below leads to itself there, for reading and writing. A table that
+ * asks for anything else, such as a range that devices may only read, is refused before, by ip_iommu_ask() in
+ * ip_iommu_ask.h. The map of the port never has such a range: what a table can demand for the port, and why it
+ * does not get it, stands at ip_iommu_port_needs() there.
  *
  * The interrupt addresses FEEx_xxxxh lie in a leaf like others: a write there is an interrupt before any
  * table is looked at (pp. 53, 120), and a leaf may span such a range (p. 54).
@@ -185,8 +187,15 @@ static inline const char *ip_iommu_build(const IpIommuDemand *d, StockNptPool *p
          * 01b and SysMgt 105:104 = 01b: port I/O and system messages pass, as they did without the unit (pp.
          * 68, 69). The port has no use for either. I, bit 96, stays 0: with it a device may call an address
          * translated, and that is not checked (p. 32). */
+#if HV_UNIT_PORT
+        /* SE = 0 for the port: with 1 only its first fault is logged as long as its DeviceID stays in the unit's
+         * cache (p. 69), so if that record is lost in a full log, no later one need come. */
+        e[1] = its ? IpIommuDomainPort
+                   : UINT64_C(1) << 40 | UINT64_C(1) << 35 | UINT64_C(1) << 33 | IpIommuDomainAll;
+#else
         e[1] = its ? UINT64_C(1) << 33 | IpIommuDomainPort
                    : UINT64_C(1) << 40 | UINT64_C(1) << 35 | UINT64_C(1) << 33 | IpIommuDomainAll;
+#endif
         /* IV, bit 128: 0 lets all interrupts pass. The port is asked and never sends one, so with IV = 1, IntCtl
          * 189:188 = 00b and no pass bit all of its are blocked, but for SMI (pp. 74, 75). */
         e[2] = its;

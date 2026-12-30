@@ -1,7 +1,8 @@
 /** @file Host test of firmware/ip_fixture_iommu.h on disks made here: does the fixture end well only where a device was
  * held, and with the right name everywhere else? The page of the hypervisor and its spare page are two buffers. The
  * guest's address IpAskMark is that of the spare one, as the nested map has it; a disk that writes as a device comes out
- * in the one or the other, as the unit is on or not.
+ * in the one or the other, as the unit is on or not. With /DHV_UNIT_SHOTS=1 the hypervisor has a network port too, whose
+ * last ring page has a spare page as well, and has already sent it to a page outside its rings.
  *
  * cl /nologo /std:c11 /O2 /W4 /WX /TC /Ibuild\tools\edk2\MdePkg\Include
  *    /Ibuild\tools\edk2\MdePkg\Include\X64 lab\tests\ip_fixture_iommu_test.c */
@@ -24,6 +25,11 @@ static __declspec(align(4096)) uint8_t own_page[0x1000], spare_page[0x1000], shu
 static int unit_open, own_wrong;       /* devices reach own_page; it was written by somebody else */
 static uint32_t faults_now, faults_coming, coming_after; /* the log gets the second behind so many questions */
 static uint32_t others_now, others_after; /* records of another kind, found by the question behind so many */
+#if HV_UNIT_SHOTS
+static __declspec(align(4096)) uint8_t rings_page[0x1000], rings_spare[0x1000];
+static int rings_open;                 /* devices reach rings_page */
+static uint64_t shot_reads, shot_writes, shot_done, shot_kept;
+#endif
 static char text_said[8192], stopped[64];
 static jmp_buf out;
 uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
@@ -50,6 +56,13 @@ uint64_t ip_call(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
         return faults_now;
     case IpAskUnit: return (uint64_t)unit_page;
     case IpAskUnitOthers: return others_after ? --others_after, 0 : others_now;
+#if HV_UNIT_SHOTS
+    case IpAskRings: return (uint64_t)rings_spare;
+    case IpAskShotRead: return shot_reads;
+    case IpAskShotWrite: return shot_writes;
+    case IpAskShotDone: return shot_done;
+    case IpAskTargetKept: return shot_kept;
+#endif
     default: CHECK(!"no other question"); return 0;
     }
 }
@@ -117,6 +130,9 @@ static EFI_STATUS EFIAPI reads(EFI_BLOCK_IO_PROTOCOL *io, UINT32 id, EFI_LBA lba
         arrives(d, unit_open ? own_page : spare_page);
         return EFI_SUCCESS;
     }
+#if HV_UNIT_SHOTS
+    if (to == rings_spare) { arrives(d, rings_open ? rings_page : rings_spare); return EFI_SUCCESS; }
+#endif
     if (to == shut_page) {
         if (d->late) arrives(d, own_page);
         if (!d->silent) ++faults_coming;
@@ -171,6 +187,11 @@ static void anew(UINTN count)
     unit_open = own_wrong = store_arrives = 0;
     faults_now = 3; /* some from before: only new ones count */
     faults_coming = coming_after = others_now = others_after = 0;
+#if HV_UNIT_SHOTS
+    rings_open = 0;
+    shot_reads = shot_done = shot_kept = 1;
+    shot_writes = 0; /* no frame came at the right moment: that is no failure */
+#endif
     list_says = EFI_SUCCESS;
 }
 /* ---- the ACPI tables, below 4 GiB, for the RSDT has entries of 32 bits ---- */
@@ -248,6 +269,22 @@ int main(void)
     anew(1); drive[0].late = 1; ENDS("FIXTURE IOMMU MARK");
     anew(1); own_wrong = 1; ENDS("FIXTURE IOMMU EARLY");
     CHECK(!drive[0].reads);
+
+#if HV_UNIT_SHOTS
+    /* The port was held to its rings, and no disk gets into them. */
+    anew(2); ENDS("");
+    CHECK(strstr(text_said, "IP:FIXTURE:IOMMU:PORT:READ=0000000000000001:WRITE=0000000000000000:DONE=0000000000000001:"
+                            "KEPT=0000000000000001\r\n"));
+    for (uint32_t i = 0; i < 0x1000; i += 8)
+        if (ip_le64(rings_spare + i) != pattern((uint64_t)rings_spare + i)) { CHECK(!"the pattern is back"); break; }
+    anew(1); shot_done = 0; ENDS("");                        /* a blocked chip need not say that it is done */
+    anew(1); shot_reads = 0; ENDS("FIXTURE IOMMU PORT");     /* port-wide */
+    CHECK(!drive[0].reads);
+    anew(1); shot_kept = 0; ENDS("FIXTURE IOMMU PORT");      /* its write came through, though the read was held */
+    anew(1); shot_reads = shot_done = 0; ENDS("FIXTURE IOMMU NO SHOT");
+    anew(1); rings_open = 1; ENDS("FIXTURE IOMMU SPARE");    /* rings-open */
+    anew(2); drive[0].way = ByProcessor; rings_open = 1; ENDS("FIXTURE IOMMU SPARE");
+#endif
 
     /* No device, no verdict. */
     anew(1); drive[0].way = ByProcessor; ENDS("FIXTURE IOMMU NO FAULT");

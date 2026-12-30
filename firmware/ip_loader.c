@@ -120,6 +120,11 @@ _Static_assert(IP_HV_BYTES + 0x1000 <= IpLookShared && IpHostPool * 0x1000 <= Ip
 /* Both sides grow by the same amount with each processor, so none and the most of them stand for all between. */
 _Static_assert(IP_TRACK_BYTES <= IpLookTrack && IP_TRACK_BYTES + AskCpus * (IP_CPU_BYTES + sizeof(IpSmpCpu)) <=
                IpLookTrack + AskCpus * (size_t)IpLookEach, "nor for the stores and the processors together");
+#if HV_UNIT_PORT
+/* The stores and the unit's part together do not fit there: the look program judges up to 3 MiB less than such an image
+ * takes. Its numbers have to grow before it is asked about one. The loader asks again with what it really takes. */
+_Static_assert(IP_TRACK_BYTES + UNIT_PART(256) <= IpLookTrack + 0x300000, "what the look program leaves out has a bound");
+#endif
 #if HV_IP_COST
 #include "ip_cost_run.h"
 #endif
@@ -605,7 +610,11 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
 #if HV_IP_IOMMU
     static IpIommuDemand unit_wants;
     uint32_t unit_tables = 0;
+#if HV_UNIT_PORT /* its place on the bus of this start; ip_shut_way() has refused a device of several functions */
+    if (!why) why = unit_ask(guest.hwcr, admit.svm_edx, &view, rsdp, &memory_map, IP_NET_MAPPED(hide.shut.place[0].at), &unit_wants);
+#else
     if (!why) why = unit_ask(guest.hwcr, admit.svm_edx, &view, rsdp, &memory_map, &unit_wants);
+#endif
     if (!why) why = ask_unit(&view, rsdp, &memory_map, unit_found.at >> 8, &hide);
     ivrs.map = &memory_map;
     ivrs.view = view;
@@ -619,7 +628,12 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
         if (tries) why = 0;
     }
 #endif
+#if HV_UNIT_PORT
+    if (!why) why = unit_room(&memory, fixed, &unit_wants, &hide.shut, shut_cuts(&hide.shut), IP_NET_REACH_BYTES,
+                              IP_TRACK_TABLES, &unit_tables, &nested);
+#else
     if (!why) why = unit_room(&memory, fixed, &unit_wants, &unit_tables, &nested);
+#endif
     const uint64_t unit_bytes = UNIT_PART(unit_tables); /* between the own tables and the nested ones */
 #else
     enum { unit_bytes = 0 }; /* no variable: the images without the unit stay what they were, byte for byte */
@@ -776,7 +790,12 @@ static const char *take_over(EFI_LOADED_IMAGE_PROTOCOL *loaded)
     if (!why) why = shut_build(hv);
 #endif
 #if HV_IP_IOMMU
+#if HV_UNIT_PORT
+    if (!why) why = unit_build(&hv->unit, &unit_wants, hidden, nested_at - unit_bytes, unit_tables, shut, &hv->hide,
+                               IP_NET_REACH(hv), IP_NET_REACH_BYTES);
+#else
     if (!why) why = unit_build(&hv->unit, &unit_wants, hidden, nested_at - unit_bytes, unit_tables, shut);
+#endif
     if (!why) why = unit_close(&hv->map, hv->ones, &hv->unit.demand, &hv->hide);
 #endif
     if (why) return why;
