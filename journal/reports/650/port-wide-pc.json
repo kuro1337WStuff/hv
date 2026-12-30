@@ -1,0 +1,15 @@
+{
+ "served": false,
+ "stop": "FIXTURE IOMMU PORT",
+ "gaps": 0,
+ "met": true,
+ "target": 1,
+ "others": 0,
+ "steps": [
+  {
+   "step": "first",
+   "exit": 2,
+   "seconds": 33.7
+  }
+ ]
+}
