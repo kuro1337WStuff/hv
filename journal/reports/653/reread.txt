@@ -1,0 +1,105 @@
+reader: lab/hvnotice_rows.py at 1910ec609da863e9242355198b098732884cf201, sha256 b9e1dd8e8a6aac01fc9f22a04db02a66da415f20c4bdb1873350e8fa86e1110f
+input: 255297484db75e6a6497e12e7752927095ecf6c193b2eb41ec7bb86e6d816a85 Manager/series-653/run/01-without/hvnotice.txt
+input: 506918ceee0cc26555ece0a660ae3bc1e64541b344344a2159b53e793176b60d Manager/series-653/run/02-plain/hvnotice.txt
+input: e3c9b4c0bed38c82f88f4cc3388f4d829ba43de39bd3ec0b878dba94a3937e8e Manager/series-653/run/03-idle/hvnotice.txt
+input: 07a3b37da1eb304d44b20ec41c2c2cc7342a6432906df2d5dada55136850ede2 Manager/series-653/run/04-trap/hvnotice.txt
+input: a0e64b5afe422190259fbac613b2dfac58c78b3fca926e9780b7f3b763c6ad0c Manager/series-653/run/04-trap/hvorder.txt
+input: 26a77a962b73a89bab6e00ad1867910733a2c48778e9e45d197c51f397192590 Manager/series-653/run/08-without/hvnotice.txt
+input: dec572a466bcc5d5ea128575c5cc58922046d68c7286605da50eda9ddd2c8878 Manager/series-653/run/07-plain/hvnotice.txt
+input: 4fd5f7de9fd3f7f153ac477a847a73ff8202f7bad54b3fbf56171b2ac453d327 Manager/series-653/run/06-idle/hvnotice.txt
+input: 03a9c250cbc79c5b786209fb125c7478c3d2e0052df9aaf618f3d9d0b24a30a2 Manager/series-653/run/05-trap/hvnotice.txt
+input: d3682ff46a8a8d6b19653d1dac3e87e7104345dfb74d8fb21754d938f0a779d4 Manager/series-653/run/05-trap/hvorder.txt
+-- round 1
+ROW mem_read_vs_execute: equal
+ROW dbg_guest_hwbp_works: equal, but not everything was covered or alike
+  note: DR0 to DR3, and a #DB outside of the phases, were not looked at: this program does not print them
+ROW dbg_rf_visibility: equal, but not everything was covered or alike
+  note: the frame of an interrupt at the resume is thinly covered: 6 came when the hypervisor resumed `site`, and nothing says that one of the 198 stops there was one of them
+ROW mem_hook_latency: differs
+  trap shows something else than without the hypervisor: slower: ['execute: site slower than ran by count', 'execute: site slower than ran by tsc', 'write: ran slower than data by count', 'write: ran slower than data by tsc', 'write: site slower than data by count', 'write: site slower than data by tsc'], against []
+  note: trap: read: site is the longer one than data in 71% of the pairs by count, with 1.31 times the median: less than 2 times, so it is not called slower
+  note: without: the clock `count` stood still in 4 of 20 bursts, 48 samples of a group are left, and it needs 38
+  note: plain: the clock `count` stood still in 4 of 20 bursts, 48 samples of a group are left, and it needs 38
+  note: idle: the clock `count` stood still in 1 of 20 bursts, 57 samples of a group are left, and it needs 38
+  whose: both: the exits are the hypervisor's, their length is the bench's too
+  sure: likely, from 1 boot for each arm
+  settles: a second boot for each arm; for the length a real PC
+  without: {'slower': [], 'clocks': ['tsc', 'count'], 'results wrong': 0}
+  plain: {'slower': [], 'clocks': ['tsc', 'count'], 'results wrong': 0}
+  idle: {'slower': [], 'clocks': ['tsc', 'count'], 'results wrong': 0}
+  trap: {'slower': ['execute: site slower than ran by count', 'execute: site slower than ran by tsc', 'write: ran slower than data by count', 'write: ran slower than data by tsc', 'write: site slower than data by count', 'write: site slower than data by tsc'], 'clocks': ['tsc', 'count'], 'results wrong': 0}
+bursts in `without`: the clock `count` stood still in 4 of 20 bursts, 48 samples of a group are left, and it needs 38
+  of each burst, its count for a tick [1.04, 0.89, 0.25, 0.84, 0.65, 0.83, 0.79, 0.88, 0.82, 0.92, 0.45, 0.81, 0.89, 0.76, 0.38, 1.15, 0.87, 0.88, 0.77, 0.85]
+  and in front of it the ticks until the count moved [6794, 33970, 28122, 7525, 5375, 7439, 36464, 7396, 5805, 16168, 5289, 35518, 48203, 5461, 6880, 6751, 44333, 30874, 41022, 35217]
+medians in `without` (tsc, count), to compare inside this boot only: {'execute site': [129.0, 236.0], 'execute ran': [129.0, 260.0], 'read site': [129.0, 228.5], 'read ran': [129.0, 230.5], 'read data': [129.0, 217.0], 'write site': [129.0, 228.0], 'write ran': [129.0, 214.0], 'write data': [129.0, 220.5]}
+bursts in `plain`: the clock `count` stood still in 4 of 20 bursts, 48 samples of a group are left, and it needs 38
+  of each burst, its count for a tick [1.28, 1.14, 0.85, 0.94, 0.81, 0.83, 0.08, 0.89, 0.89, 0.92, 0.82, 0.59, 0.84, 0.92, 0.9, 0.85, 0.17, 0.95, 0.76, 0.85]
+  and in front of it the ticks until the count moved [21930, 8772, 45322, 7568, 8170, 8385, 9159, 32766, 47085, 7783, 41323, 7654, 46096, 20511, 6966, 82388, 8385, 33927, 7998, 51944]
+medians in `plain` (tsc, count), to compare inside this boot only: {'execute site': [129.0, 253.0], 'execute ran': [129.0, 248.5], 'read site': [129.0, 209.0], 'read ran': [129.0, 237.5], 'read data': [129.0, 237.0], 'write site': [129.0, 223.0], 'write ran': [129.0, 243.0], 'write data': [129.0, 214.5]}
+bursts in `idle`: the clock `count` stood still in 1 of 20 bursts, 57 samples of a group are left, and it needs 38
+  of each burst, its count for a tick [1.22, 0.93, 1.17, 1.09, 0.83, 0.89, 0.91, 1.16, 0.4, 0.9, 0.9, 0.89, 0.84, 0.93, 0.87, 0.79, 0.86, 0.85, 0.84, 1.2]
+  and in front of it the ticks until the count moved [9159, 30100, 10019, 7697, 9503, 39087, 85097, 9546, 10750, 39689, 61662, 29713, 30186, 9288, 38700, 7482, 5633, 5891, 5977, 40979]
+medians in `idle` (tsc, count), to compare inside this boot only: {'execute site': [129.0, 242.0], 'execute ran': [129.0, 268.0], 'read site': [129.0, 237.0], 'read ran': [129.0, 224.5], 'read data': [129.0, 239.0], 'write site': [129.0, 216.0], 'write ran': [129.0, 220.5], 'write data': [129.0, 217.0]}
+bursts in `trap`: the clock `count` stood still in 0 of 20 bursts, 60 samples of a group are left, and it needs 38
+  of each burst, its count for a tick [1.22, 1.21, 1.24, 1.24, 1.25, 1.23, 1.24, 1.25, 1.25, 1.24, 1.24, 1.23, 1.23, 1.24, 1.24, 1.24, 1.24, 1.22, 1.24, 1.23]
+  and in front of it the ticks until the count moved [631541, 658975, 799843, 549067, 593314, 721841, 770775, 719132, 718745, 689247, 582736, 750350, 750651, 468614, 694751, 964791, 444878, 739858, 446512, 605096]
+medians in `trap` (tsc, count), to compare inside this boot only: {'execute site': [3057321.5, 3927278.0], 'execute ran': [129.0, 235.5], 'read site': [86.0, 218.0], 'read ran': [86.0, 195.0], 'read data': [86.0, 166.0], 'write site': [159487.0, 138754.0], 'write ran': [158261.5, 137637.0], 'write data': [86.0, 177.0]}
+-- round 2
+ROW mem_read_vs_execute: equal
+ROW dbg_guest_hwbp_works: equal, but not everything was covered or alike
+  note: DR0 to DR3, and a #DB outside of the phases, were not looked at: this program does not print them
+ROW dbg_rf_visibility: equal, but not everything was covered or alike
+  note: the frame of an interrupt at the resume is thinly covered: 3 came when the hypervisor resumed `site`, and nothing says that one of the 199 stops there was one of them
+ROW mem_hook_latency: differs
+  trap shows something else than without the hypervisor: slower: ['execute: site slower than ran by count', 'execute: site slower than ran by tsc', 'write: ran slower than data by count', 'write: ran slower than data by tsc', 'write: site slower than data by count', 'write: site slower than data by tsc'], against []
+  note: trap: read: site is the longer one than ran in 72% of the pairs by count, with 1.38 times the median: less than 2 times, so it is not called slower
+  note: trap: read: site is the longer one than data in 75% of the pairs by count, with 1.37 times the median: less than 2 times, so it is not called slower
+  note: without: the clock `count` stood still in 3 of 20 bursts, 51 samples of a group are left, and it needs 38
+  note: plain: the clock `count` stood still in 2 of 20 bursts, 54 samples of a group are left, and it needs 38
+  note: idle: the clock `count` stood still in 3 of 20 bursts, 51 samples of a group are left, and it needs 38
+  whose: both: the exits are the hypervisor's, their length is the bench's too
+  sure: likely, from 1 boot for each arm
+  settles: a second boot for each arm; for the length a real PC
+  without: {'slower': [], 'clocks': ['tsc', 'count'], 'results wrong': 0}
+  plain: {'slower': [], 'clocks': ['tsc', 'count'], 'results wrong': 0}
+  idle: {'slower': [], 'clocks': ['tsc', 'count'], 'results wrong': 0}
+  trap: {'slower': ['execute: site slower than ran by count', 'execute: site slower than ran by tsc', 'write: ran slower than data by count', 'write: ran slower than data by tsc', 'write: site slower than data by count', 'write: site slower than data by tsc'], 'clocks': ['tsc', 'count'], 'results wrong': 0}
+bursts in `without`: the clock `count` stood still in 3 of 20 bursts, 51 samples of a group are left, and it needs 38
+  of each burst, its count for a tick [1.21, 0.68, 0.87, 0.82, 0.88, 0.77, 0.91, 0.84, 0.8, 0.85, 0.78, 0.94, 0.74, 0.81, 0.91, 0.85, 0.87, 0.91, 0.9, 0.22]
+  and in front of it the ticks until the count moved [20812, 7224, 4945, 5332, 5848, 4601, 20640, 36034, 19995, 7052, 8127, 15953, 82861, 97180, 9632, 67123, 11310, 17243, 33884, 7955]
+medians in `without` (tsc, count), to compare inside this boot only: {'execute site': [129.0, 263.5], 'execute ran': [172.0, 279.5], 'read site': [129.0, 260.0], 'read ran': [129.0, 239.5], 'read data': [129.0, 230.0], 'write site': [129.0, 255.0], 'write ran': [129.0, 226.5], 'write data': [129.0, 244.0]}
+bursts in `plain`: the clock `count` stood still in 2 of 20 bursts, 54 samples of a group are left, and it needs 38
+  of each burst, its count for a tick [1.24, 0.96, 0.91, 0.9, 0.89, 0.88, 0.92, 1.17, 0.92, 0.87, 0.84, 0.91, 0.9, 0.87, 0.86, 0.87, 0.77, 0.93, 0.01, 0.95]
+  and in front of it the ticks until the count moved [11309, 57706, 8987, 42054, 28595, 10363, 43473, 8385, 34357, 22188, 13631, 9804, 78260, 6579, 40205, 79034, 43301, 54782, 16211, 35045]
+medians in `plain` (tsc, count), to compare inside this boot only: {'execute site': [129.0, 266.5], 'execute ran': [129.0, 264.5], 'read site': [129.0, 244.0], 'read ran': [129.0, 229.0], 'read data': [129.0, 239.0], 'write site': [129.0, 243.0], 'write ran': [129.0, 221.0], 'write data': [129.0, 222.5]}
+bursts in `idle`: the clock `count` stood still in 3 of 20 bursts, 51 samples of a group are left, and it needs 38
+  of each burst, its count for a tick [1.27, 0.93, 0.9, 0.0, 1.15, 1.16, 0.93, 0.86, 0.6, 0.93, 0.85, 0.88, 0.92, 0.93, 0.87, 0.82, 0.0, 0.83, 0.74, 0.79]
+  and in front of it the ticks until the count moved [81657, 44849, 34185, 72928, 7611, 9847, 14577, 28681, 44204, 18877, 6364, 31304, 41495, 38356, 44677, 6923, 9589, 7267, 6794, 6364]
+medians in `idle` (tsc, count), to compare inside this boot only: {'execute site': [129.0, 237.0], 'execute ran': [129.0, 253.5], 'read site': [129.0, 212.5], 'read ran': [129.0, 211.0], 'read data': [86.0, 218.5], 'write site': [129.0, 228.0], 'write ran': [129.0, 235.0], 'write data': [129.0, 205.0]}
+bursts in `trap`: the clock `count` stood still in 0 of 20 bursts, 60 samples of a group are left, and it needs 38
+  of each burst, its count for a tick [1.18, 1.24, 1.24, 1.24, 1.24, 1.24, 1.23, 1.25, 1.23, 1.24, 1.22, 1.24, 1.23, 1.23, 1.23, 1.23, 1.24, 1.23, 1.24, 1.24]
+  and in front of it the ticks until the count moved [667489, 509679, 763594, 372939, 461132, 672735, 558699, 360641, 463841, 464658, 385366, 9503, 507486, 641388, 626811, 765400, 532555, 330154, 717025, 724937]
+medians in `trap` (tsc, count), to compare inside this boot only: {'execute site': [2849416.5, 3647935.5], 'execute ran': [129.0, 203.5], 'read site': [86.0, 215.0], 'read ran': [86.0, 155.5], 'read data': [86.0, 157.5], 'write site': [158971.0, 137973.5], 'write ran': [156778.0, 135724.5], 'write data': [86.0, 168.0]}
+-- 2 rounds together
+ROW mem_read_vs_execute: equal
+ROW dbg_guest_hwbp_works: equal, but not everything was covered or alike
+  note: round 1: DR0 to DR3, and a #DB outside of the phases, were not looked at: this program does not print them
+  note: round 2: DR0 to DR3, and a #DB outside of the phases, were not looked at: this program does not print them
+ROW dbg_rf_visibility: equal, but not everything was covered or alike
+  note: round 1: the frame of an interrupt at the resume is thinly covered: 6 came when the hypervisor resumed `site`, and nothing says that one of the 198 stops there was one of them
+  note: round 2: the frame of an interrupt at the resume is thinly covered: 3 came when the hypervisor resumed `site`, and nothing says that one of the 199 stops there was one of them
+ROW mem_hook_latency: differs
+  note: round 1: trap: read: site is the longer one than data in 71% of the pairs by count, with 1.31 times the median: less than 2 times, so it is not called slower
+  note: round 1: without: the clock `count` stood still in 4 of 20 bursts, 48 samples of a group are left, and it needs 38
+  note: round 1: plain: the clock `count` stood still in 4 of 20 bursts, 48 samples of a group are left, and it needs 38
+  note: round 1: idle: the clock `count` stood still in 1 of 20 bursts, 57 samples of a group are left, and it needs 38
+  note: round 2: trap: read: site is the longer one than ran in 72% of the pairs by count, with 1.38 times the median: less than 2 times, so it is not called slower
+  note: round 2: trap: read: site is the longer one than data in 75% of the pairs by count, with 1.37 times the median: less than 2 times, so it is not called slower
+  note: round 2: without: the clock `count` stood still in 3 of 20 bursts, 51 samples of a group are left, and it needs 38
+  note: round 2: plain: the clock `count` stood still in 2 of 20 bursts, 54 samples of a group are left, and it needs 38
+  note: round 2: idle: the clock `count` stood still in 3 of 20 bursts, 51 samples of a group are left, and it needs 38
+  whose: both: the exits are the hypervisor's, their length is the bench's too
+  sure: likely, from 2 boots for each arm
+  settles: more boots for each arm; for the length a real PC
+HVNOTICE ROWS each one is decided in each round
+exit code: 0
