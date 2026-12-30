@@ -24,12 +24,14 @@
  * `none` has none of them; `beside` all but DR1, so a register is free and the trap is not at one of them; `same` all but DR3; `four` all. In
  * each phase also: the flags that PUSHFQ pushes as the first instruction of `site` and of `ran`, and those in the frame of a page fault at
  * `fault`. By 24593 Rev. 3.46, physical pages: DR6 has the bit of the breakpoint (857); one on an instruction comes before it, with RF = 0 in the
- * frame, and the handler has to set RF to go on (517, 869); one on data comes behind the access (870); the frame of another exception has
- * RF = 1 (517). PUSHF never shows RF (24594 Rev. 3.39, physical p. 1627).
+ * frame, and the handler has to set RF to go on (517, 869); one on data comes behind the access (870); the frame of another exception normally
+ * has RF = 1 (517, 713). PUSHF never shows RF (24594 Rev. 3.39, physical p. 1627).
  * DR0 to DR3 are kept at each report and at each page fault, as words, so that an address of the analysis in one of them is seen if Windows hands it
- * on. Whether Windows takes them from the processor each time or from what it has kept of the thread is not known here, least of all in `none`, where
- * the thread has no breakpoint. A #DB that no breakpoint of the program can have caused is reported at `elsewhere`, or at `fault` for the trap there.
- * One in another thread or in another order is a stray. Each goes on with RF = 1, so none comes twice for one instruction.
+ * on. Whether Windows takes them from the processor each time or from what it has kept of the thread is not known here. In `none`, where the thread
+ * has no breakpoint, nothing shows that this look can see an address at all: where it was tried, Windows gave DR1 back as 0 when it had been told an
+ * address with DR7 = 0. So 0 there says nothing about the processor.
+ * A #DB that no breakpoint of the program can have caused is reported at `elsewhere`, or at `fault` for the trap there. One in another thread or in
+ * another order is a stray, and one between two orders counts for the later one. Each goes on with RF = 1, so none comes twice for one instruction.
  * The trap at `fault` has a register in `none` only, for `site` gets the free one of `beside` and `same`. The frame there has RF = 1 without an
  * analysis too, so it can show an RF that is lost and not one that is too much.
  *
@@ -45,6 +47,11 @@
  * The count can stand still while its processor does not run, behind a rest above all. So each burst begins when the count has moved, or after
  * COUNT_MS without that, and the line `bursts` says how long it took and how far the count came in the burst: the reader leaves out the count
  * where it stood.
+ * It can also stand still in the burst, or come in jumps. Then a quarter of the samples or more have a count of 0, the limit of the reader too, and
+ * the burst is taken again, behind another rest, AGAIN_MOST times in one order at most: each costs REST_MS, up to COUNT_MS, and its samples, so all
+ * of them take some 72 to 102 s. In the last three boots of trial 656 5 or 6 of 20 bursts were good. If each is so by itself, 60 more give the 13
+ * good ones that the reader needs of 20 in 97 of 100 orders at 5 of 20, and 40 more only in 77. The count is then that of the last time. The TSC
+ * times stay those of the first time, so no count ever chooses them, and the two clocks have other samples in such a burst.
  *
  * frames. Which flags does an interrupt push that comes at the instruction which the analysis resumes? The frame is on the stack of the kernel.
  * SuspendThread() has a thread interrupted where it runs, and GetThreadContext() gives the flags of that frame. Without an analysis RF is 0 at
@@ -54,8 +61,8 @@
  * The manual also says there that an interrupted string instruction normally gets RF = 1 in the frame by itself. That is no use as the check:
  * where this was tried without a hypervisor, Windows showed RF = 0 there.
  *
- * Lines: `hvnotice begin pid= base= bytes= negative= form=`, `place= address=`, `processors measured= other= lfence=`, `hvnotice ready`. `form` is 2;
- * the program of trials 652 and 653 did not print it, and had no `regs` and no `strays`. Then for the orders
+ * Lines: `hvnotice begin pid= base= bytes= negative= form=`, `place= address=`, `processors measured= other= lfence=`, `hvnotice ready`. `form` is 3;
+ * that of trial 656 is 2 and had no `again`; the program of trials 652 and 653 did not print it, and had no `regs` and no `strays`. Then for the orders
  *   bytes who= passes= differ= first= read= file=             `read` and `file`: a sum over the page, the last one that was read
  *   changed rounds= read_wrong= ran_wrong=
  *   set phase= wanted= dr7= regs=                             `dr7` and `regs`: as Windows gives them back
@@ -65,9 +72,10 @@
  *                                                             the arithmetic ones. DR6 and DR7 are 0 where no breakpoint was reported.
  *                                                             `regs`: DR0 to DR3, each as 0, the name of a place, or an address that is none;
  *                                                             `-` where they were not read
- *   bursts n= rounds= waited= ticks= moved=                   `rounds` in a burst; then one number for each burst: TSC ticks from the end of the
- *                                                             rest until the count moved, and of the burst; how far the count came in it
- *   time op= page= group= clock= n= values=                   every sample, in the order they were taken; `clock` is tsc or count
+ *   bursts n= rounds= waited= ticks= moved= again=            `rounds` in a burst; then one number for each burst: TSC ticks from the end of the
+ *                                                             rest until the count moved, and of the burst; how far the count came in it, all
+ *                                                             three of the last time; how often it was taken again
+ *   time op= page= group= clock= n= values=                   the samples in the order of the rounds; `clock` is tsc or count
  *   stopped at= stops= there= rf=                             `at`: site or string; `there`: at the place, and for `string` twice in the same
  *                                                             instruction, which had gone on; `rf`: how many of those showed RF = 1
  *   spin=
@@ -88,7 +96,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { PAGE = 0x1000, FAULT_BYTES = 2, WRITTEN = 0x800, CHANGED = 0x7f0, CHANGES = 6, BURST = 3, REST_MS = 1200, COUNT_MS = 500, PASS_MS = 15,
+enum { PAGE = 0x1000, FAULT_BYTES = 2, WRITTEN = 0x800, CHANGED = 0x7f0, CHANGES = 6, BURST = 3, REST_MS = 1200, COUNT_MS = 500, AGAIN_MOST = 60, PASS_MS = 15,
        ROUNDS_MOST = 500, KINDS = 64, STOP_MS = 100, STOP_US = 1500, AGAIN_US = 300, STRING = 16 << 20, SLOW_TICKS = 1000 };
 enum { FLAG_RF = 0x10000 };
 
@@ -113,7 +121,7 @@ static const ULONG *nobody;               /* a page that nobody may read */
 static DWORD_PTR measured, other;         /* one processor each */
 static ULONG64 calls, faults, wrong;      /* of this order */
 static volatile LONG spinning, counting, inside;
-static volatile LONG strays;              /* a #DB of this order that came outside of run_into() */
+static volatile LONG strays;              /* the #DBs outside of run_into() since the last line `done` */
 static __declspec(align(64)) volatile LONG64 counter;
 
 /** End the program: something that it needs is not there. */
@@ -406,7 +414,7 @@ enum { Site, Ran, Data, Pages };
 enum { Groups = 2, Each = 8 }; /* of the nine pairs of an access and a page one does not exist: `data` never runs */
 static const char *const op_name[] = {"execute", "read", "write"}, *const page_name[] = {"site", "ran", "data"};
 static ULONG64 took[Each][Groups][2][ROUNDS_MOST];
-static ULONG64 waited[ROUNDS_MOST], ticks_of[ROUNDS_MOST], moved[ROUNDS_MOST]; /* of each burst */
+static ULONG64 waited[ROUNDS_MOST], ticks_of[ROUNDS_MOST], moved[ROUNDS_MOST], again[ROUNDS_MOST]; /* of each burst */
 
 static DWORD WINAPI count(void *unused)
 {
@@ -458,11 +466,43 @@ static void sample(unsigned op, unsigned page, ULONG64 *ticks, ULONG64 *counted)
     *ticks = to - from;
     *counted = (ULONG64)(last - first);
 }
+
+/** One burst: a rest, and `rounds` rounds of every access from round `begin` on. A burst that is taken again (again[burst]) leaves the TSC times alone.
+ * @return whether the count was a clock in it: fewer than a quarter of its samples are 0 */
+static int burst_of(unsigned burst, unsigned begin, unsigned rounds, unsigned *order, ULONG64 *random)
+{
+    unsigned zeros = 0;
+    Sleep(REST_MS);
+    waited[burst] = until_it_counts();
+    const LONG64 first = counter;
+    const ULONG64 from = __rdtsc();
+    for (unsigned round = begin; round < begin + rounds; ++round) {
+        for (unsigned i = Each * Groups - 1; i; --i) {
+            *random ^= *random << 13; *random ^= *random >> 7; *random ^= *random << 17;
+            const unsigned j = (unsigned)(*random % (i + 1)), kept = order[i];
+            order[i] = order[j];
+            order[j] = kept;
+        }
+        for (unsigned i = 0; i < Each * Groups; ++i) {
+            const unsigned which = order[i] / Groups, group = order[i] % Groups;
+            const unsigned op = which < 2 ? Execute : which < 5 ? Read : Write;
+            ULONG64 ticks, counted;
+            sample(op, op == Execute ? which : (which - 2) % Pages, &ticks, &counted);
+            if (!again[burst]) took[which][group][0][round] = ticks;
+            took[which][group][1][round] = counted;
+            zeros += !counted;
+        }
+    }
+    ticks_of[burst] = __rdtsc() - from;
+    moved[burst] = (ULONG64)(counter - first);
+    return 4 * zeros < rounds * Each * Groups;
+}
+
 static void times(unsigned rounds)
 {
-    unsigned order[Each * Groups];
-    ULONG64 random = 0x9e3779b97f4a7c15, from = 0;
-    LONG64 first = 0;
+    unsigned order[Each * Groups], more = AGAIN_MOST;
+    ULONG64 random = 0x9e3779b97f4a7c15;
+    const unsigned bursts = (rounds + BURST - 1) / BURST;
     const HANDLE me = GetCurrentThread();
     const int before = GetThreadPriority(me);
     counting = 1;
@@ -474,27 +514,13 @@ static void times(unsigned rounds)
     protect(ran_begin, PAGE_EXECUTE_READWRITE);
     site_begin[WRITTEN] = ran_begin[WRITTEN] = data[WRITTEN] = 0xcc; /* the first write behind protect() is a page fault of Windows */
     for (unsigned i = 0; i < Each * Groups; ++i) order[i] = i;
-    for (unsigned round = 0; round < rounds; ++round) {
-        const unsigned burst = round / BURST;
-        if (round % BURST == 0) {
-            Sleep(REST_MS);
-            waited[burst] = until_it_counts();
-            first = counter;
-            from = __rdtsc();
+    for (unsigned burst = 0; burst < bursts; ++burst) {
+        const unsigned begin = burst * BURST;
+        again[burst] = 0;
+        while (!burst_of(burst, begin, min(BURST, rounds - begin), order, &random) && more) {
+            --more;
+            ++again[burst];
         }
-        for (unsigned i = Each * Groups - 1; i; --i) {
-            random ^= random << 13; random ^= random >> 7; random ^= random << 17;
-            const unsigned j = (unsigned)(random % (i + 1)), kept = order[i];
-            order[i] = order[j];
-            order[j] = kept;
-        }
-        for (unsigned i = 0; i < Each * Groups; ++i) {
-            const unsigned which = order[i] / Groups, group = order[i] % Groups;
-            const unsigned op = which < 2 ? Execute : which < 5 ? Read : Write;
-            sample(op, op == Execute ? which : (which - 2) % Pages, &took[which][group][0][round], &took[which][group][1][round]);
-        }
-        ticks_of[burst] = __rdtsc() - from; /* the last round of the burst has the last word */
-        moved[burst] = (ULONG64)(counter - first);
     }
     protect(site_begin, PAGE_EXECUTE_READ);
     protect(ran_begin, PAGE_EXECUTE_READ);
@@ -502,11 +528,11 @@ static void times(unsigned rounds)
     InterlockedExchange(&counting, 0);
     WaitForSingleObject(thread, INFINITE);
     CloseHandle(thread);
-    const unsigned bursts = (rounds + BURST - 1) / BURST;
     printf("bursts n=%u rounds=%d", bursts, BURST);
     print_list("waited", waited, bursts);
     print_list("ticks", ticks_of, bursts);
     print_list("moved", moved, bursts);
+    print_list("again", again, bursts);
     printf("\n");
     for (unsigned which = 0; which < Each; ++which)
         for (unsigned group = 0; group < Groups; ++group)
@@ -641,7 +667,7 @@ int main(void)
     char line[128], phase[16];
     HANDLE spinner = 0;
     LARGE_INTEGER begun;
-    printf("hvnotice begin pid=%lu base=%llx bytes=%lx negative=%s form=2\n", GetCurrentProcessId(), (ULONG64)base, head->OptionalHeader.SizeOfImage, negative);
+    printf("hvnotice begin pid=%lu base=%llx bytes=%lx negative=%s form=3\n", GetCurrentProcessId(), (ULONG64)base, head->OptionalHeader.SizeOfImage, negative);
     read_file();
     own_pages();
     data = VirtualAlloc(0, PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
@@ -663,7 +689,6 @@ int main(void)
         unsigned n = 0;
         QueryPerformanceCounter(&begun);
         calls = faults = wrong = 0;
-        strays = 0;
         if (sscanf(line, "bytes %u", &n) == 1 && n) {
             bytes(n);
             change();
@@ -691,7 +716,8 @@ int main(void)
             printf("hvnotice-v1 result=BAD order=%s", line);
             return 1;
         }
-        if (done) printf("done=%s calls=%llu faults=%llu results_wrong=%llu strays=%ld ms=%.1f\n", done, calls, faults, wrong, strays, ms_since(begun));
+        if (done) printf("done=%s calls=%llu faults=%llu results_wrong=%llu strays=%ld ms=%.1f\n", done, calls, faults, wrong,
+                         InterlockedExchange(&strays, 0), ms_since(begun));
         fflush(stdout);
     }
     printf("hvnotice-v1 result=DONE\n");
