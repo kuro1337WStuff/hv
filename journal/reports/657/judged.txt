@@ -1,0 +1,109 @@
+PREFLIGHT good
+07:40:56 start 0 
+07:41:04 01-bare stop 255
+07:41:25 01-bare stop 0
+07:41:40 01-bare update 0
+07:42:14 01-bare clocks 0
+07:42:27 01-bare facts 0
+07:44:33 01-bare whea 0
+07:44:46 01-bare update-end 0
+07:45:04 01-bare log 0
+07:45:14 01-bare shutdown 0
+07:45:31 SESSION 01-bare: to its end, 277 s, gaps [], settings back True
+07:45:33 start 0 
+07:45:40 02-parts stop 255
+07:45:55 02-parts stop 255
+07:46:10 02-parts stop 0
+07:46:25 02-parts update 0
+07:46:59 02-parts clocks 0
+07:47:11 02-parts facts 0
+07:49:17 02-parts whea 0
+07:49:31 02-parts update-end 0
+07:49:49 02-parts log 0
+07:49:59 02-parts shutdown 0
+07:50:16 SESSION 02-parts: to its end, 285 s, gaps [], settings back True
+07:50:18 start 0 
+07:50:26 03-parts stop 255
+07:50:46 03-parts stop 0
+07:51:01 03-parts update 0
+07:51:35 03-parts clocks 0
+07:51:48 03-parts facts 0
+07:53:54 03-parts whea 0
+07:54:07 03-parts update-end 0
+07:54:25 03-parts log 0
+07:54:35 03-parts shutdown 0
+07:54:52 SESSION 03-parts: to its end, 276 s, gaps [], settings back True
+07:54:54 start 0 
+07:55:02 04-bare stop 255
+07:55:23 04-bare stop 0
+07:55:37 04-bare update 0
+07:56:12 04-bare clocks 0
+07:56:24 04-bare facts 0
+07:58:31 04-bare whea 0
+07:58:44 04-bare update-end 0
+07:59:02 04-bare log 0
+07:59:12 04-bare shutdown 0
+07:59:29 SESSION 04-bare: to its end, 277 s, gaps [], settings back True
+== 01-bare: to its end; the hypervisor: nothing to name
+== 02-parts: to its end; the hypervisor: nothing to name
+== 03-parts: to its end; the hypervisor: nothing to name
+== 04-bare: to its end; the hypervisor: nothing to name
+01-bare: a trapped call takes 2929590 ticks (median of 240, mean 4085136, 2303377 to 197954391); 5.41 exits of its processor, hits 240, visits 326, interrupted 0
+  beside it: `ran` 86, `site` before the trap 86, a write to the tracked page 119218 and before the trap 144846
+02-parts: a trapped call takes 2867090 ticks (median of 240, mean 3055163, 579769 to 7201210); 3.51 exits of its processor, hits 240, visits 252, interrupted 0
+  beside it: `ran` 86, `site` before the trap 86, a write to the tracked page 154284 and before the trap 136439
+  one call: 3055163 ticks measured by the guest (mean of 240, median 2867090); exits IN 252, HIT 240, OUT 252
+                    IN         HIT         OUT    together   share
+  EXIT            1745        1787        1570        5102    0.2%
+  TAKE             267           0         259         526    0.0%
+  JUDGE            740         670         674        2084    0.1%
+  CONTROL            0        1256           0        1256    0.0%
+  DONE             181         821         189        1191    0.0%
+  LOOK             109      123571        1217      124897    4.1%
+  ORDER             66          70          63         199    0.0%
+  ENTER             95         104          94         293    0.0%
+  STORE        2808103           0           0     2808103   91.9%
+  ROOT             227          93         106         426    0.0%
+  READ            2599           0        1959        4558    0.1%
+  SITES            641           0         330         971    0.0%
+  WRITE           2050           0        1903        3953    0.1%
+  CHECK           3519        3079           0        6598    0.2%
+  LAST             385         306         322        1013    0.0%
+  WHOLE        2820724      131757        8688     2961169   96.9%
+  OUTSIDE            0       11755       28345       40099    1.3%
+  rest                                               53895    1.8%
+03-parts: a trapped call takes 2994563 ticks (median of 240, mean 3153932, 1413281 to 11399795); 3.51 exits of its processor, hits 241, visits 252, interrupted 1
+  beside it: `ran` 86, `site` before the trap 86, a write to the tracked page 140202 and before the trap 120766
+  one call: 3153932 ticks measured by the guest (mean of 240, median 2994563); exits IN 252, HIT 241, OUT 252
+                    IN         HIT         OUT    together   share
+  EXIT            1891        1799        1617        5307    0.2%
+  TAKE             271           0         258         529    0.0%
+  JUDGE            769         635         655        2059    0.1%
+  CONTROL            0        1402           0        1402    0.0%
+  DONE             186         842         189        1217    0.0%
+  LOOK            1760      129950        1345      133055    4.2%
+  ORDER             68          74          65         207    0.0%
+  ENTER             96         104          96         296    0.0%
+  STORE        2869128           0           0     2869128   91.0%
+  ROOT             250          95         106         451    0.0%
+  READ            2401           0        1997        4398    0.1%
+  SITES            648           0         348         996    0.0%
+  WRITE           2084           0        2072        4156    0.1%
+  CHECK           3766        3275           0        7041    0.2%
+  LAST             386         303         327        1016    0.0%
+  WHOLE        2883705      138476        9075     3031256   96.1%
+  OUTSIDE            0       12859       34989       47848    1.5%
+  rest                                               74827    2.4%
+04-bare: a trapped call takes 2928859 ticks (median of 240, mean 3146490, 880683 to 10701453); 3.58 exits of its processor, hits 241, visits 256, interrupted 1
+  beside it: `ran` 86, `site` before the trap 86, a write to the tracked page 141900 and before the trap 102576
+a trapped call takes 2929224 ticks without the instrument and 2930826 with it, +0.1%; two boots of one image differ by up to 127474
+NOT AS EXPECTED 01-bare: 5.41 exits of the processor for one trapped call, 3 to 3.5 were expected
+NOT AS EXPECTED 01-bare: 326 visits for 240 calls, one for each was expected
+NOT AS EXPECTED 02-parts: 3.51 exits of the processor for one trapped call, 3 to 3.5 were expected
+NOT AS EXPECTED 02-parts: the rest is 53895 ticks and OUTSIDE of HIT 11755: each has one entry with a flush, so about the same was expected
+NOT AS EXPECTED 03-parts: 3.51 exits of the processor for one trapped call, 3 to 3.5 were expected
+NOT AS EXPECTED 03-parts: the rest is 74827 ticks and OUTSIDE of HIT 12859: each has one entry with a flush, so about the same was expected
+NOT AS EXPECTED 04-bare: 3.58 exits of the processor for one trapped call, 3 to 3.5 were expected
+NOT AS EXPECTED 04-bare: 256 visits for 240 calls, one for each was expected
+TRAP COST can be read , 4 boots, 8 lines NOT AS EXPECTED
+trial 657 EXIT good=True

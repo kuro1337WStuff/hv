@@ -1,0 +1,25 @@
+07:45:35.498 session version=10 window=15 processors=4 hz=4300057113
+07:48:44.458 found hvonecall.exe process=0x19db41000 base=0x7ff7f7c30000
+07:48:44.679 watch id=1
+07:48:44.773 track id=1
+07:48:44.773 track: from now on each processor leaves the program at its interrupts, to look for what devices have written. The program can notice that in its own timing
+07:48:49.852 trap site=64 id=1
+07:48:50.009 trap site=64 id=1 address=0x7ff7f7c4d000 frame=0x1452cd000 cpl=3 hits=0 interrupted=0 records=0 of 1 visits=0 resumed=0 waits=0 silent=0
+07:48:50.009 traps on sites=1
+07:48:50.196 processor 0 id=0 state=guest exits=265876 out=63.395ms out_exit=60 held=4.744ms held_exit=60
+07:48:50.196 processor 1 id=1 state=guest exits=1432 out=1.119ms out_exit=7c held=0.166ms held_exit=7c
+07:48:50.196 processor 2 id=2 state=guest exits=1356 out=2.207ms out_exit=7c held=0.202ms held_exit=7c
+07:48:50.196 processor 3 id=3 state=guest exits=1408 out=1.671ms out_exit=7c held=0.342ms held_exit=400
+07:49:02.722 processor 0 id=0 state=guest exits=274239 out=0.478ms out_exit=60 held=0.478ms held_exit=60
+07:49:02.722 processor 1 id=1 state=guest exits=1449 out=0.091ms out_exit=400 held=0.091ms held_exit=400
+07:49:02.722 processor 2 id=2 state=guest exits=1371 out=0.127ms out_exit=400 held=0.127ms held_exit=400
+07:49:02.722 processor 3 id=3 state=guest exits=2251 out=0.676ms out_exit=400 held=0.676ms held_exit=400
+07:49:02.973 trap site=64 id=1 address=0x7ff7f7c4d000 frame=0x1452cd000 cpl=3 hits=240 interrupted=0 records=1 of 1 visits=252 resumed=0 waits=0 silent=0
+07:49:02.973 traps on sites=1
+07:49:05.621 trap site=64 id=1 address=0x7ff7f7c4d000 frame=0x1452cd000 cpl=3 hits=240 interrupted=0 records=1 of 1 visits=252 resumed=0 waits=0 silent=0
+07:49:05.621 traps on sites=1
+07:49:05.787 tracking on id=1 keeps=first pages=122 open=0 records=70 copies=44 full=0 full_first=0 skipped=0 first=45 again=25 kernel=199 written=26 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=244 spent=25.439ms compared=7688 hashed=349 device=0 gap=999.854ms gap_hashed=13060.112ms comparing=12.020ms left=0 gone=0
+07:49:05.787 compared so far: longest time between two looks at a page 999.854ms with a copy, 13060.112ms without one. What a device has written and replaced within that time can have run unseen
+07:49:06.741 untrack id=1
+07:49:06.879 unwatch id=1
+07:50:06.039 hvorder: the line is gone: [WinError 109] The pipe has been ended.
