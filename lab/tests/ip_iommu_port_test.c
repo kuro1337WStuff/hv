@@ -157,11 +157,13 @@ static int stuck, jammed;
 static unsigned frames; /* that it was told to send */
 static void pc_gets(const uint8_t *frame, uint32_t bytes);
 
-/** One transfer of the chip. @return the memory, NULL if the unit has blocked it. */
+/** One transfer of the chip. A unit that is off lets it pass as it is (p. 49), and the test goes on to say who was early.
+ * @return the memory, NULL if the unit has blocked it. */
 static uint8_t *dma(uint64_t at, int write)
 {
     CHECK(config[1] & 4 && unit.control & 1);
-    const UnitGo g = unit_go(unit.table, ip_iommu_levels(unit.features), (int)(unit.features2 >> 11 & 1), Port, at, write);
+    UnitGo g = {UnitPasses, at};
+    if (unit.control & 1) g = unit_go(unit.table, ip_iommu_levels(unit.features), (int)(unit.features2 >> 11 & 1), Port, at, write);
     if (g.how == UnitPasses) {
         CHECK(g.to >= REGION && g.to < REGION + RegionBytes);
         return (uint8_t *)g.to;
