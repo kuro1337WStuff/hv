@@ -1,0 +1,36 @@
+08:36:52.380 session version=10 window=15 processors=4 hz=4300062433
+08:39:53.394 found hvnotice.exe process=0x230f3d000 base=0x7ff704ae0000
+08:39:53.618 watch id=1
+08:39:53.712 track id=1
+08:39:53.712 track: from now on each processor leaves the program at its interrupts, to look for what devices have written. The program can notice that in its own timing
+08:39:53.833 trap site=64 id=1
+08:39:53.957 trap site=65 id=2
+08:39:54.193 trap site=64 id=1 address=0x7ff704aff000 frame=none cpl=3 hits=0 interrupted=0 records=0 of 3 visits=0 resumed=0 waits=0 silent=0 waits until its page runs
+08:39:54.193 trap site=65 id=2 address=0x7ff704aff010 frame=none cpl=3 hits=0 interrupted=0 records=0 of 3 visits=0 resumed=0 waits=0 silent=0 waits until its page runs
+08:39:54.193 traps on sites=2
+08:39:55.160 trap site=64 id=1 address=0x7ff704aff000 frame=0x1a3bfa000 cpl=3 hits=60 interrupted=0 records=3 of 3 visits=71 resumed=1 waits=0 silent=0
+08:39:55.160 trap site=65 id=2 address=0x7ff704aff010 frame=0x1a3bfa000 cpl=3 hits=0 interrupted=0 records=0 of 3 visits=71 resumed=1 waits=0 silent=0
+08:39:55.160 traps on sites=2
+08:39:56.070 trap site=64 id=1 address=0x7ff704aff000 frame=0x1a3bfa000 cpl=3 hits=80 interrupted=0 records=3 of 3 visits=132 resumed=22 waits=0 silent=0
+08:39:56.070 trap site=65 id=2 address=0x7ff704aff010 frame=0x1a3bfa000 cpl=3 hits=20 interrupted=0 records=3 of 3 visits=132 resumed=22 waits=0 silent=0
+08:39:56.070 traps on sites=2
+08:39:56.959 trap site=64 id=1 address=0x7ff704aff000 frame=0x1a3bfa000 cpl=3 hits=100 interrupted=0 records=3 of 3 visits=193 resumed=42 waits=0 silent=0
+08:39:56.959 trap site=65 id=2 address=0x7ff704aff010 frame=0x1a3bfa000 cpl=3 hits=20 interrupted=0 records=3 of 3 visits=193 resumed=42 waits=61 silent=0
+08:39:56.959 traps on sites=2
+08:39:57.894 trap site=64 id=1 address=0x7ff704aff000 frame=0x1a3bfa000 cpl=3 hits=100 interrupted=0 records=3 of 3 visits=253 resumed=82 waits=0 silent=20: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+08:39:57.894 trap site=65 id=2 address=0x7ff704aff010 frame=0x1a3bfa000 cpl=3 hits=20 interrupted=0 records=3 of 3 visits=253 resumed=82 waits=121 silent=0
+08:39:57.894 traps on sites=2
+08:39:58.879 trap site=64 id=1 address=0x7ff704aff000 frame=0x1a3bfa000 cpl=3 hits=100 interrupted=0 records=3 of 3 visits=318 resumed=125 waits=65 silent=40: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+08:39:58.879 trap site=65 id=2 address=0x7ff704aff010 frame=0x1a3bfa000 cpl=3 hits=20 interrupted=0 records=3 of 3 visits=318 resumed=125 waits=186 silent=0
+08:39:58.879 traps on sites=2
+08:40:23.926 trap site=64 id=1 address=0x7ff704aff000 frame=0x1a3bfa000 cpl=3 hits=581 interrupted=1 records=3 of 3 visits=820 resumed=125 waits=65 silent=40: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+08:40:23.926 trap site=65 id=2 address=0x7ff704aff010 frame=0x1a3bfa000 cpl=3 hits=20 interrupted=0 records=3 of 3 visits=820 resumed=125 waits=186 silent=0
+08:40:23.926 traps on sites=2
+08:41:12.015 trap site=64 id=1 address=0x7ff704aff000 frame=0x1a3bfa000 cpl=3 hits=911 interrupted=4 records=3 of 3 visits=1363 resumed=125 waits=65 silent=40: it ran without a hit, behind a breakpoint of the program itself or a page fault there
+08:41:12.015 trap site=65 id=2 address=0x7ff704aff010 frame=0x1a3bfa000 cpl=3 hits=20 interrupted=0 records=3 of 3 visits=1363 resumed=125 waits=186 silent=0
+08:41:12.015 traps on sites=2
+08:41:12.310 tracking on id=1 keeps=first pages=155 open=0 records=351 copies=107 full=0 full_first=0 skipped=0 first=103 again=248 kernel=433 written=248 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=536 spent=1082.608ms compared=326476 hashed=9919 device=0 gap=419.494ms gap_hashed=4664.378ms comparing=1019.841ms left=0 gone=0
+08:41:12.310 compared so far: longest time between two looks at a page 419.494ms with a copy, 4664.378ms without one. What a device has written and replaced within that time can have run unseen
+08:41:13.836 untrack id=1
+08:41:13.906 unwatch id=1
+08:42:14.592 hvorder: the line is gone: [WinError 109] The pipe has been ended.
