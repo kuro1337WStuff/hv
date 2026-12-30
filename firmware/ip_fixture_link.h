@@ -9,7 +9,8 @@
  *   FIXTURE LINK RANGE   a range of the device or of the closed bridge does not read as ones
  *   FIXTURE LINK PORT    an I/O port of the device does not read as ones. It is only read: one that answers is
  *                        found without touching the chip
- *   FIXTURE LINK BRIDGE  the closed bridge answers, or a function that is not closed does not
+ *   FIXTURE LINK BRIDGE  the closed bridge answers, or a function that is not closed does not. That of the hypervisor's
+ *                        own IOMMU counts as closed
  *   FIXTURE LINK BUSES   a write to a visible bridge had no exit, or a register is not what was written
  *   FIXTURE LINK BASE    a write of C001_0058h had no exit, or it faulted
  *   FIXTURE LINK SLEEP   an access to the upper byte of PM1 control had no exit, or changed something
@@ -223,7 +224,8 @@ static void link_functions(void)
 {
     for (uint32_t i = 0; i < seen.functions; ++i) {
         const uint32_t place = seen.function[i], id = ip_mmcfg_read(ip_pci_page(&pci, place)), by_port = pci_port(place, 0);
-        const int closed = (place & 0xfff8) == pci.device[0] || (seen.ways && !HV_IP_LINK_SHARED && place == seen.way[0]);
+        const int closed = (place & 0xfff8) == pci.device[0] || (seen.ways && !HV_IP_LINK_SHARED && place == seen.way[0]) ||
+                           PCI_UNIT(place);
         if ((id == 0xffffffffu) != closed || by_port != id) pci_wrong("FIXTURE LINK BRIDGE", place, 0, id);
     }
 }

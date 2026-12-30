@@ -28,7 +28,13 @@ enum {
     IpIommuEntryBytes = 32,            /**< (p. 61) */
     IpIommuDeviceBytes = IpIommuDevices * IpIommuEntryBytes,
     IpIommuBufferBytes = 3 * 0x1000,   /**< IpIommuBuffers in ip_iommu_start.h */
+#if HV_UNIT_PORT
+    /** The page for the test, the memory ranges of the port and of the bridge above it (IpShutRanges in ip_shut.h, 8), and
+     * the configuration space of the port, of that bridge and of the unit. */
+    IpIommuClosedMost = 1 + 8 + 3
+#else
     IpIommuClosedMost = 4
+#endif
 };
 
 typedef struct { uint64_t start, bytes; } IpIommuRange;

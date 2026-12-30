@@ -1,7 +1,8 @@
 /** @file Host test of firmware/ip_iommu_start.h against the model of the unit in ip_iommu_model.h, which also says
  * what it does not show. Trial 529 is the machine without a unit.
  *
- * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_iommu_start_test.c, run without arguments. */
+ * cl /nologo /std:c11 /O2 /W4 /WX /TC lab\tests\ip_iommu_start_test.c, run without arguments. With /DHV_UNIT_PORT=1 also
+ * what the table may demand for the port. */
 #define HV_NPT_HOST_TYPES /* ip_map.h's chain uses the firmware's integer names */
 #include <stdio.h>
 #include <stdlib.h>
@@ -122,17 +123,64 @@ static void no(int line, const char *name)
     bench();
 }
 #define NO(name) no(__LINE__, name)
-/** Append an IVMD: type 20h, all devices. */
-static void ivmd(uint8_t flags, uint64_t base, uint64_t bytes)
+/** Append an IVMD (pp. 308, 309). */
+static void ivmd_for(uint8_t type, uint32_t first, uint32_t last, uint32_t segment, uint8_t flags, uint64_t base, uint64_t bytes)
 {
     uint8_t *b = table + asked.len;
-    b[0] = 0x20;
+    b[0] = type;
     b[1] = flags;
     put16(b + 2, 32);
+    put16(b + 4, first);
+    put16(b + 6, last);
+    put16(b + 8, segment);
     put64(b + 16, base);
     put64(b + 24, bytes);
     asked.len += 32;
 }
+/** One of type 20h, all devices. */
+static void ivmd(uint8_t flags, uint64_t base, uint64_t bytes) { ivmd_for(0x20, 0, 0, 0, flags, base, bytes); }
+#if HV_UNIT_PORT
+/** Memory that the firmware wants for the port, 0300h. What refuses is a block for the port alone that is no exclusion
+ * range. Behind every other one the start goes on, and the port still reaches its rings and nothing else. */
+static void check_port_memory(void)
+{
+    static const struct { uint8_t type; uint16_t first, last, segment; uint8_t flags; int refuses; } block_of[] = {
+        {0x21, 0x0300, 0, 0, 7, 1}, {0x21, 0x0300, 0xffff, 0, 6, 1}, /* bytes 6 and 7 are reserved in type 21h */
+        {0x22, 0x0300, 0x0300, 0, 7, 1},
+        {0x21, 0x0300, 0, 0, 8, 0}, {0x21, 0x0300, 0, 0, 0xf, 0}, {0x22, 0x0300, 0x0300, 0, 8, 0},
+        {0x22, 0x0000, 0x0300, 0, 7, 0}, {0x22, 0x0300, 0x0301, 0, 7, 0}, {0x22, 0x0000, 0xffff, 0, 7, 0},
+        {0x22, 0x0000, 0x0fff, 0, 8, 0}, /* the board of the comment at ip_iommu_port_needs() */
+        {0x20, 0, 0, 0, 7, 0}, {0x20, 0x0300, 0x0300, 0, 7, 0}, {0x20, 0, 0, 0, 8, 0},
+        {0x21, 0x0301, 0, 0, 7, 0}, {0x22, 0x0308, 0x0308, 0, 7, 0}, /* other devices, */
+        {0x21, 0x0300, 0, 1, 7, 0}, {0x22, 0x0300, 0x0300, 1, 7, 0}  /* and those of another segment */
+    };
+    const uint64_t at = 0x7f000000;
+    for (uint32_t i = 0; i < sizeof block_of / sizeof *block_of; ++i) {
+        for (uint32_t n = 0; n < 3; ++n) { /* of one byte too: a system may round it up (p. 309). Of none it demands nothing */
+            static const uint64_t bytes[] = {0x2000, 1, 0};
+            bench();
+            ivmd_for(block_of[i].type, block_of[i].first, block_of[i].last, block_of[i].segment, block_of[i].flags, at, bytes[n]);
+            const IpIommuAnswer a = ask();
+            if (block_of[i].refuses && bytes[n] ? !is(a.why, "IVRS MEMORY OF PORT") || a.value != at : a.why != 0) {
+                printf("FAIL: block %u: %s\n", i, a.why ? a.why : "not refused");
+                ++failures;
+            }
+            if (a.why) continue;
+            ready();
+            CHECK(!start().why && protects() && go(asked.port, at).how == UnitFaults && go(asked.port, at + 0xfff).how == UnitFaults);
+            CHECK(go(0x0010, at).how == UnitPasses && go(0x0010, at).to == at);
+        }
+        if (!block_of[i].refuses) continue;
+        bench(); /* without a port nobody asks */
+        asked.port = IP_IOMMU_NO_PORT;
+        ivmd_for(block_of[i].type, block_of[i].first, block_of[i].last, 0, block_of[i].flags, at, 0x2000);
+        CHECK(!ask().why);
+    }
+    bench();
+    ivmd_for(0x21, 0x0300, 0, 0, 0, at, 0x1000); NO("IVRS MEMORY NOT TO MAP"); /* what was refused before still is */
+    ivmd_for(0x22, 0x0000, 0x0fff, 0, 8, 0xfec10000, 1); NO("IVRS MEMORY IN HOLE");
+}
+#endif
 /** The bench's table with a block of type 10h in place of that of type 11h (pp. 295, 298): 16 bytes shorter. */
 static void old_block(uint32_t features)
 {
@@ -522,6 +570,9 @@ int main(void)
     devices = malloc(IpIommuDeviceBytes);
     if (!pool_memory || !devices) { printf("FAIL: no memory\n"); return 1; }
     check_ask();
+#if HV_UNIT_PORT
+    check_port_memory();
+#endif
     check_start();
     check_stops();
     check_events();

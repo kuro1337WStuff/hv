@@ -1,0 +1,15 @@
+{
+ "served": false,
+ "stop": null,
+ "gaps": 0,
+ "met": false,
+ "target": 0,
+ "others": 0,
+ "steps": [
+  {
+   "step": "first",
+   "exit": 1,
+   "seconds": 76.9
+  }
+ ]
+}
