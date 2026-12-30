@@ -656,12 +656,14 @@
  *   3  order-hidden  the hypervisor's own memory is read for an order: HIDDEN PAGE READ
  *   4  order-sum     the checksum of a frame is not compared: ORDER DAMAGED
  *   5  order-outside a window does not begin the time with GIF = 0 anew: ORDERS OUTSIDE. With one processor there
- *                    is no window, and the image ends as 2 does */
+ *                    is no window, and the image ends as 2 does
+ *   6  order-late    a silent line is looked at once in 300 ms: ORDERS TOO LATE
+ *   7  order-often   every exit of a session looks at the port: ORDERS LOOKS */
 #ifndef HV_IP_ORDERS
 #define HV_IP_ORDERS 0
 #endif
-#if HV_IP_ORDERS < 0 || HV_IP_ORDERS > 5
-#error hv_config.h: HV_IP_ORDERS is 0 to 5
+#if HV_IP_ORDERS < 0 || HV_IP_ORDERS > 7
+#error hv_config.h: HV_IP_ORDERS is 0 to 7
 #endif
 #if HV_IP_ORDERS && (!HV_INPLACE || HV_FAULT_IP || HV_IP_X2APIC || HV_IP_PAGE_FAULT || HV_IP_HIDE_CLASS || \
                      HV_IP_REFUSE || HV_IP_DELIVERY || HV_IP_LOOK || HV_GUEST_ALONE || HV_IP_STARVE || HV_IP_BREAKPOINT)
@@ -1138,7 +1140,7 @@ enum {
  * and 18; FDh the loader with HV_IP_REFUSE 8; FEh the in-place fixture that sends without a
  * pause (HV_IP_STARVE); C3h the in-place hypervisor with hidden breakpoints armed by its guest, C4h
  * to C7h its negatives (HV_IP_BREAKPOINT 1 to 5); C8h the one that takes orders by the serial port,
- * C9h the same beneath its fixture, CAh, CBh and 9Ch the negatives (HV_IP_ORDERS 1 to 5); CCh the one
+ * C9h the same beneath its fixture, CAh, CBh, 9Ch, 7Bh and 7Ch the negatives (HV_IP_ORDERS 1 to 7); CCh the one
  * with a second nested root, CDh to CFh and C2h its negatives (HV_IP_VIEW 1 to 5); B9h the one that
  * copies written pages, BAh to BCh and 9Fh its negatives (HV_IP_TRACK 1 to 5); B6h the one that copies a
  * process, B7h and B8h its negatives (HV_IP_COPY 1 to 3); 99h the one with page traps, 9Ah, 9Bh and 9Eh its
@@ -1235,6 +1237,8 @@ enum {
 #define HV_CFG_FIXTURE (0xea + HV_IP_DELIVERY)
 #elif HV_IP_BREAKPOINT
 #define HV_CFG_FIXTURE (0xc2 + HV_IP_BREAKPOINT)
+#elif HV_IP_ORDERS > 5
+#define HV_CFG_FIXTURE (0x75 + HV_IP_ORDERS)
 #elif HV_IP_ORDERS == 5
 #define HV_CFG_FIXTURE 0x9c
 #elif HV_IP_ORDERS

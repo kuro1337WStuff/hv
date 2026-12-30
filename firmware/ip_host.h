@@ -315,10 +315,10 @@ typedef struct {
     uint8_t hears;                 /**< processor 0 exits at its interrupts for the port */
     uint32_t window;               /**< of the answer to Hello */
     uint32_t knocks;
-    uint64_t look;                 /**< TSC: not before this, while nobody has knocked */
+    uint64_t look;                 /**< TSC: the next look is due, if nothing moves: ip_serial_due() */
     struct {
         uint64_t listened;         /**< exits that were for nothing but the listening */
-        uint64_t looks;            /**< at the port, without a session */
+        uint64_t looks;            /**< at the port */
         uint64_t busy;             /**< looks left out: another processor was at its line */
         uint64_t gone;             /**< looks at a port that did not answer */
         uint64_t bytes;            /**< that have come */

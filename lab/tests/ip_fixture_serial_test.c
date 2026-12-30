@@ -73,6 +73,10 @@ static int check_exits(void)
     CHECK(is(sf_exits(1, 2 * SfTicks, 2 * SfTicks), "ORDERS EXITS"));
     CHECK(is(sf_exits(0, 2 * SfTicks + 3, 1), "ORDERS EXITS") && is(sf_exits(0, 1, 2 * SfTicks + 3), "ORDERS EXITS"));
     CHECK(is(sf_exits(0, 0, 1), "ORDERS NOT LISTENED") && is(sf_exits(0, 1, 0), "ORDERS NOT LISTENED"));
+    /* One of the two exits of an interrupt, and all exits of 20 ms and of an answer beside it; every exit. */
+    CHECK(!sf_looks(100, 200) && !sf_looks(130, 200) && !sf_looks(500, 50000));
+    CHECK(is(sf_looks(200, 200), "ORDERS LOOKS") && is(sf_looks(151, 200), "ORDERS LOOKS") && !sf_looks(150, 200));
+    CHECK(is(sf_looks(0, 200), "ORDERS NOT LISTENED") && is(sf_looks(0, 0), "ORDERS NOT LISTENED"));
     return 0;
 }
 

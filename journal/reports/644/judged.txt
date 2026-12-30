@@ -1,0 +1,89 @@
+PREFLIGHT good
+00:20:55 start 0 
+00:21:00 with stop-1 255
+00:21:13 with stop-1 0
+00:21:24 with update-1 0
+00:22:09 with disks-first 0
+00:22:20 with parts-first 0
+00:22:31 with system-first 0
+00:22:41 with entries-first 0
+00:22:52 with runtime-first 0
+00:23:03 with variables-first 0
+00:23:13 with hibernation 0
+00:23:24 with entries-before 0
+00:23:45 with pci-first 0
+00:23:55 with com1 0
+00:24:06 with entry-first-0 0
+00:24:16 with entry-first-1 0
+00:24:26 with entry-out-0 0
+00:24:36 with entry-out-1 0
+00:24:47 with entry-out-2 0
+00:24:57 with entry-out-3 0
+00:25:07 with entries-deleted 0
+00:25:18 with own-files 0
+00:25:30 with task-delete 0
+00:25:44 with pe-in-delete-0 1
+00:25:55 with update-1-end 0
+00:26:08 with log-1 0
+00:26:18 with restart-delete 0
+00:28:54 with stop-2 255
+00:29:09 with stop-2 255
+00:29:24 with stop-2 0
+00:29:38 with update-2 0
+00:30:11 with pe-delete 0
+00:30:30 with disks-with 0
+00:30:43 with parts-with 0
+00:30:54 with system-with 1
+00:31:04 with entries-with 1
+00:31:17 with runtime-with 0
+00:31:30 with variables-with 0
+00:31:43 with pci-with 0
+00:31:44 pc {'step': 'first', 'exit': 0, 'seconds': 385.6}
+00:31:45 pc {'step': 'look', 'exit': 0, 'seconds': 1.2}
+00:32:16 pc {'step': 'watch', 'exit': 0, 'seconds': 23.9}
+00:35:19 pc {'step': 'end', 'exit': 0, 'seconds': 1.2}
+00:38:49 pc {'step': 'times', 'exit': 0, 'seconds': 210.4}
+00:38:57 with disks-last 0
+00:39:10 with parts-last 0
+00:39:21 with system-last 1
+00:39:32 with entries-last 1
+00:39:44 with runtime-last 0
+00:39:57 with variables-last 0
+00:40:11 with pci-last 0
+00:40:21 with sleep 0
+00:40:32 with events 0
+00:40:43 with whea 0
+00:40:53 with dumps 0
+00:41:05 with booted 0
+00:41:17 with update-2-end 0
+00:41:33 with log-2 0
+00:41:43 with shutdown 0
+00:42:00 SESSION with: to its end, gaps [], shutdown 11 s, settings back True
+== with: ["the hypervisor has dropped packets, or has not said: [{'shape': '3', 'forged': '0', 'old': '0'}, {'shape': '3', 'forged': '0', 'old': '0'}, {'shape': '3', 'forged': '0', 'old': '0'}, {'shape': '3', 'forged': '0', 'old': '0'}, {'shape': '3', 'forged': '0', 'old': '0'}, {'shape': '3', 'forged': '0', 'old': '0'}]"]
+   marks: ['00:21:56 first starts=0', "00:25:30 connect sata0:0 by vmcli.exe code=0 '' starts=0", '00:28:49 the Windows PE said nothing on COM1 (delete), its start script did not run starts=0', '00:28:49 pe-delete starts=0', "00:28:49 connect sata0:1 by vmcli.exe code=0 '' starts=0", "00:28:49 disconnect sata0:0 by vmcli.exe code=0 '' starts=0", '00:30:11 with starts=1', '00:38:49 last starts=1']
+   seconds of the shutdown: 11
+   stop-1: {'TrustedInstaller.exe': 2, 'TiWorker.exe': 2, 'HvControl.exe': 0}
+   update-1: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 26, 'locked at': {'TrustedInstaller.exe': 13, 'TiWorker.exe': 13}, 'starts of the installer that failed': ['14']}
+   update-1-end: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Running, Manual', 'wuauserv': 'Running, Manual'}, 'runs': [], 'events': [], 'seconds behind the start': 300, 'locked at': {'TrustedInstaller.exe': 13, 'TiWorker.exe': 13}, 'starts of the installer that failed': ['14']}
+   log-1: {'events': 13, 'tasks': {'WaaSMedic': 1, 'UpdateOrchestrator': 8, 'WindowsUpdate': 1}}
+   stop-2: {'TrustedInstaller.exe': 2, 'TiWorker.exe': 2, 'HvControl.exe': 0}
+   update-2: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Stopped, Disabled'}, 'runs': [], 'events': [], 'seconds behind the start': 41, 'locked at': {'TrustedInstaller.exe': -468, 'TiWorker.exe': -468}, 'starts of the installer that failed': ['27']}
+   update-2-end: {'services': {'TrustedInstaller': 'Stopped, Disabled', 'UsoSvc': 'Stopped, Disabled', 'WaaSMedicSvc': 'Stopped, Manual', 'wuauserv': 'Running, Manual'}, 'runs': [], 'events': [], 'seconds behind the start': 740, 'locked at': {'TrustedInstaller.exe': -468, 'TiWorker.exe': -468}, 'starts of the installer that failed': ['27']}
+   log-2: {'events': 13, 'tasks': {'WaaSMedic': 1, 'UpdateOrchestrator': 8, 'WindowsUpdate': 1}}
+   NESTED: 115Ah
+   ROOM: 1101h
+   WATCH: ['HV:IP:WATCH:ON:ID=0000000000000001:CPU=0000000000000000:N=0000000000000001:PROCESS=000000013F1BE000:SECOND=0000000000000000:PAGES=0000000000000006', 'HV:IP:WATCH:OFF=ORDER:ID=0000000000000001:CPU=0000000000000000:N=0000000000000002:PROCESS=000000013F1BE000:SECOND=0000000000000000:PAGES=0000000000000006']
+   TRACK: ['HV:IP:TRACK:ON:ID=0000000000000001:CPU=0000000000000000:N=0000000000000001:RECORDS=0000000000000000:COPIES=0000000000000000:FULL=0000000000000000:OPENED=0000000000000000:DEVICE=0000000000000000:FRAMES=0000000000000000:PAGES=0000000000000000', 'HV:IP:TRACK:OFF=ORDER:ID=0000000000000001:CPU=0000000000000000:N=0000000000000002:RECORDS=0000000000000015:COPIES=0000000000000015:FULL=0000000000000000:OPENED=0000000000000000:DEVICE=0000000000000000:FRAMES=000000000000012F:PAGES=0000000000000057:TRAPS=0000000000000000']
+   FRAMES: 12Fh
+   PAGES: 57h
+   sessions: ['BYE', 'BYE', 'BYE', 'BYE', 'BYE']
+   tracking: ['tracking on id=1 keeps=first pages=87 open=0 records=21 copies=21 full=0 full_first=0 skipped=0 first=21 again=0 kernel=282 written=0 walked=0 outside=0 opened=0 closed=0 changed=0 same=0 longest=0.000ms stale=0 blind=0 frames=303 spent=71.759ms compared=25696 hashed=3133 device=0 gap=16.624ms gap_hashed=2106.067ms comparing=58.451ms left=0 gone=0']
+   records of the tracking: 21
+   load: files=558 all=3BA237E97731A95E2F26686138864104B0944A24E69B06F902761DA9ACA0ADCF kernel=3A7BBE1C5FE0CD115EDE21A01341F9E2BE30B4BDF81FEB89E982DE5630CE883F
+   versions: [10, 10, 10, 10, 10]
+   dropped by the hypervisor: [{'shape': '3', 'forged': '0', 'old': '0'}, {'shape': '3', 'forged': '0', 'old': '0'}, {'shape': '3', 'forged': '0', 'old': '0'}, {'shape': '3', 'forged': '0', 'old': '0'}, {'shape': '3', 'forged': '0', 'old': '0'}, {'shape': '3', 'forged': '0', 'old': '0'}]
+   dropped by this PC: [{'shape': '0', 'forged': '0', 'late': '0', 'seen': '0', 'old_key': '0'}, {'shape': '0', 'forged': '0', 'late': '0', 'seen': '0', 'old_key': '0'}, {'shape': '0', 'forged': '0', 'late': '0', 'seen': '0', 'old_key': '0'}, {'shape': '0', 'forged': '0', 'late': '0', 'seen': '0', 'old_key': '0'}, {'shape': '0', 'forged': '0', 'late': '0', 'seen': '0', 'old_key': '0'}, {'shape': '0', 'forged': '0', 'late': '0', 'seen': '0', 'old_key': '0'}]
+   State behind 1 s of silence: {'longest ms': 15.977, 'middle ms': 13.305, '95 of 100 within ms': 15.287, 'shortest ms': 0.536, 'the five longest (n, ms)': [(52, 15.977), (181, 15.954), (50, 15.858), (176, 15.706), (65, 15.699)], 'sent more than once': [], 'exits of the listening in 1 s': 153.7, 'looks in 1 s': 68.1}
+   State behind 0 s of silence: {'longest ms': 14.549, 'middle ms': 13.351, '95 of 100 within ms': 13.997, 'shortest ms': 11.659, 'the five longest (n, ms)': [(89, 14.549), (153, 14.402), (11, 14.334), (56, 14.297), (85, 14.243)], 'sent more than once': [], 'exits of the listening in 1 s': 138.3, 'looks in 1 s': 138.0}
+== State behind 1 s of silence: longest 15.977 ms, middle 13.305 ms; State behind 0 s of silence: longest 14.549 ms, middle 13.351 ms
+TABLES WINDOWS EXIT good=False

@@ -772,6 +772,7 @@ HOST_CASES = (
     ('stock_exit_profile', '/DHV_WITH_EXIT_PROFILE=0'),
     ('ip_hmac', ''), ('ip_hmac', '/O1 /GS-'),  # as the firmware is built: what stays on the stack depends on it
     ('ip_fixture_delivery', ''), ('ip_fixture_delivery', '/DHV_IP_SCREEN=1'),  # INT1 is the last kind there
+    ('ip_fixture_serial_run', ''), ('ip_fixture_serial_run', '/DHV_IP_ORDERS=2'), ('ip_fixture_serial_run', '/DHV_IP_ORDERS=7'),
     ('ip_iommu_take', ''), ('ip_iommu_take', '/DHV_INPLACE=1 /DHV_IP_IOMMU=2'), ('ip_iommu_take', '/DHV_INPLACE=1 /DHV_IP_IOMMU=3'),
     # as in an image with a unit and a network port of its own
     ('ip_iommu_map', ''), ('ip_iommu_map', '/DHV_UNIT_PORT=1'), ('ip_iommu_start', ''), ('ip_iommu_start', '/DHV_UNIT_PORT=1'),
@@ -822,6 +823,8 @@ HOST_CASES = (
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_ORDERS=1 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xc8 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_ORDERS=4 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0xcb /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_ORDERS=5 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x9c /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_ORDERS=6 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x7b /DEXPECT_RESET=0'),
+    ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_ORDERS=7 /DEXPECT_MASK=0x1000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x7c /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_PORT_OPEN=1 /DEXPECT_MASK=0x9000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x81 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_PACKETS=1 /DHV_IP_PORT_ID=0x10d38086 /DHV_IP_LINK=1 /DEXPECT_MASK=0xb000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x87 /DEXPECT_RESET=0'),
     ('hv_config', '/DHV_INPLACE=1 /DHV_BUILD_DEBUG=0 /DHV_WIRE=0 /DHV_IP_PACKETS=1 /DHV_IP_HIDE_CLASS=0x0200 /DHV_IP_LINK=2 /DEXPECT_MASK=0xb000 /DEXPECT_DEF=0 /DEXPECT_FIX=0x88 /DEXPECT_RESET=0'),
@@ -980,7 +983,7 @@ INVALID_CASES = (
     ('/DHV_INPLACE=1 /DHV_IP_BREAKPOINT=1 /DHV_IP_DELIVERY=1', 'hv_config.h: HV_IP_BREAKPOINT is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_BREAKPOINT=1 /DHV_WIRE=0', 'hv_config.h: HV_IP_BREAKPOINT needs HV_WIRE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_BREAKPOINT=1 /DHV_IP_COST=1', 'hv_config.h: HV_IP_COST is built with HV_INPLACE = 1'),
-    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_ORDERS=6', 'hv_config.h: HV_IP_ORDERS is 0 to 5'),
+    ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_ORDERS=8', 'hv_config.h: HV_IP_ORDERS is 0 to 7'),
     ('/DHV_WIRE=0 /DHV_IP_ORDERS=1', 'hv_config.h: HV_IP_ORDERS is built with HV_INPLACE = 1 and no other variant'),
     ('/DHV_INPLACE=1 /DHV_WIRE=0 /DHV_IP_ORDERS=1 /DHV_IP_DELIVERY=1', 'hv_config.h: HV_IP_ORDERS is built with HV_INPLACE = 1'),
     ('/DHV_INPLACE=1 /DHV_IP_ORDERS=1', 'hv_config.h: HV_IP_ORDERS is built with HV_WIRE = 0'),
@@ -1744,6 +1747,7 @@ class Rules(unittest.TestCase):
             '(0xbc + HV_IP_LINK_START)': range(1, 3),  # 3 has a line of its own
             '(0xc2 + HV_IP_BREAKPOINT)': upto('HV_IP_BREAKPOINT'),
             '(0xc7 + HV_IP_ORDERS)': range(1, 5),     # 5 has a line of its own
+            '(0x75 + HV_IP_ORDERS)': upto('HV_IP_ORDERS', 6),
             '(0x80 + HV_IP_PACKETS)': range(1, 6),    # 6 has a line of its own
             '(0x86 + HV_IP_LINK)': range(1, 3),       # with HV_IP_PACKETS = 1; from 3 on not built with it
             '(0x6b + HV_IP_LINK)': range(1, 3),       # HV_UNIT_PORT
